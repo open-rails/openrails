@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -53,7 +52,7 @@ func newHeldWorld(t *testing.T) *heldWorld {
 	h.claimWorld = &claimWorld{a: a, p: p, now: a.clock.Now()}
 	h.putPSP(t, true)
 	h.announce(t)
-	require.Eventually(t, func() bool { return h.keyConfigured(t) == 1 }, 20*time.Second, 50*time.Millisecond, "the PSP Vault declares is served")
+	eventually(t, func() bool { return h.keyConfigured(t) == 1 }, 20*time.Second, 50*time.Millisecond, "the PSP Vault declares is served")
 	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
@@ -138,18 +137,18 @@ func blockedReads(t *testing.T, w *world, cause string) int {
 // logged when it does not come.
 func waitRecovery(t *testing.T, h *heldWorld, fleet *river.Client[pgx.Tx], cond func() bool, msg string) {
 	t.Helper()
-	if assert.Eventually(t, cond, 20*time.Second, 50*time.Millisecond, msg) {
+	if await(cond, 20*time.Second, 50*time.Millisecond) {
 		return
 	}
 	for _, job := range recoveryJobs(t, fleet) {
-		t.Logf("recovery job %d: %s, attempt %d, scheduled %s from now, errors %v, metadata %s", job.ID, job.State, job.Attempt, time.Until(job.ScheduledAt).Round(time.Second), job.Errors, job.Metadata)
+		t.Logf("recovery job %d: %s, attempt %d, scheduled %s from now, errors %v, metadata %s", job.ID, job.State, job.Attempt, job.ScheduledAt.Sub(riverNow(fleet)).Round(time.Second), job.Errors, job.Metadata)
 	}
 	logs := h.logs.text()
 	if len(logs) > 6000 {
 		logs = logs[len(logs)-6000:]
 	}
 	t.Logf("logs: %s", logs)
-	t.FailNow()
+	t.Fatal(msg)
 }
 
 func TestPSPHolds(t *testing.T) {
@@ -165,7 +164,7 @@ func TestPSPHolds(t *testing.T) {
 		// The operator's key is not in Vault yet.
 		h.putPSP(t, false)
 		h.announce(t)
-		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
+		eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 
 		// The import lands the member without its price and queues the read.
 		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
@@ -210,7 +209,7 @@ func TestPSPHolds(t *testing.T) {
 		// runs the read without anyone queuing it.
 		h.putPSP(t, true)
 		c.a.clock.Advance(time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", id) == 1
 		}, 30*time.Second, 50*time.Millisecond, "the key wakes the read, which takes the price from NMI's plan")
 		read := onlySubscription(t, c.a.alpha, m.customer)

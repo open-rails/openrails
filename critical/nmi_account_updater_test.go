@@ -84,7 +84,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
 				other := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "0009"})
 				runAccountUpdater(t, a, p, nmimock.ACUUpdated, tc.named(vault, *sub.RailSubscriptionID), nmimock.ACUCard{Vault: other, Exp: "0150"})
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					card := storedCard(t, a, sub).Card
 					return card != nil && card.Last4 != nil && *card.Last4 == "1881"
 				}, 20*time.Second, 20*time.Millisecond, "the stored card takes the vault's reissue")
@@ -94,11 +94,11 @@ func TestNMIAccountUpdater(t *testing.T) {
 
 				a.clock.Advance(time.Minute)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					sale := p.core.LastSale()
 					return sale != nil && sale.At.After(due) && sale.Card.Last4 == "1881"
 				}, 20*time.Second, 20*time.Millisecond, "the retry is charged to the reissued card")
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(due)
 				}, 20*time.Second, 20*time.Millisecond, "the schedule's renewal is collected on the new card")
@@ -133,7 +133,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				if tc.status == billing.PaymentMethodActive {
 					require.NotNil(t, card.ContactCardholderAt, "the cardholder is to contact the issuer")
 				}
-				require.Eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond, "the customer is asked for a card")
+				eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond, "the customer is asked for a card")
 				deliverACU(t, a, summary)
 				require.Equal(t, tc.status, storedCard(t, a, sub).Status, "a redelivered summary changes nothing")
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -172,7 +172,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				require.NotNil(t, waiting.Dunning)
 				require.True(t, waiting.Dunning.WaitingForNewCard)
 				require.Nil(t, waiting.Dunning.NextRetryAt, "nothing is charged on the advised card")
-				require.Eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 2 }, 20*time.Second, 20*time.Millisecond,
+				eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 2 }, 20*time.Second, 20*time.Millisecond,
 					"the customer is asked at the notice and again for the renewal")
 				require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "no charge is sent")
 			})

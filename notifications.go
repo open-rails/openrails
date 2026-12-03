@@ -3,8 +3,8 @@ package openrails
 import (
 	"slices"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/helpers/notify"
+	"github.com/open-rails/openrails/billing"
 )
 
 // Notifications is merchant's NotificationChannel: publisher is the inbox's

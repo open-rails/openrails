@@ -97,7 +97,7 @@ func TestPSPReadQueue(t *testing.T) {
 		require.NoError(t, p.persist(t.Context()))
 		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			reads, failed := verificationRead(t, a, b.subs[0])
 			return reads == 1 && strings.Contains(failed, "ZZZ")
 		}, 20*time.Second, 20*time.Millisecond, "the failed read is recorded on its verification")
@@ -147,7 +147,7 @@ func TestPSPReadQueue(t *testing.T) {
 		require.NoError(t, p.persist(t.Context()))
 		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			reads, _ := verificationRead(t, a, b.subs[0])
 			return reads == 1
 		}, 20*time.Second, 20*time.Millisecond, "the first member's read fails")
@@ -184,7 +184,7 @@ func TestPSPReadRows(t *testing.T) {
 
 		before := c.p.core.Reads()["v5:subscriptions/{id}"]
 		c.readAll(t, m)
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, time.Minute, 100*time.Millisecond, "the read clears all three")
+		eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, time.Minute, 100*time.Millisecond, "the read clears all three")
 		require.Equal(t, 1, c.p.core.Reads()["v5:subscriptions/{id}"]-before, "NMI is read once")
 		require.Equal(t, "active", c.stored(t, m).Status)
 		require.Zero(t, connectionQueued(t, c.a, "nmi"))
@@ -202,7 +202,7 @@ func TestPSPReadRows(t *testing.T) {
 		id := sub.ID.UUID()
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.stored(t, m).Status == "active" && c.count(t, "psp_reads", "subscription_id = $2", id) == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the import's read settles it")
 		workSettled(t, fleet)
@@ -215,7 +215,7 @@ func TestPSPReadRows(t *testing.T) {
 		refuseScheduleReads(c.p.core)
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "psp_reads", "subscription_id = $2 AND reasons = '{requested}' AND attempts = 1 AND due_at > $3", id, c.a.clock.Now()) == 1
 		}, time.Minute, 100*time.Millisecond, "the failed read waits out its backoff")
 
@@ -225,11 +225,11 @@ func TestPSPReadRows(t *testing.T) {
 		c.p.core.ClearIntercepts()
 		before := c.p.core.Reads()["v5:subscriptions/{id}"]
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s := c.stored(t, m)
 			return s.Status == "active" && s.PeriodEnd != nil && s.PeriodEnd.Equal(m.end.Add(7*claimDay))
 		}, time.Minute, 100*time.Millisecond, "the read finds NMI's renewal")
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "subscription_id = $2", id) == 0 }, 20*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { return c.count(t, "psp_reads", "subscription_id = $2", id) == 0 }, 20*time.Second, 100*time.Millisecond,
 			"the Read now is answered too, not left to its backoff")
 		require.Equal(t, 1, c.p.core.Reads()["v5:subscriptions/{id}"]-before, "a full read, once")
 	})
@@ -260,7 +260,7 @@ func TestPSPReadRows(t *testing.T) {
 		require.NoError(t, c.p.persist(t.Context()))
 		h.putPSP(t, false)
 		h.announce(t)
-		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
+		eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 		sub := threeReasons(t, c, m)
 		cause := "psp.credentials:" + pspIDOf(t, c.a.alpha, "nmi").UUID().String()
 
@@ -317,7 +317,7 @@ func refuseScheduleReads(m *nmimock.Mock) {
 // renewedThrough waits until the subscription is active and paid through end.
 func renewedThrough(t *testing.T, a *authorityWorld, id billing.SubscriptionID, end time.Time) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
 		return err == nil && sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
 	}, 20*time.Second, 20*time.Millisecond, "%s renewed through %s", id, end)

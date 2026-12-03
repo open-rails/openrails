@@ -110,7 +110,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		body := stripeNotice(t, "evt_void_bill_paid_late", "checkout.session.completed", object)
 		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, response)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "refund" {
 					return effect.Amount == 999

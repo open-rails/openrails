@@ -213,7 +213,7 @@ func noStoreUsageInvoices(t *testing.T) {
 	fleet := startFleet(t, a.world)
 	a.clock.Advance(12 * time.Hour)
 	runUsageDue(t, fleet)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		rows, err := invoke[*billing.ListPage[billing.Invoice]](ctx, a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)

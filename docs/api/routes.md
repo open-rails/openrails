@@ -208,7 +208,7 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/merchant/psp-imports/{id}/apply` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 202 `PSPImport` | person |
 | GET | `/v1/merchant/provider-catalog` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ProviderCatalogPrice>` |  |
 | GET | `/v1/merchant/destructive-holds` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<DestructiveHold>` |  |
-| POST | `/v1/merchant/destructive-holds/{id}/clear` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` |  |
+| POST | `/v1/merchant/destructive-holds/{id}/clear` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
 | POST | `/v1/merchant/erasure-holds/{id}/clear` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
 | PUT | `/v1/merchant/dashboard` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetDashboardParams` | 200 `Dashboard` |  |
 | GET | `/v1/merchant/incidents` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Incident>` |  |

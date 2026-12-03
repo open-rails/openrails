@@ -175,7 +175,7 @@ func unverifiedTransitions(t *testing.T, w *world, id billing.SubscriptionID) in
 // catchUpsSettled waits until no PSP catch-up is outstanding.
 func catchUpsSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_catch_up").States(rivertype.JobStateAvailable,
 			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
 		return err == nil && len(jobs.Jobs) == 0
@@ -235,7 +235,7 @@ func TestKnownThrough(t *testing.T) {
 		require.NoError(t, p.persist(t.Context()))
 		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			sub, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[0])
 			return err == nil && sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt.Equal(b.dues[0].Add(720*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond, "the read records the renewal")
@@ -251,7 +251,7 @@ func TestKnownThrough(t *testing.T) {
 		failedAt := a.clock.Now().UTC()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, b.subs[1], "unverified")
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPUnreachable }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPUnreachable }, 20*time.Second, 20*time.Millisecond,
 			"the failed read makes the PSP stale")
 		first, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[1])
 		require.NoError(t, err)
@@ -275,7 +275,7 @@ func TestKnownThrough(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, third.Status)
 		require.True(t, third.CurrentPeriodEndsAt.Equal(b.dues[2]))
-		require.Eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPStale)) == 1 }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPStale)) == 1 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, billing.PSPSeverityWarning, pspFreshness(t, a.alpha, "nmi").Severity)
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -288,7 +288,7 @@ func TestKnownThrough(t *testing.T) {
 		down.Store(false)
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond)
 		catchUpsSettled(t, fleet)
 		for i := 1; i < 3; i++ {
 			sub, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[i])
@@ -305,7 +305,7 @@ func TestKnownThrough(t *testing.T) {
 		require.Zero(t, f.CatchUp.Failed)
 		require.Zero(t, f.CatchUp.Canceled)
 		require.Zero(t, f.CatchUp.Unconfirmed)
-		require.Eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPRecovered)) == 1 }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPRecovered)) == 1 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, billing.IncidentResolved, onlyIncidentOf(t, a.world, incidents.PSPStale).State, "caught up, its incident resolves")
 		require.Zero(t, troubleNotices(t, a.world, b.customers), "no payment-failed, past-due or cancellation notice")
 		requireTypedHostFacts(t, eventLog(t, a.alpha))

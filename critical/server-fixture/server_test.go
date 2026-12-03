@@ -4,7 +4,6 @@ package serverfixture_test
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -160,7 +159,7 @@ func TestServerFixture(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	signer, err := keys.SignerFromKey("standalone-fixture", key)
+	signer, err := keys.SignerFromKey("standalone-fixture", "", key)
 	require.NoError(t, err)
 	clock := clockwork.NewFakeClockAt(cfg.At)
 	var shared redis.UniversalClient
@@ -198,7 +197,7 @@ func TestServerFixture(t *testing.T) {
 	if cfg.VaultMount != "" {
 		vaultCfg := vaultapi.DefaultConfig()
 		vaultCfg.Address = cfg.VaultAddr
-		vault, err = vaultapi.NewClient(vaultCfg) //openrails:connection test fixture
+		vault, err = vaultapi.NewClient(vaultCfg)
 		require.NoError(t, err)
 		vault.SetToken(cfg.VaultToken)
 		engineCfg.Vault = billing.VaultConfig{KVMount: cfg.VaultMount}
@@ -222,7 +221,7 @@ func TestServerFixture(t *testing.T) {
 		},
 		AdminConsole:     server.AdminConsole{Disabled: !cfg.Console},
 		MerchantCreation: merchantCreation(cfg),
-	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totpKey}}})
+	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
 	handler := srv.Handler()

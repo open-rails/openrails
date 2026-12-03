@@ -213,7 +213,7 @@ func TestMerchantControls(t *testing.T) {
 		p.money(t, 0, 0)
 		operator(t, a.world, "rebills", "release", "alpha", "incident resolved")
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
@@ -237,7 +237,7 @@ func TestMerchantControls(t *testing.T) {
 		refund, err := a.alpha.Payments().Refund(t.Context(), "held-staff-refund", payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under a rebill hold"})
 		require.NoError(t, err, "a staff refund runs under a rebill hold")
 		require.Negative(t, refund.Amount)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "refund" {
 					return true
@@ -387,7 +387,7 @@ func TestMerchantControls(t *testing.T) {
 				fleet := quietFleet(t, a.world)
 				a.clock.advanceTo(deleteAt.Add(time.Minute))
 				heldAt := a.clock.Now()
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					wakeJobs(t, fleet, "openrails.provider_operation")
 					return heldByWrites(t, a.world, 2, c.held)
 				}, 20*time.Second, 100*time.Millisecond, "each held delete waits on the writes, with no next attempt")
@@ -414,13 +414,13 @@ func TestMerchantControls(t *testing.T) {
 
 				// The change of writes wakes them; nothing else does.
 				operator(t, a.world, "writes", raise, "alpha", "processor review done")
-				require.Eventually(t, func() bool { return schedulesDeleted(p, schedules) }, 20*time.Second, 100*time.Millisecond,
+				eventually(t, func() bool { return schedulesDeleted(p, schedules) }, 20*time.Second, 100*time.Millisecond,
 					"raising the writes to %s runs the customers' deletes", raise)
 				for _, schedule := range schedules {
 					require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 				}
 				// NMI answers before the ledger records it.
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					for _, done := range nmiDeletes(t, a.world) {
 						if done.Status != "succeeded" {
 							return false
@@ -510,14 +510,14 @@ func TestMerchantControls(t *testing.T) {
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin + time.Minute))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return heldByWrites(t, a.world, 1, "copy of the billing book")
 		}, 20*time.Second, 100*time.Millisecond, "the copy holds the delete on its writes")
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
 		hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
-		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
+		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 	})
 	t.Run("OR-J06-S99/a-system-delete-a-disarmed-merchant-holds-waits-on-the-arming-and-arming-runs-it", func(t *testing.T) {
@@ -529,7 +529,7 @@ func TestMerchantControls(t *testing.T) {
 		operator(t, n.a.world, "destructive", "disarm", "alpha", "review the deletes")
 		n.a.clock.Advance(8 * 24 * time.Hour)
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return allBlocked(t, n.a.world, "nmi_delete_subscription", 1, "merchant.destructive")
 		}, 20*time.Second, 50*time.Millisecond,
 			"the delete waits on the arming, not a retry")
@@ -540,7 +540,7 @@ func TestMerchantControls(t *testing.T) {
 
 		// Arming runs it; nothing else is asked to.
 		operator(t, n.a.world, "destructive", "arm", "alpha", "deletes reviewed")
-		require.Eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "arming sends the held delete")
-		require.Eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
+		eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "arming sends the held delete")
+		eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
 	})
 }

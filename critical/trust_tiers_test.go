@@ -507,7 +507,7 @@ func tierRefreshesQueued(t *testing.T, w *world) int {
 // awaitTrust waits for a refresh to bring the customer's USD tier to level.
 func awaitTrust(t *testing.T, s *sales, customer billing.CustomerID, level string) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		c, err := s.a.alpha.Customers().Get(t.Context(), customer)
 		if err != nil {
 			return false

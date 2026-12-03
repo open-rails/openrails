@@ -302,7 +302,7 @@ func TestUsageContracts(t *testing.T) {
 			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(own, "alpha-during-correction", 2))})
 			settled <- err
 		}()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var waiting int
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", correction).Scan(&waiting))
 			return waiting > 0

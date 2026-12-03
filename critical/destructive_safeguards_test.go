@@ -41,11 +41,11 @@ func TestDestructiveSafeguards(t *testing.T) {
 		s.clock.advanceTo(due.Add(pullMargin))
 		sends := s.wire.sends()
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
+		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
 		held := func() []billing.Incident {
 			return incidentsOf(t, s.alpha, incidents.HoldControls, "merchant.destructive", "")
 		}
-		require.Eventually(t, func() bool { return len(held()) == 1 }, 20*time.Second, 20*time.Millisecond, "the spent schedule's cancellation is refused")
+		eventually(t, func() bool { return len(held()) == 1 }, 20*time.Second, 20*time.Millisecond, "the spent schedule's cancellation is refused")
 		settleOperations(t, fleet)
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 			res, err := b.a.alpha.Merchant().Import(t.Context(), book)
 			landB <- landed{res, err}
 		}()
-		require.Eventually(t, func() bool { return b.waitingOn("name: LockMerchantImports") }, 30*time.Second, 20*time.Millisecond, "B waits for A's book")
+		eventually(t, func() bool { return b.waitingOn("name: LockMerchantImports") }, 30*time.Second, 20*time.Millisecond, "B waits for A's book")
 		release()
 		a := <-landA
 		require.NoError(t, a.err)

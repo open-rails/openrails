@@ -31,7 +31,7 @@ func TestProviderTermVersions(t *testing.T) {
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the first read settles it")
 		sub := onlySubscription(t, c.a.alpha, m.customer)
@@ -42,7 +42,7 @@ func TestProviderTermVersions(t *testing.T) {
 			t.Helper()
 			_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
 			require.NoError(t, err)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
 				return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 			}, 2*time.Minute, 100*time.Millisecond, why)
@@ -93,7 +93,7 @@ func TestProviderTermVersions(t *testing.T) {
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the first read accepts NMI's $10.00 a week")
 		sub := onlySubscription(t, c.a.alpha, m.customer)
@@ -118,7 +118,7 @@ func TestProviderTermVersions(t *testing.T) {
 		// A read restates its history: its old period at the terms in force then.
 		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: readOf(t, c, "nmi").PSP.ID, Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the read settles it")

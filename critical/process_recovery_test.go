@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -131,7 +130,7 @@ func TestWorkerProcess(t *testing.T) {
 				roles.Root.Declare(string(permission))
 			}
 		}
-		signer, err := keys.SignerFromKey("critical-issuer", ed25519.PrivateKey(config.HTTPAuthPrivate))
+		signer, err := keys.SignerFromKey("critical-issuer", "", ed25519.PrivateKey(config.HTTPAuthPrivate))
 		require.NoError(t, err)
 		realAuth, _ = authtest.New(t, authtest.WithConfig(func(c *authkit.Config) {
 			// The parent's directory: merchants bind one per tenant.
@@ -141,7 +140,7 @@ func TestWorkerProcess(t *testing.T) {
 			c.TwoFactor = iam.TwoFactorDisabled
 		}), authtest.WithDeps(func(d *authkit.Deps) {
 			d.Postgres = pool
-			d.KeySource = keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}}
+			d.KeySource = keys.Static{Signing: []keys.Signer{signer}}
 		}))
 		deps.UserInfo = realAuth.UserInfo()
 	}
@@ -272,7 +271,7 @@ func (p *ownedWorkerProcess) advance(t *testing.T, at time.Time) {
 	t.Helper()
 	value := at.Format(time.RFC3339Nano)
 	require.NoError(t, os.WriteFile(p.clockFile, []byte(value), 0600))
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		data, err := os.ReadFile(p.clockFile + ".ack")
 		return err == nil && string(data) == value
 	}, 5*time.Second, 20*time.Millisecond)
@@ -317,7 +316,7 @@ func TestProcessRecovery(t *testing.T) {
 			require.NoError(t, err)
 			passes = append(passes, job.Job.ID)
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, id := range passes {
 				job, err := queue.JobGet(t.Context(), id)
 				if err != nil || job.State != rivertype.JobStateCompleted {
@@ -353,7 +352,7 @@ func TestProcessRecovery(t *testing.T) {
 		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		var operation rivertype.JobRow
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			data, err := os.ReadFile(atCommit)
 			return err == nil && json.Unmarshal(data, &operation) == nil
 		}, 20*time.Second, 20*time.Millisecond, "real worker did not finish at the before-ACK barrier")
@@ -365,7 +364,7 @@ func TestProcessRecovery(t *testing.T) {
 		startWorkerProcess(t, a.world, p)
 		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: operation.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), replay.Job.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond, "retained operation did not complete on replay")
@@ -451,7 +450,7 @@ func TestProcessRecovery(t *testing.T) {
 			// Each competing wakeup must first finish its observation or
 			// durably snooze. Empty authoritative history schedules a safe
 			// resend; its backoff remains enforced by the declared clock.
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				for _, id := range recoveredJobs {
 					job, err := queue.JobGet(t.Context(), id)
 					if err != nil || (!jobWaits(queue, job) && job.State != rivertype.JobStateCompleted) {
@@ -478,7 +477,7 @@ func TestProcessRecovery(t *testing.T) {
 		for _, id := range recoveredJobs {
 			// A wakeup that read the operation while its competitor still
 			// held the claim snoozes; drive it now, as its scheduled time would.
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				job, err := queue.JobGet(t.Context(), id)
 				if err == nil && jobWaits(queue, job) {
 					_, _ = queue.JobRetry(t.Context(), id)

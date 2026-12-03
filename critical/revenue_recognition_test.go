@@ -322,7 +322,7 @@ func TestRevenueRecognition(t *testing.T) {
 					_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-usage-receipt"})
 					require.NoError(t, err)
 				} else {
-					require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
+					eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 				}
 				require.Empty(t, invoiceServices(t, a.world, invoice.ID.UUID()), "a usage invoice sells no service: its usage was revenue as it accrued")
 				require.EqualValues(t, -30_000_000, balanceMoves(t, a.alpha, customer, "USD")[billing.BalanceTransactionOwedPayment], "the payment pays what is owed")

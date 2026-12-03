@@ -463,7 +463,7 @@ func TestGate(t *testing.T) {
 		require.Equal(t, 1, outbox.len())
 		restartedClient, _ := gateRemote(t, a)
 		restarted := newGate(t, restartedClient, openrails.GateDeps{Outbox: outbox})
-		require.Eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the restarted process resends and acknowledges")
+		eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the restarted process resends and acknowledges")
 		require.EqualValues(t, 11, customerLimit(t, a.alpha, customer, "daily").Used, "the outbox's 3 units settle once; the 5 without one never")
 
 		// The stopped processes' streams lapse: nothing they had counts.

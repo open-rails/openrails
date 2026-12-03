@@ -61,21 +61,21 @@ func TestNMIRoster(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		job, err := fleet.Insert(t.Context(), refreshMerchantJob{MerchantID: a.alpha.MerchantID().UUID()}, &river.InsertOpts{Queue: "provider_refresh", MaxAttempts: 5})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := fleet.JobGet(t.Context(), job.Job.ID)
 			return err == nil && current.State == rivertype.JobStateRetryable
 		}, 30*time.Second, 20*time.Millisecond, "the truncated roster leaves the manual refresh retryable")
 		require.Less(t, old.RosterTruncations(), truncated, "a roster read meets the cut-short page")
 		for _, i := range []int{0, members - 1} {
 			customer := book.Customers[i].Customer
-			require.Never(t, func() bool {
+			holds(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
-				return err != nil || len(subs.Items) != 1 || subs.Items[0].Status != unverified || subs.Items[0].CurrentPeriodEndsAt != nil
+				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == unverified && subs.Items[0].CurrentPeriodEndsAt == nil
 			}, 3*time.Second, 100*time.Millisecond, "a cut-short roster is no evidence: nothing is adopted or canceled")
 		}
 		// Each failed refresh made the refused reads due again; once every
 		// one waits out its backoff and the job sleeps, NMI recovers.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := fleet.JobGet(t.Context(), job.Job.ID)
 			if err != nil || current.State != rivertype.JobStateRetryable || !readsQuiet(t, fleet) {
 				return false
@@ -89,7 +89,7 @@ func TestNMIRoster(t *testing.T) {
 		old.ClearIntercepts()
 		_, err = fleet.JobRetry(t.Context(), job.Job.ID)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := fleet.JobGet(t.Context(), job.Job.ID)
 			return err == nil && current.State == rivertype.JobStateCompleted
 		}, 2*time.Minute, 50*time.Millisecond, "the same refresh completes and backfills the account once the roster is readable")
@@ -97,7 +97,7 @@ func TestNMIRoster(t *testing.T) {
 		// alone, at NMI's pace.
 		for _, i := range []int{0, members - 1} {
 			customer := book.Customers[i].Customer
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the reads the whole read's refresh made due resolve the rows")
@@ -116,7 +116,7 @@ func TestNMIRoster(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		job, err := fleet.Insert(t.Context(), refreshMerchantJob{MerchantID: a.alpha.MerchantID().UUID()}, &river.InsertOpts{Queue: "provider_refresh", MaxAttempts: 5})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := fleet.JobGet(t.Context(), job.Job.ID)
 			return err == nil && current.State == rivertype.JobStateCompleted
 		}, 2*time.Minute, 50*time.Millisecond, "the refresh reads the whole roster")
@@ -127,7 +127,7 @@ func TestNMIRoster(t *testing.T) {
 			return subs.Items[0]
 		}
 		// The PSP's job reads each record alone, at NMI's pace.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return only(kept.Customer).Status == billing.SubscriptionActive && only(gone.Customer).Status == billing.SubscriptionCanceled
 		}, 2*time.Minute, 50*time.Millisecond, "the reads resolve the members, and the tombstone ends its schedule")
 		require.True(t, only(kept.Customer).CurrentPeriodEndsAt.After(now))

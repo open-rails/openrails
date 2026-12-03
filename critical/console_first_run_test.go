@@ -54,7 +54,7 @@ func consoleFirstRun(t *testing.T, cases ...string) (*world, string) {
 	keys := staffKeys(t)
 	base, log, _ := runServerAt(t, w, keys, true)
 	s := &staffServer{base: base, log: log}
-	require.Eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond, "the server starts its background work: %s", log)
+	eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond, "the server starts its background work: %s", log)
 	links := s.setupLinks()
 	require.Len(t, links, 1, "a fresh server logs one setup link: %s", log)
 	require.True(t, strings.HasPrefix(links[0], base+"/admin/setup#token="), links[0])

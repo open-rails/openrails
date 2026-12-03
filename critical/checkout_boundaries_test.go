@@ -225,7 +225,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 			t.Helper()
 			nmi.clock.Advance(6 * time.Minute)
 			var current *billing.CheckoutSession
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				current, err = nmi.alpha.Checkouts().Get(t.Context(), invoice)
 				return err == nil && done(*current)
@@ -307,7 +307,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionOpen, waiting.Status)
 		require.Equal(t, billing.PaymentIntentProcessing, waiting.Payment.Status)
 		wakeJobs(t, fleet, "openrails.provider_operation")
-		require.Never(t, func() bool { return len(unresolved(waiting)) > 0 }, time.Second, 100*time.Millisecond, "no incident inside the observation delay")
+		holds(t, func() bool { return len(unresolved(waiting)) == 0 }, time.Second, 100*time.Millisecond, "no incident inside the observation delay")
 		journal.core.Reveal()
 		settle(waiting.ID, func(o billing.CheckoutSession) bool { return o.Status == billing.CheckoutSessionComplete })
 		require.Empty(t, unresolved(waiting))
@@ -357,7 +357,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.Equal(t, "0.40", journal.core.LastSale().PartialBalance, "the issuer approved part of the sale")
 		nmi.clock.Advance(6 * time.Minute)
 		var raised []billing.IncidentItem
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			_, raised = unsettledSales(t, nmi.alpha, session.ID.String())
 			return len(raised) == 1
@@ -760,7 +760,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		time.Sleep(100 * time.Millisecond)
 		hold.Release()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 			return err == nil && current.Status == billing.InvoicePaid
 		}, 5*time.Second, 20*time.Millisecond)

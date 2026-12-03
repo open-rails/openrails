@@ -52,17 +52,17 @@ func TestFindingAlerts(t *testing.T) {
 			unmapped(ref)
 		}
 		require.Len(t, incidentsOf(t, a.alpha, incidents.OrphanUnplaced, "", ""), 3, "an incident per unmapped price")
-		require.Eventually(t, told(3), 20*time.Second, 20*time.Millisecond, "the three are one notice")
+		eventually(t, told(3), 20*time.Second, 20*time.Millisecond, "the three are one notice")
 
 		clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_one")
 		clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_two")
-		require.Eventually(t, told(1), 20*time.Second, 20*time.Millisecond, "the notice stands while one stays open")
+		eventually(t, told(1), 20*time.Second, 20*time.Millisecond, "the notice stands while one stays open")
 		clearItem(t, a.world, database, incidents.OrphanUnplaced, "subscription:sub_three")
-		require.Eventually(t, func() bool { return len(box.notices(t)) == 0 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return len(box.notices(t)) == 0 }, 20*time.Second, 20*time.Millisecond,
 			"with none open, the notice is withdrawn")
 
 		unmapped("four")
-		require.Eventually(t, told(1), 20*time.Second, 20*time.Millisecond, "a new one is told again")
+		eventually(t, told(1), 20*time.Second, 20*time.Millisecond, "a new one is told again")
 	})
 
 	t.Run("OR-J06-S129/an-incident-grown-graver-is-told-again", func(t *testing.T) {
@@ -150,7 +150,7 @@ func TestFindingAlerts(t *testing.T) {
 		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
 		var low []billing.Incident
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			low = incidentsOf(t, s.alpha, incidents.SolanaCranker, incidents.CrankerLowGas, "")
 			return len(low) == 1
 		}, 20*time.Second, 20*time.Millisecond, "a pull signed with a low cranker raises its incident")
@@ -167,7 +167,7 @@ func TestFindingAlerts(t *testing.T) {
 			paidExternally(t, a, alice, lines, fmt.Sprintf("alert-capped-%02d", i))
 		}
 		fleet := startFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
 			return err == nil && len(jobs.Jobs) == 2
 		}, 30*time.Second, 20*time.Millisecond, "both messages past the cap wait")
@@ -280,7 +280,7 @@ func TestFindingAlerts(t *testing.T) {
 		// It waits on the merchant's destructive arming, under that cause's
 		// incident.
 		var held billing.Incident
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, f := range incidentsOf(t, a.alpha, incidents.HoldControls, "", "") {
 				if f.Subject == "merchant.destructive" {
 					held = f

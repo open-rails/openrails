@@ -338,7 +338,7 @@ func verifyLanded(t *testing.T, w *world) {
 
 func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *billing.Subscription) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodEndsAt.Equal(sub.CurrentPeriodEndsAt.Add(7*24*time.Hour))
 	}, 20*time.Second, 20*time.Millisecond)
@@ -591,12 +591,12 @@ func TestNMIRecovery(t *testing.T) {
 				fleet := quietFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				if profile == "unavailable-query" {
-					require.Eventually(t, func() bool {
+					eventually(t, func() bool {
 						_, failed := verificationRead(t, a, sub.ID)
 						return failed != ""
 					}, 20*time.Second, 20*time.Millisecond, "the verifier's read of the overdue renewal failed")
 				} else {
-					require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_stalled" }, 20*time.Second, 20*time.Millisecond,
+					eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_stalled" }, 20*time.Second, 20*time.Millisecond,
 						"the read found nothing: the cycle is missed, not collected")
 				}
 				p.money(t, 2, 2000)
@@ -610,7 +610,7 @@ func TestNMIRecovery(t *testing.T) {
 					// A failed read waits for the hourly verification retry, which
 					// reads the charge.
 					a.clock.Advance(time.Hour)
-					require.Eventually(t, func() bool {
+					eventually(t, func() bool {
 						wakeJobs(t, fleet, "openrails.psp_reads")
 						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 						return err == nil && current.CurrentPeriodEndsAt.Equal(due.Add(7*24*time.Hour))
@@ -632,7 +632,7 @@ func TestNMIRecovery(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		// The verifier read the unverified renewal: NMI holds nothing and moved
 		// on, so OpenRails collects the period, with the miss's commit.
-		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond)
 		collecting, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionPastDue, collecting.Status)
@@ -666,7 +666,7 @@ func TestNMIRecovery(t *testing.T) {
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 				a.clock.advanceTo(due.Add(25 * time.Hour))
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
-				require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == profile }, 20*time.Second, 20*time.Millisecond)
+				eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == profile }, 20*time.Second, 20*time.Millisecond)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				p.money(t, 2, net)
 				// A day on, the renewal is unverified with access kept, and stays so.
@@ -716,7 +716,7 @@ func TestNMIRecovery(t *testing.T) {
 					return matched == 1
 				}
 				read(first)
-				require.Eventually(t, attributed, 20*time.Second, 20*time.Millisecond, "the first reader records the sole subscription's renewal")
+				eventually(t, attributed, 20*time.Second, 20*time.Millisecond, "the first reader records the sole subscription's renewal")
 				if first == "verification" {
 					read("transactions")
 				} else {
@@ -736,7 +736,7 @@ func TestNMIRecovery(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "canceled")
-		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "schedule_gone" }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "schedule_gone" }, 20*time.Second, 20*time.Millisecond)
 		missed := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalMissed, "")
 		require.Len(t, missed, 1)
 		require.Equal(t, "schedule_gone", missed[0].Evidence["reason"])
@@ -826,7 +826,7 @@ func TestRecordedRenewals(t *testing.T) {
 		// Past NMI's deadline the due pass asks NMI, whose read renews it.
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(next)
 		}, 20*time.Second, 20*time.Millisecond, "the read renews the period the payment paid")

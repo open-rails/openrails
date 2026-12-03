@@ -275,7 +275,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000405", At: now.Add(-20 * ccbillDay), Expires: now.Add(-8 * ccbillDay)})
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1
@@ -529,7 +529,7 @@ func TestCCBillRecovery(t *testing.T) {
 			Initial: "19.00", InitialDays: 30, Recurring: "19.00", RecurringDays: 30})
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1
@@ -567,7 +567,7 @@ func TestCCBillRecovery(t *testing.T) {
 			Initial: "19.95", InitialDays: 30, Recurring: "14.95", RecurringDays: 30})
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1

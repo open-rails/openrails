@@ -103,7 +103,7 @@ func (w *dupWorld) read(t *testing.T, schedules ...string) {
 	t.Helper()
 	wakeJobs(t, w.fleet, "openrails.psp_reads")
 	subscriptions := pgx.Identifier{w.a.schema, "subscriptions"}.Sanitize()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		for _, s := range schedules {
 			if w.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", s) == 0 ||
 				w.count(t, "psp_reads", "reasons <> '{unverified}' AND subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", s) > 0 {
@@ -203,7 +203,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		w.p.core.DeleteSchedule(w.second)
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return w.stored(t, claimed{schedule: w.second}).Status == string(billing.SubscriptionCanceled)
 		},
 			time.Minute, 100*time.Millisecond, "NMI ended it")
@@ -228,7 +228,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		}
 
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
 			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds both duplicate charges and deletes the schedule")
@@ -305,7 +305,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		w.p.core.EditSchedule(w.second, func(s *nmimock.Schedule) { s.Created = w.kept.start.Add(-2 * claimDay) })
 		_, err = invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			started := w.stored(t, claimed{schedule: w.second}).Started
 			return started != nil && started.Before(w.kept.start)
 		}, time.Minute, 100*time.Millisecond, "the read recovers its earlier start")
@@ -365,7 +365,7 @@ func TestEmailDuplicates(t *testing.T) {
 		require.NoError(t, err, "a shared email is one account")
 		require.Equal(t, "canceled", res.Execution["cancel"])
 		require.Len(t, res.Execution["refunds"].([]any), len(w.secondSales))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
 			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds the duplicate's charges and deletes its schedule")
@@ -385,7 +385,7 @@ func TestEmailDuplicates(t *testing.T) {
 		w.p.core.DeleteSchedule(w.kept.schedule)
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.keptSub}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return w.stored(t, w.kept).Status == string(billing.SubscriptionCanceled)
 		}, time.Minute, 100*time.Millisecond, "NMI ended it")
 		settle(t, w.fleet, "openrails.psp_reads", "openrails.customer_converge")

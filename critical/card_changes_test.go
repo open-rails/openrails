@@ -60,7 +60,7 @@ func subscriptionChanges(t *testing.T, a *authorityWorld, sub billing.Subscripti
 // least n have completed.
 func awaitCardUpdates(t *testing.T, fleet *river.Client[pgx.Tx], n int) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		open, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.nmi_card_update").
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled))
 		require.NoError(t, err)
@@ -194,7 +194,7 @@ func TestCardChanges(t *testing.T) {
 		subscriptionState(t, a, sub.ID, "past_due")
 		a.clock.Advance(time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the retry on the reissued card collects the renewal")

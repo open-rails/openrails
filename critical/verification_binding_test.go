@@ -184,14 +184,14 @@ func TestVerificationBinding(t *testing.T) {
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"the unverified row must be read from the account that owns it")
-		require.Never(t, func() bool {
+		holds(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err != nil || current.Status == billing.SubscriptionCanceled
+			return err == nil && current.Status != billing.SubscriptionCanceled
 		}, 2*time.Second, 50*time.Millisecond, "another account's absence is no evidence about this subscription")
 		require.False(t, accounts.read("sk_test_new", "/v1/subscriptions/"+remote), "a sibling account is never asked about a subscription it does not own")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the owning account's renewal is the evidence the row converges on")
@@ -225,10 +225,10 @@ func TestVerificationBinding(t *testing.T) {
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+remote)
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond)
-		require.Never(t, func() bool {
+		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond)
+		holds(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err != nil || current.Status == billing.SubscriptionCanceled
+			return err == nil && current.Status != billing.SubscriptionCanceled
 		}, 2*time.Second, 50*time.Millisecond, "the kill switch holds every convergence cancel")
 		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -239,7 +239,7 @@ func TestVerificationBinding(t *testing.T) {
 		armDestructive(t, a, true)
 		a.clock.Advance(time.Hour + time.Minute)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
 		}, 20*time.Second, 50*time.Millisecond, "once enabled, the same subscription converges on targeted retry")
@@ -253,7 +253,7 @@ func TestVerificationBinding(t *testing.T) {
 		body := stripeNotice(t, "evt_held_cancel", "customer.subscription.deleted", old.Subscription(remote))
 		status, raw := callback(t, a, "acct_old", body, stripeSignature(body, "whsec_acct_old"))
 		require.Equal(t, http.StatusOK, status, raw)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionStatus("unverified")
 		}, 30*time.Second, 50*time.Millisecond, "a cancel the switch holds parks the row for another read")
@@ -262,7 +262,7 @@ func TestVerificationBinding(t *testing.T) {
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
 		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
 		}, 30*time.Second, 50*time.Millisecond, "once allowed, the held cancel converges without another webhook")
@@ -310,7 +310,7 @@ func TestVerificationBinding(t *testing.T) {
 		// records suffice even when the flag arrives in a large import burst.
 		for _, i := range []int{0, members - 1} {
 			customer := book.Customers[i].Customer
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")

@@ -25,7 +25,7 @@ import (
 // has finished.
 func noticesTold(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.price_migration_notices").
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled))
 		return err == nil && len(jobs.Jobs) == 0
@@ -176,7 +176,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, archived.Archived)
 		fleet := manualFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 			return err == nil && result.Applied == members
@@ -239,7 +239,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Equal(t, 4, migration.Scheduled)
 		require.Zero(t, migration.Applied+migration.Blocked+migration.Pushed+migration.Canceled)
 		fleet := manualFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 			return err == nil && result.Applied == 3 && result.Blocked == 1
@@ -344,7 +344,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		// A retried job sends only what is missing: nothing.
 		_, err = fleet.JobRetry(t.Context(), jobs[0].ID)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			again := noticeJobs(t, fleet, migration.ID)
 			return len(again) == 1 && again[0].State == rivertype.JobStateCompleted && again[0].Attempt == 2
 		}, 30*time.Second, 50*time.Millisecond)
@@ -431,7 +431,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.EqualValues(t, 20_000_000, *plan[0].NewAmount)
 		a.clock.advanceTo(*alice.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), alice.ID)
 			return err == nil && *current.PriceID == higher.ID && current.ProductID == higher.ProductID
 		}, 20*time.Second, 20*time.Millisecond, "the renewal applies the plan change")
@@ -463,12 +463,12 @@ func TestPriceMigrationScale(t *testing.T) {
 		remote := *s.sub.RailSubscriptionID
 		fleet := manualFleet(t, s.world)
 		var schedule string
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			schedule, _ = s.stripe.Subscription(remote)["schedule"].(string)
 			return schedule != "" && len(s.stripe.Mutations("/v1/subscription_schedules/"+schedule)) > 0
 		}, 20*time.Second, 50*time.Millisecond, "the move is pushed as a Stripe schedule")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			result, err := invoke[*billing.PriceMigration](t.Context(), s.alpha, "GetPriceMigration", migration.ID)
 			return err == nil && result.Pushed == 1
 		}, 20*time.Second, 50*time.Millisecond)

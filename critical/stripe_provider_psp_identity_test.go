@@ -80,7 +80,7 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 	require.NotEqual(t, uuid.Nil, test)
 
 	// Each money class registers its own endpoint with its own key.
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		pending, err := fleet.JobList(ctx, river.NewJobListParams().Kinds(riverjobs.KindStripeWebhookReconcile).States(
 			rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled))
 		return err == nil && len(pending.Jobs) == 0 &&

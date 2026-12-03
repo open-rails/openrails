@@ -178,7 +178,7 @@ func unconfirmedMRR(t *testing.T) {
 	a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.Status == billing.SubscriptionUnverified && current.UnverifiedReason != nil && *current.UnverifiedReason == billing.UnverifiedUnconfirmed
 	}, 20*time.Second, 20*time.Millisecond, "a read that cannot tell leaves it unconfirmed")
@@ -233,7 +233,7 @@ func membersByState(t *testing.T) {
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	for _, sub := range []*billing.Subscription{alice, bob} {
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && renewed.CurrentPeriodStartsAt != nil && renewed.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal settles")

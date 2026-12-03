@@ -192,7 +192,7 @@ func TestResumedCollection(t *testing.T) {
 			n.a.clock.advanceTo(start.Add(time.Duration(36+day)*24*time.Hour + 2*time.Hour))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			wakeOperations(t, fleet)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				return n.rebills(t, n.sub.ID) == counts[0] && n.rebills(t, bob.ID) == counts[1]
 			}, 20*time.Second, 20*time.Millisecond, "day %d: alice %d, bob %d attempts", day, counts[0], counts[1])
 			settleOperations(t, fleet)
@@ -235,7 +235,7 @@ func TestResumedCollection(t *testing.T) {
 		n.a.clock.Advance(time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			cur, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 			return err == nil && cur.Dunning != nil && cur.Dunning.Attempts == 1
 		}, 20*time.Second, 20*time.Millisecond, "the first own attempt declines")

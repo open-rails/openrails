@@ -93,7 +93,9 @@ func TestProviderRenewals(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, cur.Dunning)
 		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
+		if at := cur.Dunning.NextRetryAt.Add(time.Minute); at.After(n.a.clock.Now()) {
+			n.a.clock.advanceTo(at)
+		}
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		recovered := subscriptionState(t, n.a, n.sub.ID, "active")
@@ -252,7 +254,7 @@ func TestProviderRenewals(t *testing.T) {
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 		a.clock.advanceTo(due.Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_reversed" }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_reversed" }, 20*time.Second, 20*time.Millisecond)
 		reads, _ := verificationRead(t, a, sub.ID)
 
 		// NMI's index no longer shows the voided charge: read again, the cycle
@@ -261,7 +263,7 @@ func TestProviderRenewals(t *testing.T) {
 		a.clock.Advance(2 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			again, _ := verificationRead(t, a, sub.ID)
 			return again > reads
 		}, 20*time.Second, 20*time.Millisecond, "the verifier read the cycle again")

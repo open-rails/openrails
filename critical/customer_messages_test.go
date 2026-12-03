@@ -405,8 +405,11 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, &message.Address{Name: "Alpha", Email: "billing@alpha.example"}, receipt.From)
 		require.Equal(t, "en", receipt.Locale)
 		require.False(t, receipt.Sensitive)
-		require.Contains(t, receipt.Fields, message.Field{Label: "Purchased", Value: "receipt-item"})
-		require.Contains(t, receipt.Fields, message.Field{Label: "Amount paid", Value: "10.00 USD"})
+		same(t, []string{"product_name=Purchased", "amount=Amount paid", "invoice_number=Invoice", "occurred_at=Date"}, shownFields(receipt))
+		for key, want := range map[string]string{"product_name": "receipt-item", "amount": "10.00 USD", "currency": "USD", "merchant_name": "Alpha",
+			"support_url": "https://alpha.example/help", "invoice_id": invoice.ID.String(), "payment_id": first.ID.String()} {
+			same(t, want, receipt.Value(key), key)
+		}
 		require.Equal(t, &message.Link{Label: "Your account", URL: "https://alpha.example/billing"}, receipt.Link)
 		require.Contains(t, mailText(receipt), "Thank you for your purchase.")
 	})
@@ -465,12 +468,12 @@ func TestCustomerMessages(t *testing.T) {
 		}
 		fleet := startFleet(t, a.world)
 		var waiting []*rivertype.JobRow
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
 			waiting = jobs.Jobs
 			return err == nil && len(waiting) == 1 && len(mail.to(a.alice.Email)) == 10
 		}, 30*time.Second, 20*time.Millisecond, "the message past the cap waits, its job snoozed")
-		require.WithinDuration(t, time.Now(), waiting[0].ScheduledAt, messages.RateWindow, "until the next window")
+		require.WithinDuration(t, riverNow(fleet), waiting[0].ScheduledAt, messages.RateWindow, "until the next window")
 		require.Len(t, mail.to(a.alice.Email), 10)
 		limited := incidentsOf(t, a.alpha, incidents.MessagesRateLimited, "", "")
 		require.Len(t, limited, 1)
@@ -518,7 +521,10 @@ func TestCustomerMessages(t *testing.T) {
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "premium_renewed", "Your subscription to Alpha has renewed")
-		require.Contains(t, receipt.Fields, message.Field{Label: "Amount", Value: "10.00 USD"})
+		same(t, []string{"amount=Amount"}, shownFields(receipt))
+		for key, want := range map[string]string{"amount": "10.00 USD", "currency": "USD", "product_name": "Membership", "subscription_id": sub.ID.String()} {
+			same(t, want, receipt.Value(key), key)
+		}
 	})
 	t.Run("OR-J39-S44/access-ended-notices-are-deduplicated-per-product", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
@@ -644,7 +650,7 @@ func TestCustomerMessages(t *testing.T) {
 			// The collection's message is held until the PSP is live.
 			fleet, held := heldFleet(t, a.world)
 			runUsageDue(t, fleet)
-			require.Eventually(t, func() bool { return factEmitted(t, a.alpha, "invoice_collection_stopped", customer) },
+			eventually(t, func() bool { return factEmitted(t, a.alpha, "invoice_collection_stopped", customer) },
 				30*time.Second, 20*time.Millisecond, "the stopped collection records its fact")
 			liveMoney(t, a.world)
 			held.send(t, fleet)
@@ -781,7 +787,7 @@ func TestCustomerMessages(t *testing.T) {
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
 		require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
-		require.Eventually(t, func() bool { return factEmitted(t, a.alpha, "premium_ended", alice) },
+		eventually(t, func() bool { return factEmitted(t, a.alpha, "premium_ended", alice) },
 			20*time.Second, 50*time.Millisecond, "the refunded period's access end is recorded")
 		messageJobsSettled(t, a.world, -1)
 		require.Empty(t, ofCategory(mail.to(a.alice.Email), "premium_ended"), "a refund's access end confirms nothing by default")
@@ -906,8 +912,12 @@ func TestCustomerMessages(t *testing.T) {
 		receipt := sentAbout(t, a, mail, "premium_started", "Your subscription to Alpha has started")
 		day := func(at *time.Time) string { return at.UTC().Format("January 2, 2006") }
 		require.Contains(t, mailText(receipt), "Thank you for subscribing to Membership.")
-		require.Contains(t, receipt.Fields, message.Field{Label: "Amount paid", Value: "10.00 USD"})
-		require.Contains(t, receipt.Fields, message.Field{Label: "Billing period", Value: day(sub.CurrentPeriodStartsAt) + " to " + day(sub.CurrentPeriodEndsAt)})
+		same(t, []string{"amount=Amount paid", "billing_period=Billing period", "occurred_at=Date"}, shownFields(receipt))
+		for key, want := range map[string]string{"amount": "10.00 USD", "billing_period": day(sub.CurrentPeriodStartsAt) + " to " + day(sub.CurrentPeriodEndsAt),
+			"period_starts_at": day(sub.CurrentPeriodStartsAt), "period_ends_at": day(sub.CurrentPeriodEndsAt), "product_name": "Membership",
+			"subscription_id": sub.ID.String(), "card_last4": "4242"} {
+			same(t, want, receipt.Value(key), key)
+		}
 	})
 	t.Run("OR-J39-S25/a-staff-refund-completed-a-week-late-sends-its-receipt", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -935,7 +945,7 @@ func TestCustomerMessages(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 10_000_000
 		}, 30*time.Second, 20*time.Millisecond, "recovery completes the staff refund")
@@ -1039,13 +1049,23 @@ func liveMoney(t *testing.T, w *world) {
 // title, and returns it.
 func sentAbout(t *testing.T, a *authorityWorld, mail *alertMailbox, eventType, title string) message.Message {
 	t.Helper()
-	require.Eventually(t, func() bool { return len(ofCategory(mail.to(a.alice.Email), eventType)) > 0 },
+	eventually(t, func() bool { return len(ofCategory(mail.to(a.alice.Email), eventType)) > 0 },
 		30*time.Second, 20*time.Millisecond, "a %s message is sent", eventType)
 	messageJobsSettled(t, a.world, -1)
 	about := ofCategory(mail.to(a.alice.Email), eventType)
 	require.Len(t, about, 1, "one message per fact")
 	require.Equal(t, title, about[0].Title)
 	return about[0]
+}
+
+// shownFields is m's shown fields as key=label, in order: the keys a host
+// template reads (docs/architecture/customer-messages.md).
+func shownFields(m message.Message) []string {
+	var out []string
+	for _, f := range m.Shown() {
+		out = append(out, f.Key+"="+f.Label)
+	}
+	return out
 }
 
 // ofCategory is the messages about eventType.
@@ -1115,7 +1135,7 @@ func messageArgs(t *testing.T, w *world) []billingfact.SendArgs {
 func messageJobsSettled(t *testing.T, w *world, n int) []messageJobRow {
 	t.Helper()
 	var jobs []messageJobRow
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs = messageJobs(t, w)
 		if n >= 0 && len(jobs) != n {
 			return false
@@ -1184,7 +1204,7 @@ func (h *heldMessages) send(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	h.mu.Lock()
 	h.open = true
 	h.mu.Unlock()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateAvailable,
 			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
 		if err != nil {
@@ -1205,7 +1225,7 @@ func (h *heldMessages) send(t *testing.T, fleet *river.Client[pgx.Tx]) {
 // messagesSettled waits until no customer message job is outstanding.
 func messagesSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateAvailable,
 			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
 		return err == nil && len(jobs.Jobs) == 0

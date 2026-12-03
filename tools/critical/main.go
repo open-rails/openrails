@@ -279,7 +279,9 @@ func (s *suite) runSuite(sel selection) error {
 		timeout = "35m"
 	}
 	args := append([]string{"test", "-race", "-json", "-tags=integration", "-count=1", "-p", "2", "-parallel", "2", "-timeout", timeout}, sel.testArgs...)
-	cmd := exec.Command("go", append(args, "./critical")...)
+	// critical is its own module, so the library never requires its dependencies.
+	cmd := exec.Command("go", append(args, ".")...)
+	cmd.Dir = "critical"
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, f), os.Stderr
 	ran := cmd.Run()

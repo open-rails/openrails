@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -97,8 +98,12 @@ products:
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var agreements billing.ListPage[billing.Agreement]
 		require.NoError(t, json.Unmarshal(raw, &agreements))
-		require.Len(t, agreements.Items, 1)
-		terms := agreements.Items[0].Subscription
+		// The subscription's agreement, beside the collection agreement of
+		// the default its card became.
+		require.Len(t, agreements.Items, 2)
+		i := slices.IndexFunc(agreements.Items, func(a billing.Agreement) bool { return a.Kind == billing.MandateRecurring })
+		require.GreaterOrEqual(t, i, 0)
+		terms := agreements.Items[i].Subscription
 		require.NotNil(t, terms)
 		require.Equal(t, subID, terms.ID)
 		require.Nil(t, terms.BillingIntervalHours)
@@ -128,7 +133,7 @@ products:
 		require.Len(t, provider.effects(t), 1, "no early calendar charge")
 		a.clock.Advance(time.Microsecond)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 			return err == nil && s.CurrentPeriodEndsAt.Equal(march)
 		}, 20*time.Second, 20*time.Millisecond)
@@ -147,7 +152,7 @@ products:
 		provider.core.SetDecline("4242", "insufficient_funds")
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		var declined *billing.Subscription
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var err error
 			declined, err = a.alpha.Subscriptions().Get(t.Context(), subID)
 			return err == nil && declined.Status == billing.SubscriptionStatus("past_due") &&
@@ -158,7 +163,7 @@ products:
 		provider.core.SetDecline("4242", "")
 		a.clock.advanceTo(*declined.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 			return err == nil && s.CurrentPeriodStartsAt.Equal(march) && s.CurrentPeriodEndsAt.Equal(april)
 		}, 20*time.Second, 20*time.Millisecond)

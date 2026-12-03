@@ -169,7 +169,7 @@ func expectedRenewals(t *testing.T) {
 		due := *current.CurrentPeriodEndsAt
 		a.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			renewed, err := a.alpha.Subscriptions().Get(t.Context(), bob.ID)
 			return err == nil && renewed.CurrentPeriodStartsAt != nil && renewed.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "Bob's renewal settles")

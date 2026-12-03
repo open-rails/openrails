@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,6 +31,61 @@ func sameInstant(t testing.TB, want, got time.Time, msgAndArgs ...any) {
 	t.Helper()
 	if !want.Equal(got) {
 		require.Fail(t, fmt.Sprintf("not the same instant:\nwant: %s\ngot:  %s", want.UTC().Format(time.RFC3339Nano), got.UTC().Format(time.RFC3339Nano)), msgAndArgs...)
+	}
+}
+
+// await checks cond on the caller's goroutine every tick until it holds or
+// waitFor has passed, and reports whether it held. Unlike testify's
+// Eventually and Never, no check runs on after the wait, past the test and
+// its context.
+func await(cond func() bool, waitFor, tick time.Duration) bool {
+	for deadline := time.Now().Add(waitFor); ; time.Sleep(tick) {
+		if cond() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
+// eventually fails the test unless cond holds within waitFor, checked every
+// tick on the test's goroutine.
+func eventually(t testing.TB, cond func() bool, waitFor, tick time.Duration, msgAndArgs ...any) {
+	t.Helper()
+	if !await(cond, waitFor, tick) {
+		require.Fail(t, fmt.Sprintf("condition unmet after %s", waitFor), msgAndArgs...)
+	}
+}
+
+// releaseDue makes every job fleet's River clock has reached workable now:
+// one scheduled, or waiting to retry, at or before riverNow(fleet). River's
+// scheduler would promote it only on a tick of its own.
+func releaseDue(t testing.TB, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateScheduled, rivertype.JobStateRetryable).First(500))
+	require.NoError(t, err)
+	now := riverNow(fleet)
+	for _, job := range jobs.Jobs {
+		if job.ScheduledAt.After(now) {
+			continue
+		}
+		_, err := fleet.JobRetry(t.Context(), job.ID)
+		require.NoError(t, err)
+	}
+}
+
+// holds fails the test unless cond holds at every check, every tick for d,
+// on the test's goroutine.
+func holds(t testing.TB, cond func() bool, d, tick time.Duration, msgAndArgs ...any) {
+	t.Helper()
+	for deadline := time.Now().Add(d); ; time.Sleep(tick) {
+		if !cond() {
+			require.Fail(t, "condition broke within "+d.String(), msgAndArgs...)
+		}
+		if time.Now().After(deadline) {
+			return
+		}
 	}
 }
 

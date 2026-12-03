@@ -230,7 +230,7 @@ func (iw *importWorld) renewEarly(ref string) {
 func (iw *importWorld) awaitFailed(t *testing.T, id billing.PSPImportID) *billing.PSPImport {
 	t.Helper()
 	var got *billing.PSPImport
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		imp, err := invoke[*billing.PSPImport](t.Context(), iw.alpha, "GetPSPImport", id)
 		got = imp
 		return err == nil && imp.Status == billing.PSPImportFailed

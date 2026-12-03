@@ -238,7 +238,7 @@ func TestPSPControls(t *testing.T) {
 						"secrets": map[string]any{"security_key": "critical-shared-nmi-key"},
 					})
 				}
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					return len(incidentsOf(t, a.alpha, incidents.ConfigInvalid, merchants.DuplicateAccount, "")) == 1
 				}, 10*time.Second, 50*time.Millisecond)
 				incident := duplicateAccount(t, a.world)
@@ -254,7 +254,7 @@ func TestPSPControls(t *testing.T) {
 						doc["archived"] = true
 					}
 				})
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
 					return err == nil && closed.State == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
 				}, 10*time.Second, 50*time.Millisecond)
@@ -452,7 +452,7 @@ func TestPSPControls(t *testing.T) {
 		require.Equal(t, initial.Revision, cached.Revision)
 		// Observe listener readiness only; all configuration mutation and cache
 		// readback below use public clients. Do not wait for the 30s fallback.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var listeners int
 			err := a.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE query = $1", "LISTEN \""+merchantdocs.Channel(a.schema)+"\"").Scan(&listeners)
 			return err == nil && listeners >= 2
@@ -463,7 +463,7 @@ func TestPSPControls(t *testing.T) {
 		require.Equal(t, initial.ID, rotated.ID)
 		require.Equal(t, "acct_e2e", rotated.AccountID)
 		require.Greater(t, rotated.Revision, initial.Revision)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			seen, err := invoke[*billing.PSP](t.Context(), other, "GetPSP", initial.ID)
 			return err == nil && seen.Revision == rotated.Revision
 		}, 3*time.Second, 10*time.Millisecond, "another replica must invalidate its cached credential immediately")
@@ -562,9 +562,9 @@ func TestPSPControls(t *testing.T) {
 		require.NoError(t, fleet.Start(t.Context()))
 		_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
-		require.Eventually(t, func() bool { return len(p.provider.core.WebhookEndpoints("acct_e2e")) == 1 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return len(p.provider.core.WebhookEndpoints("acct_e2e")) == 1 }, 20*time.Second, 20*time.Millisecond,
 			"a new Stripe PSP's endpoint is registered when it is declared, not at the next hourly pass")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return len(stripeWebhookPasses(t, fleet, rivertype.JobStateCompleted)) > 0 &&
 				len(stripeWebhookPasses(t, fleet, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable)) == 0
 		}, 20*time.Second, 20*time.Millisecond, "the pass keeps the minted signing secret and ends")
@@ -585,7 +585,7 @@ func TestPSPControls(t *testing.T) {
 		// The daily backstop queues the PSP's pass.
 		runRegistered(t, fleet, "openrails.stripe_webhook_reconcile", 1)
 		// Adoption marks the endpoint, then sets its events: wait for both.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			endpoints := p.core.WebhookEndpoints("acct_e2e")
 			return len(endpoints) == 1 && endpoints[0]["metadata"].(map[string]string)["openrails_managed"] == "true" &&
 				endpoints[0]["enabled_events"] == strings.Join(webhooks.HandledStripeEventTypes, ",")
@@ -635,7 +635,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		fleet := engineFleet(t, a.world, a.engine)
 		_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return len(p.provider.core.WebhookEndpoints("acct_e2e")) == 1 && len(stripeWebhookPasses(t, fleet, rivertype.JobStateCompleted)) > 0 &&
 				len(stripeWebhookPasses(t, fleet, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled)) == 0
 		}, 20*time.Second, 20*time.Millisecond)
@@ -649,7 +649,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, err)
 		_, err = invoke[*billing.ListPage[billing.PSP]](t.Context(), other, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
-		require.Never(t, func() bool { return len(stripeWebhookPasses(t, fleet)) > settled }, 2*time.Second, 50*time.Millisecond,
+		holds(t, func() bool { return len(stripeWebhookPasses(t, fleet)) <= settled }, 2*time.Second, 50*time.Millisecond,
 			"a restart at the configuration the endpoint was settled at reads nothing from Stripe")
 
 		// Every replica at the old URL stops: the next one starts at the new.
@@ -661,7 +661,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, moved.Close(context.Background())) })
 		engineFleet(t, a.world, moved)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
 			return len(endpoints) == 1 && endpoints[0]["url"] == "https://billing-moved.example.test/v1/webhooks/stripe/acct_e2e"
 		}, 20*time.Second, 20*time.Millisecond, "a restart whose webhook URL moved reconciles the endpoint")
@@ -688,7 +688,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 			}
 			return nil
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return len(p.provider.core.WebhookEndpoints("acct_e2e")) == 2 && superseded() && waiting() != nil
 		}, 20*time.Second, 20*time.Millisecond, "the rollover's pass waits for the predecessor's retirement")
 
@@ -698,7 +698,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, err)
 		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{ExpectedRevision: &current.Revision, Credentials: map[string]string{"secret_key": "sk_test_rotated"}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job := waiting()
 			return job != nil && job.ID != first.ID
 		}, 20*time.Second, 20*time.Millisecond)
@@ -706,7 +706,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 
 		a.clock.Advance(7*24*time.Hour + time.Minute)
 		wakeJobs(t, fleet, "openrails.stripe_webhook_reconcile")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
 			return len(endpoints) == 1 && endpoints[0]["id"] != old
 		}, 20*time.Second, 20*time.Millisecond, "the pass retires the predecessor at its deadline")
@@ -716,7 +716,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		fleet := engineFleet(t, a.world, a.engine)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return len(p.provider.core.WebhookEndpoints("acct_e2e")) == 1 && len(stripeWebhookPasses(t, fleet, rivertype.JobStateCompleted)) > 0 &&
 				len(stripeWebhookPasses(t, fleet, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable)) == 0
 		}, 20*time.Second, 20*time.Millisecond)
@@ -736,7 +736,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, p.listed("sk_test_rotated"))
 		p.releaseEndpointList()
-		require.Eventually(t, func() bool { return p.listed("sk_test_rotated") }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return p.listed("sk_test_rotated") }, 20*time.Second, 20*time.Millisecond,
 			"the pass that ran on the old key queues the next at once, not at the daily backstop")
 		require.Len(t, p.provider.core.WebhookEndpoints("acct_e2e"), 1)
 	})
@@ -747,7 +747,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		var undeclared []billing.Incident
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			undeclared = incidentsOf(t, w.alpha, incidents.ConfigInvalid, merchantdocs.UndeclaredAccountSubject, "")
 			return len(undeclared) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the configuration load that finds the account opens its incident")

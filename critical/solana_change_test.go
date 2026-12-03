@@ -93,7 +93,7 @@ func (s *solanaWorld) look(t *testing.T, fleet *river.Client[pgx.Tx], delay time
 func (s *solanaWorld) changedTo(t *testing.T, from *billing.Subscription, price *billing.Price) *billing.Subscription {
 	t.Helper()
 	var active *billing.Subscription
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), s.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: from.CustomerID, Status: billing.SubscriptionActive})
 		if err != nil || len(subs.Items) != 1 || *subs.Items[0].PriceID != price.ID {
 			return false
@@ -175,7 +175,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		// The new plan is pulled at its own renewal.
 		due := *upgraded.CurrentPeriodEndsAt
 		s.look(t, fleet, due.Add(pullMargin).Sub(s.clock.Now()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), upgraded.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the new plan renews")
@@ -206,7 +206,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		due := *downgraded.CurrentPeriodEndsAt
 		sends := s.wire.sends()
 		s.look(t, fleet, due.Add(pullMargin).Sub(s.clock.Now()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), downgraded.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the lower plan renews")
@@ -232,7 +232,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		// The cluster finalizes past the last block that could include it.
 		s.node.AdvanceBlocks(200)
 		s.look(t, fleet, time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			states := s.changeOperations(t)
 			return len(states) == 1 && states[0] == "superseded"
 		}, 20*time.Second, 20*time.Millisecond, "a change proven never to have landed is released")
@@ -264,7 +264,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 
 		// The operation reads the chain afterwards and finds the change recorded.
 		s.look(t, fleet, 10*time.Second)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			states := s.changeOperations(t)
 			return len(states) == 1 && states[0] == "succeeded"
 		}, 20*time.Second, 20*time.Millisecond, "the chain read settles the same change")

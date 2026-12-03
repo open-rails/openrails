@@ -58,7 +58,7 @@ func TestUnarmedCancels(t *testing.T) {
 			sameInstant(t, deleteAt, *canceled.DeletionScheduledAt)
 			require.True(t, p.core.ScheduleLive(schedule))
 			a.clock.advanceTo(deleteAt.Add(time.Minute))
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				return !p.core.ScheduleLive(schedule)
 			}, 20*time.Second, 100*time.Millisecond, "the disarmed merchant's NMI schedule is deleted")
@@ -97,7 +97,7 @@ func TestUnarmedCancels(t *testing.T) {
 			canceled := customerCancel(t, a, sub.ID)
 			require.False(t, canceled.Resumable, "CCBill has no resume")
 			sameInstant(t, paid, *canceled.CurrentPeriodEndsAt)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				return dataLink.Canceled(ref) == 1
 			}, 20*time.Second, 100*time.Millisecond, "the disarmed merchant's CCBill rebilling is stopped")
@@ -158,7 +158,7 @@ func TestUnarmedCancels(t *testing.T) {
 			// Every accepted delete reaches NMI, including the sixth customer's.
 			fleet := quietFleet(t, a.world)
 			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin).Add(time.Minute))
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				for _, schedule := range schedules {
 					if p.core.ScheduleLive(schedule) {
@@ -206,7 +206,7 @@ func TestUnarmedCancels(t *testing.T) {
 			acceptedCancel(t, a, alice)
 			// Every accepted cancel reaches CCBill, including the sixth customer's.
 			fleet := quietFleet(t, a.world)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				return len(dataLink.Mutations()) == len(customers)+1
 			}, 20*time.Second, 100*time.Millisecond, "the accepted cancels reach CCBill")

@@ -353,7 +353,7 @@ func TestMRRRisk(t *testing.T) {
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionUnverified && current.UnverifiedReason != nil && *current.UnverifiedReason == billing.UnverifiedUnconfirmed
 		}, 20*time.Second, 20*time.Millisecond, "a read that cannot tell leaves it unconfirmed")
@@ -363,7 +363,7 @@ func TestMRRRisk(t *testing.T) {
 		// Stripe renews it; the hourly retry's read verifies it.
 		old.RenewSubscription(remote, true)
 		a.clock.Advance(time.Hour + time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
@@ -415,7 +415,7 @@ func TestMRRRisk(t *testing.T) {
 		t.Cleanup(ending.Release)
 		customerCancel(t, tw.authorityWorld, sub)
 		// Its operation waits for its due instant on the world's clock: run it.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, tw.fleet, "openrails.provider_operation")
 			select {
 			case <-ending.Arrived():

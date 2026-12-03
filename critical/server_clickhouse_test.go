@@ -69,7 +69,7 @@ func serverClickHouseDefault(t *testing.T) {
 	}
 
 	addr, log := boot()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		status, _ := get("http://" + addr + "/health/ready")
 		return status == http.StatusOK
 	}, 90*time.Second, 500*time.Millisecond, "without the default ClickHouse the server is ready: %s", log)
@@ -85,7 +85,7 @@ func serverClickHouseDefault(t *testing.T) {
 	closed := listener.Addr().(*net.TCPAddr).Port
 	require.NoError(t, listener.Close())
 	addr, log = boot(fmt.Sprintf("CLICKHOUSE_URL=clickhouse://127.0.0.1:%d/openrails", closed), "LOGGER_LEVEL=debug")
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return strings.Count(log.String(), "clickhouse ping failed; retrying") >= 2
 	}, 60*time.Second, 200*time.Millisecond, "a named ClickHouse is waited for: %s", log)
 	require.Equal(t, 1, strings.Count(log.String(), `"level":"WARN","msg":"clickhouse ping failed; retrying"`), "only the first failed ping warns: %s", log)

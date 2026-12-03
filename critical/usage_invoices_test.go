@@ -214,7 +214,7 @@ func lapseOnTheDraft(t *testing.T) {
 	// the lapsing lot; the rest of the lot expires.
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
-	require.Eventually(t, func() bool { return lotExpired(t, w.alpha, lapsing.ID) > 0 }, 15*time.Second, 50*time.Millisecond)
+	eventually(t, func() bool { return lotExpired(t, w.alpha, lapsing.ID) > 0 }, 15*time.Second, 50*time.Millisecond)
 	g, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lapsing.ID)
 	require.NoError(t, err)
 	require.Equal(t, [2]int64{60, 40}, [2]int64{g.SpentAmount, g.ExpiredAmount}, "the lot paid the usage before its lapse")
@@ -377,7 +377,7 @@ func postpaidCollected(t *testing.T, manual bool) {
 		return
 	}
 	require.Equal(t, billing.CollectChargeAutomatically, invoice.Usage.CollectionMethod)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return periodUsageInvoices(t, a.alpha, customer)[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	p.money(t, 1, 2000)

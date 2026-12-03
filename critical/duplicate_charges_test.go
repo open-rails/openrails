@@ -42,7 +42,7 @@ func newChargedTwice(t *testing.T) *chargedTwice {
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
 	w.fleet = quietFleet(t, c.a.world)
 	wakeJobs(t, w.fleet, "openrails.psp_reads")
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", w.m.schedule) == 1 &&
 			c.count(t, "payments", "transaction_id = $2", w.extra.TransactionID) == 1
 	}, 3*time.Minute, 100*time.Millisecond, "the read records the three charges")
@@ -95,7 +95,7 @@ func TestDuplicateCharges(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, []any{"completed", "queued"}, res.Execution["refund"], "%v", res.Execution)
 		require.Nil(t, res.Execution["cancel"], "nothing is canceled")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
 			return slicesEqual(refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), []int64{0, 0, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds the extra charge alone")

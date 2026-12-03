@@ -173,7 +173,7 @@ func (s *replicaSet) jobs(t *testing.T, kind string) []*rivertype.JobRow {
 func (s *replicaSet) settle(t *testing.T, kinds ...string) {
 	t.Helper()
 	client := s.replicas[0].river
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		list, err := client.JobList(t.Context(), river.NewJobListParams().Kinds(kinds...).
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(1000))
 		require.NoError(t, err)
@@ -192,7 +192,7 @@ func (s *replicaSet) settle(t *testing.T, kinds ...string) {
 func (s *replicaSet) awaitFinal(t *testing.T, id int64) *rivertype.JobRow {
 	t.Helper()
 	var row *rivertype.JobRow
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		job, err := s.replicas[0].river.JobGet(t.Context(), id)
 		require.NoError(t, err)
 		row = job

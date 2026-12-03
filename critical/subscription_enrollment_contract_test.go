@@ -144,7 +144,7 @@ func TestEnrollmentContracts(t *testing.T) {
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				var observed *billing.Subscription
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					observed, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && observed.CurrentPeriodStartsAt.Equal(due)
 				}, 20*time.Second, 20*time.Millisecond, "the verifier's read of the overdue renewal records NMI's charge")
@@ -154,7 +154,7 @@ func TestEnrollmentContracts(t *testing.T) {
 				require.Len(t, history.Items, 1)
 				require.EqualValues(t, 10_000_000, history.Items[0].Amount)
 				require.Equal(t, "collected", history.Items[0].Outcome)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					read, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && read.CurrentPeriodEndsAt.Equal(due.Add(7*24*time.Hour))
 				}, 20*time.Second, 20*time.Millisecond)

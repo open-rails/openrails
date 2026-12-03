@@ -82,6 +82,36 @@ func TestRefunds(t *testing.T) {
 		requireCode(t, err, billing.CodePaymentNotRefundable)
 		require.Len(t, p.effects(t), 3, "over-refund creates no provider economic effect")
 	})
+	t.Run("OR-J20-S11/the-exact-remainder-is-refunded-a-micro-or-cent-more-or-a-part-cent-is-refused-unsent", func(t *testing.T) {
+		a, p, invoice := purchasedSale(t)
+		payment := *invoice.Payment.PaymentID
+		refund := func(key string, amount int64) error {
+			_, err := a.alpha.Payments().Refund(t.Context(), key, payment, billing.RefundPaymentParams{Amount: amount, Reason: "Boundary"})
+			return err
+		}
+		sent := func() int { return len(p.core.Submitted("/v1/refunds")) }
+		// $10.00 of the $30.00 charge leaves $20.00.
+		require.NoError(t, refund("boundary-first", 10_000_000))
+		before := sent()
+		requireCode(t, refund("boundary-micro-over", 20_000_001), billing.CodePaymentNotRefundable)
+		requireCode(t, refund("boundary-cent-over", 20_010_000), billing.CodePaymentNotRefundable)
+		requireCode(t, refund("boundary-part-cent", 5_000_001), billing.CodeInvalidParam)
+		require.Equal(t, before, sent(), "a refused refund never reaches Stripe")
+		require.NoError(t, refund("boundary-remainder", 20_000_000))
+		require.Equal(t, before+1, sent())
+		charge, err := a.alpha.Payments().Get(t.Context(), payment)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentRefunded, charge.Status)
+		require.EqualValues(t, 30_000_000, charge.AmountRefunded)
+		requireCode(t, refund("boundary-after-full", 1), billing.CodePaymentNotRefundable)
+		var refunds []int64
+		for _, effect := range p.effects(t) {
+			if effect.Kind == "refund" {
+				refunds = append(refunds, effect.Amount)
+			}
+		}
+		require.ElementsMatch(t, []int64{1000, 2000}, refunds, "Stripe returns whole cents, the remainder exactly")
+	})
 	t.Run("OR-J20-S06/a-won-dispute-gives-back-what-its-chargeback-took", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "disputed-purchase"})

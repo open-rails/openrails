@@ -61,8 +61,9 @@ const (
 	// ImportReview: an import's subscriptions no read can place, or that its
 	// book ends while the provider holds them live.
 	ImportReview = "import.review"
-	// ChargeUnexpected: a provider-run bill charged more than its total, or a
-	// customer paid after their checkout or invoice closed.
+	// ChargeUnexpected: a provider-run bill charged more than its total, a
+	// payment page took other than its total, or a customer paid after their
+	// checkout or invoice closed.
 	ChargeUnexpected = "charge.unexpected"
 	// BillingDuplicate: a customer holds or pays for one product twice, or a
 	// bill was charged more than its total.
@@ -157,7 +158,7 @@ var registry = []Type{
 		Fix: operator + "read the provider's terms for the subscriptions named and correct the price or the provider's schedule."},
 	{Name: ImportReview, Label: "Imported subscriptions to review", Severity: Medium, Resolver: ByCondition, Exclusive: true,
 		Fix: operator + "review the import's records: place what no read can, decide each conflict, then apply."},
-	{Name: ChargeUnexpected, Label: "Customer charged more than owed", Severity: High, Resolver: ByPerson,
+	{Name: ChargeUnexpected, Label: "Customer charged other than owed", Severity: High, Resolver: ByPerson,
 		Fix:     operator + "refund the excess or keep it on the customer's balance, then resolve it.",
 		Actions: []Action{ActionRefundCharge}},
 	{Name: BillingDuplicate, Label: "Customer billed twice", Severity: Critical, Resolver: ByCondition,

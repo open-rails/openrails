@@ -81,7 +81,7 @@ func listenHost(t *testing.T) {
 			}
 		}
 		t.Cleanup(stop)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health/ready", port))
 			if err != nil {
 				return false

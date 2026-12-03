@@ -79,7 +79,7 @@ func TestUsageRecovery(t *testing.T) {
 		}
 		expired := func(t *testing.T, w *world, lot billing.CreditGrantID) billing.CreditGrant {
 			t.Helper()
-			require.Eventually(t, func() bool { return lotExpired(t, w.alpha, lot) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the lot")
+			eventually(t, func() bool { return lotExpired(t, w.alpha, lot) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the lot")
 			grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lot)
 			require.NoError(t, err)
 			return *grant
@@ -162,7 +162,7 @@ func TestUsageRecovery(t *testing.T) {
 
 		fleet := quietFleet(t, w)
 		require.False(t, runPass(t, fleet))
-		require.Eventually(t, func() bool { return lotExpired(t, w.alpha, grants[0].ID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the lot")
+		eventually(t, func() bool { return lotExpired(t, w.alpha, grants[0].ID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the lot")
 		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grants[0].ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 60, grant.SpentAmount, "the posting before the lapse took only the usage before it")

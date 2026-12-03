@@ -136,7 +136,7 @@ func TestOperationsHistory(t *testing.T) {
 		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: running.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		renewalSettled(t, a, p, sub, due)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), replay.Job.ID)
 			if err == nil && jobWaits(queue, job) {
 				_, _ = queue.JobRetry(t.Context(), replay.Job.ID)

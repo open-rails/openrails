@@ -221,7 +221,7 @@ func TestUsageStore(t *testing.T) {
 		store := engine.Graph(w.engine).Runtime.DB.EventStore()
 		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), envelope.Token(), events))
 		fleet := quietFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var pending int
 			err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
 				" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&pending)
@@ -788,7 +788,7 @@ products:
 			return context.Canceled
 		})
 		runtime := engine.Graph(target.engine).Runtime
-		_, err = merchantarchive.Restore(ctx, runtime.DB, client.MerchantID(), bytes.NewReader(archive))
+		_, err = merchantarchive.Restore(ctx, runtime.DB, runtime.Clock, client.MerchantID(), bytes.NewReader(archive))
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, changesBefore, controlChanges(), "a canceled restore leaves the controls as they were")
 		require.Zero(t, storeCount(t, target, events), "a canceled restore leaves no imported usage")

@@ -88,18 +88,6 @@ func runToEnd(t *testing.T, w *world, id uuid.UUID, want string) {
 	}
 }
 
-// holds checks cond on the test's goroutine every 100ms for d: unlike
-// require.Never, no check outlives the test and its context.
-func holds(t *testing.T, d time.Duration, cond func() bool, msg string) {
-	t.Helper()
-	for deadline := time.Now().Add(d); ; time.Sleep(100 * time.Millisecond) {
-		require.True(t, cond(), msg)
-		if time.Now().After(deadline) {
-			return
-		}
-	}
-}
-
 func wireErrorCode(t *testing.T, raw []byte) billing.ErrorCode {
 	t.Helper()
 	var body struct {
@@ -355,7 +343,7 @@ func TestOneOperationsTable(t *testing.T) {
 		page := startHosted(t, a, paid, "paid-pay")
 		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Checkouts().Get(t.Context(), paid.ID)
 			return err == nil && current.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 50*time.Millisecond)
@@ -436,11 +424,11 @@ func TestOneOperationsTable(t *testing.T) {
 		repairs := func() int {
 			return recoveryCount(t, a.world, "incident_items", "type = $2 AND body::text LIKE '%' || $3::text || '%'", incidents.LedgerUnbooked, "stripe_checkout_unhonored")
 		}
-		require.Eventually(t, func() bool { return repairs() == 1 }, 20*time.Second, 50*time.Millisecond, "the paid page asks for a refund by hand")
+		eventually(t, func() bool { return repairs() == 1 }, 20*time.Second, 50*time.Millisecond, "the paid page asks for a refund by hand")
 		current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.Payment.PaymentID, "nothing is granted for it")
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
-		holds(t, time.Second, func() bool { return repairs() == 1 }, "a replay raises it once")
+		holds(t, func() bool { return repairs() == 1 }, time.Second, 100*time.Millisecond, "a replay raises it once")
 	})
 }

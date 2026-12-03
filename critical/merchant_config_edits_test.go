@@ -54,7 +54,7 @@ func merchantConfigState(t *testing.T, a *authorityWorld) map[string]any {
 // eventuallyServed waits until alpha serves a configuration ok accepts.
 func eventuallyServed(t *testing.T, a *authorityWorld, ok func(map[string]any) bool, msg string) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		state, err := readMerchantConfig(t.Context(), a)
 		return err == nil && ok(state)
 	}, 5*time.Second, 20*time.Millisecond, msg)
@@ -80,7 +80,7 @@ func refusedDocuments(ctx context.Context, a *authorityWorld) ([]string, error) 
 func eventuallyRefused(t *testing.T, a *authorityWorld, want ...string) {
 	t.Helper()
 	slices.Sort(want)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		names, err := refusedDocuments(t.Context(), a)
 		return err == nil && slices.Equal(names, want)
 	}, 10*time.Second, 50*time.Millisecond, "documents reported not served: %v", want)
@@ -340,11 +340,11 @@ func TestMerchantConfigEdits(t *testing.T) {
 		// Each gives a field a value of the wrong type, so neither decodes;
 		// no served revision changes.
 		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "archived": "maybe", "secrets": map[string]any{"secret_key": "sk_test_new"}})
-		writeVaultDoc(t, a, "messages", map[string]any{"default_language": 5})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": "yes"}}})
 		eventuallyRefused(t, a, "messages", "psps/newpsp")
 		served()
 
-		writeVaultDoc(t, a, "messages", map[string]any{"default_language": "en"})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": true}}})
 		eventuallyRefused(t, a, "psps/newpsp")
 
 		_, err = a.deps.Vault.Logical().DeleteWithContext(t.Context(), vaultDocPath(a, "metadata", "psps/newpsp"))
@@ -427,7 +427,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["monthly_floor"] = "5000000"; doc["charge_psps"] = []any{"stripe"} })
 		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["legacy_note"] = "set by the old importer" })
 		want := []string{"merchant: charge_psps", "merchant: monthly_floor", "psps/stripe: legacy_note"}
-		require.Eventually(t, func() bool { return slices.Equal(slices.Sorted(maps.Keys(ignored())), want) }, 10*time.Second, 50*time.Millisecond, "each ignored field is named")
+		eventually(t, func() bool { return slices.Equal(slices.Sorted(maps.Keys(ignored())), want) }, 10*time.Second, 50*time.Millisecond, "each ignored field is named")
 		eventuallyRefused(t, a)
 		require.Contains(t, *ignored()["merchant: charge_psps"].Action, "takes_new_payments", "a retired key names what replaced it")
 		require.Equal(t, "calendar_month", merchantConfigState(t, a)["billing_period_boundary"], "the rest of the merchant document serves")
@@ -437,7 +437,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.Equal(t, psp.ID, psps.Items[0].ID, "the PSP serves")
 		require.Equal(t, "pk_test_critical", psps.Items[0].PublishableKey, "the rest of the PSP document serves")
 		require.True(t, psps.Items[0].Credentials["secret_key"].Configured)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			text := logs.text()
 			return strings.Contains(text, "ignoring a field OpenRails does not read") && strings.Contains(text, "merchant: monthly_floor") && strings.Contains(text, "merchant: charge_psps") && strings.Contains(text, "psps/stripe: legacy_note")
 		}, 10*time.Second, 50*time.Millisecond, "a warning names each field")
@@ -445,7 +445,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		// Removing them resolves the incidents.
 		editVaultDoc(t, a, "merchant", func(doc map[string]any) { delete(doc, "monthly_floor"); delete(doc, "charge_psps") })
 		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { delete(doc, "legacy_note") })
-		require.Eventually(t, func() bool { return len(ignored()) == 0 }, 10*time.Second, 50*time.Millisecond, "the incidents resolve")
+		eventually(t, func() bool { return len(ignored()) == 0 }, 10*time.Second, 50*time.Millisecond, "the incidents resolve")
 	})
 
 	t.Run("OR-J06-S158/a-document-with-a-field-that-looks-like-a-typo-is-refused-and-its-previous-revision-serves", func(t *testing.T) {
@@ -489,7 +489,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 			doc["billing_period_boundary"] = "anniversary"
 			doc["psp_routing"] = []any{map[string]any{"match": map[string]any{"region": "eu"}, "prefer": []any{"stripe"}}}
 		})
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			names, err := refusedDocuments(t.Context(), a)
 			return err == nil && slices.Contains(names, "merchant")
 		}, 10*time.Second, 50*time.Millisecond)

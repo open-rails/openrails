@@ -46,8 +46,8 @@ github.com/gagliardetto/solana-go v1.20.0 h1:m6bsAIx/0H66Y6XOXEyUxePK0AZrbBIEsla
 github.com/gagliardetto/solana-go v1.20.0/go.mod h1:TCQG/moTaCXLXph8tuV6pbFIoqC3zJTv7RGSNMK2bKc=
 github.com/gagliardetto/treeout v0.1.4 h1:ozeYerrLCmCubo1TcIjFiOWTTGteOOHND1twdFpgwaw=
 github.com/gagliardetto/treeout v0.1.4/go.mod h1:loUefvXTrlRG5rYmJmExNryyBRh8f89VZhmMOyCyqok=
-github.com/go-chi/chi/v5 v5.4.0 h1:+ufzvFTGKyin26Or5DLrlIDq4ygIDBVcj7oVNeeaYFE=
-github.com/go-chi/chi/v5 v5.4.0/go.mod h1:d1IG7GtKPSjPyBP365PH8sAGVHk3qfB/IhjFNRH1wWM=
+github.com/go-chi/chi/v5 v5.3.2 h1:5YQkICvTCSZ25hoRsyJazN0scjzKGiu4VAUc7H1o1nY=
+github.com/go-chi/chi/v5 v5.3.2/go.mod h1:R+tYY2hNuVUUjxoPtqUdgBqevM9s9njzkTLutVsOCto=
 github.com/go-faster/city v1.0.1 h1:4WAxSZ3V2Ws4QRDrscLEDcibJY8uf41H6AhXDrNDcGw=
 github.com/go-faster/city v1.0.1/go.mod h1:jKcUJId49qdW3L1qKHH/3wPeUstCVpVSXTM6vO3VcTw=
 github.com/go-faster/errors v0.8.0 h1:9T9eJrM+72dFk7n4DfhuaDDe6cyuFCSW2oNUkN77Yqc=
@@ -199,8 +199,8 @@ github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729 h1:yf
 github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729/go.mod h1:hVoHR2EVESiICEMbg137etN/Lx+lSrHPTD39Z/uE+2s=
 github.com/onsi/gomega v1.10.1 h1:o0+MgICZLuZ7xjH7Vx6zS/zcu93/BEp1VwkIW1mEXCE=
 github.com/onsi/gomega v1.10.1/go.mod h1:iN09h71vgCQne3DLsj+A5owkum+a2tYe+TOCB1ybHNo=
-github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2 h1:+fMjT7MTVzvgTV0/27T06sqg+Jx14kcNwIxtQah4MF8=
-github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2/go.mod h1:pBcQBYpbvzYidkpLBk1J1SmJnt6hF7NKf0pK3N6qyzc=
+github.com/open-rails/authkit v1.64.1-0.20261203091722-1b871004d565 h1:TvTxQCWWXLiki6gaDHxUTNsQQnMsxPb1NBBYH7izNOI=
+github.com/open-rails/authkit v1.64.1-0.20261203091722-1b871004d565/go.mod h1:El35eB5il3iNMoeE4yDGN3EeR+2W+mEs+lXmA6H8kkU=
 github.com/open-rails/helpers v1.25.0 h1:S4GO2HP1Ouux7uMLUbOVIJdrLwm2bV2qJ9hCSEGhk2w=
 github.com/open-rails/helpers v1.25.0/go.mod h1:G61bW1m3jkFdkMFkZJHI5lJtq+35w17J7/6Y+JENylQ=
 github.com/open-rails/migratekit v1.13.0 h1:9IYOZpvbszlWewiXTdD4MjuJ5beDwjdecw72xomUUog=

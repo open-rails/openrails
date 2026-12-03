@@ -47,7 +47,7 @@ func TestDunningSchedule(t *testing.T) {
 			// A decline is recorded before the case advances: wait for the
 			// retry it scheduled, not for the attempt count alone.
 			var declined *billing.Subscription
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				var err error
 				declined, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && declined.Dunning != nil && declined.Dunning.Attempts == failures &&
@@ -96,7 +96,7 @@ func TestDunningSchedule(t *testing.T) {
 				fleet := startFleet(t, a.world)
 				for attempt := 1; attempt <= 3; attempt++ {
 					runRegistered(t, fleet, "openrails.billing_pass", 2)
-					require.Eventually(t, func() bool {
+					eventually(t, func() bool {
 						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 						return err == nil && current.Dunning != nil && current.Dunning.Attempts == attempt &&
 							(attempt == 3 || current.Dunning.NextRetryAt != nil)
@@ -200,7 +200,7 @@ func TestDunningSchedule(t *testing.T) {
 		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Dunning != nil && current.Dunning.Attempts == 1 &&
 				current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(2*day))
@@ -227,7 +227,7 @@ func TestDunningSchedule(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"invoice_not_payable"`)
 		a.clock.advanceTo(due.Add(2 * day))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Dunning != nil && current.Dunning.Attempts == 2 &&
 				current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(4*day))
@@ -371,7 +371,7 @@ func TestDunningSchedule(t *testing.T) {
 		var current *billing.Subscription
 		for failures := 1; failures <= n; failures++ {
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				var err error
 				current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Dunning != nil && current.Dunning.Attempts == failures &&
@@ -427,7 +427,7 @@ func TestDunningSchedule(t *testing.T) {
 		a.clock.advanceTo(due.Add(30 * time.Hour))
 		for i, at := range []time.Duration{40 * time.Hour, 50 * time.Hour} {
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Dunning != nil && current.Dunning.Attempts == 4+i &&
 					current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(at))
@@ -436,7 +436,7 @@ func TestDunningSchedule(t *testing.T) {
 		}
 		// Retry 5 declines: the raised schedule is spent.
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionStatus("canceled")
 		}, 20*time.Second, 20*time.Millisecond)
@@ -484,7 +484,7 @@ func TestDunningSchedule(t *testing.T) {
 		for failures, retry := range []time.Duration{day, 2 * day} {
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 			var current *billing.Subscription
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				var err error
 				current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Dunning != nil && current.Dunning.Attempts == failures+1 &&

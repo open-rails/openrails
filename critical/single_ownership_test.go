@@ -138,7 +138,7 @@ func stripeRefunds(t *testing.T, p *providerLedger) []int64 {
 
 func awaitStripeRefunds(t *testing.T, p *providerLedger, want ...int64) {
 	t.Helper()
-	require.Eventually(t, func() bool { return len(stripeRefunds(t, p)) >= len(want) }, 20*time.Second, 50*time.Millisecond)
+	eventually(t, func() bool { return len(stripeRefunds(t, p)) >= len(want) }, 20*time.Second, 50*time.Millisecond)
 	require.Equal(t, want, stripeRefunds(t, p))
 }
 
@@ -245,7 +245,7 @@ func TestSingleOwnership(t *testing.T) {
 
 		// A replay delivers nothing and refunds nothing again.
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
-		require.Never(t, func() bool { return len(stripeRefunds(t, p)) > 1 }, time.Second, 100*time.Millisecond)
+		holds(t, func() bool { return len(stripeRefunds(t, p)) <= 1 }, time.Second, 100*time.Millisecond)
 		require.Equal(t, []int64{800}, stripeRefunds(t, p))
 		require.Equal(t, 1, windows(t, a, bookProduct))
 	})
@@ -332,7 +332,7 @@ func TestSingleOwnership(t *testing.T) {
 		unresolved := func(t *testing.T) int {
 			return len(incidentsOf(t, nmi.alpha, incidents.OperationUnsettled, payment.SaleUnresolved, ""))
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return unresolved(t) == 1
 		}, 20*time.Second, 100*time.Millisecond)
@@ -345,7 +345,7 @@ func TestSingleOwnership(t *testing.T) {
 		journal.core.Reveal()
 		nmi.clock.Advance(9 * time.Minute)
 		var settled *billing.CheckoutSession
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			var err error
 			settled, err = nmi.alpha.Checkouts().Get(t.Context(), cart.ID)
@@ -355,7 +355,7 @@ func TestSingleOwnership(t *testing.T) {
 		payment, err := nmi.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 8_000_000, payment.Amount)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			sale, ok := journal.core.Sale(payment.TransactionID)
 			return ok && sale.RefundedCents > 0
@@ -398,7 +398,7 @@ func TestSingleOwnership(t *testing.T) {
 		require.Equal(t, "9000000", incident.Evidence["refund_amount"])
 
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
-		require.Never(t, func() bool { return len(stripeRefunds(t, p)) > 1 }, time.Second, 100*time.Millisecond)
+		holds(t, func() bool { return len(stripeRefunds(t, p)) <= 1 }, time.Second, 100*time.Millisecond)
 		require.Equal(t, []int64{900}, stripeRefunds(t, p), "a replay refunds once")
 		require.Equal(t, 1, windows(t, a, addonProduct), "and delivers nothing twice")
 	})

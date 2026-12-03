@@ -67,7 +67,7 @@ func (c *timerSeam) NewTimer(d time.Duration) clockwork.Timer {
 // release.
 func (c *timerSeam) holdArming(t *testing.T, wake func()) func() {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		return !c.armed.IsZero() && time.Since(c.armed) > 500*time.Millisecond
@@ -361,7 +361,7 @@ func (s *solanaWorld) noAccess(t *testing.T, invoice billing.Invoice) {
 
 func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature string) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 		return err == nil && current.Status == billing.InvoicePaid
 	}, 20*time.Second, 20*time.Millisecond)
@@ -439,7 +439,7 @@ func (s *solanaWorld) subscribe(t *testing.T) (billing.Invoice, *billing.Subscri
 
 func (s *solanaWorld) renewed(t *testing.T, sub *billing.Subscription, end time.Time) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(end)
 	}, 20*time.Second, 20*time.Millisecond)
@@ -506,7 +506,7 @@ func TestSolanaContracts(t *testing.T) {
 				require.NoError(t, err)
 				startFleet(t, s.world)
 				var current billing.CheckoutSession
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					s.advance(t, time.Second)
 					status, raw, err := s.do(t.Context(), http.MethodGet, path, s.aliceToken, nil)
 					return err == nil && status == http.StatusOK && json.Unmarshal(raw, &current) == nil && current.Payment.PaymentID != nil
@@ -545,7 +545,7 @@ func TestSolanaContracts(t *testing.T) {
 		startFleet(t, s.world)
 		path := "/v1/me/checkout-sessions/" + session.ID.String()
 		var settled billing.CheckoutSession
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			status, raw, err := s.do(t.Context(), http.MethodGet, path, s.aliceToken, nil)
 			return err == nil && status == http.StatusOK && json.Unmarshal(raw, &settled) == nil && settled.Status == billing.CheckoutSessionComplete
@@ -597,7 +597,7 @@ func TestSolanaContracts(t *testing.T) {
 			default:
 				s.advance(t, at.Sub(s.clock.Now()))
 			}
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				if s.clock.Now().Before(at.Add(time.Second)) {
 					s.advance(t, 100*time.Millisecond)
 				}
@@ -655,7 +655,7 @@ func TestSolanaContracts(t *testing.T) {
 			_, err := queue.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 		}
-		require.Eventually(t, func() bool { return s.wire.read(sig) }, 20*time.Second, 20*time.Millisecond, "replacement must know the exact signature written before the original send")
+		eventually(t, func() bool { return s.wire.read(sig) }, 20*time.Second, 20*time.Millisecond, "replacement must know the exact signature written before the original send")
 		// The read is seen on arrival. The verdict schedules the next read from
 		// the clock at the instant it is recorded, so it is recorded before the
 		// transaction lands and the clock moves.
@@ -676,7 +676,7 @@ func TestSolanaContracts(t *testing.T) {
 				t.Logf("pull operation job %d: state=%s attempt=%d scheduled_at=%s", job.ID, job.State, job.Attempt, job.ScheduledAt.UTC().Format(time.RFC3339))
 			}
 		})
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var unresolved bool
 			err := s.pool.QueryRow(t.Context(), "SELECT status = 'unknown_needs_verify' AND lease_expires_at IS NULL AND last_failure_reason = 'recorded pull signature still unresolved' FROM "+operations+" WHERE intent_type = 'solana_pull' ORDER BY created_at, id LIMIT 1").Scan(&unresolved)
 			return err == nil && unresolved
@@ -686,7 +686,7 @@ func TestSolanaContracts(t *testing.T) {
 		landed, err := s.node.Land(tx, landedAt)
 		require.NoError(t, err)
 		require.Equal(t, sig, landed.String())
-		s.clock.Advance(20 * time.Minute)
+		s.toNextRead(t)
 		replacement.advance(t, s.clock.Now())
 		for _, job := range jobs.Jobs {
 			for range 2 {
@@ -792,7 +792,7 @@ func TestSolanaContracts(t *testing.T) {
 				before := s.wire.sends()
 				fleet := startFleet(t, s.world)
 				wakeOperations(t, fleet)
-				require.Eventually(t, func() bool { return s.wire.sends() > before }, 20*time.Second, 20*time.Millisecond, "the explicit external RPC refusal must actually occur")
+				eventually(t, func() bool { return s.wire.sends() > before }, 20*time.Second, 20*time.Millisecond, "the explicit external RPC refusal must actually occur")
 				settleOperations(t, fleet)
 				current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				require.NoError(t, err)
@@ -853,7 +853,7 @@ func TestSolanaContracts(t *testing.T) {
 		require.NoError(t, err)
 		s.confirm(t, invoice, sig)
 		gate.unblock()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, invalid := range invalidSignatures {
 				if !s.wire.read(invalid) {
 					return false
@@ -865,7 +865,7 @@ func TestSolanaContracts(t *testing.T) {
 		// The in-flight history response did not contain the later payment.
 		// Let the injected business clock advance through normal rechecks;
 		// waiting in wall time alone leaves the next poll permanently in future.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 			return err == nil && current.Status == billing.InvoicePaid
@@ -891,10 +891,10 @@ func TestSolanaContracts(t *testing.T) {
 		require.NoError(t, err)
 		s.clock.Advance(4 * time.Second)
 		s.confirm(t, invoice, sig)
-		require.Eventually(t, func() bool { return s.wire.historyReads(transfer.Reference) > beforeReads }, 10*time.Second, 20*time.Millisecond)
-		require.Never(t, func() bool {
+		eventually(t, func() bool { return s.wire.historyReads(transfer.Reference) > beforeReads }, 10*time.Second, 20*time.Millisecond)
+		holds(t, func() bool {
 			current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
-			return err == nil && current.Status == billing.InvoicePaid
+			return err != nil || current.Status != billing.InvoicePaid
 		}, 1200*time.Millisecond, 30*time.Millisecond, "a merely confirmed transfer must not settle before finality")
 		s.noAccess(t, invoice)
 		s.node.Finalize(sig)
@@ -945,7 +945,7 @@ func TestSolanaContracts(t *testing.T) {
 		// reference's whole history again and meets the credited transfer.
 		reads := s.wire.readCount(sig)
 		s.rescan(t, ref)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			return s.wire.readCount(sig) > reads && s.scannedThrough(t, ref) == sig
 		}, 20*time.Second, 100*time.Millisecond, "the transfer is read again and the walk completes")
@@ -962,7 +962,7 @@ func TestSolanaContracts(t *testing.T) {
 		s.clock.Advance(46 * time.Minute)
 		late := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
 		startFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			kept := s.unbookedTransfers(t)
 			return kept[short] == "underpaid" && kept[late] == "late"
@@ -991,7 +991,7 @@ func TestSolanaContracts(t *testing.T) {
 		// Read again, neither transfer is raised again or credited.
 		reads := s.wire.readCount(short)
 		s.rescan(t, ref)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			return s.wire.readCount(short) > reads && s.scannedThrough(t, ref) == late
 		}, 20*time.Second, 100*time.Millisecond, "the history is read again")
@@ -1007,7 +1007,7 @@ func TestSolanaContracts(t *testing.T) {
 		s.paidByPoll(t, invoice)
 		s.clock.Advance(time.Minute)
 		second := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			return s.unbookedTransfers(t)[second] == "already_paid"
 		}, 20*time.Second, 100*time.Millisecond, "the second transfer is a record under it")
@@ -1045,7 +1045,7 @@ func (s *solanaWorld) payReference(t *testing.T, invoice billing.Invoice, memo s
 // paidByPoll waits for the poller to settle the invoice.
 func (s *solanaWorld) paidByPoll(t *testing.T, invoice billing.Invoice) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		s.advance(t, time.Second)
 		current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 		return err == nil && current.Status == billing.InvoicePaid

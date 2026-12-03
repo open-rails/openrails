@@ -248,9 +248,9 @@ func TestMerchantHost(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = log, log
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
+		eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
 		require.Contains(t, log.String(), "the manifest did not create", "the boot reports the name it would not bind: %s", log)
-		require.Never(t, func() bool { return strings.Contains(log.String(), "retrying in the background") }, 5*time.Second, 200*time.Millisecond, "a name another's merchant holds is not retried: %s", log)
+		holds(t, func() bool { return !strings.Contains(log.String(), "retrying in the background") }, 5*time.Second, 200*time.Millisecond, "a name another's merchant holds is not retried: %s", log)
 
 		bound := map[string]bool{}
 		rows, err := w.pool.Query(t.Context(), "SELECT slug, manifest_bound_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize())
@@ -637,7 +637,7 @@ products:
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "maintenance_runs"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", merchant, purged.RunID.UUID()).Scan(&status))
 			return status
 		}
-		require.Eventually(t, func() bool { return run() == "completed" && len(documents()) == 0 },
+		eventually(t, func() bool { return run() == "completed" && len(documents()) == 0 },
 			30*time.Second, 100*time.Millisecond, "the job queued with the purge deletes the merchant's Vault configuration")
 	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
@@ -687,7 +687,7 @@ products:
 		fleet := hostFleet(t, a.world)
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return rows("usage_events", "usage_periods", "usage_history", "limit_usage") == 0
 		}, 60*time.Second, 200*time.Millisecond, "the job queued with the purge deletes the merchant's usage from the store")
 	})
@@ -792,7 +792,7 @@ func bootManifest(t *testing.T, w *world, keys, path, manifest string) string {
 			_ = cmd.Wait()
 		}
 	}()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return strings.Contains(log.String(), "merchant startup: manifest applied") && strings.Contains(log.String(), "OpenRails background work running")
 	}, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest and starts its worker: %s", log)
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))

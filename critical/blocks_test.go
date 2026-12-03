@@ -143,7 +143,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 	// The operator's key leaves Vault.
 	h.putPSP(t, false)
 	h.announce(t)
-	require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
+	eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 	calls := len(c.p.core.Calls())
 	for _, sub := range subs {
 		canceled, err := c.a.alphaRemote.Subscriptions().Cancel(t.Context(), sub, billing.CancelSubscriptionParams{Reason: "support request"})
@@ -151,7 +151,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
 	}
 	fleet := serialFleet(t, c.a.world)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		wakeOperations(t, fleet)
 		return allBlocked(t, c.a.world, "nmi_delete_subscription", 2, cause)
 	}, 20*time.Second, 50*time.Millisecond, "each delete waits on the PSP's credentials")
@@ -200,13 +200,13 @@ func TestBlocks(t *testing.T) {
 		// reads it a minute on, and its release runs both, oldest first.
 		h.putPSP(t, true)
 		c.a.clock.Advance(time.Minute)
-		require.Eventually(t, func() bool { return schedulesDeleted(c.p, schedules) }, 30*time.Second, 50*time.Millisecond, "the release runs each delete")
+		eventually(t, func() bool { return schedulesDeleted(c.p, schedules) }, 30*time.Second, 50*time.Millisecond, "the release runs each delete")
 		var deleted []string
 		for _, call := range c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil) {
 			deleted = append(deleted, strings.TrimPrefix(call.Path, "/subscriptions/"))
 		}
 		require.Equal(t, schedules, deleted, "once each, in the order they were queued")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, op := range opsOf(t, c.a.world, "nmi_delete_subscription") {
 				if op.Status != "succeeded" || op.BlockedBy != nil {
 					return false
@@ -241,7 +241,7 @@ func TestBlocks(t *testing.T) {
 		// The delete comes due while tripped: it waits on the trip.
 		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(deleteAt.Add(time.Minute))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return allBlocked(t, a.world, "nmi_delete_subscription", 1, cause)
 		}, 20*time.Second, 50*time.Millisecond, "the trip holds the delete")
@@ -253,7 +253,7 @@ func TestBlocks(t *testing.T) {
 		// recheck ends it: its incident closes and the delete runs once.
 		a.clock.advanceTo(hold.OpenedAt.Add(24*time.Hour + time.Minute))
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
-		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "the lapse runs the held delete")
+		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "the lapse runs the held delete")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 		ended := listHold(t, a.alpha, hold.ID)
 		require.NotNil(t, ended.ClearedAt)
@@ -271,7 +271,7 @@ func TestBlocks(t *testing.T) {
 
 		// Its NMI delete waits on the arming, sending nothing.
 		fleet := quietFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return allBlocked(t, a.world, "nmi_delete_subscription", 1, "merchant.destructive")
 		}, 20*time.Second, 50*time.Millisecond, "the disarmed merchant holds the delete")
@@ -283,7 +283,7 @@ func TestBlocks(t *testing.T) {
 
 		// Arming runs it at once, and closes the incident.
 		operator(t, a.world, "destructive", "arm", "alpha", "the cancel is reviewed")
-		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "arming sends the held delete")
+		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "arming sends the held delete")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 		require.True(t, incidentClosed(t, a.alpha, f.ID))
 	})
@@ -314,8 +314,8 @@ func TestBlocks(t *testing.T) {
 
 		// Raising the writes runs it, with no new request.
 		operator(t, a.world, "writes", "full", "alpha", "review done")
-		require.Eventually(t, func() bool { return len(journal.core.Vaults()) == 0 }, 20*time.Second, 50*time.Millisecond, "the release removes the card at NMI")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool { return len(journal.core.Vaults()) == 0 }, 20*time.Second, 50*time.Millisecond, "the release removes the card at NMI")
+		eventually(t, func() bool {
 			ops := opsOf(t, a.world, "nmi_vault_delete")
 			return len(ops) == 1 && ops[0].Status == "succeeded"
 		}, 20*time.Second, 50*time.Millisecond, "the removal is recorded done")
@@ -328,7 +328,7 @@ func TestBlocks(t *testing.T) {
 		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
 		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(deleteAt.Add(time.Minute))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return allBlocked(t, a.world, "nmi_delete_subscription", 2, "merchant.readonly")
 		}, 20*time.Second, 50*time.Millisecond, "readonly writes hold the customers' deletes")
@@ -341,7 +341,7 @@ func TestBlocks(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" SET writes = 'limited' WHERE id = $1", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
-		require.Eventually(t, func() bool { return schedulesDeleted(p, schedules) }, 20*time.Second, 50*time.Millisecond, "limited writes run the customers' deletes")
+		eventually(t, func() bool { return schedulesDeleted(p, schedules) }, 20*time.Second, 50*time.Millisecond, "limited writes run the customers' deletes")
 		for _, schedule := range schedules {
 			require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 		}
@@ -373,7 +373,7 @@ func TestBlocks(t *testing.T) {
 		_, err := a.alphaRemote.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return allBlocked(t, a.world, "nmi_delete_subscription", 1, "merchant.destructive")
 		}, 20*time.Second, 50*time.Millisecond, "the disarmed merchant holds the delete")

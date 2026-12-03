@@ -39,7 +39,7 @@ func queuedFollows(t *testing.T, w *world) int {
 // followed waits until every settings follow-up queued has completed.
 func followed(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return settingsFollows(t, fleet, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled, rivertype.JobStatePending) == 0 &&
 			settingsFollows(t, fleet, rivertype.JobStateCompleted) > 0
 	}, 20*time.Second, 20*time.Millisecond, "the settings follow-ups ran")
@@ -231,7 +231,7 @@ func TestSettingsFollow(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
 		var invoices []billing.Invoice
-		require.Eventually(t, func() bool { invoices = usageInvoices(t, a.alpha, customer); return len(invoices) == 1 }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { invoices = usageInvoices(t, a.alpha, customer); return len(invoices) == 1 }, 20*time.Second, 50*time.Millisecond)
 		require.EqualValues(t, 11_000_000, invoices[0].Total, "one period: the second unit is priced past the first band")
 
 		// A unit dated before the bill, arriving after it, is priced in the

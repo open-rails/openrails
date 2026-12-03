@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -151,7 +152,7 @@ func mixedPendingRefund(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)
@@ -384,8 +385,9 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	p.core.ClearIntercepts()
 	// A verify of the first refund may still be reading behind the intercept:
 	// it ends, and schedules its next read, before the clock moves past it.
+	// Submitted a year before that read, it waits the backoff's cap.
 	settleOperations(t, fleet)
-	a.clock.Advance(20 * time.Minute)
+	a.clock.Advance(intents.DefaultBackoff.Cap + time.Minute)
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
@@ -394,7 +396,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)

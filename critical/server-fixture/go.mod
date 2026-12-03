@@ -1,8 +1,6 @@
 module github.com/open-rails/openrails/critical/server-fixture
 
-go 1.26.10
-
-toolchain go1.26.11
+go 1.27.4
 
 require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -10,7 +8,7 @@ require (
 	github.com/hashicorp/vault/api v1.23.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jonboulle/clockwork v0.5.0
-	github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2
+	github.com/open-rails/authkit v1.64.1-0.20261203091722-1b871004d565
 	github.com/open-rails/openrails v0.287.0
 	github.com/open-rails/openrails/server v0.287.0
 	github.com/redis/go-redis/v9 v9.23.0

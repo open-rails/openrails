@@ -13764,6 +13764,7 @@
           "merchant": "merchant:config:manage",
           "root": "root:config:manage"
         },
+        "x-openrails-person": true,
         "x-openrails-errors": [
           "invalid_param",
           "permission_required",

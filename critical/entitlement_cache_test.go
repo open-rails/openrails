@@ -173,7 +173,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		require.EqualValues(t, 1, nearEndWire.requests.Load())
 		a.clock.Advance(time.Second)
 		nearEndWire.unreachable.Store(true)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			_, err := nearEnd.Access().Check(t.Context(), held)
 			return errors.Is(err, billing.ErrUnreachable)
 		}, 2*time.Second, 25*time.Millisecond)

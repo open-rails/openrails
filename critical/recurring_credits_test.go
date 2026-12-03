@@ -79,7 +79,7 @@ func recurringCredits(t *testing.T) {
 	provider.core.SetDecline("4242", "")
 	a.clock.advanceTo(*declined.Dunning.NextRetryAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond)

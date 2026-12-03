@@ -125,7 +125,7 @@ func TestUnresolvedRouting(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			out, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 			return err == nil && out.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 20*time.Millisecond)

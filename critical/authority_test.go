@@ -5,7 +5,6 @@ package critical_test
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -66,7 +65,7 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 	a := &authorityWorld{tenant: iam.NewTenantID(), tb: t}
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	a.signer, err = keys.SignerFromKey("critical-issuer", private)
+	a.signer, err = keys.SignerFromKey("critical-issuer", "", private)
 	require.NoError(t, err)
 	a.privateSigner = private
 	roles := authkit.NewRoles(authkit.APIKeys)
@@ -105,7 +104,7 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 			}
 		}), authtest.WithDeps(func(d *authkit.Deps) {
 			d.Postgres = a.authPool
-			d.KeySource = keys.Static{Active: a.signer, Public: map[string]crypto.PublicKey{a.signer.KID(): a.signer.Public()}}
+			d.KeySource = keys.Static{Signing: []keys.Signer{a.signer}}
 		}))
 		setCfgMerchant(&w.cfg, "alpha", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Alpha"}, Issuer: authtest.Issuer})
 		w.deps.UserInfo = a.auth.UserInfo()

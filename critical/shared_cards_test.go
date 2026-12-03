@@ -74,7 +74,7 @@ func (w *sharedCardWorld) member(t *testing.T, card nmimock.Card, start time.Tim
 func (w *sharedCardWorld) read(t *testing.T, ms ...claimed) {
 	t.Helper()
 	subscriptions := pgx.Identifier{w.a.schema, "subscriptions"}.Sanitize()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		wakeJobs(t, w.fleet, "openrails.psp_reads")
 		for _, m := range ms {
 			if w.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 ||
@@ -104,7 +104,7 @@ func (w *sharedCardWorld) endDan(t *testing.T) {
 	w.p.core.DeleteSchedule(w.dan.schedule)
 	_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.subscriptionOf(t, w.dan)}})
 	require.NoError(t, err)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		wakeJobs(t, w.fleet, "openrails.psp_reads")
 		return w.stored(t, w.dan).Status == string(billing.SubscriptionCanceled)
 	}, time.Minute, 200*time.Millisecond, "NMI ended Dan's schedule")

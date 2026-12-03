@@ -115,7 +115,7 @@ func TestReplicaSet(t *testing.T) {
 		set := newReplicaSet(t, w, 3, nil)
 		set.start(t, false)
 		const kind = "openrails.billing_pass"
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, job := range set.jobs(t, kind) {
 				if job.State == rivertype.JobStateCompleted {
 					return true
@@ -123,7 +123,7 @@ func TestReplicaSet(t *testing.T) {
 			}
 			return false
 		}, time.Minute, 100*time.Millisecond, "the one leader queues the billing pass at once and a replica runs it")
-		require.Never(t, func() bool { return len(set.jobs(t, kind)) > 1 }, 5*time.Second, 100*time.Millisecond, "no other replica queues one")
+		holds(t, func() bool { return len(set.jobs(t, kind)) <= 1 }, 5*time.Second, 100*time.Millisecond, "no other replica queues one")
 		var leaders int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_leader"}.Sanitize()).Scan(&leaders))
 		require.Equal(t, 1, leaders, "one leader for every replica")
@@ -352,7 +352,7 @@ func TestReplicaSet(t *testing.T) {
 		a.clock.advanceTo(missed)
 		a.clock.advanceTo(nextHour(missed))
 		fire()
-		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
 			"NMI is asked about the overdue renewal once and its skip handed to collection")
 		a.clock.advanceTo(nextHour(a.clock.Now()))
 		fire()
@@ -388,10 +388,10 @@ func TestReplicaSet(t *testing.T) {
 		require.NoError(t, err)
 		job, err := producer.Insert(t.Context(), registeredJob{KindName: "openrails.from_a_newer_build"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
-		require.Never(t, func() bool {
+		holds(t, func() bool {
 			row, err := set.replicas[0].river.JobGet(t.Context(), job.Job.ID)
 			require.NoError(t, err)
-			return row.State != rivertype.JobStateAvailable || row.Attempt > 0
+			return row.State == rivertype.JobStateAvailable && row.Attempt == 0
 		}, 5*time.Second, 100*time.Millisecond)
 	})
 
@@ -408,7 +408,7 @@ func TestReplicaSet(t *testing.T) {
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		otherURL := otherBase + "/v1/webhooks/stripe/acct_e2e"
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
 			return len(endpoints) == 1 && endpoints[0]["url"] == otherURL &&
 				len(stripeWebhookPasses(t, other.river, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled)) == 0
@@ -475,7 +475,7 @@ func TestReplicaSet(t *testing.T) {
 		w := newWorld(t)
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, false)
-		require.Eventually(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) == 1 }, time.Minute, 100*time.Millisecond)
+		eventually(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) == 1 }, time.Minute, 100*time.Millisecond)
 		// A process running only OpenRails, no host jobs of its own, joins
 		// the running set on the same database, Redis and configuration.
 		alone, err := openrails.New(t.Context(), w.cfg, w.deps)
@@ -491,7 +491,7 @@ func TestReplicaSet(t *testing.T) {
 			_, open := replicaIncident(t, w, m)
 			require.False(t, open)
 		}
-		require.Never(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) > 1 }, 5*time.Second, 100*time.Millisecond,
+		holds(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) <= 1 }, 5*time.Second, 100*time.Millisecond,
 			"joining queues no second pass")
 		var leaders int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_leader"}.Sanitize()).Scan(&leaders))

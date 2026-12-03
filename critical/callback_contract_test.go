@@ -98,7 +98,7 @@ func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *rive
 func waitForCheckoutInvoice(t *testing.T, a *authorityWorld, id billing.CheckoutSessionID) *billing.Invoice {
 	t.Helper()
 	var session *billing.CheckoutSession
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var err error
 		session, err = a.alpha.Checkouts().Get(t.Context(), id)
 		return err == nil && session.Status == billing.CheckoutSessionComplete && session.InvoiceID != nil
@@ -234,13 +234,13 @@ func TestCallbackContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(follow.EncodedArgs, &followArgs))
 		require.Equal(t, first.ID, followArgs.After)
 		gate.Release()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), first.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond)
 		_, err = queue.JobRetry(t.Context(), follow.ID)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), follow.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond)

@@ -175,7 +175,7 @@ func eventNoticeJobs(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivert
 // endpoint accepted want positions.
 func noticesSettle(t *testing.T, fleet *river.Client[pgx.Tx], ep *noticeEndpoint, want []int64) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		done := true
 		for _, job := range eventNoticeJobs(t, fleet) {
 			require.NotContains(t, []rivertype.JobState{rivertype.JobStateCancelled, rivertype.JobStateDiscarded}, job.State, "notice job %d: %v", job.ID, job.Errors)
@@ -308,7 +308,7 @@ func TestEventNotices(t *testing.T) {
 		hostFact(t, database, mid, "held-2")
 		fleet := manualFleet(t, w)
 		// River gives a snooze back its attempt and counts it in metadata.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs := eventNoticeJobs(t, fleet)
 			var held struct {
 				Snoozes int `json:"snoozes"`
@@ -324,10 +324,10 @@ func TestEventNotices(t *testing.T) {
 
 		setWritePosture(t, w, "full", mid)
 		// Raising writes wakes the held job at once: no retry is forced here.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return slices.Equal(ep.accepted(), []int64{3})
 		}, 20*time.Second, 20*time.Millisecond, "one notice of the latest position once writes return")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs := eventNoticeJobs(t, fleet)
 			return len(jobs) == 1 && jobs[0].State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond)

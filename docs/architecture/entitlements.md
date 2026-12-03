@@ -177,14 +177,14 @@ Checks:
 - `TestGateAdmitsUnpricedEventsAtZero` (`gate_test.go`): an unpriced request is admitted past a spent balance, and one priced only in another currency is `usage_not_priced`.
 
 ### 6. Data lifecycle
-A product's keys live on its permanent row; `product_access` is state and keeps revoked and removed windows. A first-use window's start is kept a day past its end (usage settled after a window ended counts toward none, OR-J24-S83), a staff reset's 61 days, `usage_streams` 61 days; a consumption's rows a day after `window_ends_at`, when they stop counting (a rolling or rate bucket's once no read reaches it), and a lifetime limit's go with the customer; the limit catalog and `catalog_grants` are state. A limit that counts usage keeps its meter, unit and window, except a session's length: sessions opened later take the new one, and a shortened length ends the open sessions, and the units they counted, at once. An archive carries open first-use windows, resets and the consumptions that still count, and refuses live usage streams; a merchant purge deletes the consumptions.
+A product's keys live on its permanent row; `product_access` is state and keeps revoked and removed windows. A first-use window's start is kept a day past its end (usage settled after a window ended counts toward none, OR-J24-S83), a staff reset's 61 days, `usage_streams` 61 days; a consumption's rows a day after `window_ends_at`, when they stop counting (a rolling or rate bucket's once no read reaches it), and a lifetime limit's go with the customer; the limit catalog and `catalog_grants` are state. A limit that counts usage keeps its meter, unit and window, except a session's length: sessions opened later take the new one, and a shortened length ends the open sessions, and the units they counted, at once. An archive carries open first-use windows, resets and the consumptions that still count, and refuses live usage streams, judging each on the business clock; a merchant purge deletes the consumptions.
 Checks:
 - The table comments and `internal/retention/tables.go` agree on each class.
 - Outside the gated merchant purge (`PurgeMerchantRowsProductAccess`), no query
   deletes `product_access` rows: revocation sets `revoked_at` or `deleted_at`.
 - No table is partitioned (`TestTablesMatchSchema`).
 - `DeleteConsumptionsBefore` (`internal/db/queries/retention.sql`) is the cleanup job's only delete of `consumptions` besides `PurgeMerchantRowsConsumptions`.
-- OR-J31-S14 moves windows and resets in archives; OR-J29-S08 ages out usage streams.
+- OR-J31-S14 moves windows and resets in archives; OR-J31-S25 lets a stream lapsed on the business clock through; OR-J29-S08 ages out usage streams.
 - OR-J24-S91: only first-use and reset starts are stored.
 
 ### 7. Work scales with activity

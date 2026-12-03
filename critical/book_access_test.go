@@ -99,7 +99,7 @@ func TestBookAccess(t *testing.T) {
 		actionsBeforeRead := c.count(t, "destructive_actions", "true")
 		fleet := quietFleet(t, c.a.world)
 		reads := func() {
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
 				return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles Ann's subscription")
@@ -232,7 +232,7 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, bookEnd.Equal(endedAt(t, w, sub)), "the book ends the subscription")
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1

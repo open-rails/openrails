@@ -74,6 +74,19 @@ func (h *Handler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
+// SubmittedAt is when the intent's recorded pull was signed and sent. A pull
+// is created a period before it is due, so its verification ages from here.
+func (h *Handler) SubmittedAt(intent gen.BillingProviderIntent) (time.Time, bool) {
+	var evidence struct {
+		Execution *observed.Execution `json:"execution"`
+	}
+	if json.Unmarshal(intent.ResultEvidence, &evidence) != nil || evidence.Execution == nil ||
+		evidence.Execution.IntentID != intent.ID || evidence.Execution.SubmittedAt.IsZero() {
+		return time.Time{}, false
+	}
+	return evidence.Execution.SubmittedAt, true
+}
+
 func decodePayload(intent gen.BillingProviderIntent) (Payload, error) {
 	var p Payload
 	if len(intent.Payload) == 0 {

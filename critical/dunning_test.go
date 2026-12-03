@@ -41,7 +41,7 @@ func enableLifecycleMaintenance(t *testing.T, a *authorityWorld) {
 func subscriptionState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, status string) *billing.Subscription {
 	t.Helper()
 	var result *billing.Subscription
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var err error
 		result, err = a.alpha.Subscriptions().Get(t.Context(), id)
 		return err == nil && string(result.Status) == status
@@ -145,29 +145,44 @@ func TestDunning(t *testing.T) {
 		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool { return len(p.effects(t)) == 2 }, 15*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return len(p.effects(t)) == 2 }, 15*time.Second, 20*time.Millisecond)
 		// The adapter first checks authoritative history before submitting a
 		// renewal. Cut evidence only AFTER acceptance, so the fixture actually
 		// creates ambiguous money rather than refusing the original charge.
 		p.unavailableEvidence(true)
-		paused, unsubscribe := fleet.Subscribe(river.EventKindJobSnoozed, river.EventKindJobFailed)
-		defer unsubscribe()
-		awaitPause := func() {
-			deadline := time.After(15 * time.Second)
-			for {
-				select {
-				case event := <-paused:
-					if event.Job.Kind == "openrails.provider_operation" {
-						require.Equal(t, river.EventKindJobSnoozed, event.Kind)
-						return
-					}
-				case <-deadline:
-					t.Fatal("unknown collection was not durably retained for verification")
+		// The collection is unknown and its wake waits for the verification,
+		// none at work: a worker that runs it next hands its successor over,
+		// so no snooze need be seen.
+		retained := func() {
+			t.Helper()
+			eventually(t, func() bool {
+				var id uuid.UUID
+				var status string
+				err := a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+					" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' ORDER BY created_at DESC LIMIT 1",
+					a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&id, &status)
+				if err != nil || status != intents.StatusUnknownNeedsVerify {
+					return false
 				}
-			}
+				waiting := false
+				for _, job := range operationJobs(t, fleet) {
+					var args struct {
+						IntentID uuid.UUID `json:"intent_id"`
+					}
+					require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+					switch {
+					case args.IntentID != id, job.State == rivertype.JobStateCompleted, job.State == rivertype.JobStateCancelled, job.State == rivertype.JobStateDiscarded:
+					case jobWaits(fleet, job):
+						waiting = true
+					default:
+						return false
+					}
+				}
+				return waiting
+			}, 15*time.Second, 20*time.Millisecond, "unknown collection was not durably retained for verification")
 		}
 		gate.unblock()
-		awaitPause()
+		retained()
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
@@ -177,7 +192,7 @@ func TestDunning(t *testing.T) {
 		require.Len(t, payments.Items, 1, "accepted remote debit is not yet local payment proof")
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		awaitPause()
+		retained()
 		require.Len(t, p.effects(t), 2, "uncertainty cannot authorize a second collection")
 		p.restorePaymentResponses()
 		p.unavailableEvidence(false)
@@ -277,7 +292,7 @@ func TestDunning(t *testing.T) {
 		require.NoError(t, err)
 		second := await(90*time.Second, "no billing pass finished", global)
 		require.NotEqual(t, first.Job.ID, second.Job.ID, "the next hour's pass is queued, not absorbed")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.beta.Subscriptions().Get(t.Context(), member.ID)
 			return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(memberDue)
 		}, 30*time.Second, 50*time.Millisecond, "the other merchant's member renews on its own due run")
@@ -422,7 +437,7 @@ func TestDunning(t *testing.T) {
 		// Its window, the case's, ends while the read is held.
 		a.clock.advanceTo(retry.ExpiresAt.Add(time.Second))
 		hold.Release()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status := retryStatus(a, retry.ID)
 			return status != "" && status != intents.StatusInFlight
 		}, 20*time.Second, 20*time.Millisecond, "the retry settles")
@@ -479,13 +494,13 @@ func TestDunning(t *testing.T) {
 		// after its claim lapsed: it is kept beside the retry, not applied.
 		setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
 		unstall.Do(func() { close(release) })
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			row, err := runner.Store.Get(ctx, retry.ID)
 			return err == nil && strings.Contains(string(row.ResultEvidence), "fenced_outcomes")
 		}, 20*time.Second, 20*time.Millisecond, "the stalled run finishes")
 		// Its next run meets the hold: it waits on it, tried once, unsent.
 		a.clock.advanceTo(retry.NextAttemptAt)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			driveOperations(t, fleet)
 			row, err := runner.Store.Get(ctx, retry.ID)
 			return err == nil && row.BlockedBy != nil
@@ -499,11 +514,11 @@ func TestDunning(t *testing.T) {
 		require.True(t, retry.ExpiresAt.After(a.clock.Now()), "inside its window")
 		// The merchant lifts the hold after the window ends: the retry
 		// expires, never claimed again, and nothing reaches NMI.
-		require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 		mutations, charges := len(p.core.Calls()), len(p.charges())
 		a.clock.advanceTo(retry.ExpiresAt.Add(time.Hour))
 		setControl(t, a.world, "rebills_held", false, a.alpha.MerchantID())
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			driveOperations(t, fleet)
 			return intents.OperationTerminal(retryStatus(a, retry.ID))
 		}, 20*time.Second, 50*time.Millisecond, "the released retry ends")

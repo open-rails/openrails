@@ -38,7 +38,7 @@ func runTestEqual(pass *analysis.Pass) (any, error) {
 			if !ok {
 				return true
 			}
-			fn, name := testifyEquality(pass, call)
+			fn, name := testifyCall(pass, call, equalities)
 			if fn == nil {
 				return true
 			}
@@ -77,8 +77,9 @@ func runTestEqual(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// testifyEquality is the testify equality the call makes, and its name.
-func testifyEquality(pass *analysis.Pass, call *ast.CallExpr) (*types.Func, string) {
+// testifyCall is the testify function or method of names the call makes,
+// and its name.
+func testifyCall(pass *analysis.Pass, call *ast.CallExpr, names []string) (*types.Func, string) {
 	var id *ast.Ident
 	switch f := call.Fun.(type) {
 	case *ast.SelectorExpr:
@@ -89,7 +90,7 @@ func testifyEquality(pass *analysis.Pass, call *ast.CallExpr) (*types.Func, stri
 		return nil, ""
 	}
 	fn, ok := pass.TypesInfo.Uses[id].(*types.Func)
-	if !ok || fn.Pkg() == nil || !strings.HasPrefix(fn.Pkg().Path(), testify) || !slices.Contains(equalities, fn.Name()) {
+	if !ok || fn.Pkg() == nil || !strings.HasPrefix(fn.Pkg().Path(), testify) || !slices.Contains(names, fn.Name()) {
 		return nil, ""
 	}
 	return fn, fn.Pkg().Name() + "." + fn.Name()
