@@ -36,6 +36,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -525,6 +526,23 @@ func TestCustomerMessages(t *testing.T) {
 		for key, want := range map[string]string{"amount": "10.00 USD", "currency": "USD", "product_name": "Membership", "subscription_id": sub.ID.String()} {
 			same(t, want, receipt.Value(key), key)
 		}
+	})
+	t.Run("OR-J39-S68/a-provider-read-renewal-notice-carries-the-amount-charged", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
+		due := *sub.CurrentPeriodEndsAt
+		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.advanceTo(due.Add(25 * time.Hour))
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		nmiRenewalReadback(t, a, p, sub)
+		renewed := scheduledNotices(t, a.alpha, "premium_renewed", sub.CustomerID)
+		require.Len(t, renewed, 1)
+		require.NotNil(t, renewed[0].Amount, "the renewal NMI's read found names what it charged")
+		require.EqualValues(t, 10_000_000, *renewed[0].Amount)
+		same(t, catalog.Currency("USD"), renewed[0].Currency)
 	})
 	t.Run("OR-J39-S44/access-ended-notices-are-deduplicated-per-product", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {

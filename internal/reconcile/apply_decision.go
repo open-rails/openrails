@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -95,6 +96,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			// Of bills ending together, the latest charge's is the period.
 			if bill := receipt.ObservedBill; bill != nil && bill.Kind != "adjustment" && bill.Settled && (bill.PeriodEnd.After(verifiedEnd) || bill.PeriodEnd.Equal(verifiedEnd) && bill.PeriodStart.After(verifiedStart)) {
 				verifiedStart, verifiedEnd = bill.PeriodStart, bill.PeriodEnd
+				d.RenewalBill = bill
 			}
 		}
 		if verifiedEnd.IsZero() || sub.CurrentPeriodEndsAt != nil && !verifiedEnd.After(*sub.CurrentPeriodEndsAt) {
@@ -359,6 +361,9 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			}
 		}
 		notices, opts := customerNotices(effects, d.RemoteGone), subscriptions.EffectOptions{}
+		if d.Kind == TransitionRenew && d.RenewalBill != nil && d.RenewalBill.Total > 0 {
+			opts.Notice.Amount, opts.Notice.Currency = &d.RenewalBill.Total, catalog.Currency(d.RenewalBill.Currency)
+		}
 		if d.Certainty == collection.CertaintyResumeCutoff {
 			// An end for failure to pay, told as one, naming the renewal.
 			notices, opts = effects, subscriptions.UnpaidEndOptions(ctx, txdb, cur)
