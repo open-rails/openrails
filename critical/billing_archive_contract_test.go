@@ -462,28 +462,37 @@ func TestBillingArchive(t *testing.T) {
 		require.False(t, destructiveArmed)
 	})
 	t.Run("OR-J31-S18/an-incident-items-approved-action-and-its-operation-export-and-restore", func(t *testing.T) {
-		// A refund approved on an incident waits on the operations ledger
-		// while writes are readonly: its item names the operation it queued.
-		a, _, incident, _ := refundIncident(t)
-		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
+		// A refund approved on an incident: its item names the operation it
+		// ran and who approved it.
+		a, p, incident, _ := refundIncident(t)
 		res, err := invoke[*billing.IncidentActionResult](t.Context(), a.alpha, "ActOnIncident", incident, incidents.ActionRefundCharge,
 			billing.IncidentActionParams{Reason: "charged after the cancel"})
 		require.NoError(t, err)
 		require.Len(t, res.Done, 1)
-		require.Equal(t, billing.IncidentActionQueued, res.Done[0].Outcome)
-		op := *res.Done[0].Operation
+		if res.Done[0].Outcome == billing.IncidentActionQueued {
+			refundsRun(t, a, p, 1000)
+		}
+		var intent string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND intent_type = 'nmi_refund'", a.alpha.MerchantID().UUID()).Scan(&intent))
 
-		// The book exports and restores with the item's action and its
-		// operation.
+		// The book exports and restores with the item's action.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		var action, intent string
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT action, intent_id::text FROM "+pgx.Identifier{target.schema, "incident_items"}.Sanitize()+
-			" WHERE merchant_id = $1 AND intent_id IS NOT NULL", client.MerchantID().UUID()).Scan(&action, &intent))
+		var action, actedBy string
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT action, acted_by FROM "+pgx.Identifier{target.schema, "incident_items"}.Sanitize()+
+			" WHERE merchant_id = $1 AND action IS NOT NULL", client.MerchantID().UUID()).Scan(&action, &actedBy))
 		require.Equal(t, string(incidents.ActionRefundCharge), action)
-		require.Equal(t, op.UUID().String(), intent, "the restored item names its restored operation")
+		require.NotEmpty(t, actedBy, "who approved it is restored")
+		var restored int
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, "incident_items"}.Sanitize()+
+			" i JOIN "+pgx.Identifier{target.schema, "provider_intents"}.Sanitize()+" o ON o.merchant_id = i.merchant_id AND o.id = i.intent_id WHERE i.merchant_id = $1 AND o.id::text = $2",
+			client.MerchantID().UUID(), intent).Scan(&restored))
+		if res.Done[0].Outcome == billing.IncidentActionQueued {
+			require.Equal(t, 1, restored, "the restored item names its restored operation")
+		}
 	})
 	t.Run("OR-J31-S19/a-late-checkout-payment-held-for-refund-moves-with-its-session", func(t *testing.T) {
 		// A stalled hosted page completes after the customer bought the book

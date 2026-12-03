@@ -72,8 +72,8 @@ var excludedColumns = map[string]string{
 	"psp_reads":            "merchant_id subscription_id psp_id reasons due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":              "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":       "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end applied_as_of created_at updated_at",
-	"incidents":            "id merchant_id type rail psp_id subject severity state needs_person episode action evidence items_dropped opened_at last_seen_at resolved_at resolved_by reason expires_at acknowledged_at acknowledged_by snoozed_until snoozed_by last_seen_run change source evidence_digest approval_run_id import_id created_at updated_at",
-	"incident_items":       "incident_id merchant_id type key body last_seen_at cleared_at dismissed_at dismissed_by created_at updated_at",
+	"incidents":            "id merchant_id type rail psp_id subject severity state needs_person episode action evidence items_dropped opened_at last_seen_at resolved_at resolved_by reason expires_at acknowledged_at acknowledged_by snoozed_until snoozed_by last_seen_run import_id created_at updated_at",
+	"incident_items":       "incident_id merchant_id type key body last_seen_at cleared_at dismissed_at dismissed_by action acted_by acted_at intent_id created_at updated_at",
 }
 
 // Omitted columns are either reconstructed by PostgreSQL, deployment
