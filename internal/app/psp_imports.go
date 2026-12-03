@@ -14,7 +14,8 @@ func (r *Runtime) ProviderCatalogs() *providercatalog.Catalogs {
 	if r == nil || r.DB == nil {
 		return nil
 	}
-	return &providercatalog.Catalogs{DB: r.DB, Merchants: r.Merchants, NMI: r.NMIClients, Stripe: r.StripeClients, Clock: r.Clock, Log: r.Log}
+	return &providercatalog.Catalogs{DB: r.DB, Merchants: r.Merchants, NMI: r.NMIClients, Stripe: r.StripeClients, Clock: r.Clock, Log: r.Log,
+		Changed: r.MerchantChanged}
 }
 
 // PSPImporter runs PSP imports over the runtime's current merchants, NMI

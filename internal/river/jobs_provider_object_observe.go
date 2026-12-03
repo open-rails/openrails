@@ -98,9 +98,11 @@ func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[w
 		if !found {
 			price = providercatalog.Price{Ref: args.Ref, Retired: true}
 		}
-		return catalogs.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		flagged := false
+		err = catalogs.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			q := gen.New(tx)
-			if err := providercatalog.Flag(ctx, q, args.MerchantID, psp.ID, providercatalog.Sighting{Price: price, At: at}); err != nil {
+			var err error
+			if flagged, err = providercatalog.Flag(ctx, q, args.MerchantID, psp.ID, providercatalog.Sighting{Price: price, At: at}); err != nil {
 				return err
 			}
 			// A live price made since the PSP's last roster read is new to
@@ -112,6 +114,10 @@ func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[w
 			raise := found && !price.Retired && !price.CreatedAt.IsZero() && !price.CreatedAt.Before(pulled.Truncate(time.Second))
 			return blocks.SyncPrice(ctx, q, args.MerchantID, psp.ID, args.Ref, price.Retired, raise, map[string]any{"terms": price})
 		})
+		if err == nil && flagged {
+			catalogs.Announce(mid)
+		}
+		return err
 	})
 }
 

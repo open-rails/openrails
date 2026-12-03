@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -1381,7 +1382,8 @@ func TestPSPImport(t *testing.T) {
 		requireLanded(t, recs[gold])
 		requireLanded(t, recs[legacy])
 		iw.clock.Advance(time.Hour)
-		iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
+		// A re-pull takes the PSP's records into its import.
+		imp = iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
 		legacyNow, err := iw.alpha.GetPrice(t.Context(), legacyPrice.ID)
 		require.NoError(t, err)
 		require.True(t, legacyNow.Provider.Retired, "the next pull, its roster plausible, finds the plan gone")
@@ -1560,14 +1562,15 @@ func TestPSPImport(t *testing.T) {
 			require.Len(t, prices.Items, 1, key)
 			return prices.Items[0]
 		}
-		goldLine := "      nmi-gold: {psp: nmi, plan_id: gold, archived: true}\n"
-		require.Empty(t, apply(goldLine).Warnings)
+		require.Empty(t, apply("      nmi-gold: {psp: nmi, plan_id: gold, archived: true}\n").Warnings)
 		gold := price("nmi-gold")
 
-		// NMI deletes gold, which no import staged: the next apply keeps its
+		// NMI deletes gold, which no import staged: an apply reading it again
+		// (an unchanged declaration is read only at its revision) keeps its
 		// price's terms with a warning and lands the rest.
 		iw.nmi.RemovePlan("gold")
-		receipt := apply(goldLine + "      nmi-silver: {psp: nmi, plan_id: silver, archived: true}\n")
+		receipt := apply(fmt.Sprintf("      nmi-gold: {psp: nmi, plan_id: gold, archived: true, expected_revision: %d}\n", gold.Revision) +
+			"      nmi-silver: {psp: nmi, plan_id: silver, archived: true}\n")
 		require.Len(t, receipt.Warnings, 1)
 		require.Equal(t, "nmi-gold", receipt.Warnings[0].Key)
 		require.False(t, receipt.Warnings[0].Refused)
