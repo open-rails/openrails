@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,12 +98,21 @@ func answer(ctx context.Context, log *slog.Logger, err error) error {
 	return statusError(ctx, refusal)
 }
 
-// statusError is refusal as the route answers it.
+// statusError is refusal as the route answers it: its details as the client
+// decodes them from the wire, so metadata holds JSON values in either mode.
 func statusError(ctx context.Context, refusal *api.APIError) error {
 	out := &billing.StatusError{Status: refusal.HTTPStatus, ErrorDetails: billing.ErrorDetails{
 		Type: refusal.Type, Code: refusal.Code, Message: refusal.Message, RequestID: history.RequestIDFrom(ctx), Param: refusal.Param,
 		Metadata: refusal.Metadata, Invoice: refusal.Invoice, CheckoutSession: refusal.CheckoutSession,
 	}}
+	if raw, err := json.Marshal(out.ErrorDetails); err == nil {
+		var wire billing.ErrorDetails
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber() // as the remote client decodes
+		if decoder.Decode(&wire) == nil {
+			out.ErrorDetails = wire
+		}
+	}
 	if refusal.RetryAfter > 0 {
 		out.RetryAfter = strconv.FormatInt(int64((refusal.RetryAfter+time.Second-1)/time.Second), 10)
 	}

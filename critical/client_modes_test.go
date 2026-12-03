@@ -39,7 +39,8 @@ func clientModes(a *authorityWorld) []clientMode {
 }
 
 // masked is v as its JSON with what two fresh objects differ in masked:
-// ids, instants, references and request ids.
+// ids, instants, references, request ids and revisions (the modes write one
+// after the other).
 func masked(t *testing.T, v any) any {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -51,7 +52,7 @@ func masked(t *testing.T, v any) any {
 		switch v := v.(type) {
 		case map[string]any:
 			for k, e := range v {
-				if k == "id" || k == "reference" || k == "request_id" || k == "key" || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") || strings.HasSuffix(k, "_key") {
+				if k == "id" || k == "reference" || k == "request_id" || k == "key" || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") || strings.HasSuffix(k, "_key") || k == "revision" || strings.HasSuffix(k, "_revision") {
 					v[k] = "*"
 					continue
 				}

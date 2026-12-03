@@ -7,6 +7,7 @@ import (
 	"iter"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -134,6 +135,13 @@ func call[T any](ctx context.Context, c *Client, route string, args []string, ke
 		return out, errNoHandle
 	case c.engine == nil:
 		return out, c.remote(ctx, route, args, key, in, &out)
+	}
+	// An id no path carries is refused before any I/O, as over HTTP.
+	_, path, _ := strings.Cut(route, " ")
+	if _, err := fillPath(path, args); err != nil {
+		return out, err
+	}
+	switch {
 	case c.tx != nil && !joinsTx[route]:
 		return out, errOutsideTx
 	}

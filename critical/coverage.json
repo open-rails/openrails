@@ -3085,7 +3085,7 @@
     {
       "id": "OR-J04-S75",
       "journey": "J04",
-      "name": "The generated client gets the server's own refusals: a malformed query value is invalid_query before any handler, a batch or field the client no longer checks is the server's invalid_param, and an empty path segment is refused before any I/O"
+      "name": "The Go client gets the server's own refusals in process and over HTTP alike: a malformed query value is invalid_query before any handler, a batch or field the client no longer checks is the server's invalid_param, and a zero id or dot segment in a path is refused before any I/O"
     },
     {
       "id": "OR-J04-S76",

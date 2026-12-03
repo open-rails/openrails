@@ -276,6 +276,10 @@ func TestPublicSDK(t *testing.T) {
 			// No URL carries an empty path segment: refused before any I/O.
 			_, err = client.Invoices().Get(t.Context(), billing.InvoiceID{})
 			require.ErrorIs(t, err, billing.ErrInvalid)
+			_, err = client.Customers().Get(t.Context(), billing.CustomerID{})
+			require.ErrorIs(t, err, billing.ErrInvalid, "nor a zero customer id")
+			_, err = client.Charges().Get(t.Context(), "..")
+			require.ErrorIs(t, err, billing.ErrInvalid, "nor a dot segment")
 		}
 		require.Empty(t, p.effects(t))
 	})

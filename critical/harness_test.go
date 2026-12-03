@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchantbootstrap"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -327,6 +328,23 @@ func setCfgMerchant(cfg *openrails.Config, slug string, m billing.MerchantDeclar
 		}
 	}
 	cfg.Merchants = append(cfg.Merchants, m)
+}
+
+// redeclare edits the host's declaration of slug and provisions it as the
+// engine's next start would: a declaration read from a file is the
+// configuration, and no route edits it. The load records the change and
+// queues its follow-up.
+func redeclare(t *testing.T, w *world, slug string, change func(*billing.MerchantDeclaration)) {
+	t.Helper()
+	m := cfgMerchant(w.cfg, slug)
+	change(&m)
+	setCfgMerchant(&w.cfg, slug, m)
+	graph := embedded.Graph(w.engine)
+	_, refused, err := merchantbootstrap.ProvisionMerchant(t.Context(), merchantbootstrap.ProvisionMerchantParams{
+		Config: graph.Config, Database: graph.Runtime.DB, Merchants: graph.Runtime.Merchants, Slug: slug, Merchant: m.MerchantDocument,
+	})
+	require.NoError(t, err)
+	require.Empty(t, refused, "the declaration serves whole")
 }
 
 // balance asserts a customer's USD balance: what it may spend, its usage

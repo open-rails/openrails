@@ -352,11 +352,10 @@ func TestDunningSchedule(t *testing.T) {
 		return billing.DunningPolicy{Tiers: []billing.DunningTier{{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: hours}, {RetryAfterHours: []int{48, 96, 144, 216}}},
 			TransientRetryMinutes: ptr([]int{})}
 	}
-	// setPolicy changes the policy and waits for its follow-up.
+	// setPolicy changes the declared policy and waits for its follow-up.
 	setPolicy := func(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], policy billing.DunningPolicy) {
 		t.Helper()
-		_, err := a.alpha.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
-		require.NoError(t, err)
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = &policy })
 		followed(t, fleet)
 	}
 	// declineThrough runs the pass at each due retry until the case has
@@ -450,10 +449,8 @@ func TestDunningSchedule(t *testing.T) {
 		require.NoError(t, fleet.QueuePause(t.Context(), queueBilling, nil))
 		time.Sleep(time.Second) // the pause reaches the fleet within milliseconds
 		policy := weekly(12, 24, 30, 40, 50)
-		_, err := a.alpha.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
-		require.NoError(t, err)
-		_, err = a.alpha.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha renamed")})
-		require.NoError(t, err)
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = &policy })
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DisplayName = "Alpha renamed" })
 		require.NoError(t, fleet.QueueResume(t.Context(), queueBilling, nil))
 		followed(t, fleet)
 		moved := subscriptionState(t, a, sub.ID, "past_due")

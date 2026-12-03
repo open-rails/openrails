@@ -296,6 +296,19 @@ func statusErrorFromBody(status int, header http.Header, raw []byte) *billing.St
 			out.ErrorDetails = *envelope.Error
 		}
 	}
+	if out.Code == "" {
+		// A host's own router answers a path or method it routes nowhere in
+		// its own words (an embedded mount): the miss is still the registry's.
+		switch status {
+		case http.StatusNotFound:
+			out.Code = billing.CodeRouteNotFound
+		case http.StatusMethodNotAllowed:
+			out.Code = billing.CodeMethodNotAllowed
+		}
+		if info, ok := billing.LookupErrorCode(out.Code); ok {
+			out.Type = info.Type
+		}
+	}
 	if out.RequestID == "" {
 		out.RequestID = header.Get("X-Request-ID")
 	}
@@ -512,8 +525,8 @@ func (c *Client) remote(ctx context.Context, route string, args []string, key st
 }
 
 // fillPath sets each {wildcard} of route to the next of args, escaped as one
-// segment. A segment no path can carry, empty or a dot segment that path
-// cleaning would remove, is refused before any I/O.
+// segment. A segment no path can carry, empty (a zero id) or a dot segment
+// that path cleaning would remove, is refused before any I/O.
 func fillPath(route string, args []string) (string, error) {
 	segments := strings.Split(route, "/")
 	next := 0

@@ -442,8 +442,7 @@ func TestInvoiceDunning(t *testing.T) {
 		set := func(access billing.DunningAccess) {
 			t.Helper()
 			policy := billing.DunningPolicy{AccessDuringDunning: access}
-			_, err := a.alpha.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
-			require.NoError(t, err)
+			redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = &policy })
 			followed(t, fleet)
 		}
 		// Suspended: the open case's member loses its dunning access at once.
@@ -484,8 +483,7 @@ func TestInvoiceDunning(t *testing.T) {
 
 		// Lowered to no retries: nothing ends when the policy is saved.
 		policy := billing.DunningPolicy{Tiers: tiers(), TransientRetryMinutes: ptr([]int{})}
-		_, err := a.alpha.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
-		require.NoError(t, err)
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = &policy })
 		followed(t, fleet)
 		kept := mustInvoiceCase(t, a.world, invoice.ID.UUID())
 		require.Equal(t, "open", kept.status)
