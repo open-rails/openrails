@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -163,9 +162,9 @@ func (e *signedEndpoint) unverified() int {
 	return e.unsigned
 }
 
-// paymentNotice is the key of sub's payment notice.
-func paymentNotice(sub *billing.Subscription) string {
-	return "subscription:" + sub.ID.UUID().String() + ":payment_method_failed"
+// paymentNotice is the id of sub's payment notice at alpha's destination.
+func paymentNotice(a *authorityWorld, sub *billing.Subscription) string {
+	return noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":payment_method_failed")
 }
 
 // failedRenewal declines alice's membership renewal and waits until it is
@@ -176,7 +175,7 @@ func failedRenewal(t *testing.T, a *authorityWorld, p *providerLedger, sub *bill
 	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	fleetRuns()
 	subscriptionState(t, a, sub.ID, "past_due")
-	return paymentNotice(sub)
+	return paymentNotice(a, sub)
 }
 
 func TestNoticeDestinations(t *testing.T) {
@@ -198,7 +197,7 @@ func TestNoticeDestinations(t *testing.T) {
 			}
 		}
 		require.Len(t, receipts, 1, "the subscription's start is published to the host's inbox")
-		require.Equal(t, "event:"+strings.TrimPrefix(started[0].ID, "ntf_"), receipts[0].Origin.ID)
+		require.Equal(t, noticeOf(a.alpha, "event:"+strings.TrimPrefix(started[0].ID, "ntf_")), receipts[0].Origin.ID)
 		require.Equal(t, "openrails.premium_started", receipts[0].Kind)
 		require.False(t, receipts[0].ActionRequested)
 		require.Equal(t, "Your subscription to Alpha has started", noticeContent(t, receipts[0].Data).Title)
@@ -217,8 +216,7 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Equal(t, "en", told.Locale)
 		require.NotNil(t, told.Link)
 		require.Equal(t, "Update your payment method", told.Link.Label)
-		require.NotNil(t, told.From)
-		require.Equal(t, "billing@alpha.example", told.From.Email)
+		require.Equal(t, "alpha", told.Brand, "rendered in the merchant's brand")
 		require.Equal(t, sub.ID.String(), noticeField(t, item.Data, "subscription_id"))
 		require.Equal(t, "Membership", noticeField(t, item.Data, "product_name"))
 		require.Equal(t, "Alpha", noticeField(t, item.Data, "merchant_name"))
@@ -240,6 +238,7 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Equal(t, "openrails.payment_method_failed", published[0].Kind)
 		require.True(t, published[0].ActionRequested)
 		require.Equal(t, "Your payment to Alpha didn't go through", noticeContent(t, published[0].Data).Title)
+		require.Equal(t, "alpha", noticeContent(t, published[0].Data).Brand)
 		failed := loggedFacts(t, a.world, "payment_method_failed")
 		require.Len(t, failed, 1)
 		require.Equal(t, failed[0].Sequence, published[0].Sequence, "the change carries its fact's sequence")
@@ -254,7 +253,7 @@ func TestNoticeDestinations(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24, notificationsEndpoint(t, &endpoint))
 		fleet := startFleet(t, a.world)
 		noticesDelivered(t, a.world)
-		endpoint.set(func(e *signedEndpoint) { e.failing[paymentNotice(sub)] = 3 })
+		endpoint.set(func(e *signedEndpoint) { e.failing[paymentNotice(a, sub)] = 3 })
 		key := failedRenewal(t, a, p, sub, func() { runRegistered(t, fleet, "openrails.billing_pass", 2) })
 		eventually(t, func() bool {
 			for _, job := range customerNoticeJobs(t, a.world, rivertype.JobStateScheduled) {
@@ -338,6 +337,6 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Len(t, refused, 1)
 		require.Equal(t, args[0].EventID, refused[0].ItemKey, "the refused notice is its item")
 		require.True(t, refused[0].NeedsPerson)
-		require.Len(t, endpoint.attempts(fmt.Sprintf("event:%s", strings.TrimPrefix(args[0].EventID, "ntf_"))), 1, "a refusal is not tried again")
+		require.Len(t, endpoint.attempts(noticeOf(a.alpha, "event:"+strings.TrimPrefix(args[0].EventID, "ntf_"))), 1, "a refusal is not tried again")
 	})
 }

@@ -80,7 +80,8 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args) error {
 // publish applies the fact's change to its notice at the destination: a
 // fact that changes an ongoing notice (notice.Of) publishes or withdraws it
 // under its subscription's or invoice's key, any other fact the merchant
-// tells (Published) is published once under its own. Each change carries
+// tells (Published) is published once under its own, each prefixed with the
+// merchant's ID (notice.ID): one destination may take many merchants'. Each change carries
 // the fact's recorded_at in microseconds as its sequence, so a destination
 // ignores an older one arriving late. While the merchant's writes are
 // readonly an ongoing notice's publication waits (ErrHeld) and a one-time
@@ -131,9 +132,9 @@ func (s *Service) publish(ctx context.Context, eventID string, fact gen.GetNotic
 	if destination.Addresses != nil && !destination.Addresses(issuer) {
 		return nil
 	}
-	sequence := fact.RecordedAt.UnixMicro()
+	id, sequence := notice.ID(mid.UUID(), change.Key), fact.RecordedAt.UnixMicro()
 	if change.Withdrawn {
-		err = destination.Publisher.Withdraw(ctx, []notify.Withdrawal{{RecipientID: customer.String(), ID: change.Key, Sequence: sequence}})
+		err = destination.Publisher.Withdraw(ctx, []notify.Withdrawal{{RecipientID: customer.String(), ID: id, Sequence: sequence}})
 	} else {
 		var contact identity.Contact
 		if s.Contacts != nil {
@@ -148,11 +149,15 @@ func (s *Service) publish(ctx context.Context, eventID string, fact gen.GetNotic
 		if err != nil {
 			return err
 		}
-		raw, err := json.Marshal(contentOf(m))
+		brand, err := q.GetLiveMerchant(ctx, mid.UUID())
 		if err != nil {
 			return err
 		}
-		err = destination.Publisher.Publish(ctx, []notify.Publication{{RecipientID: customer.String(), ID: change.Key, Sequence: sequence,
+		raw, err := json.Marshal(contentOf(m, brand.Slug))
+		if err != nil {
+			return err
+		}
+		err = destination.Publisher.Publish(ctx, []notify.Publication{{RecipientID: customer.String(), ID: id, Sequence: sequence,
 			Kind: Category(change.Kind), Data: raw, CreatedAt: fact.OccurredAt, ActionRequested: billing.CustomerNotificationActionRequested(change.Kind)}})
 	}
 	if errors.Is(err, notify.ErrInvalid) || errors.Is(err, notify.ErrConflict) {

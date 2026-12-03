@@ -11,10 +11,10 @@ import (
 
 // A published notice's data is its message without the recipient, in the
 // shape a receiving inbox decodes: the words, the keyed fields with their
-// types, the action and the sender.
+// types, the action and the merchant's brand.
 func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 	m := alpha(models.NotificationPaymentMethodFailed, billing.NotificationData{Currency: "USD", Amount: amount(9_990_000), ProductName: "Pro"})
-	raw, err := json.Marshal(contentOf(m))
+	raw, err := json.Marshal(contentOf(m, "alpha"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,14 +22,11 @@ func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["title"] != m.Title || got["body"] != m.Body || got["locale"] != "en" {
+	if got["title"] != m.Title || got["body"] != m.Body || got["locale"] != "en" || got["brand"] != "alpha" {
 		t.Errorf("words: %s", raw)
 	}
 	if link, _ := got["link"].(map[string]any); link["label"] != "Update your payment method" || link["url"] != "https://alpha.example/billing" {
 		t.Errorf("link: %s", raw)
-	}
-	if from, _ := got["from"].(map[string]any); from["name"] != "Alpha" || from["email"] != "billing@alpha.example" {
-		t.Errorf("from: %s", raw)
 	}
 	fields, _ := got["fields"].([]any)
 	want := map[string]map[string]any{

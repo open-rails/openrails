@@ -272,7 +272,7 @@ A renamed merchant answers only at its new name: its former name resolves nothin
 | `email_smtp.username`, `email_smtp.password` | credentials (`EMAIL_SMTP_PASSWORD` from a secret) |
 | `email_smtp.from` | the deployment's own mailbox (`Billing <billing@example.com>`), whose name heads every email; billing mail uses the merchant's `profile.from_email` when set |
 
-The server sends customer messages and account email through `helpers/message/email` over this SMTP server, in its one built-in layout. It sends no text messages: OpenRails' messages carry no phone number. To queue, retry and record messages, or to send texts, embed OpenRails and wire User Intelligence's outbox as `Deps.Email`.
+The server emails customer notices direct, and account email, through `helpers/message/email` over this SMTP server, in its one built-in layout. It sends no text messages: OpenRails holds no customer phone number. A merchant whose document names a notifications endpoint has its notices published there instead, to the User Intelligence of its own application, which decides inbox, email or SMS ([merchant configuration](merchant-configuration.md)).
 
 **Vault, card vault and Solana**
 

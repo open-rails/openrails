@@ -23,7 +23,7 @@ require (
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/open-rails/authkit v1.65.0
-	github.com/open-rails/helpers v1.26.0
+	github.com/open-rails/helpers v1.27.0
 	github.com/open-rails/migratekit v1.13.0
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/riverqueue/river v0.49.0

@@ -39,12 +39,11 @@ psps:
     treasury: 9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu # where every payment lands
 ```
 
-A document may also name where its customers' account-inbox notices go: a notice inbox's producer route, each delivery signed per [Standard Webhooks](https://www.standardwebhooks.com) with the secret both sides hold. Every customer is addressed by its customer ID; the inbox delivers to the users it knows. `operators` are the inbox user IDs told of the merchant's incidents ([incidents](architecture/incidents.md)).
+A document may also name the endpoint its customers' notices go to, in any mode, embedded included: a User Intelligence inbox's producer route, `POST {url}/notifications/{producer}`, each batch signed per [Standard Webhooks](https://www.standardwebhooks.com) with the secret both sides hold. Every customer is addressed by its customer ID; the inbox delivers to the users it knows, by its own rules. Without it, notices are published to the embedded host's `Deps.Notifications`, else emailed direct ([customer messages](guide.md#customer-messages)). `producer` defaults to `openrails`. `operators` are the inbox user IDs told of the merchant's incidents ([incidents](architecture/incidents.md)).
 
 ```yaml guide:notifications
 notifications:
   url: https://accounts.example/api/inbox # where the inbox handler is mounted; https, or http on loopback
-  producer: billing # OpenRails' producer name there
   operators: [0193f1a2-7c4e-7d10-9b3a-5f2e8c1d4a60] # inbox users told of incidents
   secrets:
     signing_secret: whsec_eW91ci0yNC10by02NC1yYW5kb20tYnl0ZXM= # whsec_ and the base64 of 24-64 random bytes

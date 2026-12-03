@@ -74,7 +74,7 @@ type NotificationsConfig struct {
 	URL string `yaml:"url" json:"url"`
 	// Producer is OpenRails' producer name in that inbox; empty is
 	// "openrails".
-	Producer string `yaml:"producer,omitempty" json:"producer,omitempty"`
+	Producer string `yaml:"producer" json:"producer"`
 	// Secrets are the destination's credentials.
 	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
 	// Operators are the inbox user IDs (UUIDs) told of the merchant's

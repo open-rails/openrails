@@ -38,7 +38,7 @@ The standalone server refuses a host `Engine.UserInfo` and installs `customerDir
 
 | Reader | Use | Directory down |
 |---|---|---|
-| `messages.Service` (`internal/modules/messages/send.go`) | the recipient of a customer message; none is `no_contact` | the send is retried |
+| `messages.Service` (`internal/modules/messages/deliver.go`) | the recipient of a direct message, none being `no_contact`; a published notice's greeting | the job is tried again |
 | `Service.GetCustomer`, `Service.ListCustomers` | `GET /v1/admin/customers/{customer_id}` and `?search=` | `503 service_unavailable` |
 | `customerContacts` (`GetAdminSubscriptions`, `GET /v1/admin/invoices`, `writePaymentPage`) | contacts beside staff lists | the list loads without them |
 | `adminChangeCustomer` | email for `POST /v1/admin/subscriptions/{id}/change` | `503 service_unavailable` |

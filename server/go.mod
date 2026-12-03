@@ -17,7 +17,7 @@ require (
 	github.com/knadh/koanf/providers/file v1.2.0
 	github.com/knadh/koanf/v2 v2.2.2
 	github.com/open-rails/authkit v1.65.0
-	github.com/open-rails/helpers v1.26.0
+	github.com/open-rails/helpers v1.27.0
 	// The root module at the same release; tools/release pins it.
 	github.com/open-rails/openrails v0.287.0
 	github.com/redis/go-redis/v9 v9.23.0

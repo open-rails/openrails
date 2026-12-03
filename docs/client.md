@@ -604,7 +604,7 @@ stop := func(ctx context.Context) error {
 
 ## Events
 
-OpenRails records billing facts in a retained, ordered log. It emails customers the facts the merchant turns on ([customer messages](#customer-messages)); your app reads the log for everything else: inboxes, other email, preferences. `Events()` (or `GET /v1/app/events` with `merchant:events:read`) pages it by cursor; OpenRails keeps no readers or acknowledgments.
+OpenRails records billing facts in a retained, ordered log. It tells customers the facts the merchant turns on, through the merchant's notice destination ([customer messages](#customer-messages)); your app reads the log for everything else. `Events()` (or `GET /v1/app/events` with `merchant:events:read`) pages it by cursor; OpenRails keeps no readers or acknowledgments.
 
 ```go guide:events
 for {
@@ -649,8 +649,8 @@ The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`, `
 - `subscription_canceled` is renewal stopped with access remaining; `premium_ended` with `data.access_ended: true` is access closed.
 - `payment_method_failed`, `payment_method_update_required`, `payment_authentication_required` and `invoice_collection_stopped` carry the retry decision and a `recovery_action` you map to a page. Re-read before acting.
 - `MerchantProfile.NotificationURL(type)` picks the profile URL for a notice.
-- `notice_updated` and `notice_resolved` change a customer's account-inbox notice: an ongoing one's new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id` or `invoice_id`. Neither sends an email.
-- Selected notices go to the merchant's inbox: embedded, `Deps.Notifications` ([embedded.md](embedded.md#account-inbox)); otherwise where its document's `notifications` names.
+- `notice_updated` and `notice_resolved` change a customer's ongoing notice: its new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id` or `invoice_id`. A publishing destination is sent the update or the withdrawal; neither is emailed direct.
+- Each notice goes to the merchant's destination: the endpoint its document's `notifications` names, else the embedded host's `Deps.Notifications` ([embedded.md](embedded.md#customer-notices)), else an email through `Deps.Email`.
 
 ## HTTP-only operations
 
@@ -666,7 +666,7 @@ These routes have no Go operation: they are support, operator and reporting work
 
 ### Customer messages
 
-OpenRails tells customers about their receipts, payment problems, cancellation confirmations and price-change notices through the deployment's sender (`Deps.Email`); the merchant's `messages` document turns each event type on or off ([guide](guide.md#customer-messages)). No route reads what was sent: OpenRails keeps no record of it, and a sender that records, such as User Intelligence's outbox, is where to look.
+OpenRails tells customers about their receipts, payment problems, cancellation confirmations and price-change notices through the merchant's notice destination: the endpoint its document's `notifications` names, the embedded host's publisher, or direct email through `Deps.Email`; the merchant's `messages` document turns each event type on or off ([guide](guide.md#customer-messages)). No route reads what was told: OpenRails keeps no record of it, and the destination is where to look.
 
 ### Imports and archives
 

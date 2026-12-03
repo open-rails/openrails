@@ -327,11 +327,11 @@ messages:
     <key>:
       # Enabled sends the event type's message; nil keeps its default.
       enabled: false
-# Notifications is where the merchant's customers' account-inbox notices go: an inbox reached over HTTP.
+# Notifications is the merchant's notice endpoint: User Intelligence's producer route in the merchant's own application, where its customers' notices are published over HTTP, in every mode.
 notifications:
   # URL is where the receiving host mounts its inbox handler: https, or http on a loopback host.
   url: ""
-  # Producer is OpenRails' producer name in that inbox.
+  # Producer is OpenRails' producer name in that inbox; empty is "openrails".
   producer: ""
   # Secrets are the destination's credentials.
   secrets:

@@ -56,6 +56,10 @@ type Change struct {
 	Withdrawn bool
 }
 
+// ID is the notice keyed key of merchant as a destination knows it: one
+// destination may take many merchants' notices.
+func ID(merchant uuid.UUID, key string) string { return merchant.String() + ":" + key }
+
 // Ongoing reports whether c's notice is state under its subscription's or
 // invoice's key, which later facts update or withdraw.
 func (c Change) Ongoing() bool { return !strings.HasPrefix(c.Key, eventPrefix) }
