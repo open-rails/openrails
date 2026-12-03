@@ -98,10 +98,7 @@ var ErrTierChangeConflict = errors.New("recurring: the landed plan change no lon
 
 // ReplayTierChange accepts only the exact operation previously committed.
 func ReplayTierChange(sub *models.Subscription, priceID uuid.UUID, signature string) (*ConfirmTierChangeResult, error) {
-	receipt, err := sub.SolanaTierChangeReceipt()
-	if err != nil {
-		return nil, fmt.Errorf("read tier-change receipt: %w", err)
-	}
+	receipt := sub.TierChangeReceipt
 	if receipt == nil {
 		return nil, nil
 	}

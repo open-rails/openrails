@@ -45,7 +45,7 @@ var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Set", "Ensure", "Verify",
 	"Acknowledge", "Adjust", "Admit", "Apply", "Approve", "Cancel", "Capture", "Change", "Check",
 	"Clear", "Consume", "Deny", "Dismiss", "Erase", "Expire", "Export", "Extend", "Import", "Link", "Mark", "Preview",
-	"Query", "Record", "Refund", "Reinstate", "Release", "Reset", "Resolve", "Resume", "Revoke",
+	"Query", "Record", "Refund", "Reinstate", "Release", "Reset", "Resolve", "Resume", "Reverse", "Revoke",
 	"Snooze", "Start", "Stop", "Sync", "Void", "Waive",
 }
 

@@ -71,7 +71,7 @@ const (
 	// Read usage and running charges without recording or collecting them.
 	MerchantUsageRead Permission = "merchant:usage:read"
 	RootUsageRead     Permission = "root:usage:read"
-	// Admissions and lease syncs, which charge customers.
+	// Admissions and usage syncs, which charge customers.
 	MerchantUsageManage Permission = "merchant:usage:manage"
 	RootUsageManage     Permission = "root:usage:manage"
 	// Host events: reading and acknowledging them.

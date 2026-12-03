@@ -48,9 +48,9 @@ const (
 	// the event store and the syncs in flight at the end. Its counter (the
 	// event store's limit_usage) expires as long after the end.
 	LimitWindows = Day
-	// Leases keeps a gate's lease 61 days past its last sync, so its late
+	// UsageStreams keeps a usage stream 61 days past its last sync, so its late
 	// reports and replays still resolve.
-	Leases = 61 * Day
+	UsageStreams = 61 * Day
 	// LimitResets keeps a staff reset's window start 61 days: a retry with its
 	// source_id replays it.
 	LimitResets = 61 * Day

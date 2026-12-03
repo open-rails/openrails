@@ -8735,7 +8735,7 @@
           "app"
         ],
         "operationId": "Consume",
-        "description": "Consume takes params.Quantity units (1 when zero) of a named meter from params.CustomerID's limits on it exactly, under the customer's lock: for an action rare enough to decide one at a time, such as a vote. It answers the customer's lines on the meter after it. A line the units do not fit is refused limit_reached with its reset, and a customer holding no limit on the meter allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey is required: a retry with it for the customer answers the same consumption; with another meter or quantity it is idempotency_key_reused. A meter a metered price prices is refused meter_priced: its usage goes through a Gate. Release the consumption if the action fails.",
+        "description": "Consume takes params.Quantity units (1 when zero) of a named meter from params.CustomerID's limits on it exactly, under the customer's lock: for an action rare enough to decide one at a time, such as a vote. It answers the customer's lines on the meter after it. A line the units do not fit is refused limit_reached with its reset, and a customer holding no limit on the meter allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey is required: a retry with it for the customer answers the same consumption; with another meter or quantity it is idempotency_key_reused. A meter a metered price prices is refused meter_priced: its usage goes through a Gate. Reverse the consumption if the action fails.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8812,13 +8812,13 @@
         ]
       }
     },
-    "/v1/app/consumptions/{id}/release": {
+    "/v1/app/consumptions/{id}/reverse": {
       "post": {
         "tags": [
           "app"
         ],
-        "operationId": "ReleaseConsumption",
-        "description": "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count no more. Releasing it again answers it released. The release commits whatever happens next: its Limits are empty when the lines cannot be read.",
+        "operationId": "ReverseConsumption",
+        "description": "ReverseConsumption reverses a consumption when the action it admitted failed: its units count no more. Reversing it again answers it reversed. The reversal commits whatever happens next: its Limits are empty when the lines cannot be read.",
         "parameters": [
           {
             "name": "id",
@@ -8872,13 +8872,13 @@
         ]
       }
     },
-    "/v1/app/leases/sync": {
+    "/v1/app/usage/sync": {
       "post": {
         "tags": [
           "app"
         ],
-        "operationId": "SyncLeases",
-        "description": "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the lease's usage, numbered within the lease, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by lease and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's leases are live. The first sync under a new LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
+        "operationId": "SyncUsage",
+        "description": "SyncUsage syncs one usage stream, the protocol under Gate (hosts call NewGate). A sync carries the stream's usage, numbered within the stream, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by stream and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream; a stream answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8894,7 +8894,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SyncLeasesParams"
+                "$ref": "#/components/schemas/SyncUsageParams"
               }
             }
           }
@@ -8905,7 +8905,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SyncLeasesResult"
+                  "$ref": "#/components/schemas/SyncUsageResult"
                 }
               }
             }
@@ -8929,11 +8929,11 @@
           "currency_unsupported",
           "idempotency_key_reused",
           "invalid_param",
-          "lease_not_found",
           "resource_conflict",
           "service_unavailable",
           "usage_not_priced",
-          "usage_out_of_order"
+          "usage_out_of_order",
+          "usage_stream_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -18921,7 +18921,7 @@
               }
             ]
           },
-          "released_at": {
+          "reversed_at": {
             "oneOf": [
               {
                 "type": "string",
@@ -18941,7 +18941,7 @@
           "limits",
           "refusal",
           "consumed_at",
-          "released_at"
+          "reversed_at"
         ]
       },
       "CreateAlertWebhookParams": {
@@ -21620,7 +21620,6 @@
               "invoice_not_payable",
               "invoice_not_voidable",
               "invoker_scoped_principal",
-              "lease_not_found",
               "limit_not_found",
               "line_unavailable",
               "merchant_config_read_only",
@@ -21738,6 +21737,7 @@
               "usage_meter_not_found",
               "usage_not_priced",
               "usage_out_of_order",
+              "usage_stream_not_found",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -23374,172 +23374,6 @@
           "tax",
           "billing_contacts",
           "delinquent"
-        ]
-      },
-      "Lease": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "expires_at"
-        ]
-      },
-      "LeaseUsage": {
-        "type": "object",
-        "properties": {
-          "n": {
-            "type": "integer"
-          },
-          "customer_id": {
-            "type": "string"
-          },
-          "invoker": {
-            "type": "string"
-          },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
-          },
-          "roles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "resource": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "failed",
-              "succeeded"
-            ]
-          },
-          "event_type": {
-            "type": "string"
-          },
-          "dimensions": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "integer"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "metadata": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "occurred_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "admitted_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      "LeaseUsageRefusal": {
-        "type": "object",
-        "properties": {
-          "n": {
-            "type": "integer"
-          },
-          "status": {
-            "type": "integer"
-          },
-          "error": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ErrorDetails"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "n",
-          "status",
-          "error"
-        ]
-      },
-      "LeaseUsageResult": {
-        "type": "object",
-        "properties": {
-          "through_n": {
-            "type": "integer"
-          },
-          "refused": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LeaseUsageRefusal"
-            }
-          }
-        },
-        "required": [
-          "through_n",
-          "refused"
         ]
       },
       "Limit": {
@@ -28645,7 +28479,6 @@
               "invoice_not_payable",
               "invoice_not_voidable",
               "invoker_scoped_principal",
-              "lease_not_found",
               "limit_not_found",
               "line_unavailable",
               "merchant_config_read_only",
@@ -28763,6 +28596,7 @@
               "usage_meter_not_found",
               "usage_not_priced",
               "usage_out_of_order",
+              "usage_stream_not_found",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -31760,16 +31594,16 @@
           "source"
         ]
       },
-      "SyncLeasesParams": {
+      "SyncUsageParams": {
         "type": "object",
         "properties": {
-          "lease_id": {
+          "stream_id": {
             "type": "string"
           },
           "usage": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/LeaseUsage"
+              "$ref": "#/components/schemas/UsageItem"
             }
           },
           "holds": {
@@ -31789,14 +31623,14 @@
           }
         }
       },
-      "SyncLeasesResult": {
+      "SyncUsageResult": {
         "type": "object",
         "properties": {
-          "lease": {
-            "$ref": "#/components/schemas/Lease"
+          "stream": {
+            "$ref": "#/components/schemas/UsageStream"
           },
           "usage": {
-            "$ref": "#/components/schemas/LeaseUsageResult"
+            "$ref": "#/components/schemas/UsageItemsResult"
           },
           "views": {
             "type": "array",
@@ -31827,7 +31661,7 @@
           }
         },
         "required": [
-          "lease",
+          "stream",
           "usage",
           "views",
           "limit_sets",
@@ -32613,6 +32447,156 @@
           }
         }
       },
+      "UsageItem": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "invoker": {
+            "type": "string"
+          },
+          "invoker_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "delegated"
+            ]
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resource": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "failed",
+              "succeeded"
+            ]
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "dimensions": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "admitted_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "UsageItemRefusal": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "n",
+          "status",
+          "error"
+        ]
+      },
+      "UsageItemsResult": {
+        "type": "object",
+        "properties": {
+          "through_n": {
+            "type": "integer"
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageItemRefusal"
+            }
+          }
+        },
+        "required": [
+          "through_n",
+          "refused"
+        ]
+      },
       "UsageReceipt": {
         "type": "object",
         "properties": {
@@ -32825,6 +32809,22 @@
           "to",
           "group_by",
           "buckets"
+        ]
+      },
+      "UsageStream": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "expires_at"
         ]
       },
       "View": {
@@ -33786,11 +33786,6 @@
       "type": "authorization_error",
       "meaning": "An invoker-scoped credential spends a customer's balance but may not manage the account."
     },
-    "lease_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No lease of the merchant has this id, which is older than the replay horizon; start a new lease."
-    },
     "limit_not_found": {
       "status": 404,
       "type": "invalid_request_error",
@@ -34374,7 +34369,12 @@
     "usage_out_of_order": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "A usage item skips a number the lease has not settled; send the items in order."
+      "meaning": "A usage item skips a number its stream has not settled; send the items in order."
+    },
+    "usage_stream_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."
     },
     "webhook_account_mismatch": {
       "status": 400,

@@ -440,7 +440,7 @@
     {
       "id": "OR-J14-S06",
       "journey": "J14",
-      "name": "An invoice's sale, a renewal's collection and an upgrade's membership each authorize one renewal; two agreements at one boundary refuse"
+      "name": "A paid period renews once at its subscription's price version for its seats, whatever its operations (a second paid sale at the boundary changes nothing); an upgrade's subscription renews at its own price, and added seats renew with it"
     },
     {
       "id": "OR-J14-S07",
@@ -653,6 +653,11 @@
       "name": "A customer's cancel stores none of their words: a cancel sending a reason is refused and changes nothing, one without cancels, its answer carries no feedback, its cancel decision records the member, her type and no reason, and no column of OpenRails holds feedback"
     },
     {
+      "id": "OR-J17-S25",
+      "journey": "J17",
+      "name": "A staff cancel runs on the lifecycle it was decided on: a customer's cancel and resume landing between its read and its run return the lifecycle staff saw, and the cancel goes through"
+    },
+    {
       "id": "OR-J18-S01",
       "journey": "J18",
       "name": "Known price or seat change preview and confirmation agree"
@@ -830,7 +835,7 @@
     {
       "id": "OR-J24-S03",
       "journey": "J24",
-      "name": "A refused item leaves its neighbours and another merchant's lease"
+      "name": "A refused item leaves its neighbours and another merchant's stream"
     },
     {
       "id": "OR-J24-S04",
@@ -850,7 +855,7 @@
     {
       "id": "OR-J24-S07",
       "journey": "J24",
-      "name": "A dead lease's outbox resend with close settles each item once and clears its usage holds"
+      "name": "A dead stream's outbox resend with close settles each item once and clears its usage holds"
     },
     {
       "id": "OR-J24-S08",
@@ -875,22 +880,22 @@
     {
       "id": "OR-J24-S14",
       "journey": "J24",
-      "name": "Views of an occasional customer on ten leases reserve nothing, count every live lease, and show what settled"
+      "name": "Views of an occasional customer on ten streams reserve nothing, count every live stream, and show what settled"
     },
     {
       "id": "OR-J24-S16",
       "journey": "J24",
-      "name": "A closed lease settles and clears its usage holds"
+      "name": "A closed stream settles and clears its usage holds"
     },
     {
       "id": "OR-J24-S18",
       "journey": "J24",
-      "name": "A lapsed lease's usage holds count nowhere until it syncs again"
+      "name": "A lapsed stream's usage holds count nowhere until it syncs again"
     },
     {
       "id": "OR-J24-S19",
       "journey": "J24",
-      "name": "Lease ids are UUIDv7: another version is invalid_param, an id older than the replay horizon with no lease is lease_not_found, and a usage-only close ends an earlier lease"
+      "name": "Stream ids are UUIDv7: another version is invalid_param, an id older than the replay horizon with no stream is usage_stream_not_found, and a usage-only close ends an earlier stream"
     },
     {
       "id": "OR-J24-S20",
@@ -910,7 +915,7 @@
     {
       "id": "OR-J24-S23",
       "journey": "J24",
-      "name": "A lease keeps each refused item's number and code within a byte bound: a resend answers them and the lease keeps syncing"
+      "name": "A stream keeps each refused item's number and code within a byte bound: a resend answers them and the stream keeps syncing"
     },
     {
       "id": "OR-J24-S24",
@@ -940,7 +945,7 @@
     {
       "id": "OR-J24-S31",
       "journey": "J24",
-      "name": "A lease sync blocked by a customer spend lock or a posting queue row returns 503 service_unavailable within its lock budget. It leaves the balance and lease progress intact, and the retry settles once"
+      "name": "A usage sync blocked by a customer spend lock or a posting queue row returns 503 service_unavailable within its lock budget. It leaves the balance and stream progress intact, and the retry settles once"
     },
     {
       "id": "OR-J24-S32",
@@ -965,7 +970,7 @@
     {
       "id": "OR-J24-S37",
       "journey": "J24",
-      "name": "A batch reporter's usage-only sync (lease id and numbered usage) answers through_n, refused and receipts as before"
+      "name": "A batch reporter's usage-only sync (stream id and numbered usage) answers through_n, refused and receipts as before"
     },
     {
       "id": "OR-J24-S38",
@@ -1005,7 +1010,7 @@
     {
       "id": "OR-J24-S47",
       "journey": "J24",
-      "name": "A sync that commits before the writer crashes retains its accepted usage. A worker recovers it once across different ClickHouse batch boundaries, and a separate lease never reads incomplete quotas"
+      "name": "A sync that commits before the writer crashes retains its accepted usage. A worker recovers it once across different ClickHouse batch boundaries, and a separate stream never reads incomplete quotas"
     },
     {
       "id": "OR-J24-S48",
@@ -1045,7 +1050,7 @@
     {
       "id": "OR-J24-S55",
       "journey": "J24",
-      "name": "Equal lease ids and numbers under two merchants are two events, each counted by its merchant"
+      "name": "Equal stream ids and numbers under two merchants are two events, each counted by its merchant"
     },
     {
       "id": "OR-J24-S56",
@@ -1720,7 +1725,7 @@
     {
       "id": "OR-J23-S21",
       "journey": "J23",
-      "name": "A lost sync reply and a restart with unsent usage converge once, with and without an outbox; a stopped lease holds nothing"
+      "name": "A lost sync reply and a restart with unsent usage converge once, with and without an outbox; a stopped stream holds nothing"
     },
     {
       "id": "OR-J23-S22",
@@ -1735,7 +1740,7 @@
     {
       "id": "OR-J23-S27",
       "journey": "J23",
-      "name": "Closing a gate settles its usage and clears its usage holds before its lease would lapse"
+      "name": "Closing a gate settles its usage and clears its usage holds before its stream would lapse"
     },
     {
       "id": "OR-J23-S33",
@@ -1765,7 +1770,7 @@
     {
       "id": "OR-J23-S40",
       "journey": "J23",
-      "name": "An idle gate stops syncing and its lease lapses out of the gate count; its stale view decides one request and the next waits for a sync"
+      "name": "An idle gate stops syncing and its stream lapses out of the gate count; its stale view decides one request and the next waits for a sync"
     },
     {
       "id": "OR-J23-S41",
@@ -1850,7 +1855,7 @@
     {
       "id": "OR-J23-S64",
       "journey": "J23",
-      "name": "A retry with the Idempotency-Key replays the consumption (201, then 200) and another quantity is idempotency_key_reused; a release gives the vote back, again answers it released, stands with the event store out of reach, and an unknown or another merchant's consumption is consumption_not_found"
+      "name": "A retry with the Idempotency-Key replays the consumption (201, then 200) and another quantity is idempotency_key_reused; a reversal gives the vote back, again answers it reversed, stands with the event store out of reach, and an unknown or another merchant's consumption is consumption_not_found"
     },
     {
       "id": "OR-J23-S65",
@@ -2315,7 +2320,7 @@
     {
       "id": "OR-J29-S08",
       "journey": "J29",
-      "name": "Retention cleanup alone ages out unpaid invoices and stale gate leases; invoice expiry alone expires abandoned attempts"
+      "name": "Retention cleanup alone ages out unpaid invoices and stale usage streams; invoice expiry alone expires abandoned attempts"
     },
     {
       "id": "OR-J19-S05",
@@ -3670,7 +3675,7 @@
     {
       "id": "OR-J48-S11",
       "journey": "J48",
-      "name": "A lease sync takes usage in a declared unit only"
+      "name": "A usage sync takes usage in a declared unit only"
     },
     {
       "id": "OR-J48-S12",
@@ -4695,7 +4700,7 @@
     {
       "id": "OR-J24-S72",
       "journey": "J24",
-      "name": "A resend after a lost reply is answered from the lease's receipts and adds nothing to pending"
+      "name": "A resend after a lost reply is answered from the stream's receipts and adds nothing to pending"
     },
     {
       "id": "OR-J24-S73",
@@ -4710,7 +4715,7 @@
     {
       "id": "OR-J24-S75",
       "journey": "J24",
-      "name": "A resend older than the lease's kept receipts is covered by its settled number and settles nothing again"
+      "name": "A resend older than the stream's kept receipts is covered by its settled number and settles nothing again"
     },
     {
       "id": "OR-J40-S20",
@@ -5286,6 +5291,11 @@
       "id": "OR-J24-S92",
       "journey": "J24",
       "name": "Usage after a grant lapsed counts in each window its access reached, whether or not it was used: the week and lifetime, and the rolling hour only while it reaches back to the grant; it opens no first-use window or session"
+    },
+    {
+      "id": "OR-J24-S93",
+      "journey": "J24",
+      "name": "The usage sync names its usage stream on the wire: POST /v1/app/usage/sync takes stream_id (ust_) and answers stream.id; the lease route, lease_id and an lse_ id are refused"
     },
     {
       "id": "OR-J25-S47",
@@ -6245,7 +6255,7 @@
     {
       "id": "OR-J23-S52",
       "journey": "J23",
-      "name": "A lease sync refuses a usage item counting more than limits.MaxUnits toward a limit, alone, while the next settles; a usage hold past it claims that much and a view still answers"
+      "name": "A usage sync refuses a usage item counting more than limits.MaxUnits toward a limit, alone, while the next settles; a usage hold past it claims that much and a view still answers"
     },
     {
       "id": "OR-J23-S53",
@@ -6310,7 +6320,7 @@
     {
       "id": "OR-J12-S86",
       "journey": "J12",
-      "name": "A card updater's change sets the stored card, when it changed, who reported it and its version, and records the change on the subscriptions it pays; the same notice again, or the same card reported again, changes nothing"
+      "name": "A card updater's change sets the stored card, when it changed, who reported it and its version, and logs nothing on the subscriptions it pays (their card did not change); the same notice again, or the same card reported again, changes nothing"
     },
     {
       "id": "OR-J12-S87",
@@ -6955,7 +6965,7 @@
     {
       "id": "OR-J23-S72",
       "journey": "J23",
-      "name": "A lapsed lease releases its balance holds though no sync cleared them: other gates' views and the customer's limits count them no more, and no money moved"
+      "name": "A lapsed stream releases its balance holds though no sync cleared them: other gates' views and the customer's limits count them no more, and no money moved"
     },
     {
       "id": "OR-J23-S73",

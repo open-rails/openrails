@@ -59,12 +59,12 @@ type GateDeps struct {
 // Capture or Record whose Put fails fails, and its usage is never billed; an
 // outbox that stored an item and still returned an error has it refused as a
 // changed item when it is resent, never billed twice. Pending is read when a
-// gate starts and resent against the original leases. Ack follows
+// gate starts and resent against the original streams. Ack follows
 // settlement.
 type UsageOutbox interface {
 	Put(ctx context.Context, items []billing.OutboxItem) error
 	Pending(ctx context.Context) ([]billing.OutboxItem, error)
-	Ack(ctx context.Context, items []billing.LeaseUsageRef) error
+	Ack(ctx context.Context, items []billing.UsageItemRef) error
 }
 
 // ErrUnavailable is a decision the gate could not make because OpenRails
@@ -75,12 +75,12 @@ var ErrUnavailable = fmt.Errorf("openrails: gate: OpenRails is unavailable: %w",
 // errGateClosed is a call on a closed gate.
 var errGateClosed = errors.New("openrails: gate: closed")
 
-// newLeaseID is a gate's lease id: a UUIDv7, as the server requires.
-func newLeaseID() billing.LeaseID { return billing.LeaseID(uuid.Must(uuid.NewV7())) }
+// newStreamID is a gate's stream id: a UUIDv7, as the server requires.
+func newStreamID() billing.UsageStreamID { return billing.UsageStreamID(uuid.Must(uuid.NewV7())) }
 
 // NewGate starts a gate over c, a remote or embedded merchant handle acting
 // as itself: a gate serves every request, so a handle made with ActingFor is
-// refused. Its lease is created on the first sync. An engine without the
+// refused. Its stream is created on the first sync. An engine without the
 // event store (Deps.ClickHouse) is billing.ErrEventStoreRequired; over HTTP
 // the first sync's event_store_required fails every Admit.
 func NewGate(c *Client, deps GateDeps) (*Gate, error) {
@@ -195,8 +195,8 @@ func (g *Gate) Flush(ctx context.Context) error {
 	return g.g.flush(ctx, false)
 }
 
-// Close sends pending usage and ends the gate's lease
-// (SyncLeasesParams.Close), which clears its usage holds, then stops syncing, within ctx (or a bound when ctx has
+// Close sends pending usage and ends the gate's stream
+// (SyncUsageParams.Close), which clears its usage holds, then stops syncing, within ctx (or a bound when ctx has
 // no deadline). A sync that cannot reach OpenRails is retried until then;
 // usage still unsent at the end is named in the error, and without an Outbox
 // it is lost when the process exits. Close after the gate's tickets are
@@ -355,11 +355,11 @@ func statedAmount(p billing.AdmitParams) *int64 {
 	return nil
 }
 
-// captureItem is a ticket's usage as a lease reports it, numbered later: the
+// captureItem is a ticket's usage as a stream reports it, numbered later: the
 // invoker attributes it was admitted with, and when.
-func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.LeaseUsage {
+func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.UsageItem {
 	p := t.params
-	item := billing.LeaseUsage{
+	item := billing.UsageItem{
 		CustomerID: p.CustomerID, Invoker: p.Invoker, InvokerType: p.InvokerType, Roles: p.Roles, Currency: p.Currency,
 		Source: u.Source, SourceID: u.SourceID, Outcome: billing.UsageSucceeded, EventType: u.EventType,
 		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: statedAmount(p), OccurredAt: now.UTC(),
@@ -372,24 +372,24 @@ func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.Lease
 	return item
 }
 
-func recordItem(u billing.UsageParams) (billing.LeaseUsage, error) {
+func recordItem(u billing.UsageParams) (billing.UsageItem, error) {
 	u.Currency = catalog.Currency(normalizeCurrency(string(u.Currency)))
 	u.EventType = strings.TrimSpace(u.EventType)
 	switch {
 	case u.CustomerID.IsZero():
-		return billing.LeaseUsage{}, invalidParam("customer_id", "customer_id is required")
+		return billing.UsageItem{}, invalidParam("customer_id", "customer_id is required")
 	case u.Currency == "":
-		return billing.LeaseUsage{}, invalidParam("currency", "currency is required")
+		return billing.UsageItem{}, invalidParam("currency", "currency is required")
 	case moneyutil.ValidateBalanceCurrency(string(u.Currency)) != nil:
-		return billing.LeaseUsage{}, currencyUnsupported()
+		return billing.UsageItem{}, currencyUnsupported()
 	case !validInvokerType(u.InvokerType):
-		return billing.LeaseUsage{}, invalidParam("invoker_type", `invoker_type must be "customer" or "delegated"`)
+		return billing.UsageItem{}, invalidParam("invoker_type", `invoker_type must be "customer" or "delegated"`)
 	case u.EventType == "":
-		return billing.LeaseUsage{}, invalidParam("event_type", "event_type is required")
+		return billing.UsageItem{}, invalidParam("event_type", "event_type is required")
 	case strings.TrimSpace(u.Source) == "" || strings.TrimSpace(u.SourceID) == "":
-		return billing.LeaseUsage{}, invalidParam("source_id", "source and source_id are required")
+		return billing.UsageItem{}, invalidParam("source_id", "source and source_id are required")
 	case u.Amount != nil && *u.Amount < 0:
-		return billing.LeaseUsage{}, invalidParam("amount", "amount must be nonnegative")
+		return billing.UsageItem{}, invalidParam("amount", "amount must be nonnegative")
 	}
 	if u.InvokerType == "" {
 		u.InvokerType = billing.InvokerTypeCustomer
@@ -401,7 +401,7 @@ func recordItem(u billing.UsageParams) (billing.LeaseUsage, error) {
 	if u.OccurredAt != nil {
 		at = u.OccurredAt.UTC()
 	}
-	return billing.LeaseUsage{
+	return billing.UsageItem{
 		CustomerID: u.CustomerID, Invoker: u.Invoker, InvokerType: u.InvokerType, Currency: u.Currency,
 		Source: u.Source, SourceID: u.SourceID, Outcome: u.Outcome, EventType: u.EventType,
 		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: u.Amount, OccurredAt: at,
@@ -541,8 +541,8 @@ func normalizeCurrency(currency string) string {
 
 // gateTimes are the gate's timing constants; none is a setting.
 const (
-	// syncTimeout bounds one SyncLeases call, well inside the lease's life.
-	syncTimeout = limits.LeaseLifetime / 2
+	// syncTimeout bounds one SyncUsage call, well inside the stream's life.
+	syncTimeout = limits.StreamLifetime / 2
 	// gateFlushBound bounds Flush and Close under a context with no deadline.
-	gateFlushBound = 3 * limits.LeaseLifetime
+	gateFlushBound = 3 * limits.StreamLifetime
 )

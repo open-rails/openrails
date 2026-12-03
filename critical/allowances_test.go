@@ -202,7 +202,7 @@ func TestAllowances(t *testing.T) {
 		require.Zero(t, line.Remaining)
 	})
 
-	t.Run("OR-J23-S64/a-released-vote-comes-back-and-a-retry-replays-its-consumption", func(t *testing.T) {
+	t.Run("OR-J23-S64/a-reversed-vote-comes-back-and-a-retry-replays-its-consumption", func(t *testing.T) {
 		var conn *downConn
 		a := newAuthorityWorld(t, func(w *world) {
 			conn = &downConn{Conn: w.deps.ClickHouse}
@@ -235,37 +235,37 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, billing.DenyLimitReached, refused.Refusal.DenyCode)
 
 		// The action failed: the vote comes back, and the next takes it.
-		released, err := a.alphaRemote.ReleaseConsumption(t.Context(), first.ID)
+		reversed, err := a.alphaRemote.ReverseConsumption(t.Context(), first.ID)
 		require.NoError(t, err)
-		require.Equal(t, first.ID, released.ID)
-		require.NotNil(t, released.ReleasedAt)
-		require.Zero(t, released.Limits[0].Used)
-		again2, err := a.alphaRemote.ReleaseConsumption(t.Context(), first.ID)
+		require.Equal(t, first.ID, reversed.ID)
+		require.NotNil(t, reversed.ReversedAt)
+		require.Zero(t, reversed.Limits[0].Used)
+		again2, err := a.alphaRemote.ReverseConsumption(t.Context(), first.ID)
 		require.NoError(t, err)
-		require.Equal(t, released.ReleasedAt, again2.ReleasedAt, "releasing again answers it released")
+		require.Equal(t, reversed.ReversedAt, again2.ReversedAt, "reversing again answers it reversed")
 		retried, err := a.alphaRemote.Consume(t.Context(), "vote", body)
 		require.NoError(t, err)
-		require.Equal(t, first.ID, retried.ID, "a released consumption still replays")
-		require.NotNil(t, retried.ReleasedAt)
+		require.Equal(t, first.ID, retried.ID, "a reversed consumption still replays")
+		require.NotNil(t, retried.ReversedAt)
 		third := vote(t, a.alphaRemote, customer, "third")
 		require.Nil(t, third.Refusal)
 		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used)
 
 		// The event store out of reach, perhaps why the action failed: a
-		// consumption cannot be decided, and a release still stands.
+		// consumption cannot be decided, and a reversal still stands.
 		conn.down.Store(true)
 		_, err = a.alphaRemote.Consume(t.Context(), "down", body)
 		require.Error(t, err)
-		down, err := a.alphaRemote.ReleaseConsumption(t.Context(), third.ID)
+		down, err := a.alphaRemote.ReverseConsumption(t.Context(), third.ID)
 		require.NoError(t, err)
-		require.NotNil(t, down.ReleasedAt)
+		require.NotNil(t, down.ReversedAt)
 		require.Empty(t, down.Limits, "the lines could not be read")
 		conn.down.Store(false)
-		require.Zero(t, voteLine(t, a.alphaRemote, customer).Used, "the release committed")
+		require.Zero(t, voteLine(t, a.alphaRemote, customer).Used, "the reversal committed")
 
-		_, err = a.alphaRemote.ReleaseConsumption(t.Context(), billing.ConsumptionID(uuid.Must(uuid.NewV7())))
+		_, err = a.alphaRemote.ReverseConsumption(t.Context(), billing.ConsumptionID(uuid.Must(uuid.NewV7())))
 		requireCode(t, err, billing.CodeConsumptionNotFound)
-		_, err = a.betaRemote.ReleaseConsumption(t.Context(), first.ID)
+		_, err = a.betaRemote.ReverseConsumption(t.Context(), first.ID)
 		requireCode(t, err, billing.CodeConsumptionNotFound)
 		_, err = a.alphaRemote.Consume(t.Context(), "unknown", billing.ConsumeParams{CustomerID: customer, Meter: "undeclared"})
 		requireCode(t, err, billing.CodeInvalidParam)
@@ -379,7 +379,7 @@ tier_entitlements: {gold: [spend-gold]}
 		require.NoError(t, err)
 
 		// Usage reporting and metered prices still need one.
-		_, err = a.alphaRemote.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: newLease()})
+		_, err = a.alphaRemote.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: newStream()})
 		requireNoStore(t, err)
 	})
 }

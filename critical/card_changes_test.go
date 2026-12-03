@@ -42,14 +42,14 @@ func readCardRecord(t *testing.T, a *authorityWorld, id billing.PaymentMethodID)
 	return r
 }
 
-// cardChanges are the card changes a subscription's history records.
-func cardChanges(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.SubscriptionHistoryChange {
+// subscriptionChanges are the changes a subscription's history records.
+func subscriptionChanges(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.SubscriptionHistoryChange {
 	t.Helper()
 	history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub, billing.PageRequest{Limit: 100})
 	require.NoError(t, err)
 	var out []billing.SubscriptionHistoryChange
 	for _, e := range history.Events.Items {
-		if e.Change != nil && e.Change.Kind == "card_version" {
+		if e.Change != nil {
 			out = append(out, *e.Change)
 		}
 	}
@@ -113,7 +113,7 @@ func TestCardChanges(t *testing.T) {
 		require.NotNil(t, sub.PaymentMethodID)
 		fleet := startCardFleet(t, a)
 		before := readCardRecord(t, a, *sub.PaymentMethodID)
-		changes := len(cardChanges(t, a, sub.ID))
+		changes := len(subscriptionChanges(t, a, sub.ID))
 
 		vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
 		reissue := nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID, Last4: "1881", Exp: "0931"}
@@ -127,9 +127,7 @@ func TestCardChanges(t *testing.T) {
 		require.NotNil(t, after.ChangedAt)
 		require.Equal(t, after.UpdatedAt, *after.ChangedAt, "the row records when the card changed")
 		require.Equal(t, "nmi_acu", *after.Source, "and who reported it")
-		recorded := cardChanges(t, a, sub.ID)
-		require.Len(t, recorded, changes+1, "the subscription the card pays records the change")
-		require.Equal(t, "updated", recorded[0].Decision)
+		require.Len(t, subscriptionChanges(t, a, sub.ID), changes, "the subscription still renews on the same card: its history records nothing")
 
 		// The same notice again, then NMI reporting the same card under a new
 		// one: neither changes anything.
@@ -137,7 +135,7 @@ func TestCardChanges(t *testing.T) {
 		runAccountUpdater(t, a, p, nmimock.ACUUpdated, reissue)
 		awaitCardUpdates(t, fleet, 2)
 		require.Equal(t, after, readCardRecord(t, a, *sub.PaymentMethodID), "a replayed notice changes nothing")
-		require.Len(t, cardChanges(t, a, sub.ID), changes+1, "and records nothing")
+		require.Len(t, subscriptionChanges(t, a, sub.ID), changes, "and records nothing")
 	})
 
 	t.Run("OR-J12-S87/a-proposal-computed-before-a-card-change-is-superseded-after-it", func(t *testing.T) {

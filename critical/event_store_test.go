@@ -107,9 +107,9 @@ func noStoreRefusals(t *testing.T) {
 	// Every event-store route answers 409 once its caller is authenticated,
 	// in process and over HTTP alike. Meters and limits need no store
 	// (OR-J23-S67).
-	_, err = a.alpha.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: billing.LeaseID(uuid.Must(uuid.NewV7()))})
+	_, err = a.alpha.SyncUsage(ctx, billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
-	_, err = a.alphaRemote.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: billing.LeaseID(uuid.Must(uuid.NewV7()))})
+	_, err = a.alphaRemote.SyncUsage(ctx, billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 	for _, path := range []string{"/v1/me/usage?currency=USD"} {
 		status, raw := a.request(t, http.MethodGet, path, "", nil)
@@ -273,7 +273,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 	w.engine = engine
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
-	_, err = client.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: billing.LeaseID(uuid.Must(uuid.NewV7()))})
+	_, err = client.SyncUsage(ctx, billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 }
 
@@ -330,7 +330,7 @@ func concurrentStoreMigrations(t *testing.T) {
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, client, customer, "funded", 1000)
-		settleUsage(t, client, newLease(), numbered(1, usageInput(customer, fmt.Sprintf("after-the-race-%d", i), 1))...)
+		settleUsage(t, client, newStream(), numbered(1, usageInput(customer, fmt.Sprintf("after-the-race-%d", i), 1))...)
 		balance(t, client, customer, 900, 100, 1000)
 	}
 }

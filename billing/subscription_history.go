@@ -98,7 +98,8 @@ type SubscriptionHistoryAttribution struct {
 	OperationID *ProviderIntentID `json:"operation_id,omitempty"`
 }
 
-// SubscriptionHistoryChange records actual card changes, and kind
+// SubscriptionHistoryChange records a change of the card a subscription
+// renews on (card_selection, default_card; a card's own update is not one), kind price, and kind
 // access: a provider read ending access a book supplied at the paid-through
 // it dated (GraceEndsAt from the book's end, absent when open-ended, to the
 // read's). Kind price_migration_blocked is a price migration's move that

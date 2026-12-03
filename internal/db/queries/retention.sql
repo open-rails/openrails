@@ -83,10 +83,10 @@ FROM (
         AND cs.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT le.merchant_id AS mid
-       FROM billing.leases le
-      WHERE (sqlc.narg(after)::uuid IS NULL OR le.merchant_id > sqlc.narg(after)::uuid)
-        AND le.last_sync_at < sqlc.arg(replay_cutoff)::timestamptz
+    (SELECT DISTINCT us.merchant_id AS mid
+       FROM billing.usage_streams us
+      WHERE (sqlc.narg(after)::uuid IS NULL OR us.merchant_id > sqlc.narg(after)::uuid)
+        AND us.last_sync_at < sqlc.arg(replay_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
@@ -98,7 +98,7 @@ FROM (
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE (sqlc.narg(after)::uuid IS NULL OR ut.merchant_id > sqlc.narg(after)::uuid)
-        AND ut.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
+        AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
         AND ut.period_ends_at < sqlc.arg(usage_totals_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
 ) q
@@ -201,12 +201,12 @@ WHERE (c.merchant_id, c.id, c.limit_key) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- A lease goes with its holds.
--- name: DeleteLeasesBefore :execrows
-DELETE FROM billing.leases l
-WHERE (l.merchant_id, l.id) IN (
+-- A usage stream goes with its holds.
+-- name: DeleteUsageStreamsBefore :execrows
+DELETE FROM billing.usage_streams s
+WHERE (s.merchant_id, s.id) IN (
     SELECT e.merchant_id, e.id
-    FROM billing.leases e
+    FROM billing.usage_streams e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.last_sync_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.last_sync_at
     LIMIT sqlc.arg(row_limit)::int
@@ -217,14 +217,14 @@ WHERE (l.merchant_id, l.id) IN (
 -- rows, unless a row of it is still unposted (its posting waits).
 -- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.print, t.lapse_at, t.lease_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.print, e.lapse_at, e.lease_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.print, t.lapse_at, t.stream_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.print, e.lapse_at, e.stream_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
       AND e.period_ends_at < sqlc.arg(cutoff)::timestamptz
       AND NOT EXISTS (SELECT 1 FROM billing.usage_totals u
           WHERE u.merchant_id = e.merchant_id AND u.customer_id = e.customer_id AND u.currency = e.currency
-            AND u.period_starts_at = e.period_starts_at AND u.lease_id <> '00000000-0000-0000-0000-000000000000'::uuid)
+            AND u.period_starts_at = e.period_starts_at AND u.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid)
     ORDER BY e.period_ends_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED

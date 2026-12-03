@@ -74,12 +74,12 @@ func TestFileOutboxReplaysWhatWasNotAcked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease := billing.LeaseID(uuid.Must(uuid.NewV7()))
-	items := []billing.OutboxItem{{LeaseID: lease, Usage: billing.LeaseUsage{N: 1, SourceID: "a"}}, {LeaseID: lease, Usage: billing.LeaseUsage{N: 2, SourceID: "b"}}}
+	stream := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
+	items := []billing.OutboxItem{{StreamID: stream, Usage: billing.UsageItem{N: 1, SourceID: "a"}}, {StreamID: stream, Usage: billing.UsageItem{N: 2, SourceID: "b"}}}
 	if err := o.Put(ctx, items); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.Ack(ctx, []billing.LeaseUsageRef{{LeaseID: lease, N: 1}}); err != nil {
+	if err := o.Ack(ctx, []billing.UsageItemRef{{StreamID: stream, N: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	o.close()

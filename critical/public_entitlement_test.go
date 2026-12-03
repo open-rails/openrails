@@ -689,7 +689,7 @@ func TestSubscriptionAccessRepair(t *testing.T) {
 				service := entitlements.NewEntitlementService(database, a.clock)
 				window := subscriptionAccessWindow(t, a, service, sub, start, end)
 				// Retained source drift is deliberate fixture state, not the normal chargeback writer.
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='canceled', cancel_type='chargeback', canceled_at=$1, ended_at=$1, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$2 AND id=$3", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status='canceled', cancel_type='chargeback', canceled_at=$1, ended_at=$1, row_version=row_version+1 WHERE merchant_id=$2 AND id=$3", closedAt, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 				require.NoError(t, err)
 				if removed {
 					// Another writer closed the windows as the boundary does.
@@ -849,7 +849,7 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 				a.clock.Advance(bound.Sub(a.clock.Now()))
 				start, end := bound.Add(time.Hour), bound.Add(3*time.Hour)
 				window := subscriptionAccessWindow(t, a, entitlements.NewEntitlementService(database, a.clock), sub, start, end)
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, unverified_reason=CASE WHEN $1='unverified' THEN 'awaiting_provider' END, cancel_type='user', canceled_at=$2, ended_at=$2, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$3 AND id=$4", status, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, unverified_reason=CASE WHEN $1='unverified' THEN 'awaiting_provider' END, cancel_type='user', canceled_at=$2, ended_at=$2, row_version=row_version+1 WHERE merchant_id=$3 AND id=$4", status, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 				require.NoError(t, err)
 				enableLifecycleMaintenance(t, a)
 				customer := sub.CustomerID.UUID()

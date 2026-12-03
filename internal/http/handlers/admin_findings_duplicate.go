@@ -121,7 +121,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	if dup.Status == models.StatusCanceled {
 		result["cancel"] = "noop_already_canceled"
 	} else {
-		if err := r.State.AdminSubscriptionService.CancelDuplicate(ctx, dup.ID, reason); err != nil {
+		if err := r.State.AdminSubscriptionService.CancelDuplicate(ctx, dup, reason); err != nil {
 			return fmt.Errorf("cancel %s: %w", dupID, err)
 		}
 		result["cancel"] = "canceled"

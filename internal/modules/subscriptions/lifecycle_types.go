@@ -58,6 +58,8 @@ type CreateMembershipParams struct {
 	// records now() (no provider timestamp).
 	PurchasedAt     *time.Time
 	PaymentMetadata map[string]any
+	// ProviderOrderRef is the NMI order an enrollment sale carried.
+	ProviderOrderRef string
 	// Paid is what an invoice's charge took for this membership, for its
 	// premium_started receipt only: the invoice records the payment.
 	Paid *Paid

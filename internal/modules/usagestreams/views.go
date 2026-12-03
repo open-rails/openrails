@@ -1,4 +1,4 @@
-package leases
+package usagestreams
 
 import (
 	"cmp"
@@ -27,7 +27,7 @@ import (
 
 // A view is where one customer stands on every limit its requests in one
 // currency may claim, read after the sync committed and leaving out the
-// syncing lease's own usage holds, which its gate counts itself. It
+// syncing stream's own usage holds, which its gate counts itself. It
 // reserves nothing and takes no lock. Usage is read only through
 // UsageReader.
 //
@@ -319,7 +319,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	}
 	if len(eligible) > 0 {
 		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptLease: &r.lease.ID,
+			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}

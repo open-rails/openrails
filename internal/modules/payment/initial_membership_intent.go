@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	hscharge "github.com/open-rails/openrails/internal/modules/payments/rails/hyperswitch"
 	"github.com/open-rails/openrails/internal/modules/payments/rails/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -514,7 +515,11 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			if paid {
 				transaction = receipt.TransactionID()
 			}
-			metadata := p.Staff.Metadata(map[string]any{"order_id": intents.NMIEnrollmentOrder(in), "provider_transaction_id": transaction})
+			order := intents.NMIEnrollmentOrder(in)
+			metadata := p.Staff.Metadata(map[string]any{"order_id": order, "provider_transaction_id": transaction})
+			if !rails.IsNMI(models.Rail(in.Rail)) || providerSub == "" {
+				order = "" // only an NMI schedule's first sale names its order before its schedule
+			}
 			if reversal := receipt.ReversalKind(); reversal != "" {
 				metadata["initial_payment_reversal"] = reversal
 			}
@@ -526,7 +531,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				}
 				canonicalPriceID = &id
 			}
-			created, _, err := h.Purchases.Lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, CanonicalPriceID: canonicalPriceID, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), RailSubscriptionID: &providerSub, TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata})
+			created, _, err := h.Purchases.Lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, CanonicalPriceID: canonicalPriceID, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), RailSubscriptionID: &providerSub, TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata, ProviderOrderRef: order})
 			if err != nil {
 				return err
 			}
@@ -666,7 +671,7 @@ func scanRemoteSubscriptions(ctx context.Context, subs railSubscriptionReader, c
 				out.unregistered = append(out.unregistered, sub.ID)
 				continue
 			}
-			if orderID != "" && subscriptionMetadataString(local.Metadata, "order_id") == orderID {
+			if orderID != "" && local.ProviderOrderRef == orderID {
 				out.registered = append(out.registered, sub.ID)
 			}
 		}
@@ -686,22 +691,6 @@ func nmiIntentClientName(psp, rail string) string {
 		return name
 	}
 	return strings.ToLower(strings.TrimSpace(rail))
-}
-
-// subscriptionMetadataString reads one string key off a subscription's raw
-// JSON metadata.
-func subscriptionMetadataString(raw json.RawMessage, key string) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return ""
-	}
-	if v, ok := m[key].(string); ok {
-		return strings.TrimSpace(v)
-	}
-	return ""
 }
 
 // finalize registers the confirmed remote subscription locally through the

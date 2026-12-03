@@ -157,14 +157,14 @@ and closes none.
 
 Usage needs an event store on ClickHouse: `Deps.ClickHouse`, with `Config.ClickHouse.Database` naming its database. Money stays in PostgreSQL. Whether `Deps.ClickHouse` is set decides what is served; no setting does.
 
-- **With ClickHouse:** usage reporting (`SyncLeases` and the `Gate`), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
+- **With ClickHouse:** usage reporting (`SyncUsage` and the `Gate`), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
 - **With PostgreSQL only:** subscriptions, one-time purchases, carts and checkout, entitlements, meters, limits and exact consumptions (`Consume`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
 
 Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `ApplyCatalog` refuses a document declaring metered prices, and `UpdateMerchantConfiguration` refuses the settings only usage reads. `NewGate` over the engine returns `billing.ErrEventStoreRequired`. Metered prices already stored stay dormant: `New` names them in one log line and a `consistency.dormant_usage` finding. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
 
 `New` creates or upgrades the ClickHouse database as it does PostgreSQL's schemas, and records the store's identity in PostgreSQL when one first attaches. It refuses a ClickHouse with another identity, an empty or different one, under a database that has used one, and refuses to start without ClickHouse while PostgreSQL holds usage the balances have not taken (`billing.ErrEventStoreRequired`, naming the merchants): only the store can post it. You open and close the connection.
 
-A customer's balance holds its usage as pending, in PostgreSQL, at once; usage posts to the balance once a day, after the day ends in the merchant's `accounting.timezone` (UTC by default), in the billing pass, before a usage invoice and before a credit lot's expiry, revocation or refund ([usage](client.md#usage-and-running-charges)). The event store holds what usage was: back it up nightly as you back up PostgreSQL ([backups](standalone.md#backup-and-restore)). While ClickHouse is out of reach, lease syncs answer 503 `service_unavailable` and pending usage cannot post (so its customer's lots cannot expire, be revoked or refunded); balances read and move as before.
+A customer's balance holds its usage as pending, in PostgreSQL, at once; usage posts to the balance once a day, after the day ends in the merchant's `accounting.timezone` (UTC by default), in the billing pass, before a usage invoice and before a credit lot's expiry, revocation or refund ([usage](client.md#usage-and-running-charges)). The event store holds what usage was: back it up nightly as you back up PostgreSQL ([backups](standalone.md#backup-and-restore)). While ClickHouse is out of reach, usage syncs answer 503 `service_unavailable` and pending usage cannot post (so its customer's lots cannot expire, be revoked or refunded); balances read and move as before.
 
 ## Merchants
 

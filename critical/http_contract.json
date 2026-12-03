@@ -267,7 +267,7 @@
     },
     {
       "method": "POST",
-      "path": "/v1/app/leases/sync",
+      "path": "/v1/app/usage/sync",
       "auth": "application",
       "feature": ""
     },
@@ -285,7 +285,7 @@
     },
     {
       "method": "POST",
-      "path": "/v1/app/consumptions/{id}/release",
+      "path": "/v1/app/consumptions/{id}/reverse",
       "auth": "application",
       "feature": ""
     },

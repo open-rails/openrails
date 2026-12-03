@@ -75,8 +75,6 @@ func engineUpgradeQuote(sub *models.Subscription, charged *uuid.UUID, current, t
 	if err != nil {
 		return terms, err
 	}
-	// An engine membership renews only from a paid agreement: the upgrade must
-	// charge something.
 	if quote.ChargeNow <= 0 {
 		return terms, ErrTierChangeCreditExceedsPrice
 	}

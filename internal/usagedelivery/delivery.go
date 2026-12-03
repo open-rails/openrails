@@ -1,4 +1,4 @@
-// Package usagedelivery hands committed lease usage to ClickHouse.
+// Package usagedelivery hands committed stream usage to ClickHouse.
 package usagedelivery
 
 import (
@@ -35,8 +35,8 @@ func (Args) InsertOpts() river.InsertOpts {
 // ErrPending means a quota read could undercount accepted usage.
 var ErrPending = fmt.Errorf("%w: accepted usage is awaiting delivery", eventstore.ErrUnavailable)
 
-// Enqueue commits the event payload and its wake with the lease settlement.
-func Enqueue(ctx context.Context, q *gen.Queries, merchantID, leaseID uuid.UUID, events []eventstore.UsageEvent) error {
+// Enqueue commits the event payload and its wake with the stream's settlement.
+func Enqueue(ctx context.Context, q *gen.Queries, merchantID, streamID uuid.UUID, events []eventstore.UsageEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -56,7 +56,7 @@ func Enqueue(ctx context.Context, q *gen.Queries, merchantID, leaseID uuid.UUID,
 		return err
 	}
 	id, err := q.CreateUsageDelivery(ctx, gen.CreateUsageDeliveryParams{
-		MerchantID: merchantID, LeaseID: leaseID, CustomerIds: customers, Events: payload,
+		MerchantID: merchantID, StreamID: streamID, CustomerIds: customers, Events: payload,
 	})
 	if err != nil {
 		return err

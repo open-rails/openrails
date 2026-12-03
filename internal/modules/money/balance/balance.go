@@ -76,7 +76,7 @@ const (
 )
 
 // UsageOperation is the operation of a charged failed usage item's
-// movements, at its lease and number.
+// movements, at its stream and number.
 func UsageOperation(eventType string) Operation {
 	return Operation(usageOpPrefix + strings.TrimSpace(eventType))
 }

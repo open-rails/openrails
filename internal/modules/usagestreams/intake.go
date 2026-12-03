@@ -1,4 +1,4 @@
-package leases
+package usagestreams
 
 import (
 	"github.com/open-rails/openrails/billing"
@@ -20,10 +20,10 @@ func (r *syncRun) intake(items []money.UsageItem) ([]money.UsageResult, error) {
 	return in.Results, nil
 }
 
-// identify gives a lease's usage item its intake identity.
-func (r *syncRun) identify(item *money.UsageItem, u billing.LeaseUsage) {
-	item.EventID = eventstore.LeaseEventID(billing.MerchantID(r.merchant), r.lease.ID, u.N)
-	item.LeaseID, item.N = r.lease.ID, u.N
+// identify gives a stream's usage item its intake identity.
+func (r *syncRun) identify(item *money.UsageItem, u billing.UsageItem) {
+	item.EventID = eventstore.StreamEventID(billing.MerchantID(r.merchant), r.stream.ID, u.N)
+	item.StreamID, item.N = r.stream.ID, u.N
 	if item.Source == "" {
 		item.Source, item.SourceID = u.Source, u.SourceID
 	}

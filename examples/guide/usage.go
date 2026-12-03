@@ -44,7 +44,7 @@ func CastVote(ctx context.Context, bill *openrails.Client, idempotencyKey string
 		return errNoVotesLeft(vote.Refusal.ResetsAt) // limit_reached until the line resets, or allowance_not_granted
 	}
 	if err := castVote(ctx, customer, gallery); err != nil {
-		_, _ = bill.ReleaseConsumption(ctx, vote.ID)
+		_, _ = bill.ReverseConsumption(ctx, vote.ID)
 		return err
 	}
 	for _, line := range vote.Limits { // the customer's line on the meter, after this vote

@@ -69,11 +69,11 @@ func TestCreditExpiry(t *testing.T) {
 		// The lapsed lot is in the balance, and a view offers it, until
 		// its expiry posts.
 		w.clock.Advance(time.Hour + time.Second)
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.EqualValues(t, 1500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
 		balance(t, w.alpha, customer, 1500, 0, 1500)
 		runRegistered(t, startFleet(t, w), "openrails.billing_pass", 1)
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
 		balance(t, w.alpha, customer, 500, 0, 500)
 	})

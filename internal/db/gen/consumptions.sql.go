@@ -13,7 +13,7 @@ import (
 )
 
 const getConsumption = `-- name: GetConsumption :many
-SELECT customer_id, limit_key, meter_key, units, idempotency_key, window_starts_at, window_ends_at, released_at, created_at
+SELECT customer_id, limit_key, meter_key, units, idempotency_key, window_starts_at, window_ends_at, reversed_at, created_at
 FROM billing.consumptions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 ORDER BY limit_key
@@ -32,7 +32,7 @@ type GetConsumptionRow struct {
 	IdempotencyKey string
 	WindowStartsAt time.Time
 	WindowEndsAt   *time.Time
-	ReleasedAt     *time.Time
+	ReversedAt     *time.Time
 	CreatedAt      time.Time
 }
 
@@ -53,7 +53,7 @@ func (q *Queries) GetConsumption(ctx context.Context, arg GetConsumptionParams) 
 			&i.IdempotencyKey,
 			&i.WindowStartsAt,
 			&i.WindowEndsAt,
-			&i.ReleasedAt,
+			&i.ReversedAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -108,7 +108,7 @@ const listConsumedLimitUnits = `-- name: ListConsumedLimitUnits :many
 SELECT window_starts_at, LEAST(sum(units), 9223372036854775807)::bigint AS units
 FROM billing.consumptions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND limit_key = $3::text AND released_at IS NULL
+  AND limit_key = $3::text AND reversed_at IS NULL
   AND window_starts_at BETWEEN $4::timestamptz AND $5::timestamptz
 GROUP BY window_starts_at
 ORDER BY window_starts_at
@@ -127,7 +127,7 @@ type ListConsumedLimitUnitsRow struct {
 	Units          int64
 }
 
-// One customer's unreleased units of one limit in windows that start within
+// One customer's unreversed units of one limit in windows that start within
 // [from_at, to_at].
 func (q *Queries) ListConsumedLimitUnits(ctx context.Context, arg ListConsumedLimitUnitsParams) ([]ListConsumedLimitUnitsRow, error) {
 	rows, err := q.db.Query(ctx, listConsumedLimitUnits,
@@ -159,7 +159,7 @@ const listConsumedUnits = `-- name: ListConsumedUnits :many
 SELECT customer_id, limit_key, window_starts_at, LEAST(sum(units), 9223372036854775807)::bigint AS units
 FROM billing.consumptions
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-  AND released_at IS NULL AND (window_ends_at IS NULL OR window_ends_at > $3::timestamptz)
+  AND reversed_at IS NULL AND (window_ends_at IS NULL OR window_ends_at > $3::timestamptz)
 GROUP BY customer_id, limit_key, window_starts_at
 ORDER BY customer_id, limit_key, window_starts_at
 `
@@ -177,7 +177,7 @@ type ListConsumedUnitsRow struct {
 	Units          int64
 }
 
-// The customers' unreleased units in windows that end after since or never,
+// The customers' unreversed units in windows that end after since or never,
 // by limit and window. The sum saturates at the bigint bound.
 func (q *Queries) ListConsumedUnits(ctx context.Context, arg ListConsumedUnitsParams) ([]ListConsumedUnitsRow, error) {
 	rows, err := q.db.Query(ctx, listConsumedUnits, arg.MerchantID, arg.CustomerIds, arg.Since)
@@ -205,7 +205,7 @@ func (q *Queries) ListConsumedUnits(ctx context.Context, arg ListConsumedUnitsPa
 }
 
 const listConsumptionsByKey = `-- name: ListConsumptionsByKey :many
-SELECT id, limit_key, meter_key, units, window_starts_at, window_ends_at, released_at, created_at
+SELECT id, limit_key, meter_key, units, window_starts_at, window_ends_at, reversed_at, created_at
 FROM billing.consumptions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND idempotency_key = $3::text
@@ -225,7 +225,7 @@ type ListConsumptionsByKeyRow struct {
 	Units          int64
 	WindowStartsAt time.Time
 	WindowEndsAt   *time.Time
-	ReleasedAt     *time.Time
+	ReversedAt     *time.Time
 	CreatedAt      time.Time
 }
 
@@ -245,7 +245,7 @@ func (q *Queries) ListConsumptionsByKey(ctx context.Context, arg ListConsumption
 			&i.Units,
 			&i.WindowStartsAt,
 			&i.WindowEndsAt,
-			&i.ReleasedAt,
+			&i.ReversedAt,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -258,20 +258,20 @@ func (q *Queries) ListConsumptionsByKey(ctx context.Context, arg ListConsumption
 	return items, nil
 }
 
-const releaseConsumption = `-- name: ReleaseConsumption :execrows
-UPDATE billing.consumptions SET released_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND released_at IS NULL
+const reverseConsumption = `-- name: ReverseConsumption :execrows
+UPDATE billing.consumptions SET reversed_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND reversed_at IS NULL
 `
 
-type ReleaseConsumptionParams struct {
-	ReleasedAt time.Time
+type ReverseConsumptionParams struct {
+	ReversedAt time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// Releasing again keeps the first release's instant.
-func (q *Queries) ReleaseConsumption(ctx context.Context, arg ReleaseConsumptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseConsumption, arg.ReleasedAt, arg.MerchantID, arg.ID)
+// Reversing again keeps the first reversal's instant.
+func (q *Queries) ReverseConsumption(ctx context.Context, arg ReverseConsumptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reverseConsumption, arg.ReversedAt, arg.MerchantID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

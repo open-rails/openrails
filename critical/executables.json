@@ -267,7 +267,7 @@
       "TestProcessRecovery/OR-J14-S05/settled-renewal-survives-death-before-queue-ack"
     ],
     "OR-J14-S06": [
-      "TestRenewalAgreements/OR-J14-S06/each-paid-agreement-renews-once-and-two-refuse"
+      "TestRenewalAgreements/OR-J14-S06/each-paid-period-renews-once-from-its-subscription"
     ],
     "OR-J14-S07": [
       "TestCalendarSubscription/OR-J14-S07/calendar-anchor-survives-short-month-restart-and-archive"
@@ -460,6 +460,9 @@
     "OR-J17-S24": [
       "TestSubscriptions/OR-J17-S24/a-customers-cancel-stores-none-of-their-words"
     ],
+    "OR-J17-S25": [
+      "TestCancellationRecoveryContracts/OR-J17-S25/a-staff-cancel-runs-on-the-lifecycle-it-was-decided-on"
+    ],
     "OR-J18-S01": [
       "TestSubscriptionChangeContracts/OR-J18-S01/staff-preview-and-scheduled-change-agree-at-renewal"
     ],
@@ -601,7 +604,7 @@
       "TestGate/OR-J23-S24/refusals-are-verdicts-and-openrails-down-is-unavailable"
     ],
     "OR-J23-S27": [
-      "TestGate/OR-J23-S27/closing-a-gate-ends-its-lease-and-releases-what-it-had"
+      "TestGate/OR-J23-S27/closing-a-gate-ends-its-usage-stream-and-releases-what-it-had"
     ],
     "OR-J23-S33": [
       "TestLimitDecisions/OR-J23-S33/rated-spend-from-usd-and-eur-shares-one-metered-limit"
@@ -628,73 +631,73 @@
       "TestUsageContracts/OR-J24-S05/charged-failure-replayed-past-its-key-window-charges-once"
     ],
     "OR-J24-S06": [
-      "TestLeaseSyncs/OR-J24-S06/a-lost-reply-resends-a-gap-is-refused"
+      "TestUsageStreamSyncs/OR-J24-S06/a-lost-reply-resends-a-gap-is-refused"
     ],
     "OR-J24-S07": [
-      "TestLeaseSyncs/OR-J24-S07/a-new-process-resends-a-dead-leases-outbox-once"
+      "TestUsageStreamSyncs/OR-J24-S07/a-new-process-resends-a-dead-streams-outbox-once"
     ],
     "OR-J24-S08": [
-      "TestLeaseSyncs/OR-J24-S08/a-batch-job-that-loses-its-first-reply-posts-once"
+      "TestUsageStreamSyncs/OR-J24-S08/a-batch-job-that-loses-its-first-reply-posts-once"
     ],
     "OR-J24-S09": [
-      "TestLeaseSyncs/OR-J24-S09/a-batch-is-priced-on-its-total"
+      "TestUsageStreamSyncs/OR-J24-S09/a-batch-is-priced-on-its-total"
     ],
     "OR-J24-S10": [
-      "TestLeaseSyncs/OR-J24-S10/periods-and-rate-card-revisions-are-priced-apart"
+      "TestUsageStreamSyncs/OR-J24-S10/periods-and-rate-card-revisions-are-priced-apart"
     ],
     "OR-J24-S11": [
-      "TestLeaseSyncs/OR-J24-S11/a-day-posts-once-and-a-top-up-posts-nothing"
+      "TestUsageStreamSyncs/OR-J24-S11/a-day-posts-once-and-a-top-up-posts-nothing"
     ],
     "OR-J24-S14": [
-      "TestLeaseSyncs/OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled"
+      "TestUsageStreamSyncs/OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled"
     ],
     "OR-J24-S16": [
-      "TestLeaseSyncs/OR-J24-S16/a-closed-lease-settles-and-clears-its-usage-holds"
+      "TestUsageStreamSyncs/OR-J24-S16/a-closed-stream-settles-and-clears-its-usage-holds"
     ],
     "OR-J24-S18": [
-      "TestLeaseVersions/OR-J24-S18/a-lapsed-leases-usage-holds-count-nowhere-until-it-syncs-again"
+      "TestUsageStreamVersions/OR-J24-S18/a-lapsed-streams-usage-holds-count-nowhere-until-it-syncs-again"
     ],
     "OR-J24-S19": [
-      "TestLeaseVersions/OR-J24-S19/lease-ids-are-uuidv7-an-id-past-the-replay-horizon-is-not-found-and-a-usage-only-close-ends-an-earlier-lease"
+      "TestUsageStreamVersions/OR-J24-S19/stream-ids-are-uuidv7-an-id-past-the-replay-horizon-is-not-found-and-a-usage-only-close-ends-an-earlier-stream"
     ],
     "OR-J24-S20": [
-      "TestLeaseVersions/OR-J24-S20/views-price-with-the-cards-in-force-and-gate-usage-settles-at-them"
+      "TestUsageStreamVersions/OR-J24-S20/views-price-with-the-cards-in-force-and-gate-usage-settles-at-them"
     ],
     "OR-J24-S21": [
-      "TestLeaseVersions/OR-J24-S21/what-a-days-usage-leaves-owed-is-dated-on-its-day"
+      "TestUsageStreamVersions/OR-J24-S21/what-a-days-usage-leaves-owed-is-dated-on-its-day"
     ],
     "OR-J24-S22": [
-      "TestLeaseVersions/OR-J24-S22/usage-after-a-credit-lot-lapses-never-draws-it"
+      "TestUsageStreamVersions/OR-J24-S22/usage-after-a-credit-lot-lapses-never-draws-it"
     ],
     "OR-J24-S23": [
-      "TestLeaseVersions/OR-J24-S23/a-lease-keeps-refused-items-numbers-and-codes-within-its-bound"
+      "TestUsageStreamVersions/OR-J24-S23/a-stream-keeps-refused-items-numbers-and-codes-within-its-bound"
     ],
     "OR-J24-S24": [
-      "TestLeaseVersions/OR-J24-S24/views-answer-per-customer-and-a-host-stated-set-claims-only-money"
+      "TestUsageStreamVersions/OR-J24-S24/views-answer-per-customer-and-a-host-stated-set-claims-only-money"
     ],
     "OR-J24-S25": [
-      "TestLeaseVersions/OR-J24-S25/changing-the-customers-tier-keeps-metered-usage-in-the-current-month"
+      "TestUsageStreamVersions/OR-J24-S25/changing-the-customers-tier-keeps-metered-usage-in-the-current-month"
     ],
     "OR-J24-S26": [
-      "TestLeaseVersions/OR-J24-S26/a-view-never-opens-a-session-and-the-first-use-opens-it-at-its-admission"
+      "TestUsageStreamVersions/OR-J24-S26/a-view-never-opens-a-session-and-the-first-use-opens-it-at-its-admission"
     ],
     "OR-J24-S27": [
-      "TestLeaseVersions/OR-J24-S27/admit-while-positive-admits-the-crossing-request-once"
+      "TestUsageStreamVersions/OR-J24-S27/admit-while-positive-admits-the-crossing-request-once"
     ],
     "OR-J24-S29": [
-      "TestLeaseVersions/OR-J24-S29/concurrent-syncs-on-the-same-customers-never-deadlock"
+      "TestUsageStreamVersions/OR-J24-S29/concurrent-syncs-on-the-same-customers-never-deadlock"
     ],
     "OR-J24-S31": [
-      "TestLeaseVersions/OR-J24-S31/a-sync-with-a-held-customer-or-posting-lock-fails-fast-and-retries-once"
+      "TestUsageStreamVersions/OR-J24-S31/a-sync-with-a-held-customer-or-posting-lock-fails-fast-and-retries-once"
     ],
     "OR-J24-S32": [
-      "TestLeaseVersions/OR-J24-S32/different-customer-tiers-are-enforced-at-their-catalog-capacities"
+      "TestUsageStreamVersions/OR-J24-S32/different-customer-tiers-are-enforced-at-their-catalog-capacities"
     ],
     "OR-J24-S33": [
-      "TestLeaseVersions/OR-J24-S33/usage-without-a-grant-opens-no-window-and-a-lapsed-grants-windows-keep-counting"
+      "TestUsageStreamVersions/OR-J24-S33/usage-without-a-grant-opens-no-window-and-a-lapsed-grants-windows-keep-counting"
     ],
     "OR-J24-S34": [
-      "TestLeaseVersions/OR-J24-S34/a-full-backlog-across-a-thousand-customers-settles-whole-across-syncs"
+      "TestUsageStreamVersions/OR-J24-S34/a-full-backlog-across-a-thousand-customers-settles-whole-across-syncs"
     ],
     "OR-J24-S36": [
       "TestUsageContracts/OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage"
@@ -1256,7 +1259,7 @@
       "TestCreditExpiry/OR-J22-S06/the-expiry-pass-posts-a-lapsed-arrears-credit-lot"
     ],
     "OR-J29-S08": [
-      "TestBackgroundJobs/OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-leases"
+      "TestBackgroundJobs/OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-usage-streams"
     ],
     "OR-J19-S05": [
       "TestPriceMigrationContracts/OR-J19-S05/a-target-archived-since-moves-no-one"
@@ -2378,7 +2381,7 @@
       "TestAllowances/OR-J23-S63/forty-concurrent-votes-take-exactly-ten"
     ],
     "OR-J23-S64": [
-      "TestAllowances/OR-J23-S64/a-released-vote-comes-back-and-a-retry-replays-its-consumption"
+      "TestAllowances/OR-J23-S64/a-reversed-vote-comes-back-and-a-retry-replays-its-consumption"
     ],
     "OR-J23-S65": [
       "TestAllowances/OR-J23-S65/unpriced-usage-is-admitted-at-zero-and-billed-nothing-and-a-priced-meter-is-not-consumed"
@@ -2390,10 +2393,10 @@
       "TestAllowances/OR-J23-S67/allowances-need-no-event-store"
     ],
     "OR-J24-S37": [
-      "TestLeaseSyncs/OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before"
+      "TestUsageStreamSyncs/OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before"
     ],
     "OR-J24-S38": [
-      "TestLeaseSyncs/OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-limit"
+      "TestUsageStreamSyncs/OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-limit"
     ],
     "OR-J24-S39": [
       "TestEventStore/OR-J24-S39/without-clickhouse-usage-answers-event-store-required-and-the-rest-works/usage-catalog-routes-client-and-gate",
@@ -2493,13 +2496,13 @@
       "TestConsoleFirstRun/OR-J01-S61/the-team-is-the-merchants-with-preset-roles-and-server-operators-are-apart"
     ],
     "OR-J24-S42": [
-      "TestLeaseSyncs/OR-J24-S42/missing-fx-retries-capture-and-refuses-only-the-affected-view"
+      "TestUsageStreamSyncs/OR-J24-S42/missing-fx-retries-capture-and-refuses-only-the-affected-view"
     ],
     "OR-J24-S43": [
-      "TestLeaseSyncs/OR-J24-S43/usage-counts-on-the-correct-side-of-a-millisecond-limit-reset"
+      "TestUsageStreamSyncs/OR-J24-S43/usage-counts-on-the-correct-side-of-a-millisecond-limit-reset"
     ],
     "OR-J24-S45": [
-      "TestLeaseSyncs/OR-J24-S45/a-usage-hold-naming-a-customer-another-transaction-spends-does-not-wait"
+      "TestUsageStreamSyncs/OR-J24-S45/a-usage-hold-naming-a-customer-another-transaction-spends-does-not-wait"
     ],
     "OR-J24-S47": [
       "TestUsageStore/OR-J24-S47/committed-usage-survives-a-crash-and-recovers-without-a-resend"
@@ -2529,7 +2532,7 @@
       "TestUsageStore/OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store"
     ],
     "OR-J24-S55": [
-      "TestUsageStore/OR-J24-S55/equal-lease-ids-and-numbers-under-two-merchants-stay-apart"
+      "TestUsageStore/OR-J24-S55/equal-stream-ids-and-numbers-under-two-merchants-stay-apart"
     ],
     "OR-J24-S56": [
       "TestUsageStore/OR-J24-S56/a-day-posts-once-it-ends-in-the-merchants-accounting-zone"
@@ -2823,7 +2826,7 @@
       "TestMerchantUnits/OR-J48-S10/a-period-whose-price-falls-takes-back-forgiveness-first"
     ],
     "OR-J48-S11": [
-      "TestMerchantUnits/OR-J48-S11/a-lease-sync-takes-usage-in-a-declared-unit-only"
+      "TestMerchantUnits/OR-J48-S11/a-usage-sync-takes-usage-in-a-declared-unit-only"
     ],
     "OR-J48-S12": [
       "TestMerchantUnits/OR-J48-S12/the-first-balance-in-a-unit-takes-the-units-lock"
@@ -2996,10 +2999,10 @@
       "TestEventStore/OR-J24-S69/the-servers-default-clickhouse-is-optional-and-a-named-one-is-waited-for"
     ],
     "OR-J24-S70": [
-      "TestLeaseVersions/OR-J24-S70/a-sync-out-of-time-settles-a-prefix-and-the-next-continues-where-it-stopped"
+      "TestUsageStreamVersions/OR-J24-S70/a-sync-out-of-time-settles-a-prefix-and-the-next-continues-where-it-stopped"
     ],
     "OR-J24-S71": [
-      "TestLeaseSyncs/OR-J24-S71/usage-past-the-balance-is-pending-and-posts-as-owed"
+      "TestUsageStreamSyncs/OR-J24-S71/usage-past-the-balance-is-pending-and-posts-as-owed"
     ],
     "OR-J24-S72": [
       "TestUsageRecovery/OR-J24-S72/a-resend-after-a-lost-reply-adds-nothing-to-pending"
@@ -3352,10 +3355,13 @@
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-a-unit"
     ],
     "OR-J24-S91": [
-      "TestLeaseVersions/OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored"
+      "TestUsageStreamVersions/OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored"
     ],
     "OR-J24-S92": [
-      "TestLeaseVersions/OR-J24-S92/a-lapsed-grant-counts-usage-in-the-windows-its-access-reached-used-or-not"
+      "TestUsageStreamVersions/OR-J24-S92/a-lapsed-grant-counts-usage-in-the-windows-its-access-reached-used-or-not"
+    ],
+    "OR-J24-S93": [
+      "TestUsageStreamVersions/OR-J24-S93/the-usage-sync-names-its-usage-stream-on-the-wire"
     ],
     "OR-J25-S47": [
       "TestLowBalanceAmounts/OR-J25-S47/usage-that-leaves-the-amount-is-low"
@@ -4454,7 +4460,7 @@
       "TestBalanceHolds/OR-J23-S71/a-hold-that-settles-lower-returns-the-difference"
     ],
     "OR-J23-S72": [
-      "TestBalanceHolds/OR-J23-S72/a-lapsed-lease-releases-its-balance-holds"
+      "TestBalanceHolds/OR-J23-S72/a-lapsed-usage-stream-releases-its-balance-holds"
     ],
     "OR-J23-S73": [
       "TestBalanceHolds/OR-J23-S73/two-gates-racing-long-jobs-on-a-small-prepaid-balance-overshoot-at-most-the-bound"

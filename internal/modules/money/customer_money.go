@@ -118,7 +118,7 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		return nil, err
 	}
 	now := s.now()
-	heldRows, err := q.ListBalanceHeld(ctx, gen.ListBalanceHeldParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, LeaseLiveSince: limits.LeaseLiveSince(now)})
+	heldRows, err := q.ListBalanceHeld(ctx, gen.ListBalanceHeldParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, StreamLiveSince: limits.StreamLiveSince(now)})
 	if err != nil {
 		return nil, err
 	}
