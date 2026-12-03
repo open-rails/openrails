@@ -2012,7 +2012,12 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if err != nil {
 			return err
 		}
+		// The provider's whole answer, classified, as the usage engine reads
+		// it; its decline code alone when the caller has no more.
 		classified := decline.Classify(string(subscription.Rail), normalize.FromPtr(params.FailureCode))
+		if params.Classified != nil {
+			classified = *params.Classified
+		}
 		decision, err := collection.Decline(policy, c, collection.Answer{Decline: classified, Action: params.Decline, At: declined,
 			RetryAfter: params.RetryAfter, Customer: params.CustomerAttempt && !params.Terminal, Terminal: params.Terminal,
 			ProviderRetries: subscription.CollectionPolicy == models.CollectionPolicyNMISchedule, ProviderGraceEnds: params.GraceEndsAt.UTC()})

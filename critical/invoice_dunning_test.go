@@ -63,10 +63,11 @@ func cycleBills(t *testing.T, w *world, id billing.SubscriptionID, due time.Time
 
 func TestInvoiceDunning(t *testing.T) {
 	t.Run("OR-J26-S80/a-usage-invoice-and-a-renewal-are-dunned-by-one-engine-and-collected-by-one-pass", func(t *testing.T) {
-		// One policy: a cycle under four weeks retries 12 and 36 hours after a
-		// decline; a try-again answer is retried 30 minutes on.
+		// One policy: every cycle from four days (the weekly renewal's, the
+		// monthly usage invoice's) retries 12 and 36 hours after a decline; a
+		// try-again answer is retried 30 minutes on.
 		a, p, customer := usageBillingWorld(t, false, dunningPolicy(billing.DunningPolicy{Tiers: []billing.DunningTier{
-			{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{12, 36}}, {RetryAfterHours: []int{36, 84, 132, 204}},
+			{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{12, 36}}, {RetryAfterHours: []int{12, 36}},
 		}, TransientRetryMinutes: ptr([]int{30})}))
 		// alice also holds a weekly membership OpenRails renews on NMI.
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "engine-membership", DisplayName: "Engine membership", Entitlements: []string{"engine:member"}})
@@ -477,8 +478,10 @@ func TestInvoiceDunning(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S210/a-lowered-policy-ends-a-spent-usage-case-at-its-due-retry", func(t *testing.T) {
+		// The usage invoice bills its month: its cycle is in the tier from four
+		// weeks, which every policy here sets alike.
 		tiers := func(retries ...int) []billing.DunningTier {
-			return []billing.DunningTier{{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: retries}, {RetryAfterHours: []int{36, 84, 132, 204}}}
+			return []billing.DunningTier{{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: retries}, {RetryAfterHours: retries}}
 		}
 		a, p, customer := usageBillingWorld(t, false, dunningPolicy(billing.DunningPolicy{Tiers: tiers(12, 36), TransientRetryMinutes: ptr([]int{})}))
 		p.core.SetDecline("4242", "202")

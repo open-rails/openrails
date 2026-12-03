@@ -287,17 +287,18 @@ func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.Billin
 		// A stale refusal is still forensic evidence, but cannot dunn a later
 		// period or overwrite a recovery observed while this attempt ran.
 		if (sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) && failures == p.FailureCount {
-			action := decline.ClassifyEvidence(answer).Action
+			verdict := decline.ClassifyEvidence(answer)
+			action := verdict.Action
 			certainty := ""
 			if action == decline.NonRecoverable {
 				certainty = collection.CertaintyNonRetryableDecline
 			}
 			blocked := ""
-			if verdict := destructive.New(d).Check(ctx, in.MerchantID); !verdict.Allowed {
-				blocked = verdict.Reason
+			if gate := destructive.New(d).Check(ctx, in.MerchantID); !gate.Allowed {
+				blocked = gate.Reason
 			}
 			reason := "rebill declined"
-			err = h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: models.Rail(p.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, TerminalBlocked: blocked, DeclinedAt: refusal.decline().At})
+			err = h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: models.Rail(p.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Classified: &verdict, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, TerminalBlocked: blocked, DeclinedAt: refusal.decline().At})
 			if err != nil {
 				return err
 			}
