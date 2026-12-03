@@ -262,12 +262,13 @@ func TestUsageSeries(t *testing.T) {
 		from, to := calendarDayStart(day, time.UTC), calendarDayStart(day, time.UTC).AddDate(0, 0, 1)
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: from, To: to})
 		require.NoError(t, err)
-		require.Equal(t, compute(2, 80), report.Rows, "each item at the price it was taken at")
-		require.EqualValues(t, 20, report.Discount, "the fall is its own line")
+		require.Equal(t, compute(2, 60), report.Rows, "the day is priced as read: the price of its total")
+		require.Zero(t, report.Discount, "the fall within the day is netted in it")
 		require.Equal(t, posted, report.Rows[0].Amount-report.Discount, "the report less its discount is what posted")
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour, From: from, To: to})
 		require.NoError(t, err)
 		amount, _, discount := seriesTotal(series)
+		require.Equal(t, [2]int64{80, 20}, [2]int64{amount, discount}, "by hour the fall is the crossing hour's discount")
 		require.Equal(t, posted, amount-discount, "so is the series'")
 		for _, b := range series.Buckets {
 			if b.Discount != 0 {

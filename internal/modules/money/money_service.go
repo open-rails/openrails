@@ -153,6 +153,28 @@ type AdmissionCapacity struct {
 // Unposted is what the balance has not taken: pending usage and accrual.
 func (c AdmissionCapacity) Unposted() int64 { return satAdd(c.Pending, c.Accrued) }
 
+// CreditLine is what is left of an arrears account's credit line; none
+// prepaid.
+func (c AdmissionCapacity) CreditLine() int64 {
+	if c.BillingMode != BillingModeArrears {
+		return 0
+	}
+	return max(c.CreditLimit-c.OutstandingOwed, 0)
+}
+
+// Standing is what the customer may spend before its pending usage: the
+// balance and credit line less what it owes (prepaid; the credit line has
+// it already) and its running charges' accrual. It is PostgreSQL's alone and
+// moves only with a posting, payment, grant or lot; admission takes pending
+// usage off it.
+func (c AdmissionCapacity) Standing() int64 {
+	s := satAdd(satSub(c.Balance, c.Accrued), c.CreditLine())
+	if c.BillingMode != BillingModeArrears {
+		s = satSub(s, c.OutstandingOwed)
+	}
+	return s
+}
+
 func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued int64) AdmissionCapacity {
 	return AdmissionCapacity{
 		Balance:         row.Balance,

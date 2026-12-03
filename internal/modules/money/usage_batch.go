@@ -43,33 +43,47 @@ func (s *MoneyService) ViewCapacities(ctx context.Context, q *gen.Queries, custo
 	return out, failed, nil
 }
 
-// capacities reads the customers' balances, pending usage (the event
-// store's, for the accounts queued for posting, in one read) and accrual.
+// capacities reads the customers' standings and their pending usage (the
+// event store's, for the accounts queued for posting, in one read).
 func (s *MoneyService) capacities(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, currency string) (map[uuid.UUID]AdmissionCapacity, error) {
-	rows, err := q.ListViewCapacities(ctx, gen.ListViewCapacitiesParams{MerchantID: merchantID, Currency: currency, CustomerIds: customers})
+	out, queued, err := s.standings(ctx, q, merchantID, customers, currency)
 	if err != nil {
 		return nil, err
-	}
-	var queued []uuid.UUID
-	for _, r := range rows {
-		if r.Queued {
-			queued = append(queued, r.CustomerID)
-		}
 	}
 	pending, err := s.pendingUsage(ctx, q, merchantID, currency, queued)
 	if err != nil {
 		return nil, err
 	}
-	accrued, err := balance.Accrued(ctx, q, merchantID, currency, customers, s.now())
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[uuid.UUID]AdmissionCapacity, len(rows))
-	for _, r := range rows {
-		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Pending: pending[r.CustomerID], Accrued: accrued[r.CustomerID], BillingMode: r.BillingMode,
-			CreditLimit: r.CreditLimitAmount, OutstandingOwed: r.OutstandingOwed}
+	for c, p := range pending {
+		capacity := out[c]
+		capacity.Pending = p
+		out[c] = capacity
 	}
 	return out, nil
+}
+
+// standings reads what PostgreSQL holds of the customers' capacities: their
+// balances, owed, credit settings and accrual, all of Standing but pending
+// usage; and which are queued for posting, the only ones with any.
+func (s *MoneyService) standings(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, currency string) (map[uuid.UUID]AdmissionCapacity, []uuid.UUID, error) {
+	rows, err := q.ListViewCapacities(ctx, gen.ListViewCapacitiesParams{MerchantID: merchantID, Currency: currency, CustomerIds: customers})
+	if err != nil {
+		return nil, nil, err
+	}
+	accrued, err := balance.Accrued(ctx, q, merchantID, currency, customers, s.now())
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make(map[uuid.UUID]AdmissionCapacity, len(rows))
+	var queued []uuid.UUID
+	for _, r := range rows {
+		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Accrued: accrued[r.CustomerID], BillingMode: r.BillingMode,
+			CreditLimit: r.CreditLimitAmount, OutstandingOwed: r.OutstandingOwed}
+		if r.Queued {
+			queued = append(queued, r.CustomerID)
+		}
+	}
+	return out, queued, nil
 }
 
 // FinishUsageActions checks the balances usage moved, in the transaction
