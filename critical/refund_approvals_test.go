@@ -404,29 +404,6 @@ func TestRefundApprovals(t *testing.T) {
 			require.Nil(t, item.ClearedAt, "%s stays open", item.Key)
 		}
 	})
-	t.Run("OR-J20-S207/a-stripe-refund-action-re-reads-the-charge-behind-an-invoice-recorded-payment", func(t *testing.T) {
-		a, accounts, sub := stripeMembership(t)
-		armDestructive(t, a, true)
-		stripe := accounts.accounts["sk_test_old"].core
-		// Stripe's invoice recorded the membership's charge: the payment
-		// names the invoice, its charge in its metadata.
-		payment := customerPayment(t, a, sub.CustomerID)
-		require.True(t, strings.HasPrefix(payment.TransactionID, "in_"), payment.TransactionID)
-		incident := raiseRecommendationOn(t, a, incidents.ChargeUnexpected, "payment:"+payment.ID.UUID().String(), recommend.RefundChargeRec(payment.ID, 0, billing.RefundOther))
-		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		status, raw := actOn(t, a, person, incident, incidents.ActionRefundCharge, billing.IncidentActionParams{Reason: "refund the membership"})
-		require.Equal(t, http.StatusOK, status, string(raw))
-		require.False(t, accounts.read("sk_test_old", "/v1/charges/"+payment.TransactionID), "the invoice is no charge to read")
-		fleet := startFleet(t, a.world)
-		eventually(t, func() bool {
-			wakeJobs(t, fleet, "openrails.provider_operation")
-			return len(stripe.Submitted("/v1/refunds")) == 1
-		}, time.Minute, 50*time.Millisecond, "Stripe refunds the charge once")
-		eventually(t, func() bool {
-			charge, err := a.alpha.Payments().Get(t.Context(), payment.ID)
-			return err == nil && charge.AmountRefunded == charge.Amount
-		}, time.Minute, 50*time.Millisecond, "the membership's charge is refunded")
-	})
 	t.Run("OR-J20-S208/a-duplicate-purchases-cancel-and-refund-after-the-kept-one-ended-sends-nothing", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		armDestructive(t, a, true)

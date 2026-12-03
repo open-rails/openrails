@@ -426,24 +426,16 @@ func rereadCharge(r *httprequest.Request, paymentID uuid.UUID) error {
 	if payment.PspID == nil {
 		return paramErrorf("payment %s names no PSP to refund it at", billing.PaymentID(paymentID))
 	}
-	// The charge its refund reaches: a Stripe payment an invoice recorded
-	// names the invoice (in_), its charge or payment intent in its metadata.
-	charge := payment.TransactionID
-	if payment.Rail == models.RailStripe {
-		if charge, err = subscriptions.ResolveStripeRefundTarget(payment); err != nil {
-			return paramErrorf("payment %s names no Stripe charge to refund: %v", billing.PaymentID(paymentID), err)
-		}
-	}
-	standing, err := r.State.PullClients().ReadCharge(ctx, mid, *payment.PspID, charge, payment.OccurredAt)
+	standing, err := r.State.PullClients().ReadCharge(ctx, mid, *payment.PspID, payment.TransactionID, payment.OccurredAt)
 	switch {
 	case errors.Is(err, reconcile.ErrUnreadable):
 		return paramErrorf("payment %s's PSP cannot be read back: refund it at the provider, then dismiss the item", billing.PaymentID(paymentID))
 	case err != nil:
-		return fmt.Errorf("re-read charge %s at its PSP: %w", charge, err)
+		return fmt.Errorf("re-read charge %s at its PSP: %w", payment.TransactionID, err)
 	case !standing.Settled:
-		return factsMovedf("the PSP no longer holds charge %s settled", charge)
+		return factsMovedf("the PSP no longer holds charge %s settled", payment.TransactionID)
 	case standing.Reversed:
-		return factsMovedf("charge %s is already refunded, voided or charged back at the PSP", charge)
+		return factsMovedf("charge %s is already refunded, voided or charged back at the PSP", payment.TransactionID)
 	}
 	return nil
 }
