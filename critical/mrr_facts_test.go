@@ -80,7 +80,7 @@ func cancelCountsAtItsEnd(t *testing.T) {
 
 	// A resume before the end removes it.
 	a.clock.Advance(time.Hour)
-	_, err := a.alpha.ResumeSubscription(t.Context(), sub.ID)
+	_, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 	require.NoError(t, err)
 	require.Empty(t, scheduledChurn())
 	require.EqualValues(t, dailyTenMRR, mrrThrough(t, a, "mrr", end.Add(2*time.Hour)))
@@ -89,11 +89,11 @@ func cancelCountsAtItsEnd(t *testing.T) {
 	// are gone from that instant.
 	a.clock.Advance(time.Hour)
 	customerCancel(t, a, sub.ID)
-	a.clock.Advance(end.Sub(a.clock.Now()) + time.Hour)
+	a.clock.advanceTo(end.Add(time.Hour))
 	require.Zero(t, mrrThrough(t, a, "mrr", a.clock.Now()), "the end counts with no job")
 	require.Zero(t, mrrThrough(t, a, "subscribers", a.clock.Now()))
 	require.EqualValues(t, dailyTenMRR, mrrThrough(t, a, "mrr", end), "MRR holds until the end")
-	require.Equal(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
+	same(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
 	kinds := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, By: []string{"movement"},
 		Range: &billing.MetricsRange{From: began.Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Format(time.RFC3339)}, Filters: usdOnly}), "movement", "mrr_movements")
 	require.Equal(t, map[string]int64{"new": dailyTenMRR, "churn": -dailyTenMRR}, kinds)
@@ -130,7 +130,7 @@ func addOnTurnsChurnIntoContraction(t *testing.T) {
 
 	// The end passes with nothing run: she stays a customer, at the add-on,
 	// and the plan's end is contraction, not churn.
-	a.clock.Advance(end.Sub(a.clock.Now()) + time.Hour)
+	a.clock.advanceTo(end.Add(time.Hour))
 	require.EqualValues(t, weeklyMRR, mrrThrough(t, a, "mrr", a.clock.Now()), "the end counts with no job")
 	require.EqualValues(t, 1, mrrThrough(t, a, "subscribers", a.clock.Now()))
 	window := &billing.MetricsRange{From: began.Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Format(time.RFC3339)}
@@ -152,7 +152,7 @@ func addOnTurnsChurnIntoContraction(t *testing.T) {
 
 func atRiskFollowsAPriceChange(t *testing.T) {
 	a, _, sub := purchasedMembershipWith(t, 7*24)
-	twenty, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "s36-twenty", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000,
+	twenty, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "s36-twenty", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000,
 		BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	require.NoError(t, err)
 	var twentyID string
@@ -175,7 +175,7 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", lifecycle_rev = lifecycle_rev + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+			if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
 				append([]any{a.alpha.MerchantID().UUID(), sub.ID.UUID(), at}, args...)...); err != nil {
 				return err
 			}
@@ -224,7 +224,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 			mid, id.String()).Scan(&product, &price))
 		return product, price
 	}
-	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.NotEmpty(t, psps.Items)
 	psp := psps.Items[0].ID.UUID()
@@ -305,7 +305,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 	}, nil)
 	tracked(func(tx pgx.Tx) []uuid.UUID {
 		_, err := tx.Exec(t.Context(), "UPDATE billing.subscriptions SET status = 'canceled', cancel_type = 'user', canceled_at = $3, ended_at = $4,"+
-			" lifecycle_rev = lifecycle_rev + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2", mid, member, decided, ends)
+			" row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2", mid, member, decided, ends)
 		require.NoError(t, err)
 		return []uuid.UUID{member}
 	}, []uuid.UUID{member})
@@ -330,7 +330,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 	liveMoves, readMoves := mrrMoves(t, w, w.alpha, billing.CustomerID(live)), mrrMoves(t, w, w.alpha, billing.CustomerID(read))
 	const memberMRR, addOnMRR = 30_000_000, 10_000_000
 	require.Equal(t, []string{mrrKind("USD", "new", memberMRR), mrrKind("USD", "expansion", addOnMRR), mrrKind("USD", "contraction", -memberMRR)}, mrrKinds(liveMoves))
-	require.Equal(t, liveMoves, readMoves, "the read's history is the live one: kinds, causes, levels, logos and instants")
+	same(t, liveMoves, readMoves, "the read's history is the live one: kinds, causes, levels, logos and instants")
 	require.True(t, readMoves[2].Scheduled && readMoves[2].OccurredAt.Equal(ends), "the cancel's end is ahead, scheduled")
 }
 
@@ -343,11 +343,11 @@ func cancelResumeCancelKeepsBoth(t *testing.T) {
 	began := a.clock.Now()
 	customerCancel(t, a, sub.ID)
 	a.clock.Advance(time.Hour)
-	_, err := a.alpha.ResumeSubscription(t.Context(), sub.ID)
+	_, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 	require.NoError(t, err)
 	a.clock.Advance(time.Hour)
 	const reason = "S60: account closed by support"
-	_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: reason})
+	_, err = a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: reason})
 	require.NoError(t, err)
 
 	decisions := cancelDecisions(t, a.world, mid, sub.ID.UUID())
@@ -388,7 +388,7 @@ func nothingWrittenAtAnEnd(t *testing.T) {
 	require.Equal(t, "cancel decided user", written[len(written)-1])
 
 	fleet := startFleet(t, a.world)
-	a.clock.Advance(end.Sub(a.clock.Now()) + time.Hour)
+	a.clock.advanceTo(end.Add(time.Hour))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Equal(t, written, mrrLog(t, a.world, mid, sub.ID.UUID()), "nothing is written at the end")
 	require.Zero(t, ahead())
@@ -411,7 +411,7 @@ func newRawMRR(t *testing.T, key string) rawMRR {
 	a, _ := newPaymentWorld(t)
 	w := a.world
 	r := rawMRR{w: w, ctx: merchant.WithID(t.Context(), w.alpha.MerchantID()), mid: w.alpha.MerchantID().UUID()}
-	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.NotEmpty(t, psps.Items)
 	r.psp = psps.Items[0].ID.UUID()
@@ -518,7 +518,7 @@ func restateIsIdempotent(t *testing.T) {
 		return mrrhistory.Restate(ctx, gen.New(tx), r.mid, []uuid.UUID{id}, w.clock.Now())
 	}))
 	require.Equal(t, written, history(), "a second restate writes the same history")
-	require.Equal(t, moves, mrrMoves(t, w, w.alpha, billing.CustomerID(customer)))
+	same(t, moves, mrrMoves(t, w, w.alpha, billing.CustomerID(customer)))
 
 	log := booksTable(w, "mrr_log")
 	refused := func(why string, statements ...string) {

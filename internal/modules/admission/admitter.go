@@ -4,9 +4,9 @@ package admission
 
 import (
 	"context"
+	"strings"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/money"
 )
@@ -26,7 +26,7 @@ func (a *Admitter) WithDelinquency(g *delinquency.Service) *Admitter {
 
 // FailedUsageCutoff answers whether a delegated invoker has reached its cutoff.
 type FailedUsageCutoff interface {
-	CutoffReached(ctx context.Context, customer identity.CustomerID, invoker, currency string) (bool, error)
+	CutoffReached(ctx context.Context, customer billing.CustomerID, invoker, currency string) (bool, error)
 }
 
 func (a *Admitter) WithFailedUsageCutoff(c FailedUsageCutoff) *Admitter {
@@ -36,8 +36,8 @@ func (a *Admitter) WithFailedUsageCutoff(c FailedUsageCutoff) *Admitter {
 
 // Check returns the refusal for failed-usage cutoffs, delinquency or a
 // delegated invoker. The gate checks spendable balance and metered limits.
-func (a *Admitter) Check(ctx context.Context, customer identity.CustomerID, invoker string, invokerType billing.InvokerType, currency string) (*billing.Refusal, error) {
-	delegated := !identity.IsCustomerInvoker(string(invokerType))
+func (a *Admitter) Check(ctx context.Context, customer billing.CustomerID, invoker string, invokerType billing.InvokerType, currency string) (*billing.Refusal, error) {
+	delegated := strings.TrimSpace(string(invokerType)) != string(billing.InvokerTypeCustomer)
 	if a.failedCutoff != nil && delegated && invoker != "" {
 		reached, err := a.failedCutoff.CutoffReached(ctx, customer, invoker, currency)
 		if err != nil {

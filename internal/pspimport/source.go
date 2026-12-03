@@ -54,6 +54,9 @@ type cardData struct {
 // end. Amount is in the currency's native units.
 type subscriptionData struct {
 	Plan string `json:"plan,omitempty"`
+	// Items is how many prices the provider bills it as (Stripe's items);
+	// one billing several lands on none.
+	Items int `json:"items,omitempty"`
 	// PlanTerms are the plan's terms as the subscription's read states them
 	// (NMI's copy of its plan, Stripe's item price): the import's plans list
 	// them, and they price a plan its provider no longer has.

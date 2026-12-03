@@ -215,14 +215,14 @@ func TestCCBillWebhookToken(t *testing.T) {
 			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL(), CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		})
 		dataLink.SetClock(a.clock.Now)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
 			PSPAccount: billing.PSPAccount{ClientAccnum: "999999", ClientSubacc: "0000"}, Credentials: map[string]string{"salt": "critical-ccbill-salt",
 				"datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password", "webhook_token": ccbillToken}})
 		require.NoError(t, err)
-		_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"webhook_token_previous": ccbillPreviousToken}})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"webhook_token_previous": ccbillPreviousToken}})
 		status, _ := refusalCode(t, err)
 		require.Equal(t, http.StatusBadRequest, status, "the previous token is kept by rotation, never supplied")
-		_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"webhook_token": next}})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"webhook_token": next}})
 		require.NoError(t, err)
 		for _, token := range []string{ccbillToken, next} {
 			status, body := ccbillProbe(t, a, token)

@@ -132,7 +132,7 @@ func (a JobArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: JobQueue, MaxAttempts: JobAttempts}
 }
 
-func (im *Importer) now() time.Time { return timeutil.FirstClock(im.Clock).Now().UTC() }
+func (im *Importer) now() time.Time { return timeutil.FirstClock(im.Clock).Now() }
 
 // Create stages a new import of one PSP and queues its pull with it.
 func (im *Importer) Create(ctx context.Context, p billing.CreatePSPImportParams) (*billing.PSPImport, error) {

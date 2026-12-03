@@ -24,6 +24,6 @@ func (TierRefreshWorker) Kind() string { return merchantconfig.TierRefreshKind }
 
 func (w TierRefreshWorker) Work(ctx context.Context, job *river.Job[merchantconfig.TierRefreshArgs]) error {
 	return w.DB.RunInMerchantScope(ctx, billing.MerchantID(job.Args.MerchantID), "earned tier refresh", func(ctx context.Context) error {
-		return merchantconfig.RefreshMerchantTiers(ctx, w.DB, job.Args.MerchantID, w.Clock.Now().UTC())
+		return merchantconfig.RefreshMerchantTiers(ctx, w.DB, job.Args.MerchantID, w.Clock.Now())
 	})
 }

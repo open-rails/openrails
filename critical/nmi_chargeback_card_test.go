@@ -26,7 +26,7 @@ func TestNMIChargebackCard(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t)
-				paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+				paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 				require.NoError(t, err)
 				require.Len(t, paid.Items, 1)
 				charge := paid.Items[0]
@@ -41,7 +41,7 @@ func TestNMIChargebackCard(t *testing.T) {
 				require.Equal(t, http.StatusCreated, status, string(body))
 				var replacement billing.PaymentMethod
 				require.NoError(t, json.Unmarshal(body, &replacement))
-				updated, err := a.alpha.SetSubscriptionPaymentMethod(t.Context(), sub.ID, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &replacement.ID})
+				updated, err := invoke[*billing.Subscription](t.Context(), a.alpha, "SetSubscriptionPaymentMethod", sub.ID, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &replacement.ID})
 				require.NoError(t, err)
 				require.Equal(t, &replacement.ID, updated.PaymentMethodID)
 
@@ -62,7 +62,7 @@ func TestNMIChargebackCard(t *testing.T) {
 				dispute := receiveNMIChargebackForCard(t, a, charge, "charge-card", last4)
 				require.Equal(t, &charge.ID, dispute.PaymentID)
 				require.NotNil(t, dispute.ReversalPaymentID)
-				payment, err := a.alpha.GetPayment(t.Context(), charge.ID)
+				payment, err := a.alpha.Payments().Get(t.Context(), charge.ID)
 				require.NoError(t, err)
 				require.Len(t, payment.Refunds, 1)
 				require.Equal(t, *dispute.ReversalPaymentID, payment.Refunds[0].ID)
@@ -83,7 +83,7 @@ func receiveNMIChargebackForCard(t *testing.T, a *authorityWorld, charge billing
 		},
 	}, ref)
 	require.Equal(t, http.StatusOK, status, body)
-	cases, err := a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
+	cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{})
 	require.NoError(t, err)
 	for _, dispute := range cases.Items {
 		if dispute.ProviderRef == ref {

@@ -202,10 +202,10 @@ func (q *Queries) FleetRevenueByCurrency(ctx context.Context, arg FleetRevenueBy
 }
 
 const fleetWeeklyActiveMerchants = `-- name: FleetWeeklyActiveMerchants :many
-SELECT date_trunc('week', p.occurred_at)::timestamptz AS week_start, count(DISTINCT p.merchant_id)::bigint AS merchants
+SELECT date_trunc('week', p.occurred_at, 'UTC')::timestamptz AS week_start, count(DISTINCT p.merchant_id)::bigint AS merchants
 FROM billing.payments p
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
-  AND p.occurred_at >= date_trunc('week', $1::timestamptz)
+  AND p.occurred_at >= date_trunc('week', $1::timestamptz, 'UTC')
   AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
 GROUP BY 1
 `
@@ -242,10 +242,10 @@ func (q *Queries) FleetWeeklyActiveMerchants(ctx context.Context, arg FleetWeekl
 }
 
 const fleetWeeklyCanceledSubscriptions = `-- name: FleetWeeklyCanceledSubscriptions :many
-SELECT date_trunc('week', s.canceled_at)::timestamptz AS week_start, count(*)::bigint AS cancellations
+SELECT date_trunc('week', s.canceled_at, 'UTC')::timestamptz AS week_start, count(*)::bigint AS cancellations
 FROM billing.subscriptions s
 WHERE s.canceled_at IS NOT NULL AND s.deleted_at IS NULL
-  AND s.canceled_at >= date_trunc('week', $1::timestamptz)
+  AND s.canceled_at >= date_trunc('week', $1::timestamptz, 'UTC')
   AND ($2::uuid IS NULL OR s.merchant_id <> $2::uuid)
 GROUP BY 1
 `
@@ -282,10 +282,10 @@ func (q *Queries) FleetWeeklyCanceledSubscriptions(ctx context.Context, arg Flee
 }
 
 const fleetWeeklyNewMerchants = `-- name: FleetWeeklyNewMerchants :many
-SELECT date_trunc('week', created_at)::timestamptz AS week_start, count(*)::bigint AS merchants
+SELECT date_trunc('week', created_at, 'UTC')::timestamptz AS week_start, count(*)::bigint AS merchants
 FROM billing.merchants
 WHERE deleted_at IS NULL AND status = 'active'
-  AND created_at >= date_trunc('week', $1::timestamptz)
+  AND created_at >= date_trunc('week', $1::timestamptz, 'UTC')
   AND ($2::uuid IS NULL OR id <> $2::uuid)
 GROUP BY 1
 `
@@ -321,11 +321,11 @@ func (q *Queries) FleetWeeklyNewMerchants(ctx context.Context, arg FleetWeeklyNe
 }
 
 const fleetWeeklyVolume = `-- name: FleetWeeklyVolume :many
-SELECT date_trunc('week', p.occurred_at)::timestamptz AS week_start, p.currency::text AS currency,
+SELECT date_trunc('week', p.occurred_at, 'UTC')::timestamptz AS week_start, p.currency::text AS currency,
        count(*)::bigint AS payments, COALESCE(sum(p.amount), 0)::bigint AS settled_amount
 FROM billing.payments p
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
-  AND p.occurred_at >= date_trunc('week', $1::timestamptz)
+  AND p.occurred_at >= date_trunc('week', $1::timestamptz, 'UTC')
   AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
 GROUP BY 1, 2
 ORDER BY 1, 2
@@ -370,10 +370,11 @@ func (q *Queries) FleetWeeklyVolume(ctx context.Context, arg FleetWeeklyVolumePa
 }
 
 const fleetWeeks = `-- name: FleetWeeks :many
-SELECT generate_series(date_trunc('week', $1::timestamptz), date_trunc('week', now()), interval '7 days')::timestamptz AS week_start
+SELECT generate_series(date_trunc('week', $1::timestamptz, 'UTC'), date_trunc('week', now(), 'UTC'), interval '168 hours')::timestamptz AS week_start
 `
 
-// Canonical week list so bucket alignment matches the aggregates' date_trunc.
+// Canonical week list so bucket alignment matches the aggregates' date_trunc:
+// UTC weeks, whatever the session's zone.
 func (q *Queries) FleetWeeks(ctx context.Context, since time.Time) ([]time.Time, error) {
 	rows, err := q.db.Query(ctx, fleetWeeks, since)
 	if err != nil {

@@ -16,7 +16,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Refunds and disputes | Refunds, chargebacks, won disputes, payments recorded from outside | [refunds.md](refunds.md) |
 | Payment health | Decline causes and network advice, authorization rates; dispute monitoring and prevention | in [dunning.md](dunning.md), [reporting.md](reporting.md#health-overview) and [refunds.md](refunds.md#dispute-monitoring) |
 | Usage billing | Meters, metered prices, the usage event store, settlement priced on totals, usage invoices in arrears, running charges | [usage-billing.md](usage-billing.md) |
-| Entitlements and limits | Product keys and access; limits per window, the balance limit, spend limits; views and lease syncs; the Go SDK's entitlement cache and gate | [entitlements.md](entitlements.md) |
+| Entitlements and limits | Product keys and access; limits per window, the balance limit, spend limits; views and usage syncs; the Go SDK's entitlement cache and gate | [entitlements.md](entitlements.md) |
 | Credits and merchant currencies | Credit lots: staff grants, packs and deposits, recurring credits, expiry, spending from a balance; units a merchant defines, bought, given and spent | [credits.md](credits.md) |
 | Payment providers | NMI, Stripe, CCBill, Solana: charges, refunds, provider-run subscriptions, webhook signatures, staying in sync | [payment-providers.md](payment-providers.md) |
 | Cards and payment methods | Card vaults, saved cards, charge agreements, the card-number firewall | [payment-methods.md](payment-methods.md) |
@@ -25,7 +25,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Merchant configuration | Registration, configuration (file or Vault, including merchant-defined currencies and the accounting timezone), PSPs and custodians, archive and restore | [merchant-configuration.md](merchant-configuration.md) |
 | History | Configuration history (`merchant_config_changes`), append-only, and a subscription's history | [history.md](history.md) |
 | Events | The event log and host events | [events.md](events.md) |
-| Customer messages | Email to customers, the account inbox, templates, per-event settings, the delivery log | [customer-messages.md](customer-messages.md) |
+| Customer messages | Messages to customers through `Deps.Email`, their keyed fields, per-event settings, the account inbox | [customer-messages.md](customer-messages.md) |
 | Findings and alerts | The staff review queue (findings, proposals, orphans) and alert delivery | [findings.md](findings.md) |
 | Reporting | The metrics engine and its measures, the dashboard and its health overview | [reporting.md](reporting.md) |
 | UI library | `@openrails/billing-ui`: admin pages and customer self-service | [billing-ui.md](billing-ui.md) |

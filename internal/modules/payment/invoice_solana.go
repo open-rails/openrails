@@ -125,7 +125,7 @@ func (s *CollectionService) openSolana(ctx context.Context, target payable, atte
 		if err != nil {
 			return err
 		}
-		now := s.now().UTC().Truncate(time.Microsecond)
+		now := s.now()
 		if replaces == uuid.Nil {
 			if err := s.releaseLapsedCCBill(ctx, s.db.NewWithPgxTx(tx), &current, now); err != nil {
 				return err
@@ -169,7 +169,7 @@ func (s *CollectionService) openSolana(ctx context.Context, target payable, atte
 
 func (s *CollectionService) openCheckoutSolana(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, attemptID, psp uuid.UUID, reference string, raw []byte, validUntil time.Time, replaces uuid.UUID) error {
 	q := d.Gen(ctx)
-	now := s.now().UTC().Truncate(time.Microsecond)
+	now := s.now()
 	if replaces != uuid.Nil {
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: target.customer}); err != nil {
 			return err
@@ -247,7 +247,7 @@ func (s *CollectionService) quoteSolana(ctx context.Context, total int64, curren
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("%w: %v", ErrCollectionValidation, err)
 	}
-	quotedAt := s.now().UTC()
+	quotedAt := s.now()
 	quote, err := solanamodule.CalculateTokenQuote(ctx, s.Log, token, cfg.Mint, decimals, moneyutil.Micros(total), currency, s.fxProvider, s.priceProvider, quotedAt)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("%w: failed to calculate solana token quote: %v", ErrCollectionValidation, err)
@@ -476,7 +476,7 @@ func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.Collection
 // creditSolanaPayable records a verified transfer in the receipt transaction,
 // its payment keeping the transfer's evidence.
 func (s *CollectionService) creditSolanaPayable(ctx context.Context, d *db.DB, attempt *models.Collection, t solanamodule.ObservedTransfer, evidence map[string]any) (uuid.UUID, invoices.Outcome, error) {
-	landed := s.now().UTC()
+	landed := s.now()
 	if t.LandedAt != nil {
 		landed = *t.LandedAt
 	}

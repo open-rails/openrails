@@ -15,7 +15,8 @@ type Settings struct {
 	PublicAPIKey string
 	// ProfileID selects the one merchant-owned HyperSwitch business profile.
 	ProfileID string
-	// NetworkTokens arms network-token provisioning at instrument creation.
+	// NetworkTokens arms network-token provisioning at instrument creation
+	// and for the renewing cards the vault holds.
 	NetworkTokens bool
 	// AccountUpdater arms the real-time Account Updater.
 	AccountUpdater bool

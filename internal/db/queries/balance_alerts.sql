@@ -6,9 +6,11 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_
   AND currency=sqlc.arg(currency)::text
 FOR NO KEY UPDATE;
 
+-- A low alert is stamped by the database clock, as the changes that re-arm it.
 -- name: SetBalanceAlerts :exec
 UPDATE billing.money_accounts
-SET low_alerted_at=sqlc.narg(low_alerted_at)::timestamptz, depleted_alerted_at=sqlc.narg(depleted_alerted_at)::timestamptz
+SET low_alerted_at=CASE WHEN sqlc.narg(low_alerted_at)::timestamptz IS NOT NULL THEN COALESCE(low_alerted_at, clock_timestamp()) END,
+    depleted_alerted_at=sqlc.narg(depleted_alerted_at)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
   AND currency=sqlc.arg(currency)::text;
 
@@ -17,6 +19,26 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_
 UPDATE billing.money_accounts SET low_alerted_at=NULL
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
   AND currency=ANY(sqlc.arg(currencies)::text[]) AND low_alerted_at IS NOT NULL;
+
+-- name: ListInheritedLowLineAccounts :many
+-- A page, after the cursor, of the customers with an account in currency, no
+-- low line of their own in it, and a low alert told before changed_at, a
+-- stored balance at or under line, or usage or running charges not yet posted
+-- (the stored balance leaves them out): those a changed default line may tell.
+SELECT a.customer_id FROM billing.money_accounts a
+JOIN billing.customers c ON c.merchant_id = a.merchant_id AND c.id = a.customer_id
+WHERE a.merchant_id=sqlc.arg(merchant_id)::uuid AND a.currency=sqlc.arg(currency)::text
+  AND a.customer_id > sqlc.arg(after_customer_id)::uuid
+  AND NOT COALESCE(c.low_balance_amounts ? sqlc.arg(currency)::text, false)
+  AND (a.low_alerted_at < sqlc.arg(changed_at)::timestamptz OR a.balance <= sqlc.arg(line)::bigint OR a.usage_post_due_at IS NOT NULL)
+ORDER BY a.customer_id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: RearmLowBalanceAlertsBefore :exec
+-- A changed default line re-arms the low alerts told before it changed.
+UPDATE billing.money_accounts SET low_alerted_at=NULL
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND currency=sqlc.arg(currency)::text
+  AND customer_id=ANY(sqlc.arg(customer_ids)::uuid[]) AND low_alerted_at < sqlc.arg(changed_at)::timestamptz;
 
 -- name: LockBalanceCustomers :exec
 SELECT id FROM billing.customers

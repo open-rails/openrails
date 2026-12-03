@@ -53,7 +53,7 @@ func newAuth(ctx context.Context, db *pgxpool.Pool, rbac *authkit.Roles) (*authk
 		Roles:     rbac,
 		HTTP:      &authkit.HTTPConfig{DirectPeerIP: true}, // the API at /auth/v1
 		TwoFactor: iam.TwoFactorDisabled,
-	}, authkit.Deps{Postgres: db, Email: logsender.Email{}}) // the same pool OpenRails uses
+	}, authkit.Deps{Postgres: db, Email: logsender.Sender{}}) // the same pool OpenRails uses
 }
 
 // newBilling builds the billing engine and the handle of your merchant: the

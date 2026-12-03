@@ -190,6 +190,9 @@ type ClickHouseConnection struct {
 	// default; empty declares no event store. A secret: CLICKHOUSE_URL, from
 	// the environment or a mounted secret file.
 	URL string `yaml:"url"`
+	// EventsKeptDays is how long raw usage events are kept after ingestion;
+	// 0 keeps them 7 days.
+	EventsKeptDays int `yaml:"events_kept_days"`
 	// Default reports that no source named URL: it is Compose's ClickHouse,
 	// and the server runs without usage when it does not answer at boot. A
 	// URL a source names is waited for.
@@ -268,6 +271,7 @@ func (c *Config) finish(secretsDir string) error {
 		if name := strings.Trim(u.Path, "/"); name != "" {
 			s.Engine.ClickHouse.Database = name
 		}
+		s.Engine.ClickHouse.EventsKeptDays = c.ClickHouse.EventsKeptDays
 	}
 	if c.SMTP != nil && strings.TrimSpace(c.SMTP.Host) == "" {
 		c.SMTP = nil

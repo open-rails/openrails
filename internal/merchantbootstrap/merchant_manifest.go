@@ -60,6 +60,10 @@ func LoadManifestFile[M any](path string, check func(slug string, entry M) error
 // under its normalized slug. A field it does not take, a misplaced one
 // included, is dropped and named in Ignored. The engine reads no env or files.
 func LoadManifest[M any](raw []byte, check func(slug string, entry M) error) (*Manifest[M], error) {
+	digests, err := entryDigests[M](raw)
+	if err != nil {
+		return nil, fmt.Errorf("load merchant config manifest: %w", err)
+	}
 	raw, ignored, err := stripManifest[M](raw)
 	if err != nil {
 		return nil, err
@@ -69,6 +73,9 @@ func LoadManifest[M any](raw []byte, check func(slug string, entry M) error) (*M
 		return nil, fmt.Errorf("load merchant config manifest: %w", err)
 	}
 	manifest.Ignored = ignored
+	for key, entry := range manifest.Merchants {
+		manifest.Merchants[key] = withSourceDigest(entry, digests[key])
+	}
 	if len(manifest.Merchants) == 0 {
 		return nil, fmt.Errorf("merchant config manifest must declare at least one merchant")
 	}
@@ -85,6 +92,65 @@ func LoadManifest[M any](raw []byte, check func(slug string, entry M) error) (*M
 		}
 	}
 	return &manifest, nil
+}
+
+// entryDigests are each entry's SourceDigest by merchant key: its merchant
+// document as declared, as config.ParseMerchantDocument digests one, without
+// the slug and the keys only M reads beside the document. A standalone server
+// and an embedded host declaring one document report one fingerprint.
+func entryDigests[M any](raw []byte) (map[string]string, error) {
+	var tree map[string]any
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		return nil, err
+	}
+	merchants, _ := tree["merchants"].(map[string]any)
+	beside := besideDocument(reflect.TypeFor[M]())
+	out := make(map[string]string, len(merchants))
+	for key, value := range merchants {
+		entry, _ := value.(map[string]any)
+		declared := map[string]any{}
+		for k, v := range entry {
+			if k != "slug" && !slices.Contains(beside, k) {
+				declared[k] = v
+			}
+		}
+		digest, err := config.DocumentDigest(declared)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = digest
+	}
+	return out, nil
+}
+
+// besideDocument are the keys an entry of type t reads beside its embedded
+// merchant document; none when t is the document.
+func besideDocument(t reflect.Type) []string {
+	doc := reflect.TypeFor[billing.MerchantDocument]()
+	if t == doc || t.Kind() != reflect.Struct {
+		return nil
+	}
+	var out []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.Anonymous && f.Type == doc {
+			continue
+		}
+		if name, _, _ := strings.Cut(f.Tag.Get("yaml"), ","); name != "" && name != "-" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// withSourceDigest is entry with its merchant document's SourceDigest set.
+func withSourceDigest[M any](entry M, digest string) M {
+	if v := reflect.ValueOf(&entry).Elem(); v.Kind() == reflect.Struct {
+		if f := v.FieldByName("SourceDigest"); f.IsValid() && f.Kind() == reflect.String && f.CanSet() {
+			f.SetString(digest)
+		}
+	}
+	return entry
 }
 
 // misplacedManifestKeys are manifest keys that belong elsewhere, with where.

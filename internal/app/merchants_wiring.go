@@ -70,7 +70,6 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 			r.followPSPPosture(id, previous, set)
 			r.followPaymentDomain(id, previous, set)
 			r.followStripeWebhooks(id, previous, set)
-			r.followMoneyPolicy(id, previous, set)
 			r.recordRefusedDocuments(ctx, id, previous, set)
 			if err := svc.RecordConfigLoad(ctx, id, previous, set); err != nil && ctx.Err() == nil {
 				r.Log.WarnContext(ctx, "merchant config: recording what the load changed failed; a later load records it", logx.Err(err), "merchant_id", id.String())
@@ -303,8 +302,8 @@ type configNote struct {
 	subject  string
 }
 
-// checkMessages refuses a messages document a message of which does not
-// render; the version served before keeps serving.
+// checkMessages refuses a messages document naming an event type no message
+// is about; the version served before keeps serving.
 func checkMessages(previous, set merchantdocs.Set) merchantdocs.Set {
 	if !set.HasMessages || previous.HasMessages && previous.Messages.Revision == set.Messages.Revision && reflect.DeepEqual(previous.Messages.Value, set.Messages.Value) {
 		return set

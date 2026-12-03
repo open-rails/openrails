@@ -37,7 +37,7 @@ func TestProviderRecovery(t *testing.T) {
 		require.Len(t, effects, 1)
 		require.EqualValues(t, 3000, effects[0].Amount)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, sessions.Items, 1)
 		session := sessions.Items[0]
@@ -45,7 +45,7 @@ func TestProviderRecovery(t *testing.T) {
 		require.Nil(t, session.InvoiceID)
 		require.Equal(t, billing.PaymentIntentProcessing, session.Payment.Status, "an ambiguous accepted debit is not a card decline")
 		p.restorePaymentResponses()
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"], "unverified money does not grant access")
 		a.clock.Advance(20 * time.Minute)
@@ -79,16 +79,16 @@ func TestProviderRecovery(t *testing.T) {
 				t.Fatalf("accepted operation failed to recover through the actual fleet: %+v", snapshot.Jobs)
 			}
 		}
-		settled, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		settled, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionComplete, settled.Status)
 		require.NotNil(t, settled.InvoiceID)
-		recovered, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+		recovered, err := a.alpha.Invoices().Get(t.Context(), *settled.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, recovered.Status)
 		require.Equal(t, &session.ID, recovered.CheckoutSessionID)
 		require.NotNil(t, recovered.Payment.PaymentID)
-		payment, err := a.alpha.GetPayment(t.Context(), *recovered.Payment.PaymentID)
+		payment, err := a.alpha.Payments().Get(t.Context(), *recovered.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 30_000_000, payment.Amount)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
@@ -100,7 +100,7 @@ func TestProviderRecovery(t *testing.T) {
 		for _, call := range calls {
 			require.Equal(t, key, call.IdempotencyKey, "a retry retains the accepted provider identity")
 		}
-		access, err = a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["sale:owned"])
 	})
@@ -112,7 +112,7 @@ func TestProviderRecovery(t *testing.T) {
 		p.unavailableEvidence(true)
 		_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unavailable-evidence-purchase"})
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, sessions.Items, 1)
 		session := sessions.Items[0]
@@ -147,12 +147,12 @@ func TestProviderRecovery(t *testing.T) {
 			}
 			break
 		}
-		held, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		held, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentIntentProcessing, held.Payment.Status)
 		require.Equal(t, billing.CheckoutSessionOpen, held.Status)
 		require.Nil(t, held.InvoiceID)
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
 		require.Len(t, p.effects(t), 1)
@@ -171,7 +171,7 @@ func TestProviderRecovery(t *testing.T) {
 		defer deadline.Stop()
 		var settled *billing.CheckoutSession
 		for {
-			settled, err = a.alpha.GetCheckoutSession(t.Context(), session.ID)
+			settled, err = a.alpha.Checkouts().Get(t.Context(), session.ID)
 			require.NoError(t, err)
 			if settled.Status == billing.CheckoutSessionComplete {
 				break
@@ -186,7 +186,7 @@ func TestProviderRecovery(t *testing.T) {
 			}
 		}
 		require.NotNil(t, settled.InvoiceID)
-		invoice, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *settled.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.Equal(t, &session.ID, invoice.CheckoutSessionID)

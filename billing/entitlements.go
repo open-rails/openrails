@@ -54,6 +54,9 @@ type CheckEntitlementsParams struct {
 	// IncludeValidity asks a current exact-key check (no At, no Prefixes) for
 	// EvaluatedAt and ValidUntil, which a cache may rely on.
 	IncludeValidity bool `json:"include_validity,omitempty"`
+	// Tenure asks for each key's elapsed access (EntitlementCheck.Tenure),
+	// as of At, which must not be in the future.
+	Tenure bool `json:"tenure,omitempty"`
 }
 
 // EntitlementCheck answers every requested key, and every requested prefix in
@@ -70,6 +73,9 @@ type EntitlementCheck struct {
 	// ValidUntil is the exclusive deadline for scheduled access changes; null
 	// when EvaluatedAt is null or no change is scheduled.
 	ValidUntil *time.Time `json:"valid_until"`
+	// Tenure is each requested key's elapsed access in whole seconds, as
+	// AccessTenure counts it; null unless the check asked for it.
+	Tenure map[string]int64 `json:"tenure"`
 }
 
 // HeldEntitlements is the keys a customer holds under one prefix, in byte

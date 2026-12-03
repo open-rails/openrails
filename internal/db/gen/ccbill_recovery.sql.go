@@ -121,7 +121,7 @@ func (q *Queries) ListCCBillBookAccessHolders(ctx context.Context, arg ListCCBil
 }
 
 const listCCBillProductPrices = `-- name: ListCCBillProductPrices :many
-SELECT price.id, price.product_id, price.kind, price.amount, price.currency, price.archived, price.created_at, price.updated_at, price.merchant_id, price.access_duration_hours, price.trial_unit_amount, price.trial_duration_hours, price.key, price.revision, price.customer_amount, price.billing_interval_hours, price.quantity, price.deleted_at, price.public_id, price.provider_owned, price.provider_psp_id, price.provider_snapshot, price.billing_interval_months, price.provider_access_default, price.sell_via, price.meter_key, price.metered_terms, price.edits, binding.recurring_billing_option_id, binding.flex_id
+SELECT price.id, price.product_id, price.kind, price.amount, price.currency, price.archived, price.created_at, price.updated_at, price.merchant_id, price.access_duration_hours, price.key, price.revision, price.customer_amount, price.billing_interval_hours, price.quantity, price.deleted_at, price.public_id, price.provider_owned, price.provider_psp_id, price.provider_snapshot, price.billing_interval_months, price.provider_access_default, price.sell_via, price.meter_key, price.metered_terms, price.edits, binding.recurring_billing_option_id, binding.flex_id
 FROM billing.prices price
 JOIN billing.price_psp_bindings binding ON binding.merchant_id = price.merchant_id AND binding.price_id = price.id
 JOIN billing.psps psp ON psp.merchant_id = binding.merchant_id AND psp.id = binding.psp_id
@@ -164,8 +164,6 @@ func (q *Queries) ListCCBillProductPrices(ctx context.Context, arg ListCCBillPro
 			&i.BillingPrice.UpdatedAt,
 			&i.BillingPrice.MerchantID,
 			&i.BillingPrice.AccessDurationHours,
-			&i.BillingPrice.TrialUnitAmount,
-			&i.BillingPrice.TrialDurationHours,
 			&i.BillingPrice.Key,
 			&i.BillingPrice.Revision,
 			&i.BillingPrice.CustomerAmount,
@@ -268,9 +266,9 @@ const recoverCCBillEndReason = `-- name: RecoverCCBillEndReason :many
 UPDATE billing.subscriptions
 SET cancel_type = $1::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN $2::timestamptz IS NOT NULL THEN LEAST($2::timestamptz, ended_at) END),
-    lifecycle_rev = lifecycle_rev + 1, row_version = row_version + 1, updated_at = now()
+    row_version = row_version + 1, updated_at = now()
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'canceled' AND cancel_type = 'unknown'
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt
 `
 
 type RecoverCCBillEndReasonParams struct {
@@ -312,7 +310,7 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 			&i.EndedAt,
 			&i.CanceledAt,
 			&i.CancelType,
-			&i.GatewayResponse,
+			&i.ProviderOrderRef,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TierGroup,
@@ -321,7 +319,6 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 			&i.CustomerID,
 			&i.PspID,
 			&i.DeletedAt,
-			&i.LifecycleRev,
 			&i.RowVersion,
 			&i.AccessDurationHoursSnapshot,
 			&i.Quantity,
@@ -345,6 +342,7 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 			&i.PendingQuantity,
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
+			&i.TierChangeReceipt,
 		); err != nil {
 			return nil, err
 		}

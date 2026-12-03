@@ -110,7 +110,7 @@ func (u unplaced) unattributed(ctx context.Context, database *db.DB, reason stri
 			}
 			return forgetIn(ctx, q, mid.UUID(), u.psp, u.subject())
 		}
-		action := "These provider subscriptions name no plan or no customer, so nothing maps or links them: give each a plan and a customer at the provider (its next event lands it), or cancel it there."
+		action := "These provider subscriptions name no plan or no customer, or bill several prices, so nothing maps or links them: give each one plan and a customer at the provider (its next event lands it), or cancel it there."
 		row, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), FindingType: blocks.FindingUnattributed, CauseKey: reason,
 			SubjectKey: u.subject(), Status: findings.StatusRequiresReview, RecommendedAction: &action, Evidence: raw, PspID: &u.psp})
 		if err != nil {

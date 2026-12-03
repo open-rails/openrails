@@ -79,7 +79,7 @@ func (h *NMIRecurringConfirmationHandler) EnqueueCustomer(ctx context.Context, s
 		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 			return err
 		}
-		now := h.Clock.Now().UTC()
+		now := h.Clock.Now()
 		row, err := store.Enqueue(ctx, EnqueueParams{
 			MerchantID: sub.MerchantID, Provider: string(sub.Rail), IntentType: TypeNMIRecurringConfirmation,
 			SubscriptionID: &sub.ID, PspID: sub.PspID,

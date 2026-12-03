@@ -18,20 +18,20 @@ import (
 	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
-// Lease timing. None is a setting: the bound holds for any value, and only
+// Usage stream timing. None is a setting: the bound holds for any value, and only
 // speed depends on them.
 const (
-	// SyncInterval is how often an active gate syncs its lease.
+	// SyncInterval is how often an active gate syncs its stream.
 	SyncInterval = time.Second
-	// LeaseLifetime is how long a lease stays live without a sync.
-	LeaseLifetime = 10 * time.Second
+	// StreamLifetime is how long a stream stays live without a sync.
+	StreamLifetime = 10 * time.Second
 	// SyncTimeout bounds one sync's transaction.
 	SyncTimeout = 5 * time.Second
 )
 
-// LeaseLiveSince is the oldest last sync of a lease readers count live at
+// StreamLiveSince is the oldest last sync of a stream readers count live at
 // now.
-func LeaseLiveSince(now time.Time) time.Time { return now.Add(-LeaseLifetime) }
+func StreamLiveSince(now time.Time) time.Time { return now.Add(-StreamLifetime) }
 
 // Claim is what a request asks of one limit: Cost units in Window, against
 // the product's allowance or a spend window's capacity. Opens is true when
@@ -75,19 +75,19 @@ func (s Standing) Remaining() int64 { return subSat(subSat(s.Capacity, s.Settled
 // Holder reads where one customer's limits stand. What usage took of a
 // window is its consumptions' and the event store's (Events, else the one
 // bound to Q's transaction); Loaded, when set, is the customer's rows of both
-// already read. ExceptLease leaves one lease's usage holds out of what it
+// already read. ExceptStream leaves one stream's usage holds out of what it
 // reads as held. Exact adds Pending, the customer's usage awaiting delivery,
 // where a read would otherwise refuse while it waits.
 type Holder struct {
-	Q           *gen.Queries
-	Events      *eventstore.Store
-	Loaded      []eventstore.LimitRow
-	Exact       bool
-	Pending     []eventstore.LimitRow
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Now         time.Time
-	ExceptLease *uuid.UUID
+	Q            *gen.Queries
+	Events       *eventstore.Store
+	Loaded       []eventstore.LimitRow
+	Exact        bool
+	Pending      []eventstore.LimitRow
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	Now          time.Time
+	ExceptStream *uuid.UUID
 }
 
 // ResetsAt is when a refused claim's limit resets.
@@ -100,8 +100,8 @@ func (h Holder) ResetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 // window (current).
 func (h Holder) Held(ctx context.Context, key string, current bool) (int64, error) {
 	return h.Q.SumWindowHeld(ctx, gen.SumWindowHeldParams{
-		MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: key, LeaseLiveSince: LeaseLiveSince(h.Now),
-		CurrentWindow: current, ExceptLease: h.ExceptLease,
+		MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: key, StreamLiveSince: StreamLiveSince(h.Now),
+		CurrentWindow: current, ExceptStream: h.ExceptStream,
 	})
 }
 

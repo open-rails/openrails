@@ -25,7 +25,7 @@ func TestRefunds(t *testing.T) {
 		invoice := paidCheckoutInvoice(t, a, raw)
 		require.NotNil(t, invoice.Payment.PaymentID)
 		paymentID := *invoice.Payment.PaymentID
-		first, err := a.alpha.RefundPayment(t.Context(), "partial-refund", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial customer refund"})
+		first, err := a.alpha.Payments().Refund(t.Context(), "partial-refund", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial customer refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, first.Status)
 		require.Equal(t, billing.PaymentRefund, first.Kind)
@@ -34,16 +34,16 @@ func TestRefunds(t *testing.T) {
 		require.NotNil(t, first.Card, "a refund names the card it returns money to")
 		require.Equal(t, "visa", *first.Card.Brand)
 		require.Equal(t, "4242", *first.Card.Last4)
-		replay, err := a.alpha.RefundPayment(t.Context(), "partial-refund", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial customer refund"})
+		replay, err := a.alpha.Payments().Refund(t.Context(), "partial-refund", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial customer refund"})
 		require.NoError(t, err)
 		require.Equal(t, first.ID, replay.ID)
 		// A charge whose card Stripe has not named yet: its refund learns the
 		// card with the charge.
-		paid, err := a.alpha.GetPayment(t.Context(), paymentID)
+		paid, err := a.alpha.Payments().Get(t.Context(), paymentID)
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "payments"}.Sanitize()+" SET card_brand = NULL, card_last4 = NULL WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), paymentID.UUID())
 		require.NoError(t, err)
-		final, err := a.alpha.RefundPayment(t.Context(), "final-refund", paymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund remaining balance"})
+		final, err := a.alpha.Payments().Refund(t.Context(), "final-refund", paymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund remaining balance"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, final.Status)
 		require.EqualValues(t, -20_000_000, final.Amount)
@@ -52,11 +52,11 @@ func TestRefunds(t *testing.T) {
 		require.NoError(t, err)
 		ctx := db.WithPSPID(merchant.WithID(t.Context(), a.alpha.MerchantID()), final.PSPID.UUID())
 		require.NoError(t, payments.SnapshotPaymentCard(ctx, database, []string{paid.TransactionID}, &models.Card{Brand: "visa", Last4: "4242"}))
-		final, err = a.alpha.GetPayment(t.Context(), final.ID)
+		final, err = a.alpha.Payments().Get(t.Context(), final.ID)
 		require.NoError(t, err)
 		require.NotNil(t, final.Card, "the late card snapshot reaches the charge's refunds")
 		require.Equal(t, "4242", *final.Card.Last4)
-		charge, err := a.alpha.GetPayment(t.Context(), paymentID)
+		charge, err := a.alpha.Payments().Get(t.Context(), paymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentRefunded, charge.Status)
 		require.EqualValues(t, 30_000_000, charge.Amount)
@@ -78,8 +78,8 @@ func TestRefunds(t *testing.T) {
 		}
 		require.Equal(t, []int64{3000}, debits)
 		require.ElementsMatch(t, []int64{1000, 2000}, refunds)
-		_, err = a.alpha.RefundPayment(t.Context(), "excess-refund", paymentID, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "Cannot exceed settled value"})
-		require.Error(t, err)
+		_, err = a.alpha.Payments().Refund(t.Context(), "excess-refund", paymentID, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "Cannot exceed settled value"})
+		requireCode(t, err, billing.CodePaymentNotRefundable)
 		require.Len(t, p.effects(t), 3, "over-refund creates no provider economic effect")
 	})
 	t.Run("OR-J20-S06/a-won-dispute-gives-back-what-its-chargeback-took", func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestRefunds(t *testing.T) {
 		invoice := paidCheckoutInvoice(t, a, raw)
 		require.NotNil(t, invoice.Payment.PaymentID)
 		paymentID := *invoice.Payment.PaymentID
-		paid, err := a.alpha.GetPayment(t.Context(), paymentID)
+		paid, err := a.alpha.Payments().Get(t.Context(), paymentID)
 		require.NoError(t, err)
 		var charge, intent string
 		for _, effect := range p.effects(t) {
@@ -107,11 +107,11 @@ func TestRefunds(t *testing.T) {
 		// The charge as its detail and the merchant's list both read it.
 		reads := func(status billing.PaymentStatus, refunded int64) {
 			t.Helper()
-			read, err := a.alpha.GetPayment(t.Context(), paymentID)
+			read, err := a.alpha.Payments().Get(t.Context(), paymentID)
 			require.NoError(t, err)
 			require.Equal(t, status, read.Status)
 			require.Equal(t, refunded, read.AmountRefunded)
-			page, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: paid.CustomerID})
+			page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: paid.CustomerID})
 			require.NoError(t, err)
 			found := false
 			for _, listed := range page.Items {
@@ -123,7 +123,7 @@ func TestRefunds(t *testing.T) {
 			}
 			require.True(t, found, "the charge is listed")
 			for _, filter := range []billing.PaymentStatus{billing.PaymentSucceeded, billing.PaymentPartiallyRefunded, billing.PaymentRefunded} {
-				page, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: paid.CustomerID, Status: filter})
+				page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: paid.CustomerID, Status: filter})
 				require.NoError(t, err)
 				listed := false
 				for _, item := range page.Items {
@@ -139,10 +139,10 @@ func TestRefunds(t *testing.T) {
 		notice("evt_dispute_won", "charge.dispute.closed", dispute)
 		reads(billing.PaymentSucceeded, 0)
 		// A later partial refund is all that is refunded.
-		_, err = a.alpha.RefundPayment(t.Context(), "after-won-dispute", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial refund after the dispute"})
+		_, err = a.alpha.Payments().Refund(t.Context(), "after-won-dispute", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial refund after the dispute"})
 		require.NoError(t, err)
 		reads(billing.PaymentPartiallyRefunded, 10_000_000)
-		read, err := a.alpha.GetPayment(t.Context(), paymentID)
+		read, err := a.alpha.Payments().Get(t.Context(), paymentID)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 3, "the chargeback, its recovery and the refund")
 	})

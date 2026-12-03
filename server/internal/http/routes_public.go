@@ -86,12 +86,12 @@ func (s *Server) readyHandler(w http.ResponseWriter, r *http.Request) {
 	req := httprequest.New(s.Log, w, r, nil)
 	switch err := s.ready(r.Context()); {
 	case errors.Is(err, errDraining):
-		req.ErrorCode(billing.CodeServiceUnavailable, "draining")
+		req.QuietErrorCode(billing.CodeServiceUnavailable, "draining")
 	case err != nil:
 		if s.noted.Changed(noteReady, err.Error()) {
 			s.Log.WarnContext(r.Context(), "not ready", logx.Err(err))
 		}
-		req.ErrorCode(billing.CodeServiceUnavailable, "not ready")
+		req.QuietErrorCode(billing.CodeServiceUnavailable, "not ready")
 	default:
 		if s.noted.Clear(noteReady) {
 			s.Log.InfoContext(r.Context(), "ready")

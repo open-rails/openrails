@@ -56,9 +56,9 @@ type UsageLedger interface {
 	// PostUsage posts, at now, what a customer's usage and running charges
 	// in a currency cost and the balance has not taken: the usage that
 	// occurred before cut (all of it with a zero cut) and the running
-	// charges through through (none with a zero through), in one receipt.
-	// reason is usage_receipts.reason.
-	PostUsage(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string, cut, through, now time.Time, reason string) (bool, error)
+	// charges through through (none with a zero through), into the period's
+	// usage invoice. issue posts everything and issues that invoice.
+	PostUsage(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string, cut, through, now time.Time, issue bool) (bool, error)
 }
 
 // SetUsageLedger binds the usage ledger every handle derived from d reaches.

@@ -44,7 +44,7 @@ func TestRosterGaps(t *testing.T) {
 
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", held.schedule) == 1
 		}, 3*time.Minute, 100*time.Millisecond, "the book's schedule is read")
 		// The drained queue walks NMI's roster: a gap on a held vault lands
@@ -64,17 +64,17 @@ func TestRosterGaps(t *testing.T) {
 		for _, s := range sales {
 			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2", s.TransactionID), "its charges are recorded")
 		}
-		check, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: member, Entitlements: []string{"nmi:member"}})
+		check, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: member, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		require.True(t, check.Entitlements["nmi:member"], "what NMI bills for is granted")
 		require.Equal(t, string(billing.SubscriptionActive), c.stored(t, held).Status, "the book's schedule is untouched")
 
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", stray), "a schedule on a vault no customer holds lands nowhere")
-		page, err := c.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.unlinked"})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.a.alpha, "ListFindings", billing.FindingListParams{Type: "life.customer.unlinked"})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1, "one finding: its unknown vault")
 		require.Equal(t, "customer.unlinked", strings.SplitN(page.Items[0].CauseKey, ":", 2)[0])
-		records, err := c.a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{})
+		records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), c.a.alpha, "ListFindingSubjects", page.Items[0].ID, billing.FindingSubjectListParams{})
 		require.NoError(t, err)
 		require.Len(t, records.Items, 1, "one record per schedule")
 		require.Equal(t, "subscription:"+stray, records.Items[0].SubjectKey)
@@ -100,7 +100,7 @@ func TestRosterGaps(t *testing.T) {
 		// The drain that ends the import's reads walks NMI's roster once.
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool { return read(held.schedule) == 1 }, 3*time.Minute, 100*time.Millisecond, "the book's schedule is read")
+		eventually(t, func() bool { return read(held.schedule) == 1 }, 3*time.Minute, 100*time.Millisecond, "the book's schedule is read")
 		readsDrained(t, c, fleet)
 		require.Equal(t, 1, walks(), "the import's drain walks the roster")
 
@@ -110,10 +110,10 @@ func TestRosterGaps(t *testing.T) {
 		// No charge of it yet: only the roster names it.
 		gap := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: start, NextBilling: c.now.Add(5 * claimDay), Order: "gap-" + vault})
 		require.NoError(t, c.p.persist(t.Context()))
-		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Customers: []billing.CustomerID{held.customer}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Customers: []billing.CustomerID{held.customer}})
 		require.NoError(t, err)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, time.Minute, 100*time.Millisecond, "the Read now is read")
+		eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, time.Minute, 100*time.Millisecond, "the Read now is read")
 		readsDrained(t, c, fleet)
 		require.Equal(t, 1, walks(), "a later drain walks nothing")
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", gap))
@@ -127,7 +127,7 @@ func TestRosterGaps(t *testing.T) {
 		require.NoError(t, verifier.ReadNewTransactions(t.Context(), c.a.alpha.MerchantID(), onlyPSP(t, c.a.alpha).UUID()))
 		require.Equal(t, 2, walks(), "at most once a day")
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool { return read(gap) == 1 }, time.Minute, 100*time.Millisecond, "the gap lands and is read")
+		eventually(t, func() bool { return read(gap) == 1 }, time.Minute, 100*time.Millisecond, "the gap lands and is read")
 		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3", gap, member.UUID()))
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})
@@ -161,7 +161,7 @@ func TestRosterGaps(t *testing.T) {
 
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", held.schedule) == 1
 		}, 3*time.Minute, 100*time.Millisecond, "the archived PSP's book is read with its own credentials")
 		readsDrained(t, c, fleet)
@@ -177,7 +177,7 @@ func TestRosterGaps(t *testing.T) {
 // next is due, its drain (and any roster walk) done.
 func readsDrained(t *testing.T, c *claimWorld, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		if c.count(t, "psp_reads", "reasons <> '{unverified}'") > 0 {
 			return false
 		}
@@ -185,7 +185,7 @@ func readsDrained(t *testing.T, c *claimWorld, fleet *river.Client[pgx.Tx]) {
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable))
 		require.NoError(t, err)
 		for _, job := range jobs.Jobs {
-			if !jobAsleep(job) {
+			if !jobAsleep(fleet, job) {
 				return false
 			}
 		}
@@ -196,7 +196,7 @@ func readsDrained(t *testing.T, c *claimWorld, fleet *river.Client[pgx.Tx]) {
 // onlyPSP is alpha's one PSP.
 func onlyPSP(t *testing.T, alpha *openrails.Client) billing.PSPID {
 	t.Helper()
-	psps, err := alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	return psps.Items[0].ID

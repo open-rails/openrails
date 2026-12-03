@@ -154,7 +154,9 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
           </Card>
         ))}
       </div>
-      {invoice.usage && <UsageFacts usage={invoice.usage} />}
+      {invoice.usage && (
+        <UsageFacts usage={invoice.usage} method={invoice.collection_method} />
+      )}
       {invoice.renewal && (
         <Card>
           <CardHeader>
@@ -305,7 +307,13 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   )
 }
 
-function UsageFacts({ usage }: { usage: InvoiceUsage }) {
+function UsageFacts({
+  usage,
+  method,
+}: {
+  usage: InvoiceUsage
+  method: string
+}) {
   return (
     <Card>
       <CardHeader>
@@ -325,7 +333,7 @@ function UsageFacts({ usage }: { usage: InvoiceUsage }) {
         </p>
         <p>
           <AdminMessage id={"Collection:"} />{" "}
-          {usage.collection_method === "send_invoice"
+          {method === "send_invoice"
             ? "Manual remittance"
             : "Saved payment method"}
         </p>

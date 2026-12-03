@@ -3,7 +3,7 @@ name: Release
 # A v* tag publishes the GitHub Release (.goreleaser.yaml): binaries, checksums,
 # SBOMs, generated notes and build provenance; then @openrails/billing-ui to npm
 # and the Helm chart to oci://ghcr.io/open-rails/charts/openrails.
-# scripts/release tags root, server and adapters/authkit at one master commit. The
+# tools/release tags root, server and adapters/authkit at one master commit. The
 # binary is built from the server module.
 # Pull requests that change the release build run it as a snapshot.
 # workflow_dispatch publishes an older release's attached billing-ui tarball.
@@ -38,6 +38,25 @@ jobs:
       contents: write # create the release
       id-token: write # keyless signing of the provenance
       attestations: write
+    # For the native artifact smoke (tools/web smoke).
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71 # 18-alpine
+        env:
+          POSTGRES_DB: openrails_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --tmpfs /var/lib/postgresql:rw,size=2g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d openrails_test"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+      redis:
+        image: mirror.gcr.io/valkey/valkey@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc # 8-alpine (8.1.12)
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 2s --health-timeout 5s --health-retries 60
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -72,11 +91,6 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Start native artifact smoke services
-        run: |
-          bash scripts/ci-services.sh start postgres redis
-          bash scripts/ci-services.sh ready
-
       - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
           version: v2.18.2
@@ -92,10 +106,6 @@ jobs:
           name: native-assets-smoke
           path: test-results/native-assets
           if-no-files-found: ignore
-
-      - name: Stop native artifact smoke services
-        if: always()
-        run: docker rm -f critical-postgres critical-redis >/dev/null 2>&1 || true
 
       - name: Attest build provenance
         if: github.event_name == 'push'
@@ -127,21 +137,29 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/tool
+        with:
+          name: helm
       # Chart version X.Y.Z runs image vX.Y.Z; a pull request packages a snapshot.
       - name: Package
         run: |
           version=0.0.0-snapshot
           [[ "$GITHUB_EVENT_NAME" == push ]] && version="${GITHUB_REF_NAME#v}"
-          helm="$(scripts/ci-install-tool.sh helm)"
-          echo "HELM=$helm" >> "$GITHUB_ENV"
-          "$helm" package deploy/helm/openrails --version "$version" --app-version "v$version" --destination dist/chart
+          helm package deploy/helm/openrails --version "$version" --app-version "v$version" --destination dist/chart
+      # Registry auth times out transiently; the login and push repeat safely.
       - name: Push
         if: github.event_name == 'push'
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         env:
           GHCR_TOKEN: ${{ github.token }}
-        run: |
-          scripts/ci-retry.sh bash -c '"$HELM" registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"'
-          scripts/ci-retry.sh "$HELM" push dist/chart/openrails-*.tgz oci://ghcr.io/open-rails/charts
+        with:
+          max_attempts: 5
+          timeout_minutes: 3
+          shell: bash
+          command: |
+            set -euo pipefail
+            helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"
+            helm push dist/chart/openrails-*.tgz oci://ghcr.io/open-rails/charts
 
   npm:
     name: Publish @openrails/billing-ui to npm

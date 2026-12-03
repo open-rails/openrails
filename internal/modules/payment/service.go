@@ -48,14 +48,13 @@ type TierChangePreviewResponse = billing.SubscriptionChangePreview
 // PurchaseService handles unified purchase for subscriptions and one-time purchases
 type PurchaseService struct {
 	StripeClients            *stripeapi.Factory
-	SubscriptionService      *subscriptions.SubscriptionService
+	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	PaymentService           *payments.PaymentService
 	EntitlementService       *entitlements.EntitlementService
 	NMISaleService           *NMISaleService
 	CustodianSaleService     *CustodianSaleService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	MerchantSecrets          merchants.MerchantSecretReader
 	ProviderSecrets          *merchants.Service
@@ -92,21 +91,15 @@ func (s *PurchaseService) Clock() clockwork.Clock {
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *PurchaseService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now()
-}
+func (s *PurchaseService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // NewPurchaseService creates a new PurchaseService
 func NewPurchaseService(logger *slog.Logger,
-	subscriptionService *subscriptions.SubscriptionService,
+	subscriptionRepo *subscriptions.SubscriptionRepo,
 	productService *catalog.ProductService,
 	priceService *catalog.PriceService,
 	paymentService *payments.PaymentService,
 	entitlementService *entitlements.EntitlementService,
-	paymentMethodService *paymentmethods.PaymentMethodService,
 	railPMService *paymentmethods.RailPaymentMethodService,
 	railCustomerService *payments.RailCustomerService,
 	cfg *billing.Config,
@@ -115,12 +108,11 @@ func NewPurchaseService(logger *slog.Logger,
 ) *PurchaseService {
 	clock := timeutil.FirstClock(clocks...)
 	service := &PurchaseService{
-		SubscriptionService:      subscriptionService,
+		SubscriptionRepo:         subscriptionRepo,
 		ProductService:           productService,
 		PriceService:             priceService,
 		PaymentService:           paymentService,
 		EntitlementService:       entitlementService,
-		PaymentMethodService:     paymentMethodService,
 		RailPaymentMethodService: railPMService,
 		RailCustomerService:      railCustomerService,
 		StripeService:            &subscriptions.StripeService{Config: cfg, Rails: railSet},
@@ -536,7 +528,7 @@ func (s *PurchaseService) processTierChangeStripe(
 	case state.PriceID != currentStripePriceID:
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeProviderConflict, Message: "stripe bills a different price than the local subscription; reconcile before changing tier"}
 	}
-	now := s.now().UTC()
+	now := s.now()
 	payload := StripeTierChangePayload{
 		Staff:          staffChange(req),
 		RequestedPrice: strings.TrimSpace(req.PriceID), UserID: user.ID, SubscriptionID: existingSub.ID,

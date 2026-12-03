@@ -368,7 +368,7 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 	if err != nil {
 		return err
 	}
-	at := s.now().UTC().Truncate(time.Microsecond)
+	at := s.now()
 	return s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
 		if err := customPlans(ctx, q); err != nil {

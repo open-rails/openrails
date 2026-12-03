@@ -77,9 +77,9 @@ func stripePastDueMembership(t *testing.T, configure ...func(*world)) (*authorit
 	old := accounts.accounts["sk_test_old"].core
 	old.AddProduct("prod_legacy", "Legacy membership")
 	old.AddPrice(stripemock.Price{ID: "price_legacy_monthly", Product: "prod_legacy", Amount: 1000, Interval: "month"})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "stripe-membership", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "stripe-membership", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_legacy_monthly"})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_legacy_monthly"})
 	require.NoError(t, err)
 	end := a.clock.Now().Truncate(time.Second)
 	start := end.Add(-30 * 24 * time.Hour)
@@ -98,12 +98,12 @@ func TestDueWork(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		renewals := func() []billing.Renewal {
-			list, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+			list, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 			require.NoError(t, err)
 			return list.Items
 		}
 		missed := func() int64 {
-			result, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"rebills"},
+			result, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"rebills"},
 				Filters: map[string][]string{"first_outcome": {"missed"}},
 				Range:   &billing.MetricsRange{From: due.Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Add(time.Second).Format(time.RFC3339)}})
 			require.NoError(t, err)
@@ -116,22 +116,22 @@ func TestDueWork(t *testing.T) {
 			}
 			return total
 		}
-		a.clock.Advance(due.Add(59 * time.Minute).Sub(a.clock.Now()))
+		a.clock.advanceTo(due.Add(59 * time.Minute))
 		require.Empty(t, renewals(), "inside its deadline a renewal is neither attempted nor missed")
 		require.Zero(t, missed())
 		a.clock.Advance(2 * time.Minute)
 		// No job runs: the miss is read from the subscription.
 		list := renewals()
 		require.Len(t, list, 1)
-		require.Equal(t, due, list[0].DueAt)
+		sameInstant(t, due, list[0].DueAt)
 		require.Equal(t, "missed", list[0].FirstOutcome)
 		require.Equal(t, "not_attempted", list[0].MissReason)
-		require.Equal(t, due.Add(time.Hour), *list[0].MissedAt)
+		sameInstant(t, due.Add(time.Hour), *list[0].MissedAt)
 		require.Equal(t, "open", list[0].Outcome)
 		require.EqualValues(t, 10_000_000, list[0].Amount)
-		read, err := a.alpha.GetRenewal(t.Context(), list[0].ID)
+		read, err := invoke[*billing.Renewal](t.Context(), a.alpha, "GetRenewal", list[0].ID)
 		require.NoError(t, err)
-		require.Equal(t, list[0].ID, read.ID)
+		same(t, list[0].ID, read.ID)
 		require.Empty(t, read.Attempts)
 		require.EqualValues(t, 1, missed())
 	})
@@ -147,7 +147,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE subscription_id = $1 AND next_collection_attempt_at IS NOT NULL",
 			sub.ID.UUID()).Scan(&scheduled))
 		require.Zero(t, scheduled, "the provider runs its own retries")
-		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
+		a.clock.advanceTo(grace.Add(time.Minute))
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
@@ -155,13 +155,13 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		remote := *sub.RailSubscriptionID
-		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from the provider is a question to it, by id")
-		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status != billing.SubscriptionStatus("past_due")
 		}, 20*time.Second, 20*time.Millisecond, "the due pass moved it out of dunning")
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "an unanswered grace keeps access")
 	})
@@ -170,10 +170,10 @@ func TestDueWork(t *testing.T) {
 		// NMI answers no read: only the due pass's deadline moves the row.
 		p.core.FailRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusServiceUnavailable, 1_000_000)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Add(24*time.Hour - time.Minute).Sub(a.clock.Now()))
+		a.clock.advanceTo(due.Add(24*time.Hour - time.Minute))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "NMI's charge may still be indexed inside its day")
 		a.clock.Advance(2 * time.Minute)
@@ -193,7 +193,7 @@ func TestDueWork(t *testing.T) {
 			return r.Form.Get("order_id") == sub.ID.UUID().String() || slices.Contains(strings.Split(r.Form.Get("subscription_id"), ","), schedule)
 		}, nmimock.HoldRequest)
 		defer hold.Release()
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		_, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
@@ -202,7 +202,7 @@ func TestDueWork(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Fatal("NMI was never read about the overdue renewal")
 		}
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionUnverified, current.Status, "the due pass unverified the overdue renewal before NMI was read")
 		hold.Release()
@@ -213,18 +213,18 @@ func TestDueWork(t *testing.T) {
 		t.Run("stripe", func(t *testing.T) {
 			a, accounts, sub := stripeMembership(t)
 			end, remote := *sub.CurrentPeriodEndsAt, "/v1/subscriptions/"+*sub.RailSubscriptionID
-			a.clock.Advance(end.Add(47 * time.Hour).Sub(a.clock.Now()))
+			a.clock.advanceTo(end.Add(47 * time.Hour))
 			fleet := quietFleet(t, a.world)
 			asked := accounts.count("sk_test_old", remote)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, current.Status)
 			require.Equal(t, asked, accounts.count("sk_test_old", remote), "nothing asks Stripe before its deadline")
 			a.clock.Advance(2 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			subscriptionState(t, a, sub.ID, "unverified")
-			require.Eventually(t, func() bool { return accounts.count("sk_test_old", remote) > asked }, 20*time.Second, 20*time.Millisecond, "the verifier reads it by id")
+			eventually(t, func() bool { return accounts.count("sk_test_old", remote) > asked }, 20*time.Second, 20*time.Millisecond, "the verifier reads it by id")
 			require.True(t, entitled(t, a.alpha, sub.CustomerID, "stripe:member"), "unverified keeps access")
 		})
 		t.Run("ccbill", func(t *testing.T) {
@@ -247,7 +247,7 @@ func TestDueWork(t *testing.T) {
 			require.Equal(t, billing.SubscriptionActive, settled.Status, "CCBill's read settles the member")
 			require.NotNil(t, settled.CurrentPeriodEndsAt)
 			paid := *settled.CurrentPeriodEndsAt
-			w.clock.Advance(paid.Add(47 * time.Hour).Sub(w.clock.Now()))
+			w.clock.advanceTo(paid.Add(47 * time.Hour))
 			fleet := quietFleet(t, w)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			require.Equal(t, billing.SubscriptionActive, onlySubscription(t, w.alpha, customer).Status)
@@ -269,9 +269,9 @@ func TestDueWork(t *testing.T) {
 		stripe := accounts.accounts["sk_test_old"].core
 		stripe.AddProduct("prod_member", "Membership")
 		stripe.AddPrice(stripemock.Price{ID: "price_member_monthly", Product: "prod_member", Amount: 1000, Interval: "month"})
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "stripe-member", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "stripe-member", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_member_monthly"})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_member_monthly"})
 		require.NoError(t, err)
 		// Its first month began 70 days ago; Stripe has renewed it twice
 		// since, and OpenRails heard neither.
@@ -284,7 +284,7 @@ func TestDueWork(t *testing.T) {
 		stripe.RenewSubscription(remote, true)
 		stripe.RenewSubscription(remote, true)
 		// The book names it and its card; its provider's read states the rest.
-		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "old"},
+		res, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "old"},
 			Customers:      []billing.DeclaredCustomer{{Customer: customer}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-member", Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_member"}},
 			Subscriptions:  []billing.DeclaredSubscription{{SourceID: "stripe-member", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote}}})
@@ -301,10 +301,10 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// Stripe's record names only its latest invoice; the verifier reads
 		// the subscription's history with it.
-		require.Eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
 			"each invoice Stripe collected is recorded, the older ones too")
 		// Its receipts land before its decision commits.
-		require.Eventually(t, func() bool { return onlySubscription(t, a.alpha, customer).Status == billing.SubscriptionActive }, 30*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return onlySubscription(t, a.alpha, customer).Status == billing.SubscriptionActive }, 30*time.Second, 50*time.Millisecond,
 			"Stripe's latest period makes it active")
 		require.True(t, entitled(t, a.alpha, customer, "stripe:member"))
 	})
@@ -320,15 +320,15 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J29-S70/a-grant-commits-with-its-customers-convergence", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
 		grant := func(key string) error {
-			_, err := w.alpha.CreateProductAccess(t.Context(), key, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+			_, err := w.alpha.Access().Grant(t.Context(), key, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}})
 			return err
 		}
 		restore := storageFault(t, w, w.schema+"_river", "river_job", "NEW.kind = 'openrails.customer_converge'")
 		require.Error(t, grant("refused"), "a grant whose convergence cannot be queued is not made")
-		access, err := w.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"comp:reader"}})
+		access, err := w.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["comp:reader"])
 		restore()
@@ -338,24 +338,24 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J29-S71/a-revoked-last-window-tells-the-customer-without-a-sweep", func(t *testing.T) {
 		w := newWorld(t, func(w *world) { w.posture = "full" })
 		customer := billing.CustomerID(uuid.New())
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
-		granted, err := w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}})
+		granted, err := w.alpha.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.NoError(t, w.alpha.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "comp withdrawn"}))
-		require.Eventually(t, func() bool { return accessEndedNotices(t, w, customer) == 1 }, 20*time.Second, 20*time.Millisecond,
+		require.NoError(t, w.alpha.Access().Revoke(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "comp withdrawn"}))
+		eventually(t, func() bool { return accessEndedNotices(t, w, customer) == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the revoke's own convergence tells the customer their access ended")
 	})
 	t.Run("OR-J29-S72/a-timed-window-that-lapses-is-told-by-the-health-pass", func(t *testing.T) {
 		w := newWorld(t, func(w *world) { w.posture = "full" })
 		customer := billing.CustomerID(uuid.New())
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass", DisplayName: "Day pass", Entitlements: []string{"pass:day"}})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pass", DisplayName: "Day pass", Entitlements: []string{"pass:day"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreateProductAccess(t.Context(), "pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+		_, err = w.alpha.Access().Grant(t.Context(), "pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
@@ -372,15 +372,15 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J29-S75/a-staff-revoke-tells-the-customer-once-without-a-missing-notice-finding", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
-			publicPastClock(w, 0)
+			atMicrosecond(w)
 		})
 		customer := billing.CustomerID(uuid.New())
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
-		granted, err := w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+		granted, err := w.alpha.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		require.Len(t, granted, 1)
-		require.NoError(t, w.alpha.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
+		require.NoError(t, w.alpha.Access().Revoke(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
 		require.Equal(t, 1, accessEndedNotices(t, w, customer), "the revoke records its notice before any job runs")
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
@@ -399,12 +399,12 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J29-S76/a-timed-grant-lapse-sends-once-without-a-missing-notice-finding", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
-			publicPastClock(w, 0)
+			atMicrosecond(w)
 		})
 		customer := billing.CustomerID(uuid.New())
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+		_, err = w.alpha.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		fleet := hostFleet(t, w, 1)
 		fleet.PeriodicJobs().Clear()
@@ -440,7 +440,7 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
 			w.posture = "full"
-			publicPastClock(w, 50*24*time.Hour)
+			atMicrosecond(w)
 		})
 		w := a.world
 		database, err := producerDB(w.pool, w.schema)
@@ -455,13 +455,13 @@ func TestDueWork(t *testing.T) {
 					SubjectKey: "product_access:" + accessID.UUID().String(), Severity: reconcile.SeverityHigh, Evidence: map[string]any{recommend.EvidenceKey: rec.Map()}})
 				return err
 			}))
-			_, err = a.alphaRemote.ResolveFinding(t.Context(), billing.FindingID(finding.ID), billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "dated revoke"})
+			_, err = invoke[*billing.FindingResolution](t.Context(), a.alphaRemote, "ResolveFinding", billing.FindingID(finding.ID), billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "dated revoke"})
 			require.NoError(t, err)
 		}
 		customer := billing.CustomerID(uuid.New())
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
-		granted, err := w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+		granted, err := w.alpha.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		require.Len(t, granted, 1)
 		approve(granted[0].ID, w.clock.Now().Add(2*time.Hour))
@@ -478,9 +478,9 @@ func TestDueWork(t *testing.T) {
 		}
 
 		oldCustomer := billing.CustomerID(uuid.New())
-		oldProduct, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "old-comp", DisplayName: "Old comp", Entitlements: []string{"old-comp:reader"}})
+		oldProduct, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "old-comp", DisplayName: "Old comp", Entitlements: []string{"old-comp:reader"}})
 		require.NoError(t, err)
-		oldGrant, err := w.alpha.CreateProductAccess(t.Context(), "old-comp", []billing.CreateProductAccessParams{{CustomerID: oldCustomer, ProductID: oldProduct.ID, Hours: ptr(60 * 24), Reason: billing.GrantReasonComp}})
+		oldGrant, err := w.alpha.Access().Grant(t.Context(), "old-comp", []billing.CreateProductAccessParams{{CustomerID: oldCustomer, ProductID: oldProduct.ID, Hours: ptr(60 * 24), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		require.Len(t, oldGrant, 1)
 		w.clock.Advance(40 * 24 * time.Hour)
@@ -499,7 +499,7 @@ func TestDueWork(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		psp := psps.Items[0].ID.UUID()
 		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
@@ -572,7 +572,7 @@ func TestDueWork(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		psp := psps.Items[0].ID.UUID()
 		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
@@ -607,13 +607,13 @@ func TestDueWork(t *testing.T) {
 	})
 	t.Run("OR-J04-S70/the-hourly-health-pass-raises-held-renewals", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Add(3 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(3 * time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		held := func() []billing.Finding {
-			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.renewal.held"})
+			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.renewal.held"})
 			require.NoError(t, err)
 			return findings.Items
 		}
@@ -621,8 +621,8 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Len(t, held(), 1, "an engine renewal past its allowance with no outcome is held")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
@@ -638,7 +638,7 @@ func TestDueWork(t *testing.T) {
 			}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		listed, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		listed, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		psps := map[string]billing.PSP{}
 		for _, psp := range listed.Items {
@@ -676,7 +676,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		silence := func(status billing.FindingStatus) map[string]billing.Finding {
-			page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.webhooks.silent", Status: status})
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "life.webhooks.silent", Status: status})
 			require.NoError(t, err)
 			out := map[string]billing.Finding{}
 			for _, finding := range page.Items {
@@ -709,10 +709,10 @@ func typeRecords(t *testing.T, client *openrails.Client, findingType string) map
 	t.Helper()
 	out := map[string]bool{}
 	for _, status := range []billing.FindingStatus{"fixed", ""} {
-		page, err := client.ListFindings(t.Context(), billing.FindingListParams{Type: findingType, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), client, "ListFindings", billing.FindingListParams{Type: findingType, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
 		for _, f := range page.Items {
-			records, err := client.ListFindingSubjects(t.Context(), f.ID, billing.FindingSubjectListParams{IncludeCleared: true, PageRequest: billing.PageRequest{Limit: 100}})
+			records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), client, "ListFindingSubjects", f.ID, billing.FindingSubjectListParams{IncludeCleared: true, PageRequest: billing.PageRequest{Limit: 100}})
 			require.NoError(t, err)
 			for _, r := range records.Items {
 				out[r.SubjectKey] = out[r.SubjectKey] || r.ClearedAt == nil

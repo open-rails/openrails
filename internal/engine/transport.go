@@ -15,18 +15,20 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 )
 
-// InprocessBaseURL is the synthetic base of an in-process handle. `.invalid`
+// InprocessBaseURL is the synthetic base of in-process HTTP. `.invalid`
 // (RFC 2606) never resolves, so a request that bypassed the in-process
 // transport fails instead of leaking onto the network.
 const InprocessBaseURL = "http://openrails.invalid"
 
-// NewClient builds the openrails.Client handle for merchant over an
-// in-process transport (inprocess.NewTransport). The root package sets it;
-// operator tooling inside the module asserts the result to *openrails.Client.
+// NewClient builds an openrails.Client for merchant over an in-process
+// transport (inprocess.NewTransport), for Send and Stream: operator tooling's
+// database-only runtimes. The root package sets it.
 var NewClient func(transport http.RoundTripper, merchant billing.MerchantID) any
 
-// Transport is the in-process transport the engine's handles call through:
-// each call acts as the host bound to the handle's merchant.
+// Transport is HTTP into the engine's staff and programmatic routes, each
+// call acting as the host bound to its merchant: Send and Stream reach the
+// routes the Go client has no operation for through it. Operations call
+// their services directly (Do).
 func (e *Engine) Transport() http.RoundTripper {
 	rt := e.App.Runtime
 	// Mounted at the first call, so what a host adds to the runtime after
@@ -72,11 +74,10 @@ func (e *Engine) LiveMerchant(ctx context.Context, id billing.MerchantID) (*merc
 	return m, nil
 }
 
-// newServiceHandler mounts the routes the Go client calls (the staff and
-// programmatic ones), gated by the transport's own credential: the host's
-// merchant-owner authority, a context value no network request carries.
-// Ambient host context is stripped before it. It serves no customer routes:
-// the Go client has no customer methods.
+// newServiceHandler mounts the staff and programmatic routes, gated by the
+// transport's own credential: the host's merchant-owner authority, a context
+// value no network request carries. Ambient host context is stripped before
+// it. It serves no customer routes.
 func newServiceHandler(rt *app.Runtime) http.Handler {
 	mux := &router.Table{Log: rt.Log}
 	opts := httproutes.HostOptions()

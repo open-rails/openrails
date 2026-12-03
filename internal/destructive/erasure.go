@@ -80,7 +80,7 @@ func (a *Admissions) AdmitErasure(ctx context.Context, c Command) (Action, error
 		if err != nil {
 			return err
 		}
-		now := a.clock.Now().UTC()
+		now := a.clock.Now()
 		row, err := q.CreateDestructiveAction(ctx, gen.CreateDestructiveActionParams{MerchantID: c.MerchantID, ID: id, Kind: string(c.Kind), Target: c.Target, ActionKey: c.Key, RequestDigest: c.Digest, Origin: c.originName(), ActorIssuer: c.Actor.Issuer, ActorID: c.Actor.ID, ActorKey: c.Actor.key(), Credential: optional(c.Actor.Credential), Units: c.Units, AdmittedAt: now})
 		if err != nil {
 			return err
@@ -178,7 +178,7 @@ func (a *Admissions) StartErasures(ctx context.Context, mid uuid.UUID, limit int
 		return nil, false, errors.New("start 1 to 1000 erasures")
 	}
 	err = a.erasureTransaction(ctx, mid, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
-		now := a.clock.Now().UTC()
+		now := a.clock.Now()
 		rows, err := q.ListErasureQueue(ctx, gen.ListErasureQueueParams{MerchantID: mid, StuckBefore: now.Add(-StuckErasure), RowLimit: limit + 1})
 		if err != nil {
 			return err

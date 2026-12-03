@@ -111,10 +111,11 @@ RETURNING *;
 -- just enqueued it and takes only its first attempt; 'due' is its scheduled
 -- wake, once the next attempt and any producer hold are due, so a second wake
 -- never retries early; 'now' is an explicit retry by the operation's owner or
--- an operator, whatever its backoff. All honor the relevance window; anything
--- not claimable is left to the scheduled executor. An in_flight row is never
--- claimed again: a lapsed claim is recovered to unknown_needs_verify and read
--- back first. A wake never claims an operation blocked on a cause: its
+-- an operator, whatever its backoff. All honor the relevance window, however
+-- often the operation was tried before; anything not claimable is left to the
+-- scheduled executor, which expires it past its window. An in_flight row is
+-- never claimed again: a lapsed claim is recovered to unknown_needs_verify and
+-- read back first. A wake never claims an operation blocked on a cause: its
 -- release does; an explicit retry clears the block and the gates decide again.
 -- name: ClaimProviderIntentByID :one
 UPDATE billing.provider_intents pi
@@ -126,7 +127,7 @@ SET status = 'in_flight',
     updated_at = now()
 WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
   AND pi.status IN ('pending', 'failed_retryable')
-  AND (pi.intent_type = 'subscription_collection' OR (pi.status = 'pending' AND pi.attempts > 0) OR pi.expires_at IS NULL OR pi.expires_at > sqlc.arg(now)::timestamptz)
+  AND (pi.expires_at IS NULL OR pi.expires_at > sqlc.arg(now)::timestamptz)
   AND CASE sqlc.arg(claim)::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
         WHEN 'due' THEN pi.next_attempt_at <= sqlc.arg(now)::timestamptz AND pi.blocked_by IS NULL
@@ -693,43 +694,9 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='subscription_coll
   AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
 ORDER BY id LIMIT sqlc.arg(page_size)::int;
 
--- name: ListPaidEngineAgreementsAtBoundary :many
--- Select by obligation identity and boundary, not mutable catalog/account
--- filters: an ambiguous or mismatched retained owner must fail qualification.
--- Each source is its own index read, so a renewal never scans past sales.
-WITH paid_first_period AS (
-    SELECT o.merchant_id, o.id, o.origin, o.checkout_session_id
-    FROM billing.invoice_lines l
-    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
-    WHERE l.merchant_id=sqlc.arg(merchant_id)::uuid AND l.subscription_id=sqlc.arg(subscription_id)::uuid
-      AND o.status='paid'
-      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=sqlc.arg(period_end)::timestamptz
-        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=sqlc.arg(period_end)::timestamptz)
-)
-SELECT * FROM billing.provider_intents
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id IN (
-    SELECT i.id FROM billing.provider_intents i
-    WHERE i.merchant_id=sqlc.arg(merchant_id)::uuid AND i.status='succeeded' AND i.intent_type='initial_membership'
-      AND i.payload->'terms'->>'subscription_id'=sqlc.arg(subscription_id)::uuid::text
-      AND (i.payload->'terms'->>'period_end')::timestamptz=sqlc.arg(period_end)::timestamptz
-      -- A seat increase changes the agreement's seats, not its price.
-      AND NOT i.payload->'terms' ? 'adds'
-    UNION ALL
-    SELECT i.id FROM billing.provider_intents i
-    WHERE i.merchant_id=sqlc.arg(merchant_id)::uuid AND i.status='succeeded' AND i.intent_type='subscription_collection'
-      AND i.subscription_id=sqlc.arg(subscription_id)::uuid
-      AND (i.payload->'renewal'->>'period_end')::timestamptz=sqlc.arg(period_end)::timestamptz
-    UNION ALL
-    -- The first period can come from a card sale on an issued invoice or on
-    -- the session that produced a paid checkout invoice.
-    SELECT i.id FROM paid_first_period o
-    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.invoice_id = o.id
-    WHERE o.origin <> 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale'
-    UNION ALL
-    SELECT i.id FROM paid_first_period o
-    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.checkout_session_id = o.checkout_session_id
-    WHERE o.origin = 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale')
-ORDER BY id LIMIT 2;
+-- Past its relevance window a pending or retrying operation expires, however
+-- often a park, a block or a failure put it back; the submission marks below
+-- keep one that may have reached its provider.
 -- name: ExpireProviderIntentByID :execrows
 UPDATE billing.provider_intents pi
 SET status = 'expired',
@@ -737,7 +704,7 @@ SET status = 'expired',
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
-WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uuid AND (pi.status = 'failed_retryable' OR (pi.status = 'pending' AND pi.attempts = 0))
+WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.status IN ('pending', 'failed_retryable')
   AND NOT (pi.intent_type IN ('invoice_collection','subscription_collection') AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'submitted_at')
   AND NOT (pi.intent_type = 'nmi_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
@@ -749,8 +716,7 @@ WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uui
             SELECT 1 FROM billing.destructive_holds h
             WHERE h.cleared_at IS NULL AND h.scope_key = ANY (sqlc.arg(trip_keys)::text[])
         )
-      )
-  AND pi.intent_type <> 'subscription_collection';
+      );
 
 -- A lapsed claim's token retires with it: its executor writes nothing more.
 -- name: RecoverAbandonedProviderIntentByID :execrows

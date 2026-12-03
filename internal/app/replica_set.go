@@ -41,6 +41,19 @@ func (r *Runtime) JoinReplicaSet(ctx context.Context, declarations []billing.Mer
 	r.Go("replica set heartbeat", func(ctx context.Context) { m.Run(ctx, q) })
 }
 
+// DeclareToReplicaSet reports the merchants this process serves from documents
+// it read after New, by slug (a standalone server's boot manifest), and beats
+// at once so the others compare them.
+func (r *Runtime) DeclareToReplicaSet(ctx context.Context, docs map[string]billing.MerchantDocument) {
+	if r == nil || r.replica == nil || r.DB == nil || len(docs) == 0 {
+		return
+	}
+	r.replica.Declare(docs)
+	if err := r.replica.Beat(ctx, r.DB.GenDirectory()); err != nil {
+		r.Log.WarnContext(ctx, "replica set: cannot report the declared merchants; the next heartbeat does", logx.Err(err))
+	}
+}
+
 // leaveReplicaSet deletes this process's row once its heartbeat stopped.
 func (r *Runtime) leaveReplicaSet() {
 	if r.replica == nil || r.DB == nil {

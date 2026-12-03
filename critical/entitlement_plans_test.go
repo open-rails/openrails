@@ -176,7 +176,7 @@ func TestEntitlementReadPlans(t *testing.T) {
 			keys = append(keys, fmt.Sprintf("plan:%06d", i*400))
 		}
 		keys = append(keys, "plan:000001") // another customer's product
-		check, err := w.alpha.CheckEntitlements(ctx, billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(whale), Entitlements: keys, Prefixes: []string{"plan:"}})
+		check, err := w.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(whale), Entitlements: keys, Prefixes: []string{"plan:"}})
 		require.NoError(t, err)
 		for _, key := range keys[:len(keys)-1] {
 			require.True(t, check.Entitlements[key], key)
@@ -187,7 +187,7 @@ func TestEntitlementReadPlans(t *testing.T) {
 		require.True(t, page.Truncated)
 		require.Equal(t, "plan:000000", page.Keys[0])
 		require.Equal(t, fmt.Sprintf("plan:%06d", 4*(billing.DefaultHeldEntitlements-1)), page.Keys[len(page.Keys)-1])
-		valid, err := w.alpha.CheckEntitlements(ctx, billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(whale), Entitlements: keys, IncludeValidity: true})
+		valid, err := w.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(whale), Entitlements: keys, IncludeValidity: true})
 		require.NoError(t, err)
 		require.Equal(t, check.Entitlements, valid.Entitlements)
 		require.NotNil(t, valid.EvaluatedAt)

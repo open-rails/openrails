@@ -89,15 +89,11 @@ func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*bill
 }
 
 // ListRunningCharges pages the merchant's charges, newest first.
-func (s *Service) ListRunningCharges(ctx context.Context, params billing.RunningChargeListParams) (*billing.ListPage[billing.RunningCharge], error) {
+func (s *Service) ListRunningCharges(ctx context.Context, params billing.RunningChargeListParams) (billing.ListPage[billing.RunningCharge], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return nil, err
+		return billing.ListPage[billing.RunningCharge]{}, err
 	}
 	defer release()
-	page, err := s.moneyService().ListRunningCharges(ctx, params)
-	if err != nil {
-		return nil, err
-	}
-	return &page, nil
+	return s.moneyService().ListRunningCharges(ctx, params)
 }

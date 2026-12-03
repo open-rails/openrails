@@ -73,7 +73,7 @@ func TestOperationsHistory(t *testing.T) {
 	t.Run("OR-J43-S08/a-provider-writes-claim-commits-before-its-call-and-survives-a-crash", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		// Stripe takes the renewal's charge; its answer is held while the
 		// worker that sent it dies.
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
@@ -131,13 +131,14 @@ func TestOperationsHistory(t *testing.T) {
 		require.Equal(t, held.Attempts, orphaned.Attempts)
 
 		a.clock.Advance(20 * time.Minute)
+		lapseClaims(t, a.world)
 		startWorkerProcess(t, a.world, p)
 		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: running.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		renewalSettled(t, a, p, sub, due)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), replay.Job.ID)
-			if err == nil && jobWaits(job) {
+			if err == nil && jobWaits(queue, job) {
 				_, _ = queue.JobRetry(t.Context(), replay.Job.ID)
 			}
 			return err == nil && job.State == rivertype.JobStateCompleted
@@ -153,7 +154,7 @@ func TestOperationsHistory(t *testing.T) {
 	t.Run("OR-J43-S09/a-subscriptions-history-lists-its-provider-writes-with-their-outcome", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
@@ -167,7 +168,7 @@ func TestOperationsHistory(t *testing.T) {
 
 		var operations []billing.SubscriptionHistoryEntry
 		for page := (billing.PageRequest{Limit: 2}); ; {
-			history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub.ID, page)
+			history, err := invoke[*billing.SubscriptionHistory](t.Context(), a.alpha, "GetSubscriptionHistory", sub.ID, page)
 			require.NoError(t, err)
 			for _, e := range history.Events.Items {
 				if e.Kind == "provider_operation" {
@@ -214,7 +215,7 @@ func TestOperationsHistory(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		declined := subscriptionState(t, a, sub.ID, "past_due")
@@ -225,7 +226,7 @@ func TestOperationsHistory(t *testing.T) {
 		// change of the subscription.
 		var transition, attempt *billing.SubscriptionHistoryEntry
 		for page := (billing.PageRequest{Limit: 1}); ; {
-			history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub.ID, page)
+			history, err := invoke[*billing.SubscriptionHistory](t.Context(), a.alpha, "GetSubscriptionHistory", sub.ID, page)
 			require.NoError(t, err)
 			for _, e := range history.Events.Items {
 				switch {
@@ -253,22 +254,22 @@ func TestOperationsHistory(t *testing.T) {
 
 	t.Run("OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tiered", DisplayName: "Tiered"})
+		product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "tiered", DisplayName: "Tiered"})
 		require.NoError(t, err)
-		first, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
+		first, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		a.clock.Advance(time.Hour)
 		// New terms on the key: a new version, which the key moves to.
-		second, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalMonths: ptr(1)}})
+		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, second.ID)
 		a.clock.Advance(time.Hour)
-		_, err = a.alphaRemote.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{Archived: catalog.Field[bool]{Set: true, Value: true}})
+		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Field[bool]{Set: true, Value: true}})
 		require.NoError(t, err)
 		a.clock.Advance(time.Hour)
-		_, err = a.alphaRemote.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{Archived: catalog.Field[bool]{Set: true, Value: false}})
+		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Field[bool]{Set: true, Value: false}})
 		require.NoError(t, err)
-		current, err := a.alphaRemote.GetPrice(t.Context(), second.ID)
+		current, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", second.ID)
 		require.NoError(t, err)
 
 		entries := objectHistory(t, a.alphaRemote, billing.LogObjectPrice, "tiered:monthly")
@@ -305,7 +306,7 @@ func TestOperationsHistory(t *testing.T) {
 		all := historyOf(t, a.alphaRemote, billing.LogListParams{})
 		require.Contains(t, all, moves[0], "moves list with every other change")
 
-		history, err := a.alphaRemote.ListPriceHistory(t.Context(), second.ID, billing.PageRequest{})
+		history, err := invoke[*billing.ListPage[billing.PriceKeyMovement]](t.Context(), a.alphaRemote, "ListPriceHistory", second.ID, billing.PageRequest{})
 		require.NoError(t, err)
 		require.Len(t, history.Items, len(moves), "the price's history is its key's moves")
 		for i, item := range history.Items {
@@ -313,11 +314,11 @@ func TestOperationsHistory(t *testing.T) {
 			require.Equal(t, got[i].price, item.Price.ID)
 			require.Equal(t, got[i].archived, item.Archived)
 		}
-		paged, err := a.alphaRemote.ListPriceHistory(t.Context(), first.ID, billing.PageRequest{Limit: 3})
+		paged, err := invoke[*billing.ListPage[billing.PriceKeyMovement]](t.Context(), a.alphaRemote, "ListPriceHistory", first.ID, billing.PageRequest{Limit: 3})
 		require.NoError(t, err)
 		require.Len(t, paged.Items, 3)
 		require.NotEmpty(t, paged.Next)
-		rest, err := a.alphaRemote.ListPriceHistory(t.Context(), first.ID, billing.PageRequest{Limit: 3, Cursor: paged.Next})
+		rest, err := invoke[*billing.ListPage[billing.PriceKeyMovement]](t.Context(), a.alphaRemote, "ListPriceHistory", first.ID, billing.PageRequest{Limit: 3, Cursor: paged.Next})
 		require.NoError(t, err)
 		require.Len(t, rest.Items, 1)
 		require.Equal(t, first.ID, rest.Items[0].Price.ID, "either version reads its key's whole history")
@@ -327,7 +328,7 @@ func TestOperationsHistory(t *testing.T) {
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "merchant_config_changes"}.Sanitize()+" (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes) VALUES ($1, $2, 'system', 'api', 'price', 'tiered:monthly', 'move', $3)", a.alpha.MerchantID().UUID(), moves[len(moves)-1].OccurredAt.Add(-time.Hour), legacy)
 		require.NoError(t, err)
-		mixed, err := a.alphaRemote.ListPriceHistory(t.Context(), second.ID, billing.PageRequest{})
+		mixed, err := invoke[*billing.ListPage[billing.PriceKeyMovement]](t.Context(), a.alphaRemote, "ListPriceHistory", second.ID, billing.PageRequest{})
 		require.NoError(t, err)
 		require.Len(t, mixed.Items, 5)
 		require.Equal(t, first.ID, mixed.Items[4].Price.ID)
@@ -337,7 +338,7 @@ func TestOperationsHistory(t *testing.T) {
 	t.Run("OR-J43-S11/the-breaker-marks-an-attempt-sent-before-its-provider-call", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		enableLifecycleMaintenance(t, a)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
@@ -411,7 +412,7 @@ func TestOperationsHistory(t *testing.T) {
 			a.alpha.MerchantID().UUID()).Scan(&revision))
 		done := make(chan error, 1)
 		go func() {
-			_, err := a.alphaRemote.CreatePriceMigration(context.Background(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+			_, err := a.alphaRemote.Catalog().Migrate(context.Background(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 			done <- err
 		}()
 		select {
@@ -419,7 +420,7 @@ func TestOperationsHistory(t *testing.T) {
 			t.Fatalf("the migration archived its source under another writer's catalog lock: %v", err)
 		case <-time.After(2 * time.Second):
 		}
-		source, err := a.alpha.GetPrice(t.Context(), *sub.PriceID)
+		source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", *sub.PriceID)
 		require.NoError(t, err)
 		require.False(t, source.Archived, "the source sells until the lock is free")
 		require.NoError(t, holder.Rollback(t.Context()))
@@ -429,7 +430,7 @@ func TestOperationsHistory(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Fatal("the migration never finished once the lock was free")
 		}
-		source, err = a.alpha.GetPrice(t.Context(), *sub.PriceID)
+		source, err = invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", *sub.PriceID)
 		require.NoError(t, err)
 		require.True(t, source.Archived)
 
@@ -445,7 +446,7 @@ func TestOperationsHistory(t *testing.T) {
 		}
 		require.Len(t, archives, 1, "the archive is recorded once")
 		require.Len(t, retired, 1, "and the key's move to nothing once")
-		require.Equal(t, archives[0], retired[0], "the archive carries its move")
+		same(t, archives[0], retired[0], "the archive carries its move")
 		require.Equal(t, billing.LogActionArchive, entries[0].Action, "the archive is the migration's latest")
 		for _, e := range []billing.LogEntry{archives[0], retired[0]} {
 			require.True(t, strings.HasPrefix(string(e.Actor), "staff:"), "the migration's own actor: %s", e.Actor)
@@ -457,7 +458,7 @@ func TestOperationsHistory(t *testing.T) {
 	t.Run("OR-J43-S13/a-parked-or-stale-claim-never-counts-as-sent", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		enableLifecycleMaintenance(t, a)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})

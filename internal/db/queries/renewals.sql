@@ -29,8 +29,9 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 -- subscriptions' attempted or missed dues, and each engine renewal nothing
 -- attempted by its deadline, with none in flight (read as missed). Each with
 -- its first attempt, the attempt that collected it and when it closes:
--- collected, the subscription canceled, or 15 days past due (the dunning
--- window is at most 14), whichever is first. It bills its first attempt's
+-- collected, the subscription canceled, or 15 days (360 hours, whatever the
+-- session's zone) past due (the dunning window is at most 14), whichever is
+-- first. It bills its first attempt's
 -- stated amount, else the provider terms in force at its due, else the
 -- subscription's price for its seats. Outcome is collected, lost (closed by
 -- now uncollected) or open; a text filter matches any of its values; a page
@@ -96,7 +97,7 @@ WITH due AS (
                 WHEN f.outcome IS NULL THEN 'pending'
                 ELSE f.outcome END::text AS first_outcome,
            LEAST(w.attempted_at, CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END,
-                 c.due_at + interval '15 days')::timestamptz AS closed_at,
+                 c.due_at + interval '360 hours')::timestamptz AS closed_at,
            CASE WHEN w.id IS NULL OR NOT (c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) THEN ''
                 WHEN w.source = 'provider_schedule' THEN 'late_provider_charge'
                 WHEN EXISTS (SELECT 1 FROM billing.payment_methods u
@@ -105,7 +106,7 @@ WITH due AS (
                 WHEN w.kind = 'customer_retry' THEN 'customer_retry'
                 ELSE 'dunning_retry' END::text AS recovered_by,
            CASE WHEN w.id IS NOT NULL THEN 'collected'
-                WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= sqlc.arg(now)::timestamptz THEN 'lost'
+                WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '360 hours') <= sqlc.arg(now)::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
       FROM cy c
       LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a

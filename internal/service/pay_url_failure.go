@@ -50,7 +50,7 @@ func (s *Service) raisePayURLFailure(ctx context.Context, idField, id string, cu
 	_, err = (&reconcile.PGStore{DB: rt.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{
 		Type: FindingPayPageUnreachable, SubjectKey: "payment_page",
 		RecommendedAction: "Customers' pages could not load the payment page. Check the checkout origin's DNS, TLS certificate and server.",
-		Evidence:          map[string]any{idField: id, "customer_id": customer.String(), "reported_at": s.now().UTC().Format(time.RFC3339)},
+		Evidence:          map[string]any{idField: id, "customer_id": customer.String(), "reported_at": s.now().Format(time.RFC3339)},
 	})
 	return err
 }

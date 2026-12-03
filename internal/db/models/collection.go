@@ -106,7 +106,7 @@ const (
 	PSPRoutingSkipProviderPrice = "provider_price"
 	// PSPRoutingSkipModeUnsupported: the rail cannot serve this checkout
 	// mode for this price: the rail registry says it cannot make this kind of
-	// new sale (CCBill new subscriptions, any trial first phase).
+	// new sale (CCBill new subscriptions).
 	PSPRoutingSkipModeUnsupported = "mode_unsupported"
 	// PSPRoutingSkipCurrencyUnsupported means this rail cannot charge the price denomination.
 	PSPRoutingSkipCurrencyUnsupported = "currency_unsupported"

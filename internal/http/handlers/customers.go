@@ -1,13 +1,8 @@
 package handlers
 
 import (
-	"errors"
-
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/erasure"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // ListCustomers lists the merchant's customers, newest first.
@@ -53,28 +48,37 @@ func GetCustomer(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// EraseCustomer erases one customer's personal data and keeps its billing.
-func EraseCustomer(r *httprequest.Request) {
+// DeleteCustomer is the customer's account deletion: its live
+// subscriptions canceled, its personal data erased, its billing kept.
+func DeleteCustomer(r *httprequest.Request) {
 	customer, ok := customerParam(r)
 	if !ok {
 		return
 	}
-	mid, err := merchant.Require(r.Request.Context())
-	if err != nil {
-		writeRefusal(r, err, "merchant unresolved")
+	svc, ok := billingService(r)
+	if !ok {
 		return
 	}
-	if r.State.DestructiveAdmissions == nil {
-		r.ErrorCode(billing.CodeServiceUnavailable, "")
+	if err := svc.DeleteCustomer(r.Request.Context(), customer); err != nil {
+		writeRefusal(r, err, "customer deletion failed")
 		return
 	}
-	err = erasure.Customer(r.Request.Context(), r.State.DB, r.State.DestructiveAdmissions, mid, customer.UUID())
-	if errors.Is(err, destructive.ErrDrainsBusy) {
-		r.ErrorCode(billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")
+	r.NoContent()
+}
+
+// EnsureCustomers makes the customers the body names that OpenRails has not
+// billed yet.
+func EnsureCustomers(r *httprequest.Request) {
+	var params billing.EnsureCustomersParams
+	if !r.BindJSON(&params) {
 		return
 	}
-	if err != nil {
-		writeRefusal(r, err, "customer erasure failed")
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	if err := svc.EnsureCustomers(r.Request.Context(), params.CustomerIDs); err != nil {
+		writeRefusal(r, err, "customer ensure failed")
 		return
 	}
 	r.NoContent()

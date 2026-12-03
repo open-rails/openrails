@@ -10,12 +10,12 @@
 -- what committed first.
 INSERT INTO billing.balance_transactions (
     merchant_id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id,
-    operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at
+    operation, source, source_id, invoker, resource, occurred_at, created_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(type)::text,
     sqlc.narg(lot_id)::uuid, sqlc.arg(amount)::bigint, sqlc.arg(owed)::bigint, sqlc.narg(invoice_id)::uuid, sqlc.narg(payment_id)::uuid,
     sqlc.arg(operation)::text, sqlc.arg(source)::text, sqlc.arg(source_id)::text, sqlc.narg(invoker)::text, sqlc.narg(resource)::text,
-    sqlc.narg(period_starts_at)::timestamptz, sqlc.arg(occurred_at)::timestamptz,
+    sqlc.arg(occurred_at)::timestamptz,
     GREATEST(clock_timestamp(), (SELECT max(x.created_at) + interval '1 microsecond' FROM billing.balance_transactions x
         WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid AND x.currency = sqlc.arg(currency)::text))
 )

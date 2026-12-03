@@ -264,9 +264,9 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	}
 	// The vault holds the request's key 24 hours from its first send, which
 	// is no earlier than the request (its expiry is the request plus that
-	// window): past it the key is a new, billed request. An attempt held past
-	// it (a hold keeps the attempt, so expiry does not end it) ends unsent;
-	// the card's next request asks again.
+	// window): past it the key is a new, billed request, so dispatch expires
+	// the operation unsent. This keeps a send out of the window's last
+	// minutes; the card's next request asks again.
 	if in.ExpiresAt != nil && !workerNow(h.Clock).Before(in.ExpiresAt.Add(-accountUpdaterSendMargin)) {
 		return intents.Terminal("the vault's idempotency window for this request has closed; nothing was sent")
 	}
@@ -411,14 +411,18 @@ const (
 // checked for it. It reads only billing.stored_card_checks: a subscription's
 // period, status or card change marks its card, and a look either plans the
 // card's next check, queues it, or drops it until its renewals change again.
-// A vault armed later is first asked about a card ahead of its next renewal.
+// A change of a vault's card settings marks every card it holds that a live
+// subscription renews on (SettingsFollowWorker). A vault that provisions
+// network tokens gives each renewing card it looks at that has none its token.
 type StoredCardRefreshDueWorker struct {
 	DB        *db.DB
 	Clock     clockwork.Clock
 	Merchants func() *merchants.Service
 	// Posture holds a merchant's checks while its provider writes are held.
 	Posture intents.ModeView
-	Log     *slog.Logger
+	// Tokens provisions a renewing card's network token.
+	Tokens paymentmethods.NetworkTokens
+	Log    *slog.Logger
 }
 
 // Pass looks at the due checks. Each round reads a page of marked cards and a
@@ -564,8 +568,9 @@ func (w StoredCardRefreshDueWorker) lookAt(ctx context.Context, due []dueCheck, 
 
 // vaultPlan is what one pass knows about a vault.
 type vaultPlan struct {
-	armed  bool
-	window time.Duration
+	// armed: its account updater; networkTokens: it provisions them.
+	armed, networkTokens bool
+	window               time.Duration
 	// retryAt postpones the vault's checks: unreadable configuration, held
 	// writes or a refused key.
 	retryAt *time.Time
@@ -586,7 +591,7 @@ func (w StoredCardRefreshDueWorker) vault(ctx context.Context, mid, custodianID 
 	case err != nil:
 		logger.WarnContext(ctx, "stored card refresh pass: vault configuration unreadable; retrying later", logx.Err(err))
 		return later(storedCardVaultRetry)
-	case !custody.AccountUpdater:
+	case !custody.AccountUpdater && !custody.NetworkTokens:
 		return vaultPlan{}
 	}
 	held, err := w.DB.Gen(ctx).StoredCardVaultHeld(ctx, gen.StoredCardVaultHeldParams{MerchantID: mid, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: custodianID.String()})
@@ -597,7 +602,7 @@ func (w StoredCardRefreshDueWorker) vault(ctx context.Context, mid, custodianID 
 	if days <= 0 {
 		days = custodians.DefaultAccountUpdaterLookaheadDays
 	}
-	return vaultPlan{armed: true, window: time.Duration(days) * 24 * time.Hour}
+	return vaultPlan{armed: custody.AccountUpdater, networkTokens: custody.NetworkTokens, window: time.Duration(days) * 24 * time.Hour}
 }
 
 func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, now time.Time) (int, error) {
@@ -620,7 +625,7 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 		if err != nil {
 			return queued, err
 		}
-		if m.Status != paymentmethods.StatusActive || !paymentmethods.AsksForUpdates(m) {
+		if m.Status != paymentmethods.StatusActive {
 			if err := drop(id); err != nil {
 				return queued, err
 			}
@@ -641,7 +646,10 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 		if err != nil {
 			return queued, err
 		}
-		if !v.armed || len(renewals) == 0 {
+		if len(renewals) > 0 && v.networkTokens && m.NetworkTokenID == nil {
+			w.provisionNetworkToken(ctx, m, now)
+		}
+		if !v.armed || !paymentmethods.AsksForUpdates(m) || len(renewals) == 0 {
 			// Unarmed or paying nothing: the next renewal change marks it again.
 			if err := drop(id); err != nil {
 				return queued, err
@@ -674,6 +682,26 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 		}
 	}
 	return queued, nil
+}
+
+// provisionNetworkToken gives a renewing card its network token when its
+// vault provisions them; never load-bearing, so a failure only warns and the
+// card's next look asks again.
+func (w StoredCardRefreshDueWorker) provisionNetworkToken(ctx context.Context, m gen.BillingPaymentMethod, now time.Time) {
+	if w.Tokens == nil {
+		return
+	}
+	card, ok, err := w.Tokens.NetworkToken(ctx, m, "network-token:"+m.ID.String()+":"+models.DerefStr(m.RailMethodRef))
+	if err == nil && ok {
+		err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := paymentmethods.ApplyCardLifecycle(ctx, gen.New(tx), paymentmethods.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
+				Source: paymentmethods.SourceNetworkToken, Card: card, At: now})
+			return err
+		})
+	}
+	if err != nil {
+		w.Log.WarnContext(ctx, "stored card refresh pass: network token not provisioned; the card is charged as before", logx.Err(err), "payment_method_id", m.ID)
+	}
 }
 
 // jitter spreads a pass's requests over storedCardJitter, the same offset for

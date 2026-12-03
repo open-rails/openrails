@@ -1,7 +1,6 @@
 package models
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -168,14 +167,12 @@ type Subscription struct {
 	// ProviderTerms are the terms its provider last stated; nil without.
 	ProviderTerms *ProviderTerms `json:"-"`
 
-	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle
-	// decision advances it by one against this value.
-	LifecycleRev int64 `json:"-"`
-	// RowVersion is the row version the image was read at; every update
-	// advances it, and a write from an older image is refused.
+	// RowVersion is the row version the image was read at (row_version): a
+	// write of a column UpdateSubscriptionAt writes back advances it, and a
+	// write from an older image is refused.
 	RowVersion int64 `json:"-"`
 	// loaded is the lifecycle state as read; decision names what changed it.
-	loaded          lifecycleFields
+	loaded          Lifecycle
 	decision        string
 	historyDecision string
 	// cancelReason is a staff member's or the system's reason for the cancel
@@ -189,7 +186,12 @@ type Subscription struct {
 	// Product relation for description
 	Product *Product `json:"product,omitempty"`
 
-	Metadata json.RawMessage `json:"gateway_response,omitempty"` // arbitrary subscription metadata
+	// ProviderOrderRef is the order the first sale of an NMI schedule
+	// OpenRails enrolled carried; "" for any other subscription.
+	ProviderOrderRef string `json:"-"`
+	// TierChangeReceipt is the confirmed Solana plan change that replaced it,
+	// answered again to a retried confirmation; nil otherwise.
+	TierChangeReceipt *SolanaTierChangeReceipt `json:"-"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -242,16 +244,19 @@ func (s *Subscription) Validate(amountCents int64, now time.Time) error {
 	return nil
 }
 
-// lifecycleFields are the columns only a lifecycle decision may change.
-type lifecycleFields struct {
+// Lifecycle is the state only a lifecycle decision may change. A decision is
+// detected by comparing it, not by a counter: a routine write leaves it as
+// it was, so it never makes a staff cancel decided on it stale.
+type Lifecycle struct {
 	status                 SubscriptionStatus
 	periodStart, periodEnd time.Time
 	cancelType             CancelType
 	canceledAt, endedAt    time.Time
 }
 
-func (s *Subscription) lifecycle() lifecycleFields {
-	f := lifecycleFields{status: s.Status}
+// Lifecycle is s's lifecycle state.
+func (s *Subscription) Lifecycle() Lifecycle {
+	f := Lifecycle{status: s.Status}
 	if s.CurrentPeriodStartsAt != nil {
 		f.periodStart = s.CurrentPeriodStartsAt.UTC()
 	}
@@ -273,15 +278,15 @@ func (s *Subscription) lifecycle() lifecycleFields {
 // RememberLifecycle records the lifecycle state as persisted: after a read,
 // an insert or a saved decision.
 func (s *Subscription) RememberLifecycle() {
-	s.loaded, s.decision, s.historyDecision, s.cancelReason = s.lifecycle(), "", "", ""
+	s.loaded, s.decision, s.historyDecision, s.cancelReason = s.Lifecycle(), "", "", ""
 }
 
 // StoppedBilling reports whether the lifecycle being saved ends a
 // subscription that was live and not canceling when read: it left the live
 // statuses or began canceling.
 func (s *Subscription) StoppedBilling() bool {
-	billing := func(f lifecycleFields) bool { return f.status.Live() && f.canceledAt.IsZero() }
-	return billing(s.loaded) && !billing(s.lifecycle())
+	billing := func(f Lifecycle) bool { return f.status.Live() && f.canceledAt.IsZero() }
+	return billing(s.loaded) && !billing(s.Lifecycle())
 }
 
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
@@ -292,7 +297,7 @@ func (s *Subscription) LoadedPeriodEnd() time.Time { return s.loaded.periodEnd }
 
 // LifecycleChanged reports whether status, paid period or cancellation
 // differ from what was read.
-func (s *Subscription) LifecycleChanged() bool { return s.lifecycle() != s.loaded }
+func (s *Subscription) LifecycleChanged() bool { return s.Lifecycle() != s.loaded }
 
 // MarkLifecycleDecision names the decision that changed the lifecycle
 // fields. Only the lifecycle state machine and a short allowlist of explicit

@@ -41,5 +41,6 @@ func MigrateClickHouse(ctx context.Context, pool *pgxpool.Pool, conn driver.Conn
 	}
 	// MigrateClickHouse takes no Deps: it logs to slog.Default().
 	database := config.ClickHouseDatabase(&cfg)
-	return eventstore.Migrate(ctx, conn, database, eventstore.Options{Logger: logx.New(nil), Serialize: migrate.ClickHouseLock(pool.Config(), database)})
+	return eventstore.Migrate(ctx, conn, database, eventstore.Options{Logger: logx.New(nil), EventsKeptDays: config.EventsKeptDays(&cfg),
+		Serialize: migrate.ClickHouseLock(pool.Config(), database)})
 }

@@ -5,10 +5,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 
-	"github.com/open-rails/openrails/internal/api"
-	"github.com/open-rails/openrails/internal/billingimport"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // ImportDeclaredBilling handles POST /v1/merchant/billing-import: the HTTP door to
@@ -25,35 +22,15 @@ func PreviewDeclaredBilling(r *httprequest.Request) {
 }
 
 func importDeclaredBilling(r *httprequest.Request, preview bool) {
-	var book billingimport.DeclaredBilling
+	var book billing.DeclaredBilling
 	if !r.BindJSON(&book) {
 		return
 	}
-	if book.AsOf.IsZero() {
-		r.APIError(&api.APIError{
-			HTTPStatus: http.StatusBadRequest,
-			Type:       api.ErrorTypeInvalidRequest,
-			Code:       billing.CodeAsOfRequired,
-			Message:    "as_of (RFC3339 evidence horizon) is required",
-		})
+	svc, ok := billingService(r)
+	if !ok {
 		return
 	}
-	mid, ok := merchant.FromContext(r.Request.Context())
-	if !ok || mid.IsZero() {
-		r.ErrorCode(billing.CodeInternalError, "merchant unresolved")
-		return
-	}
-	if r.State == nil || r.State.DB == nil {
-		r.ErrorCode(billing.CodeInternalError, "billing import unavailable")
-		return
-	}
-	res, err := billingimport.Import(r.Request.Context(), r.Log, billingimport.Options{
-		DB:         r.State.DB,
-		MerchantID: mid,
-		Book:       book,
-		Clock:      r.Clock,
-		Preview:    preview,
-	})
+	res, err := svc.ImportBilling(r.Request.Context(), book, preview)
 	if err != nil {
 		writeRefusal(r, err, "billing import failed")
 		return

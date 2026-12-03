@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failpoint"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/lifecycle"
@@ -39,7 +40,7 @@ var (
 // AdminSubscriptionService handles administrative subscription operations
 type AdminSubscriptionService struct {
 	destructiveAdmissions *destructive.Admissions
-	SubscriptionService   *SubscriptionService
+	SubscriptionRepo      *SubscriptionRepo
 	ProductService        *catalog.ProductService
 	PriceService          *catalog.PriceService
 	EntitlementService    *entitlements.EntitlementService
@@ -69,12 +70,7 @@ func (s *AdminSubscriptionService) Clock() clockwork.Clock {
 }
 
 // now returns the service clock's time, or time.Now() without one.
-func (s *AdminSubscriptionService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now()
-}
+func (s *AdminSubscriptionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // AdminSubscriptionResponse represents a subscription with enriched admin data
 type AdminSubscriptionResponse struct {
@@ -87,7 +83,7 @@ type AdminSubscriptionResponse struct {
 // ListSubscriptions is one page of the merchant's subscriptions matching f,
 // newest first, with their prices and products.
 func (s *AdminSubscriptionService) ListSubscriptions(ctx context.Context, f GetSubscriptionsFilters, page billing.PageRequest) (billing.ListPage[*AdminSubscriptionResponse], error) {
-	subs, err := s.SubscriptionService.ListSubscribers(ctx, f, page)
+	subs, err := s.SubscriptionRepo.ListSubscribers(ctx, f, page)
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, err
 	}
@@ -99,10 +95,10 @@ func (s *AdminSubscriptionService) ListSubscriptions(ctx context.Context, f GetS
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, fmt.Errorf("failed to load subscription prices: %w", err)
 	}
-	if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), subs.Items); err != nil {
+	if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), subs.Items); err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, err
 	}
-	dunning, err := DunningViews(ctx, s.SubscriptionService.Database(), s.postures, subs.Items, prices)
+	dunning, err := DunningViews(ctx, s.SubscriptionRepo.Database(), s.postures, subs.Items, prices)
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, fmt.Errorf("failed to load subscription dunning: %w", err)
 	}
@@ -137,7 +133,7 @@ func (s *AdminSubscriptionService) attachProducts(ctx context.Context, subs []*m
 	if len(ids) == 0 {
 		return nil
 	}
-	d := s.SubscriptionService.Database()
+	d := s.SubscriptionRepo.Database()
 	rows, err := d.Gen(ctx).ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: mid.UUID(), Ids: ids})
 	if err != nil {
 		return fmt.Errorf("load subscription products: %w", err)
@@ -159,7 +155,7 @@ func (s *AdminSubscriptionService) attachProducts(ctx context.Context, subs []*m
 // requireSubscription loads a subscription or returns the typed not-found
 // refusal; raw driver errors never travel beneath it.
 func (s *AdminSubscriptionService) requireSubscription(ctx context.Context, subscriptionID uuid.UUID) (*models.Subscription, error) {
-	subscription, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	subscription, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return nil, ErrSubscriptionNotFound
@@ -176,7 +172,7 @@ func (s *AdminSubscriptionService) GetSubscriptionByID(ctx context.Context, subs
 		return nil, err
 	}
 
-	if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), []*models.Subscription{subscription}); err != nil {
+	if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), []*models.Subscription{subscription}); err != nil {
 		return nil, err
 	}
 	response := &AdminSubscriptionResponse{Subscription: subscription}
@@ -189,7 +185,7 @@ func (s *AdminSubscriptionService) GetSubscriptionByID(ctx context.Context, subs
 		return nil, err
 	}
 
-	dunning, err := DunningViews(ctx, s.SubscriptionService.Database(), s.postures, []*models.Subscription{subscription}, map[uuid.UUID]*models.Price{subscription.PriceID: response.Price})
+	dunning, err := DunningViews(ctx, s.SubscriptionRepo.Database(), s.postures, []*models.Subscription{subscription}, map[uuid.UUID]*models.Price{subscription.PriceID: response.Price})
 	if err != nil {
 		return nil, fmt.Errorf("load subscription dunning: %w", err)
 	}
@@ -233,41 +229,91 @@ func providerCancellable(status models.SubscriptionStatus) bool {
 	return status.Live()
 }
 
-// CancelSubscription cancels a subscription for the merchant. The local
-// cancellation and the provider-cancel intent commit in one transaction, so the
-// row is never terminal while the rail-side schedule survives unconfirmed.
-func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion bool) error {
-	return s.cancel(ctx, subscriptionID, reason, revokeAccess, accountDeletion, false)
+// Subscription reads a subscription for a staff cancel.
+func (s *AdminSubscriptionService) Subscription(ctx context.Context, subscriptionID uuid.UUID) (*models.Subscription, error) {
+	return s.requireSubscription(ctx, subscriptionID)
+}
+
+// CancelSubscription cancels sub, as its caller read it, for the merchant.
+// The local cancellation and the provider-cancel intent commit in one
+// transaction, so the row is never terminal while the rail-side schedule
+// survives unconfirmed. Its command (CancellationCommand) is keyed by that
+// read: a caller that admitted the command first passes the same read.
+func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, sub *models.Subscription, reason string, revokeAccess, accountDeletion bool) error {
+	return s.cancel(ctx, sub, reason, revokeAccess, accountDeletion, false)
 }
 
 // StopDunning ends a subscription in dunning now, as a payment that failed
 // (expired): access ends, and its provider schedule's stop is queued, held
 // while destructive provider actions are disarmed.
-func (s *AdminSubscriptionService) StopDunning(ctx context.Context, subscriptionID uuid.UUID, reason string) error {
-	return s.cancel(ctx, subscriptionID, reason, true, false, true)
+func (s *AdminSubscriptionService) StopDunning(ctx context.Context, sub *models.Subscription, reason string) error {
+	return s.cancel(ctx, sub, reason, true, false, true)
 }
 
 // CancelDuplicate ends, now, a subscription that bills its customer a second
 // time for a product, as the merchant's cancel: its access ends (the
 // customer keeps the product through the other), and its provider stop is
 // queued, held while destructive provider actions are disarmed.
-func (s *AdminSubscriptionService) CancelDuplicate(ctx context.Context, subscriptionID uuid.UUID, reason string) error {
-	return s.cancel(ctx, subscriptionID, reason, true, false, false)
+func (s *AdminSubscriptionService) CancelDuplicate(ctx context.Context, sub *models.Subscription, reason string) error {
+	return s.cancel(ctx, sub, reason, true, false, false)
+}
+
+// CheckCancel is the refusal a merchant cancel of sub would meet now, nil
+// when it would run: an account deletion checks every subscription before
+// canceling any.
+func (s *AdminSubscriptionService) CheckCancel(ctx context.Context, sub *models.Subscription, revokeAccess bool) error {
+	return s.cancelRefusal(ctx, sub, revokeAccess, false)
+}
+
+// cancelRefusal is what refuses a cancel of sub before anything is written:
+// its state, a renewal still in flight, a rail it cannot stop.
+func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *models.Subscription, revokeAccess, stopDunning bool) error {
+	switch {
+	case sub.Status == models.StatusCanceled && !revokeAccess:
+		return ErrSubscriptionNotActive
+	case stopDunning && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod:
+		return ErrSubscriptionNotActive
+	case sub.CollectionPolicy == models.CollectionPolicyEngine && !sub.Status.Live() && sub.Status != models.StatusCanceled:
+		return ErrSubscriptionNotActive
+	case sub.Rail == models.RailSolana && sub.Status != models.StatusCanceled:
+		submitted, err := s.SubscriptionRepo.Database().Gen(ctx).HasSubmittedSolanaPull(ctx, gen.HasSubmittedSolanaPullParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+		if err != nil {
+			return err
+		}
+		if submitted {
+			return ErrRenewalInProgress
+		}
+	}
+	if sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail == models.RailSolana || sub.Status == models.StatusCanceled {
+		return nil
+	}
+	if !providerCancellable(sub.Status) {
+		return ErrSubscriptionNotActive
+	}
+	switch {
+	case rails.IsNMI(sub.Rail), sub.Rail == models.RailCCBill, sub.Rail == models.RailStripe:
+		if sub.RailSubscriptionID != "" && s.providerCancel == nil {
+			return fmt.Errorf("provider cancel scheduler unavailable")
+		}
+	default:
+		return fmt.Errorf("%w: %s", ErrCancelUnsupportedOnRail, sub.Rail)
+	}
+	if sub.Status == models.StatusActive {
+		return nil
+	}
+	moving, err := rebillInFlight(ctx, s.SubscriptionRepo.Database(), sub)
+	if err == nil && moving {
+		err = ErrSubscriptionNotActive
+	}
+	return err
 }
 
 // cancel cancels it locally now; a provider stop it needs is queued with it,
 // and waits for the merchant's destructive arming when that holds it.
-func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion, stopDunning bool) error {
-	subscription, err := s.requireSubscription(ctx, subscriptionID)
-	if err != nil {
+func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *models.Subscription, reason string, revokeAccess, accountDeletion, stopDunning bool) error {
+	subscriptionID := subscription.ID
+	if err := s.cancelRefusal(ctx, subscription, revokeAccess, stopDunning); err != nil {
 		return err
-	}
-
-	if subscription.Status == models.StatusCanceled && !revokeAccess {
-		return ErrSubscriptionNotActive
-	}
-	if stopDunning && subscription.Status != models.StatusPastDue && subscription.Status != models.StatusAwaitingMethod {
-		return ErrSubscriptionNotActive
 	}
 	cancelType, endedReason, kind := models.CancelTypeMerchant, PremiumEndReasonAdmin, lifecycle.CancelMerchant
 	if stopDunning {
@@ -278,7 +324,10 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 		if err != nil {
 			return err
 		}
-		return destructive.RunLocal(ctx, s.SubscriptionService.Database(), s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
+		return destructive.RunLocal(ctx, s.SubscriptionRepo.Database(), s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
+			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: string(destructive.CancelSubscription), Subscription: subscription.ID}); err != nil {
+				return false, err
+			}
 			if subscription.CollectionPolicy == models.CollectionPolicyEngine {
 				if _, err := txDB.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: subscription.MerchantID, ID: subscription.CustomerID}); err != nil {
 					return false, err
@@ -291,7 +340,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 			if current.CustomerID != subscription.CustomerID || current.CollectionPolicy != subscription.CollectionPolicy {
 				return false, apperr.Conflictf("subscription changed before cancellation; retry")
 			}
-			if current.LifecycleRev != subscription.LifecycleRev {
+			if current.Lifecycle() != subscription.Lifecycle() {
 				return false, apperr.Conflictf("subscription changed before cancellation; retry")
 			}
 			lifecycle := NewSubscriptionLifecycleService(txDB, nil, nil, nil, nil, nil, s.Clock())
@@ -300,26 +349,14 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 				return false, err
 			}
 			after, err := s.requireLockedSubscription(ctx, txDB, subscriptionID)
-			return err == nil && after.LifecycleRev != current.LifecycleRev, err
+			return err == nil && after.Lifecycle() != current.Lifecycle(), err
 		})
 	}
 
-	if !providerCancellable(subscription.Status) {
-		return ErrSubscriptionNotActive
-	}
 	now := s.now()
-
 	// The provider cancel commits in the SAME transaction as the local
 	// cancellation: the row is never terminal while the provider schedule
 	// survives unqueued, and an unavailable provider only delays the intent.
-	switch {
-	case rails.IsNMI(subscription.Rail), subscription.Rail == models.RailCCBill, subscription.Rail == models.RailStripe:
-		if subscription.RailSubscriptionID != "" && s.providerCancel == nil {
-			return fmt.Errorf("provider cancel scheduler unavailable")
-		}
-	default:
-		return fmt.Errorf("%w: %s", ErrCancelUnsupportedOnRail, subscription.Rail)
-	}
 	remote := subscription.RailSubscriptionID != ""
 
 	observedPSP, observedRail, observedReference := subscription.PspID, subscription.Rail, subscription.RailSubscriptionID
@@ -328,8 +365,8 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 	if err != nil {
 		return err
 	}
-	observedRevision := subscription.LifecycleRev
-	if err := destructive.RunLocal(ctx, s.SubscriptionService.Database(), s.destructiveAdmissions, command, func(ctx context.Context, tx pgx.Tx, txdb *db.DB) (bool, error) {
+	observed := subscription.Lifecycle()
+	if err := destructive.RunLocal(ctx, s.SubscriptionRepo.Database(), s.destructiveAdmissions, command, func(ctx context.Context, tx pgx.Tx, txdb *db.DB) (bool, error) {
 		changed := false
 		err := func() error {
 			var err error
@@ -340,7 +377,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 			if subscription.Status == models.StatusCanceled {
 				return nil
 			}
-			if subscription.LifecycleRev != observedRevision {
+			if subscription.Lifecycle() != observed {
 				return apperr.Conflictf("subscription changed before cancellation; retry")
 			}
 			if !providerCancellable(subscription.Status) {
@@ -400,7 +437,10 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 	return nil
 }
 
-// CancellationCommand is the immutable revision-bound command shared by ordinary and finding-driven cancellation.
+// CancellationCommand is the command shared by ordinary and finding-driven
+// cancellation, keyed by the row version it was decided on: a re-cancel
+// after a resume is a new command even when the lifecycle state is the same
+// as the first cancel's.
 func CancellationCommand(ctx context.Context, sub *models.Subscription, reason string, revokeAccess, accountDeletion, stopDunning bool) (destructive.Command, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -409,20 +449,20 @@ func CancellationCommand(ctx context.Context, sub *models.Subscription, reason s
 	if sub.MerchantID != mid.UUID() {
 		return destructive.Command{}, apperr.Conflictf("subscription merchant mismatch")
 	}
-	key := fmt.Sprintf("cancel:%s:%d:%t", sub.ID, sub.LifecycleRev, revokeAccess)
+	key := fmt.Sprintf("cancel:%s:%d:%t", sub.ID, sub.RowVersion, revokeAccess)
 	if stopDunning {
 		key += ":stop_dunning"
 	}
 	return destructive.CommandFromContext(ctx, destructive.CancelSubscription, sub.ID.String(), key, struct {
-		Revision                                   int64
+		RowVersion                                 int64
 		Reason                                     string
 		RevokeAccess, AccountDeletion, StopDunning bool
-	}{sub.LifecycleRev, reason, revokeAccess, accountDeletion, stopDunning})
+	}{sub.RowVersion, reason, revokeAccess, accountDeletion, stopDunning})
 }
 
 // NewAdminSubscriptionService creates a new AdminSubscriptionService
 func NewAdminSubscriptionService(
-	subscriptionService *SubscriptionService,
+	subscriptionRepo *SubscriptionRepo,
 	productService *catalog.ProductService,
 	priceService *catalog.PriceService,
 	entitlementService *entitlements.EntitlementService,
@@ -432,7 +472,7 @@ func NewAdminSubscriptionService(
 	clocks ...clockwork.Clock,
 ) *AdminSubscriptionService {
 	return &AdminSubscriptionService{
-		SubscriptionService: subscriptionService,
+		SubscriptionRepo:    subscriptionRepo,
 		ProductService:      productService,
 		PriceService:        priceService,
 		EntitlementService:  entitlementService,

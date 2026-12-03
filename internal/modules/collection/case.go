@@ -10,8 +10,9 @@ import (
 )
 
 // Case is the dunning case of a bill OpenRails collects on a schedule: a
-// usage invoice, or the renewal invoice of a subscription's due that the
-// engine charges or that OpenRails duns over an NMI schedule. It is the
+// usage invoice, a merchant invoice charged automatically, or the renewal
+// invoice of a subscription's due that the engine charges or that OpenRails
+// duns over an NMI schedule. It is the
 // invoice's dunning columns (invoices.dunning_*, next_collection_attempt_at).
 // No case keeps a policy: every decision reads the merchant's current one,
 // so an open case follows a policy edit from its next scheduled step.
@@ -110,8 +111,12 @@ func (c Case) Save(merchantID uuid.UUID, now time.Time) gen.SaveDunningCaseParam
 
 // CycleHours is the bill's cycle: a renewal's period, a usage invoice's
 // statement period floored at the shortest cycle with retries (a threshold
-// invoice can cover minutes). 0 is unknown (ErrUnknownCycle).
+// invoice can cover minutes), and for a bill with no period (a merchant's
+// invoice) a month's. 0 is unknown (ErrUnknownCycle).
 func (c Case) CycleHours() int {
+	if !c.Renewal && c.PeriodStart.IsZero() && c.PeriodEnd.IsZero() {
+		return MonthlyCycleHours
+	}
 	hours := CycleHoursBetween(c.PeriodStart, c.PeriodEnd)
 	if c.Renewal || hours == 0 {
 		return hours

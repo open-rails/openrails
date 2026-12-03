@@ -1,0 +1,413 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+)
+
+// A customer's usage and running charges post at their pricing period's end,
+// onto the period's usage invoice; a day's end posts nothing.
+func TestPeriodPosting(t *testing.T) {
+	t.Run("OR-J25-S45/usage-and-a-running-charge-post-at-the-periods-end-through-it-and-nothing-at-a-days-end", chargeAtPeriodEnd)
+	t.Run("OR-J25-S46/a-stop-posts-nothing-until-its-periods-end", stopPostsNothing)
+	t.Run("OR-J24-S88/an-invoice-nets-a-periods-volume-fall-against-new-usage", invoiceNetsAFall)
+	t.Run("OR-J48-S20/a-posting-in-a-unit-forgives-with-the-event-store-down", unitPostingWithoutStore)
+	t.Run("OR-J24-S89/a-periods-end-posts-its-own-usage-and-dates-its-owed-before-its-end", owedInItsPeriod)
+	t.Run("OR-J24-S90", func(t *testing.T) {
+		t.Run("a-fall-pays-a-later-rise-in-usd", func(t *testing.T) { fallPaysRise(t, "USD") })
+		t.Run("a-fall-pays-a-later-rise-in-a-unit", func(t *testing.T) { fallPaysRise(t, "GOLD") })
+	})
+}
+
+// calendarMonthsAtMonthEnd prices usage by calendar month and starts at noon
+// on the first month's last day a day or more ahead, so nextDay ends the
+// period: within a stream's replay horizon of the real clock its stream ids are
+// minted by.
+func calendarMonthsAtMonthEnd(w *world) {
+	calendarMonths(w)
+	now := w.clock.Now().UTC()
+	end := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Add(-12 * time.Hour)
+	if end.Before(now.Add(24 * time.Hour)) {
+		end = time.Date(now.Year(), now.Month()+2, 1, 0, 0, 0, 0, time.UTC).Add(-12 * time.Hour)
+	}
+	w.clock.advanceTo(end)
+}
+
+// priceMeter prices an event type's property in a currency.
+func priceMeter(t *testing.T, client *openrails.Client, key, eventType, property string, currency catalog.Currency, price catalog.RatePrice) {
+	t.Helper()
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key})
+	require.NoError(t, err)
+	_, err = setMeterAndPrice(t.Context(), client, key, billing.SetMeterParams{EventType: eventType, ValueProperty: property, Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: price}}, Currency: currency})
+	require.NoError(t, err)
+}
+
+func owedInItsPeriod(t *testing.T) {
+	w := newWorld(t, calendarMonthsAtMonthEnd)
+	usageMeter(t, w.alpha, 100)
+	// An unfunded customer: what posts is owed.
+	customer := billing.CustomerID(uuid.New())
+	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "last-day", 2))...)
+	month, boundary := monthOf(w.clock.Now())
+	w.clock.advanceTo(boundary.Add(30 * time.Second))
+	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "first-minute", 3))...)
+	fleet := startFleet(t, w)
+	w.clock.advanceTo(boundary.Add(time.Minute))
+	postDays(t, fleet)
+	require.EqualValues(t, 200, owed(t, w.alpha, customer), "the ended period posts; the new one's usage waits for its own end")
+
+	type dated struct {
+		at     time.Time
+		amount int64
+	}
+	accruals := func() []dated {
+		t.Helper()
+		rows, err := w.pool.Query(t.Context(), "SELECT occurred_at, owed FROM "+pgx.Identifier{w.schema, "balance_transactions"}.Sanitize()+
+			" WHERE customer_id = $1 AND type = 'owed_accrual' ORDER BY occurred_at", customer.UUID())
+		require.NoError(t, err)
+		defer rows.Close()
+		var out []dated
+		for rows.Next() {
+			var d dated
+			require.NoError(t, rows.Scan(&d.at, &d.amount))
+			d.at = d.at.UTC()
+			out = append(out, d)
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	same(t, []dated{{boundary.Add(-time.Microsecond), 200}}, accruals(), "the period's owed is dated before its end, not at its posting")
+	invoices := periodUsageInvoices(t, w.alpha, customer)
+	require.Len(t, invoices, 1)
+	require.Equal(t, billing.InvoiceOpen, invoices[0].Status)
+	require.EqualValues(t, 200, invoices[0].Usage.AmountDue)
+	require.Equal(t, billing.CollectSendInvoice, invoices[0].Usage.CollectionMethod, "without usage terms nothing is charged")
+	require.Equal(t, []int64{200}, invoiceLegs(t, w.alpha, customer, "USD", invoices[0].ID), "the owed accrual names the invoice")
+
+	// The next period's end posts the usage that waited, dated before that end.
+	next := boundary.AddDate(0, 1, 0)
+	nextMonth(w)
+	postDays(t, fleet)
+	require.EqualValues(t, 500, owed(t, w.alpha, customer))
+	same(t, []dated{{boundary.Add(-time.Microsecond), 200}, {next.Add(-time.Microsecond), 300}}, accruals(),
+		"each period's owed accrual in its period, where its revenue is read")
+	require.Len(t, periodUsageInvoices(t, w.alpha, customer), 2, "one invoice a period")
+	require.Equal(t, map[string]int64{month.Format("2006-01") + "|usage_revenue": 200, boundary.Format("2006-01") + "|usage_revenue": 300},
+		revenueByMonth(t, w.alpha, time.UTC, month.Format("2006-01-02"), next.AddDate(0, 0, -1).Format("2006-01-02"), "USD"), "usage revenue by the month it accrued in")
+}
+
+func fallPaysRise(t *testing.T, currency catalog.Currency) {
+	var w *world
+	var client *openrails.Client
+	customer := billing.CustomerID(uuid.New())
+	if currency == "GOLD" {
+		a := unitWorld(t, calendarMonthsAtMonthEnd)
+		w, client, customer = a.world, a.alpha, billing.CustomerID(uuid.MustParse(a.alice.ID))
+	} else {
+		w = newWorld(t, calendarMonthsAtMonthEnd)
+		client = w.alpha
+	}
+	// 10 a unit, 5 each once there are more than 10; storage 3 a gigabyte.
+	priceMeter(t, client, "compute", "compute", "units", currency, tiers(catalog.TierModeVolume, 10, 5, 10))
+	priceMeter(t, client, "storage", "storage", "gb", currency, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
+	_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
+	require.NoError(t, err)
+	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageItem {
+		return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
+			Dimensions: map[string]int64{property: n}, Source: "critical", SourceID: id, OccurredAt: at}
+	}
+	last := w.clock.Now().UTC()
+	stream := newStream()
+	settleUsage(t, client, stream, numbered(1, use("eight", "compute", "units", 8, time.Time{}))...)
+	fleet := startFleet(t, w)
+	nextDay(w)
+	postDays(t, fleet)
+	unitBalance(t, client, customer, currency, 0, 0, 0)
+
+	// Four more of the last month's day bring its price to 60, 20 less than
+	// billed; the new month's storage costs 15. The new period's posting nets
+	// them: the fall pays the rise and 5 is credited, nothing owed or
+	// forgiven.
+	w.clock.Advance(10 * time.Hour)
+	settleUsage(t, client, stream, numbered(2, use("late", "compute", "units", 4, last.Add(time.Hour)), use("storage", "storage", "gb", 5, time.Time{}))...)
+	nextMonth(w)
+	postDays(t, fleet)
+	b := unitBalance(t, client, customer, currency, 5, 0, 5)
+	require.Zero(t, b.OwedAmount, "the rise draws the fall, nothing is owed")
+	invoices := periodUsageInvoices(t, client, customer)
+	require.Len(t, invoices, 2)
+	require.EqualValues(t, -5, invoices[1].Total)
+	for _, l := range meteredLines(t, invoices[1]) {
+		require.Zero(t, l.forgiven, "nothing is forgiven")
+	}
+	require.Equal(t, []int64{5}, invoiceLegs(t, client, customer, currency, invoices[1].ID), "only the net fall moves the balance")
+}
+
+func chargeAtPeriodEnd(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	w := newWorld(t, calendarMonths, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Accounting = &billing.AccountingSettings{Timezone: "America/New_York"}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	now := w.clock.Now().UTC()
+	month, end := monthOf(now)
+	if end.Before(now.Add(48 * time.Hour)) {
+		month, end = end, end.AddDate(0, 1, 0)
+	}
+	// 18:00 UTC on the day before the period's last: UTC's midnight and New
+	// York's pass before the period ends.
+	start := end.Add(-30 * time.Hour)
+	utcMidnight := end.Add(-24 * time.Hour)
+	local := start.In(ny)
+	nyMidnight := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, ny)
+	require.True(t, nyMidnight.After(utcMidnight) && nyMidnight.Before(end))
+	w.clock.advanceTo(start)
+	usageMeter(t, w.alpha, 100)
+	customer, _ := fundedCustomer(t, w)
+	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 20})
+	require.NoError(t, err)
+	w.clock.Advance(10 * time.Minute)
+	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "evening-work", 2))...)
+	require.True(t, usagePendingDue(t, w, customer).Equal(end), "due at the period's end")
+	fleet := startFleet(t, w)
+
+	// Neither UTC's midnight nor New York's ends the period: nothing posts.
+	for _, midnight := range []time.Time{utcMidnight, nyMidnight} {
+		w.clock.advanceTo(midnight.Add(30 * time.Minute))
+		postDays(t, fleet)
+		require.Equal(t, []int64{1000}, ledgerAmounts(t, w.alpha, customer), "nothing posts at %s", midnight)
+		require.Empty(t, periodUsageInvoices(t, w.alpha, customer))
+	}
+	running, err := w.alpha.Charges().Get(t.Context(), "evening")
+	require.NoError(t, err)
+	require.Zero(t, running.PostedAmount)
+
+	// The period's end posts its usage and the charge through it, on the
+	// period's invoice, paid from the lot.
+	w.clock.advanceTo(end.Add(3 * time.Minute))
+	postDays(t, fleet)
+	invoices := periodUsageInvoices(t, w.alpha, customer)
+	require.Len(t, invoices, 1)
+	invoice := invoices[0]
+	charged := int64(end.Sub(start)/time.Hour) * 20
+	require.Equal(t, billing.InvoicePaid, invoice.Status)
+	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "%s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
+	require.Equal(t, 200+charged, invoice.Total)
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2, amount: 200}}, meteredLines(t, invoice))
+	lines := chargeLines(invoice)
+	require.Len(t, lines, 1)
+	require.Equal(t, charge.ID, *lines[0].Usage.RunningChargeID)
+	require.Equal(t, charged, lines[0].Amount)
+	require.True(t, lines[0].Usage.PeriodStartsAt.Equal(start), "from its start: %s", lines[0].Usage.PeriodStartsAt)
+	require.True(t, lines[0].Usage.PeriodEndsAt.Equal(end), "through the period's end: %s", lines[0].Usage.PeriodEndsAt)
+	require.Equal(t, []int64{-(200 + charged)}, invoiceLegs(t, w.alpha, customer, "USD", invoice.ID), "one spend names the invoice")
+	require.Equal(t, []int64{-(200 + charged), 1000}, ledgerAmounts(t, w.alpha, customer))
+	running, err = w.alpha.Charges().Get(t.Context(), "evening")
+	require.NoError(t, err)
+	require.Equal(t, charged, running.PostedAmount)
+	b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+	require.NoError(t, err)
+	require.Equal(t, [3]int64{1000 - 200 - charged, 1, 1000 - 200 - charged - 1}, [3]int64{b.BalanceAmount, b.AccruedAmount, b.AvailableAmount},
+		"the minutes since the period's end accrue")
+	// It runs on: due at the next period's end.
+	next := end.AddDate(0, 1, 0)
+	require.True(t, usagePendingDue(t, w, customer).Equal(next), "due at %s", next)
+}
+
+func stopPostsNothing(t *testing.T) {
+	w := runningChargeWorld(t)
+	customer, _ := fundedCustomer(t, w)
+	started := w.clock.Now()
+	_, end := monthOf(started)
+	_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "quarter-hour", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+	require.NoError(t, err)
+	w.clock.Advance(900 * time.Second)
+	stoppedAt := w.clock.Now()
+	stopped, err := w.alpha.Charges().Stop(t.Context(), "quarter-hour", billing.StopRunningChargeParams{StoppedAt: ptr(stoppedAt)})
+	require.NoError(t, err)
+	require.Equal(t, billing.RunningChargeStopped, stopped.State)
+	require.Equal(t, [2]int64{900, 0}, [2]int64{stopped.ChargedAmount, stopped.PostedAmount}, "the stop posts nothing")
+	accrued := func(balance, accrued, available int64) {
+		t.Helper()
+		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.Equal(t, [3]int64{balance, accrued, available}, [3]int64{b.BalanceAmount, b.AccruedAmount, b.AvailableAmount})
+	}
+	accrued(1000, 900, 100)
+	require.Equal(t, []int64{1000}, ledgerAmounts(t, w.alpha, customer))
+	require.Empty(t, periodUsageInvoices(t, w.alpha, customer))
+	require.True(t, usagePendingDue(t, w, customer).Equal(end), "due at its period's end")
+
+	// The accrual stopped with the charge, and a day's end posts nothing.
+	w.clock.Advance(2 * time.Hour)
+	fleet := startFleet(t, w)
+	postDays(t, fleet)
+	nextDay(w)
+	postDays(t, fleet)
+	accrued(1000, 900, 100)
+	require.Equal(t, []int64{1000}, ledgerAmounts(t, w.alpha, customer))
+	require.Empty(t, periodUsageInvoices(t, w.alpha, customer))
+
+	// The period's end posts it, through its stop, once.
+	nextMonth(w)
+	postDays(t, fleet)
+	postDays(t, fleet)
+	accrued(100, 0, 100)
+	require.Equal(t, []int64{-900, 1000}, ledgerAmounts(t, w.alpha, customer))
+	final, err := w.alpha.Charges().Get(t.Context(), "quarter-hour")
+	require.NoError(t, err)
+	require.Equal(t, [2]int64{900, 900}, [2]int64{final.ChargedAmount, final.PostedAmount})
+	invoices := periodUsageInvoices(t, w.alpha, customer)
+	require.Len(t, invoices, 1)
+	require.Equal(t, billing.InvoicePaid, invoices[0].Status)
+	require.Empty(t, meteredLines(t, invoices[0]))
+	lines := chargeLines(invoices[0])
+	require.Len(t, lines, 1)
+	require.EqualValues(t, 900, lines[0].Amount)
+	require.True(t, lines[0].Usage.PeriodStartsAt.Equal(started) && lines[0].Usage.PeriodEndsAt.Equal(stoppedAt), "%+v", lines[0].Usage)
+	require.Zero(t, queuedCount(t, w, customer), "nothing is left to post")
+}
+
+func invoiceNetsAFall(t *testing.T) {
+	w := newWorld(t, calendarMonthsAtMonthEnd)
+	// 10 a unit, 5 each once there are more than 10; storage 3 a gigabyte.
+	priceMeter(t, w.alpha, "compute", "compute", "units", "USD", tiers(catalog.TierModeVolume, 10, 5, 10))
+	priceMeter(t, w.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
+	customer, _ := fundedCustomer(t, w)
+	last := w.clock.Now().UTC()
+	october, november := monthOf(last)
+	stream := newStream()
+	settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "eight", 8))...)
+	fleet := startFleet(t, w)
+	nextDay(w)
+	postDays(t, fleet)
+	balance(t, w.alpha, customer, 920, 0, 920)
+
+	// Four more of the last month's day, reported late, bring its price to
+	// 12 at 5: 20 less than billed; the new month's storage costs 30.
+	w.clock.Advance(10 * time.Hour)
+	late := usageInput(customer, "late", 4)
+	late.OccurredAt = last.Add(time.Hour)
+	storage := billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+		Dimensions: map[string]int64{"gb": 10}, Source: "critical", SourceID: "storage"}
+	settleUsage(t, w.alpha, stream, numbered(2, late, storage)...)
+	balance(t, w.alpha, customer, 890, 30, 920)
+	nextMonth(w)
+	postDays(t, fleet)
+	invoices := periodUsageInvoices(t, w.alpha, customer)
+	require.Len(t, invoices, 2, "the fall and the new usage are on the new period's invoice")
+	second := invoices[1]
+	require.True(t, second.Usage.PeriodStartsAt.Equal(november), "%s", second.Usage.PeriodStartsAt)
+	lines := sortedLines(meteredLines(t, second))
+	require.Len(t, lines, 2)
+	require.Equal(t, [2][4]any{{"compute", october, int64(4), int64(-20)}, {"storage", november, int64(10), int64(30)}},
+		[2][4]any{{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount}, {lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount}})
+	require.EqualValues(t, 10, second.Total)
+	require.Equal(t, billing.InvoicePaid, second.Status)
+	// The posting moves the net: the rise less the fall, spent from the lot.
+	require.Equal(t, []int64{-10}, invoiceLegs(t, w.alpha, customer, "USD", second.ID))
+	balance(t, w.alpha, customer, 910, 0, 910)
+	// Each period's lines sum to the price of its quantity.
+	require.Equal(t, map[string]int64{"compute": 60, "storage": 30}, invoicedByMeter(t, w.alpha, customer))
+}
+
+func unitPostingWithoutStore(t *testing.T) {
+	var conn *downConn
+	a := unitWorld(t, calendarMonthsAtMonthEnd, func(w *world) {
+		conn = &downConn{Conn: w.deps.ClickHouse}
+		w.deps.ClickHouse = conn
+	})
+	imageMeter(t, a)
+	alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "ten"}})
+	require.NoError(t, err)
+	used := a.clock.Now()
+	useImages(t, a, alice, "five", 5)
+	unitBalance(t, a.alpha, alice, "GOLD", -10, 20, 10)
+
+	// The period's end posting reads no store: it takes the 10 the lot holds
+	// and forgives the rest on the invoice's line.
+	conn.down.Store(true)
+	fleet := quietFleet(t, a.world)
+	nextDay(a.world)
+	runPass(t, fleet)
+	invoices := periodUsageInvoices(t, a.alpha, alice)
+	require.Len(t, invoices, 1, "the posting needs no event store")
+	unitBalance(t, a.alpha, alice, "GOLD", 0, 0, 0)
+	invoice := invoices[0]
+	require.Equal(t, [2]any{int64(10), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
+	lines := meteredLines(t, invoice)
+	require.Len(t, lines, 1)
+	require.Equal(t, [3]any{"images", int64(20), int64(10)}, [3]any{lines[0].meter, lines[0].amount, lines[0].forgiven})
+
+	// Forgiven usage shows by rate card, with no invoker.
+	conn.down.Store(false)
+	require.Equal(t, map[string]int64{"charged": 10, "forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now()))
+	require.Equal(t, map[string]int64{"image/charged": 10, "image/forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "rate_card"))
+	require.Equal(t, map[string]int64{alice.String() + "/charged": 20, "/charged": -10, "/forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "invoker"))
+}
+
+// chargeLines are a usage invoice's running charge lines.
+func chargeLines(invoice billing.Invoice) []billing.InvoiceLine {
+	var out []billing.InvoiceLine
+	for _, l := range invoice.Lines {
+		if l.Usage != nil && l.Usage.RunningChargeID != nil {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// invoicedByMeter is what the customer's usage invoices billed per meter.
+func invoicedByMeter(t *testing.T, client *openrails.Client, customer billing.CustomerID) map[string]int64 {
+	t.Helper()
+	out := map[string]int64{}
+	for _, invoice := range periodUsageInvoices(t, client, customer) {
+		for _, l := range meteredLines(t, invoice) {
+			out[l.meter] += l.amount
+		}
+	}
+	return out
+}
+
+// ledgerAmounts are the customer's USD balance movements, newest first.
+func ledgerAmounts(t *testing.T, client *openrails.Client, customer billing.CustomerID) []int64 {
+	t.Helper()
+	page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+	require.NoError(t, err)
+	out := make([]int64, 0, len(page.Items))
+	for _, item := range page.Items {
+		out = append(out, item.Amount)
+	}
+	return out
+}
+
+func queuedCount(t *testing.T, w *world, customer billing.CustomerID) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE customer_id = $1 AND usage_post_due_at IS NOT NULL",
+		customer.UUID()).Scan(&n))
+	return n
+}
+
+// usagePendingDue is when the customer's usage next posts: the end of its
+// draft's period, or of its oldest pending usage's.
+func usagePendingDue(t *testing.T, w *world, customer billing.CustomerID) time.Time {
+	t.Helper()
+	var due time.Time
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT usage_post_due_at FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE customer_id = $1 AND usage_post_due_at IS NOT NULL",
+		customer.UUID()).Scan(&due))
+	return due.UTC()
+}

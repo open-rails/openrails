@@ -10,8 +10,7 @@ Recurring agreements between a customer and one price: start, renewal, cancel an
 - **Status** (`lifecycle.Status`): `pending`, `active`, `past_due`,
   `awaiting_method`, `unverified`, `canceled`; the middle four are live.
 - **Unverified reason** (`subscriptions.unverified_reason`, `billing.UnverifiedReason`): `awaiting_provider` from entry until a read of the provider succeeds, then `unconfirmed` (the read could not tell). Only `unconfirmed` is at risk and escalates (`life.unverified.unresolved`).
-- **Paid agreement**: the paid terms of the current period; a renewal's only
-  source of price, seats and cadence.
+- **Renewal terms** (`PrepareRenewalTerms`): the subscription's price version (immutable: a terms edit writes the next one) for its seats, at its cadence; an engine renewal keeps the name and credit promise of its latest invoice line and counts a calendar cadence from `started_at`. A due plan change or price migration takes the new price's as they stand.
 - **Scheduled change** (the subscription's `pending_` columns): the one change of the customer's or staff's own awaiting renewal: a plan or seat change. Scheduling, canceling and applying it are `subscription_changes` of kind `pending_change`. A price migration's move is computed from its rule and reads as the scheduled change (`source` `migration`) while none of its own is pending ([catalog](catalog.md#moving-subscribers-to-other-prices-and-products)).
 - **Engine renewal grace** (`EngineRenewalGrace`): access past the boundary
   while the renewal decides, `min(24h, max(2h, period/10))`.
@@ -26,11 +25,11 @@ in one transaction. Only a payment extends the period; only a decline or a
 proven NMI skip opens dunning; a clock alone reaches only `unverified`. Creation
 sets the first state directly (`createMembershipCore`). Every write of a
 subscription goes through `subscriptionlog.Write`, which records what it changed
-in the same transaction: status, paid-period, card and retry changes in
+in the same transaction: status, paid-period, price and card changes in
 `subscription_changes` (one row per change, by `kind`), cancel decisions, verification rows, the
 stored-card check and a landed subscription's orphan records.
 
-**Enrollment.** A customer buys a recurring price through a checkout session. Once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and an engine change's membership slot (`intents.MembershipSlot`) refuses one beside any live subscription of the product, owned access, or another purchase whose payment is in progress ([ownership](checkout.md#ownership)); a provider-owned subscription (a book's, an adoption's, a CCBill sale's on an open purchase) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); the quote refuses trial prices.
+**Enrollment.** A customer buys a recurring price through a checkout session. Once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and an engine change's membership slot (`intents.MembershipSlot`) refuses one beside any live subscription of the product, owned access, or another purchase whose payment is in progress ([ownership](checkout.md#ownership)); a provider-owned subscription (a book's, an adoption's, a CCBill sale's on an open purchase) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)).
 
 **Engine renewal.** The hourly billing pass's `openrails.dunning` scan
 (`ListDueDunningMerchants`, then `ListDueDunningSubscriptions` in each
@@ -40,9 +39,8 @@ customer and subscription locks it replays an unresolved
 (`ErrRenewalHeldByUpgrade`), while the merchant's rebills are held
 (`controls.ErrRebillsHeld`; the scan selects none then), before
 `EngineCollectionDue` or for a wholly elapsed period
-(`SelectEngineRenewalPeriod`); takes terms from the one paid agreement at the
-boundary (`PrepareEngineRenewalTerms`), never the catalog, with any due
-scheduled change; opens the renewal invoice (`invoices.OpenRenewal`); and enqueues
+(`SelectEngineRenewalPeriod`); takes its renewal terms (`PrepareRenewalTerms`),
+with any due scheduled change; opens the renewal invoice (`invoices.OpenRenewal`); and enqueues
 the operation keyed by `SubscriptionCollectionKey`. The
 `openrails.provider_operation` job charges; payment, invoice and `RenewMembership`
 commit with its terminal outcome (`CommitsTerminalOutcome`). An unchargeable
@@ -85,7 +83,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 
 ## Interfaces
 
-- Go: one `Client` method per staff route below (`ListSubscriptions`, `ChangeSubscription`, …).
+- Go: `Subscriptions.List`, `Subscriptions.Get`, `Subscriptions.Cancel`; every other staff route below is HTTP-only (`POST /v1/admin/subscriptions/{id}/change`, …).
 - `/v1/admin/subscriptions`: `GET`, `GET /{id}`, `GET /{id}/history`,
   `GET /{id}/change/options`, `PUT /{id}/payment-method`, `POST` on
   `/{id}/cancel`, `/{id}/resume`, `/{id}/change`, `/{id}/change/preview`.
@@ -144,8 +142,8 @@ in-process `Client` reaches the same handlers, so both answer alike. Snapshots:
 are CHECK constraints.
 
 Checks:
-- `go run ./scripts/contracts` shows no removed or changed line here.
-- Each staff route has one generated `Client` method (`client_gen.go`); `/v1/me` routes have none.
+- `go -C tools run ./contracts` shows no removed or changed line here.
+- `Subscriptions.List`, `Get` and `Cancel` are the Go operations; the other staff routes and the `/v1/me` routes are HTTP-only.
 
 ### 6. Data lifecycle
 
@@ -177,20 +175,21 @@ Checks:
 
 ### 9. Destructive-action safeguards
 
-Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by `lifecycle_rev`). A staff cancel needing a provider stop cancels locally at once; while destructive actions are disarmed its stop waits on `merchant.destructive` and arming releases it. A customer's own cancel is never held by the arming: its NMI delete or CCBill cancel runs disarmed. Past the destructive-action breaker's quota it is refused `429`, and while its scope is tripped its provider stop waits on the trip (`breaker:<scope>`). A due end (`EndDue`) holds under `mode=limited` or a closed gate, under that cause's finding.
+Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by the `row_version` it was decided on; it runs only while the lifecycle state is the one staff saw). A staff cancel needing a provider stop cancels locally at once; while destructive actions are disarmed its stop waits on `merchant.destructive` and arming releases it. A customer's own cancel is never held by the arming: its NMI delete or CCBill cancel runs disarmed. Past the destructive-action breaker's quota it is refused `429`, and while its scope is tripped its provider stop waits on the trip (`breaker:<scope>`). A due end (`EndDue`) holds under `mode=limited` or a closed gate, under that cause's finding.
 
 Checks:
 - The runner's kill switch passes `isAcceptedCustomerCancel` intents; the breaker holds them while tripped but counts them only at the cancel.
 - OR-J17-S03: a held provider delete survives process death; OR-J34-S06: a held
   webhook cancel keeps access.
+- OR-J17-S25: a staff cancel goes through when a cancel and resume between its read and its run leave the lifecycle staff saw.
 - OR-J17-S13: a customer's own NMI and CCBill cancels stop the provider while disarmed; OR-J17-S14: a staff cancel is still held; OR-J17-S15: six customers' cancels within an hour all stop the provider without card-removal reservations or a wave finding.
 
 ## Tests
 
 Journeys:
-- OR-J13-S01–S04: enrollment, concurrent signup, imported terms, trials.
+- OR-J13-S01–S04: enrollment, concurrent signup, imported terms, trial fields refused.
 - OR-J14-S01–S07, OR-J14-S70: boundary, concurrency, restart, frozen terms,
-  process death, one agreement, calendar anchor, missed renewal.
+  process death, terms from the subscription, calendar anchor, missed renewal.
 - OR-J14-S71, S72: merchant-side NMI renewal refusals skip dunning, follow the held-renewal policy, alert the operator and wait a backoff between sends.
 - OR-J17-S01–S15: cancel and resume (a Stripe resume a `stripe_resume_subscription` operation, refused with provider writes off, sent after the cancel before it, ordered by commit, and superseded by a later cancel; a cancel Stripe has not heard survives a converge), renewal custody, held delete, callbacks, customers' own cancels unheld while disarmed and outside the card-removal budget, and a staff one held.
 - OR-J17-S22, S23: a customer's cancel of a past-due Stripe subscription ends it at Stripe and is final, its resume refused before and after Stripe ends it; a cancel that finds the subscription delinquent at Stripe is made final before Stripe ends it.

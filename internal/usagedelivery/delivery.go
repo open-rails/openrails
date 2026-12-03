@@ -1,4 +1,4 @@
-// Package usagedelivery hands committed lease usage to ClickHouse.
+// Package usagedelivery hands committed stream usage to ClickHouse.
 package usagedelivery
 
 import (
@@ -28,6 +28,11 @@ type Args struct {
 
 func (Args) Kind() string { return Kind }
 
+// Token is the envelope's ClickHouse insert deduplication token: every
+// delivery of it, by any worker and after any failure, inserts it under the
+// same token, so each table takes it once.
+func (a Args) Token() string { return a.MerchantID.String() + "/delivery/" + a.DeliveryID.String() }
+
 func (Args) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", MaxAttempts: 25}
 }
@@ -35,8 +40,8 @@ func (Args) InsertOpts() river.InsertOpts {
 // ErrPending means a quota read could undercount accepted usage.
 var ErrPending = fmt.Errorf("%w: accepted usage is awaiting delivery", eventstore.ErrUnavailable)
 
-// Enqueue commits the event payload and its wake with the lease settlement.
-func Enqueue(ctx context.Context, q *gen.Queries, merchantID, leaseID uuid.UUID, events []eventstore.UsageEvent) error {
+// Enqueue commits the event payload and its wake with the stream's settlement.
+func Enqueue(ctx context.Context, q *gen.Queries, merchantID, streamID uuid.UUID, events []eventstore.UsageEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -56,7 +61,7 @@ func Enqueue(ctx context.Context, q *gen.Queries, merchantID, leaseID uuid.UUID,
 		return err
 	}
 	id, err := q.CreateUsageDelivery(ctx, gen.CreateUsageDeliveryParams{
-		MerchantID: merchantID, LeaseID: leaseID, CustomerIds: customers, Events: payload,
+		MerchantID: merchantID, StreamID: streamID, CustomerIds: customers, Events: payload,
 	})
 	if err != nil {
 		return err
@@ -65,8 +70,10 @@ func Enqueue(ctx context.Context, q *gen.Queries, merchantID, leaseID uuid.UUID,
 	return err
 }
 
-// Deliver writes a committed envelope and removes it only after acknowledgment.
-// The row lock orders delivery with another attempt or an erasure of its data.
+// Deliver writes a committed envelope under its token and removes it only
+// after acknowledgment. The row lock orders delivery with another attempt or
+// an erasure of its data; an attempt whose acknowledgment was lost is
+// delivered again and taken once.
 func Deliver(ctx context.Context, database *db.DB, args Args) error {
 	store := database.EventStore()
 	if store == nil {
@@ -85,7 +92,7 @@ func Deliver(ctx context.Context, database *db.DB, args Args) error {
 		if err := json.Unmarshal(row.Events, &events); err != nil {
 			return fmt.Errorf("decode usage delivery %s: %w", row.ID, err)
 		}
-		if err := store.InsertUsage(ctx, events); err != nil {
+		if err := store.InsertUsage(ctx, args.Token(), events); err != nil {
 			return err
 		}
 		return q.DeleteUsageDelivery(ctx, gen.DeleteUsageDeliveryParams{MerchantID: args.MerchantID, ID: args.DeliveryID})

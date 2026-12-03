@@ -1,5 +1,5 @@
 {
-  "meaning": "Seconds each top-level critical test took in a complete run; they balance the CI shards. Regenerate with scripts/critical-results.py --write-durations.",
+  "meaning": "Seconds each top-level critical test took in a complete run; they balance the CI shards. Regenerate with go -C tools run ./critical durations REPORT...",
   "seconds": {
     "TestAccountNotificationChannel": 48.7,
     "TestAuthority": 5.8,
@@ -68,8 +68,8 @@
     "TestInvoiceNotificationRecovery": 31.3,
     "TestInvoicePaymentBrowser": 49.0,
     "TestInvoicePaymentReceipts": 6.7,
-    "TestLeaseSyncs": 32.6,
-    "TestLeaseVersions": 75,
+    "TestUsageStreamSyncs": 32.6,
+    "TestUsageStreamVersions": 75,
     "TestLedgerMaintenance": 37.4,
     "TestLimitArchive": 6.7,
     "TestLimitDecisions": 88.5,

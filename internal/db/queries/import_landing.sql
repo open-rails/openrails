@@ -28,7 +28,7 @@ RETURNING *;
 -- settled: they end as their source ended them.
 UPDATE billing.subscriptions s
 SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
-    unverified_reason = NULL, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz,
+    unverified_reason = NULL, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id AND s.status = 'unverified'
@@ -70,7 +70,7 @@ WITH book AS (
 )
 UPDATE billing.subscriptions s
 SET cancel_type = n.cancel_type, ended_at = n.ended_at, canceled_at = n.canceled_at,
-    lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
+    row_version = s.row_version + 1, updated_at = now()
 FROM n
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = n.id
   AND ROW(s.cancel_type, s.ended_at, s.canceled_at) IS DISTINCT FROM ROW(n.cancel_type, n.ended_at, n.canceled_at)
@@ -107,7 +107,7 @@ UPDATE billing.subscriptions s
 SET cancel_type = CASE WHEN b.unstated THEN COALESCE(b.cancel_type, s.cancel_type) ELSE s.cancel_type END,
     canceled_at = CASE WHEN (b.unstated OR s.canceled_at IS NULL) AND b.canceled_at <= COALESCE(s.ended_at, b.canceled_at)
         THEN b.canceled_at ELSE s.canceled_at END,
-    lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = now()
+    row_version = s.row_version + 1, updated_at = now()
 FROM book b
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
   AND s.cancel_type IS DISTINCT FROM 'chargeback'

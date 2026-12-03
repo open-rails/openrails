@@ -113,7 +113,8 @@ type ReconcileOptions struct {
 	Merchants *merchants.Service
 	// Refuse, set by a serving process, takes what cannot be served: a
 	// merchant that cannot be provisioned is reported to it and the others
-	// proceed, and a document the merchant does not serve is refused alone.
+	// proceed, and a document the merchant does not serve, or a trusted
+	// application it does not declare, is refused alone.
 	// Unset (an operator command), the first of either fails the call.
 	Refuse func(subject string, err error)
 }
@@ -133,9 +134,10 @@ type ProvisionMerchantParams struct {
 	// read: stale ones are noted, a typo-like one refuses its document.
 	Ignored []configdocument.Ignored
 	Insert  bool
-	// Tolerate refuses a document the merchant cannot serve alone, instead
-	// of failing.
-	Tolerate bool
+	// Refuse, set by a serving process, takes what the merchant serves
+	// without: a document it cannot serve alone, and a trusted application
+	// it does not declare. Unset, either fails the call.
+	Refuse func(subject string, err error)
 }
 
 // ReconcileMerchantManifestData provisions the merchants a manifest declares:
@@ -199,8 +201,8 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 		tn, err := ProvisionMerchant(ctx, ProvisionMerchantParams{
 			Config: cfg, ControlPlane: cp, Database: database, Merchants: opts.Merchants,
 			Slug: slug, Merchant: merchantsDeclared[slug], Insert: opts.Insert,
-			Ignored:  manifest.Ignored[slug],
-			Tolerate: opts.Refuse != nil,
+			Ignored: manifest.Ignored[slug],
+			Refuse:  opts.Refuse,
 		})
 		if err != nil && opts.Refuse != nil {
 			if !errors.Is(err, ErrNotManifestMerchant) {
@@ -217,12 +219,14 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 	return nil
 }
 
-// ProvisionMerchant registers a manifest merchant when missing, then puts its
-// declaration in place (merchantbootstrap.ProvisionMerchant).
+// ProvisionMerchant registers a manifest merchant when missing, puts its
+// declaration in place (merchantbootstrap.ProvisionMerchant), then converges
+// an existing merchant's trusted application. That application fails alone:
+// the declaration already serves.
 func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merchants.Merchant, error) {
 	slug := billing.NormalizeMerchantSlug(req.Slug)
 	mt := req.Merchant
-	if !req.Tolerate {
+	if req.Refuse == nil {
 		if err := merchantbootstrap.ValidateMerchantDeclaration(req.Config, mt.MerchantDocument); err != nil {
 			return nil, err
 		}
@@ -231,6 +235,7 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 		return nil, fmt.Errorf("merchant provisioning requires the database and the merchant configuration")
 	}
 	id := req.MerchantID
+	var existing *merchants.Merchant
 	if id.IsZero() {
 		tn, err := req.Merchants.GetBySlug(ctx, slug)
 		switch {
@@ -238,7 +243,7 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 			if err := bindDeclared(ctx, req.Database, req.ControlPlane, tn); err != nil {
 				return nil, err
 			}
-			id = tn.ID
+			existing, id = tn, tn.ID
 		case !errors.Is(err, billing.ErrMerchantNotFound):
 			return nil, fmt.Errorf("merchant bootstrap: lookup %q: %w", slug, err)
 		case !req.Insert:
@@ -257,10 +262,57 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 	if err != nil {
 		return nil, err
 	}
-	if len(refused) > 0 && !req.Tolerate {
+	if len(refused) > 0 && req.Refuse == nil {
 		return nil, fmt.Errorf("merchant bootstrap: configure %q: %w", slug, merchantbootstrap.Rejected(refused))
 	}
+	if existing != nil && req.ControlPlane != nil {
+		if err := convergeRemoteApplication(ctx, req.ControlPlane, existing, mt.RemoteApplication, req.Ignored); err != nil {
+			if req.Refuse == nil {
+				return nil, err
+			}
+			req.Refuse("merchants."+slug+"."+remoteApplicationKey, err)
+		}
+	}
 	return tn, nil
+}
+
+const remoteApplicationKey = "remote_application"
+
+// convergeRemoteApplication declares tn's manifest remote_application, or
+// disables the one declared before when the entry names none. An entry with
+// an unread field that is, resembles or sits under remote_application may
+// mean an application it does not declare, so nothing changes. A merchant
+// without a permission group trusts none.
+func convergeRemoteApplication(ctx context.Context, cp *controlplane.ControlPlane, tn *merchants.Merchant, app *RemoteApplicationConfig, ignored []configdocument.Ignored) error {
+	if tn.PermissionGroupID == "" {
+		if app != nil {
+			return errors.New("merchant bootstrap: the merchant has no permission group to trust an application in")
+		}
+		return nil
+	}
+	for _, field := range ignored {
+		if remoteApplicationField(field) {
+			return fmt.Errorf("merchant bootstrap: %s: %s; the trusted application is left as it is", field.Path, field.Reason())
+		}
+	}
+	return configureMerchantRemoteApplication(ctx, cp, iam.GroupByID(tn.PermissionGroupID), app)
+}
+
+// remoteApplicationField reports whether an unread field is, sits under or
+// resembles remote_application.
+func remoteApplicationField(field configdocument.Ignored) bool {
+	key, _, _ := strings.Cut(field.Path, ".")
+	key, _, _ = strings.Cut(key, "[")
+	if key == remoteApplicationKey || configdocument.NearMiss(key, []string{remoteApplicationKey}) != "" {
+		return true
+	}
+	squashed := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(key))
+	for _, part := range []string{"remote", "application", "issuer", "jwks"} {
+		if strings.Contains(squashed, part) {
+			return true
+		}
+	}
+	return false
 }
 
 // bindDeclared lets the manifest configure tn, a merchant it found by name,
@@ -337,18 +389,20 @@ func remoteApplicationStaticPublicKeys(app *RemoteApplicationConfig) []iam.Remot
 // configureMerchantRemoteApplication declares the merchant's manifest
 // remote_application in its group, holding the merchant owner role: full
 // `merchant:*` authority over this merchant alone. The operator declares it,
-// so its keys may be on a private network. opts places it in the merchant's
-// creation transaction.
+// so its keys may be on a private network. An absent application disables the
+// previously declared issuer. opts places it in the merchant's creation
+// transaction.
 func configureMerchantRemoteApplication(ctx context.Context, cp *controlplane.ControlPlane, group iam.GroupRef, app *RemoteApplicationConfig, opts ...authkit.Option) error {
-	if app == nil {
-		return nil
+	var apps []iam.RemoteApplication
+	if app != nil {
+		ra, err := manifestRemoteApplication(app)
+		if err != nil {
+			return fmt.Errorf("merchant bootstrap: remote_application for group %s: %w", group.ID(), err)
+		}
+		ra.Role = controlplane.MerchantOwner
+		apps = []iam.RemoteApplication{ra}
 	}
-	ra, err := manifestRemoteApplication(app)
-	if err != nil {
-		return fmt.Errorf("merchant bootstrap: remote_application for group %s: %w", group.ID(), err)
-	}
-	ra.Role = controlplane.MerchantOwner
-	if err := cp.Core().DeclareRemoteApplications(ctx, group, []iam.RemoteApplication{ra}, opts...); err != nil {
+	if err := cp.Core().DeclareRemoteApplications(ctx, group, apps, opts...); err != nil {
 		return fmt.Errorf("merchant bootstrap: declare remote_application for group %s: %w", group.ID(), err)
 	}
 	return nil
@@ -389,7 +443,7 @@ func lockMerchantManifestBootstrap(ctx context.Context, cp *controlplane.Control
 			cp.Log.WarnContext(ctx, "merchant bootstrap: close advisory-lock session failed", logx.Err(err))
 		}
 	}
-	if err := gen.New(conn).LockMerchantManifestBootstrap(ctx, merchantManifestAdvisoryLock); err != nil {
+	if err := gen.New(conn).LockMerchantManifestBootstrap(ctx, merchantManifestAdvisoryLock); err != nil { //openrails:session conn is hijacked from the pool for the lock
 		release()
 		return nil, fmt.Errorf("merchant bootstrap: acquire advisory lock: %w", err)
 	}

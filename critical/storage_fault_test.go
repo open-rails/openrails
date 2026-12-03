@@ -23,9 +23,13 @@ type storageLink struct {
 	connections map[net.Conn]struct{}
 }
 
-func newStorageLink(t *testing.T, target string) *storageLink {
+func newStorageLink(t *testing.T, target string, address ...string) *storageLink {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listen := "127.0.0.1:0"
+	if len(address) > 0 {
+		listen = address[0]
+	}
+	listener, err := net.Listen("tcp", listen)
 	require.NoError(t, err)
 	p := &storageLink{listener: listener, target: target, connections: map[net.Conn]struct{}{}}
 	t.Cleanup(p.cut)

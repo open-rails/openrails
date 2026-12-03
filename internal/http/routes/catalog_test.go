@@ -25,7 +25,7 @@ func TestCatalogRefusesRouteWithoutPermission(t *testing.T) {
 	application := declared(t, "POST /v1/app/invoices")
 	application.Permission = Pair{}
 	merchant := declared(t, "GET /v1/admin/invoices")
-	merchant.Group, merchant.Level, merchant.Name, merchant.Doc, merchant.Args, merchant.Cache = Customer, "", "", "", nil, ""
+	merchant.Group, merchant.Level, merchant.Name, merchant.Doc = Customer, "", "", ""
 	customer := declared(t, "GET /v1/me/invoices")
 	customer.Permission = needInvoices
 	for name, c := range map[string]struct {

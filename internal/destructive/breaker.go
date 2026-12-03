@@ -131,7 +131,7 @@ func (a *Admissions) AdmitTx(ctx context.Context, tx pgx.Tx, s Spend) error {
 // wrote in tx, after AdmitTx admitted it, with the breaker's clock: the
 // breaker counts the removal by it, on the same clock as its windows.
 func (a *Admissions) StampAdmission(ctx context.Context, tx pgx.Tx, merchantID, operationID uuid.UUID) error {
-	return gen.New(tx).StampProviderIntentAdmission(ctx, gen.StampProviderIntentAdmissionParams{MerchantID: merchantID, ID: operationID, At: a.clock.Now().UTC()})
+	return gen.New(tx).StampProviderIntentAdmission(ctx, gen.StampProviderIntentAdmissionParams{MerchantID: merchantID, ID: operationID, At: a.clock.Now()})
 }
 
 // AdmitWrite decides a queued irreversible provider write at execution, in
@@ -165,7 +165,7 @@ func (a *Admissions) AdmitWrite(ctx context.Context, s Spend, spent bool, mark f
 // counts against its class's merchant and deployment quotas, and the first it
 // would cross trips.
 func (a *Admissions) spend(ctx context.Context, q *gen.Queries, tx pgx.Tx, s Spend, spent bool) (*HeldError, error) {
-	now := a.clock.Now().UTC()
+	now := a.clock.Now()
 	open, err := q.ListOpenDestructiveHolds(ctx, holding(s))
 	if err != nil {
 		return nil, err
@@ -234,7 +234,7 @@ func (a *Admissions) EndLapsed(ctx context.Context, merchantID uuid.UUID, scopeK
 		if err != nil {
 			return err
 		}
-		now := a.clock.Now().UTC()
+		now := a.clock.Now()
 		for _, h := range open {
 			if h.Scope == string(ScopeErasure) || now.Before(h.OpenedAt.Add(TripHold)) {
 				continue

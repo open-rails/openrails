@@ -195,11 +195,11 @@ type BalanceTransaction struct {
 	Resource      *string                `json:"resource"`
 	Source        string                 `json:"source"`
 	SourceID      string                 `json:"source_id"`
-	// Usage is the usage receipt a posting's movement took: its usage per
-	// period and meter, and its running charges. Every leg of one posting
-	// carries it; null on other movements.
-	Usage     *UsageReceipt `json:"usage"`
-	CreatedAt time.Time     `json:"created_at"`
+	// InvoiceID is the invoice the movement pays or bills: every leg of a
+	// usage posting names its usage invoice, whose lines list the usage and
+	// running charges it took. Null on other movements.
+	InvoiceID *InvoiceID `json:"invoice_id"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // BalanceTransactionListParams selects a customer's movements in one currency,
@@ -359,8 +359,9 @@ const PlatformCustodian = "platform"
 // Profile holds the public links (support_url, subscribe_url, billing_url,
 // terms and privacy) and sender details; notices pick a URL by purpose
 // (MerchantProfile.NotificationURL), else support_url. AlertEmail receives
-// high and critical findings. UsageBilling is the default billing day (it
-// seeds new accounts only) and per-currency credit limits, minimum invoices,
+// high and critical findings. UsageBilling is the billing day of every
+// account without its own anchor (a change moves each from its next bill) and
+// per-currency credit limits, minimum invoices,
 // collection thresholds and delinquency floors; BillingPeriodBoundary and
 // ArrearsGraceDays govern when usage arrears are billed and become
 // delinquent. BillingPolicies are named spend policies and
@@ -375,7 +376,7 @@ type MerchantSettings struct {
 	Profile *MerchantProfile `json:"profile,omitempty"`
 	// BillingPeriodBoundary cuts usage statement periods: fixed_interval (default), calendar_month or anniversary.
 	BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
-	// AlertEmail is the one mailbox critical alerts and test messages go to.
+	// AlertEmail is the one mailbox critical alerts go to.
 	AlertEmail *string `json:"alert_email,omitempty"`
 	// RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`

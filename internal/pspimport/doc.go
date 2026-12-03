@@ -3,8 +3,8 @@
 // it with the identity facts the provider holds, links it to a customer by
 // the merchant's rules and mappings, and lands the linked ones through
 // billingimport on the provider prices mapping their plans. Objects no rule
-// links, and subscriptions whose plan no one mapped, stay staged and listed;
-// nothing is guessed.
+// links, subscriptions whose plan no one mapped, and a Stripe subscription
+// billing several prices stay staged and listed; nothing is guessed.
 //
 // Safety: the pull only lists, reports and gets on a read-only client and
 // never writes to the provider; a landed subscription stays provider-run.

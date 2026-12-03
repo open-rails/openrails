@@ -32,8 +32,10 @@ func usageNotPriced(param, format string, args ...any) error {
 }
 
 // ratingCard is a meter and the rate card that prices it, as an admission
-// pins it.
+// pins it. Version is the price row: its terms are immutable, so posting
+// prices usage with them.
 type ratingCard struct {
+	Version     uuid.UUID           `json:"-"`
 	Currency    catalog.Currency    `json:"currency,omitempty"`
 	PriceID     billing.PriceID     `json:"price_id,omitzero"`
 	MeterKey    string              `json:"meter_key"`
@@ -72,7 +74,7 @@ func usageCards(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, event
 	}
 	cards := make([]ratingCard, 0, len(rows))
 	for _, r := range rows {
-		card := ratingCard{PriceID: billing.PriceID(r.PriceID), MeterKey: r.MeterKey, EventType: eventType, ValueKey: propertyKey(r.ValueProperty), Aggregation: catalog.Aggregation(r.Aggregation)}
+		card := ratingCard{Version: r.PriceVersion, PriceID: billing.PriceID(r.PriceID), MeterKey: r.MeterKey, EventType: eventType, ValueKey: propertyKey(r.ValueProperty), Aggregation: catalog.Aggregation(r.Aggregation)}
 		if err := json.Unmarshal(r.GroupBy, &card.GroupBy); err != nil {
 			return nil, fmt.Errorf("decode meter %q group_by: %w", r.MeterKey, err)
 		}
@@ -313,7 +315,8 @@ func (s *MoneyService) usagePeriodStart(ctx context.Context, q *gen.Queries, mer
 		if err != nil {
 			return time.Time{}, err
 		}
-		return CurrentBillingPeriodStart(occurred, *row.UsageBillingAnchor, BillingBoundaryAnniversary)
+		start, _, err := usageScheduleOf(ctx, q, row, cfg).period(occurred)
+		return start, err
 	}
 	boundary, err := s.billingPeriodBoundary(ctx)
 	if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {

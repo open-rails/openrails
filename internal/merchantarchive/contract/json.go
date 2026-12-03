@@ -4,10 +4,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"math"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -470,10 +473,9 @@ var jsonRules = map[string]jsonRule{
 		"fields": historyFields,
 		"move":   object(map[string]jsonRule{"price_id": textValue, "archived": booleanValue}),
 		"keys":   array(textValue), "from": textValue, "to": textValue, "price_id": textValue, "archived": booleanValue}),
-	"catalog_applications.result": object(map[string]jsonRule{"application_id": textValue, "catalog_id": textValue, "base_revision": integerValue, "applied_revision": integerValue, "replayed": booleanValue, "products_changed": integerValue, "prices_changed": integerValue}),
-	// The model's legacy gateway_response column stores arbitrary subscription metadata.
-	"subscriptions.gateway_response": metadataJSON,
-	"subscriptions.rail_state":       nullable(object(map[string]jsonRule{"subscriber_wallet": solanaAddress, "plan_created_at": unsignedText})),
+	"subscriptions.tier_change_receipt": nullable(object(map[string]jsonRule{"signature": textValue, "price_id": uuidValue, "subscription_id": uuidValue, "amount_due_now": integerValue,
+		"currency": textValue, "next_charge_amount": integerValue, "next_charge_date": textValue, "is_upgrade": booleanValue})),
+	"subscriptions.rail_state": nullable(object(map[string]jsonRule{"subscriber_wallet": solanaAddress, "plan_created_at": unsignedText})),
 
 	"checkout_sessions.last_payment_error": object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
 	"checkout_session_lines.credit_grant":  nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),
@@ -484,16 +486,12 @@ var jsonRules = map[string]jsonRule{
 	// An invoice line's credit benefit per unit, frozen when the invoice was made.
 	"invoice_lines.credit_grant": nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),
 	"customers.invoice_tax":      nullable(emptyObject), "customers.invoice_billing_contacts": nullable(contactsJSON),
-	"customers.low_balance_amounts": lowBalanceAmountsJSON,
-	"usage_receipts.lines": array(object(map[string]jsonRule{"period_starts_at": textValue, "period_ends_at": textValue, "meter_key": textValue, "cell": textValue, "print": textValue,
-		"requests": integerValue, "quantity": integerValue, "stated": integerValue, "amount": integerValue, "forgiven": integerValue})),
-	"usage_receipts.charges":         array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
-	"usage_card_prints.card":         metadataJSON,
+	"customers.low_balance_amounts":  lowBalanceAmountsJSON,
 	"event_store.usage_events.event": metadataJSON,
 	// A page or wallet collection's state: its hosted page (Stripe Checkout,
 	// or a CCBill FlexForm with what it sold), Solana quote or subscribe.
 	"provider_intents.rail_state": nullable(object(map[string]jsonRule{
-		"flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": textValue,
+		"flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": checkoutURL,
 		"flex_id": textValue, "recurring_billing_option_id": textValue, "username": textValue, "interval_hours": hoursText, "price_id": uuidValue,
 		"token_symbol": textValue, "token_mint": textValue, "token_decimals": textValue, "recipient": textValue, "token_amount": moneyStringValue,
 		"token_price_usd": numberValue, "fx_rate": numberValue, "fx_currency": textValue, "quoted_at": textValue, "quote_expires_at": textValue,
@@ -525,21 +523,75 @@ var jsonRules = map[string]jsonRule{
 	})),
 }
 
+// validateJSON checks raw against field's rule. Its errors name keys, never
+// values.
 func validateJSON(field, raw string) error {
 	d := json.NewDecoder(strings.NewReader(raw))
 	d.UseNumber()
 	v, err := readJSON(d, 0)
 	if err != nil {
-		return err
+		return errors.New("invalid JSON")
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return fmt.Errorf("trailing JSON")
+		return errors.New("trailing JSON")
 	}
 	r, ok := jsonRules[field]
-	if !ok || !r(v) {
-		return fmt.Errorf("unsupported JSON contract")
+	if !ok {
+		return errors.New("no JSON contract")
+	}
+	if !r(v) {
+		return refusedKeys(r, v)
 	}
 	return nil
+}
+
+// refusedKeys names the top-level keys a refused object fails on alone; a
+// refusal no one key explains is the object's as a whole.
+func refusedKeys(r jsonRule, v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return errors.New("unsupported JSON contract")
+	}
+	var keys []string
+	for k, x := range m {
+		if !r(map[string]any{k: x}) {
+			name := "an unsafe key"
+			if len(k) <= 64 && safeText(k) {
+				name = strconv.Quote(k)
+			}
+			keys = append(keys, name)
+		}
+	}
+	if len(keys) == 0 {
+		return errors.New("unsupported JSON contract: its fields together")
+	}
+	slices.Sort(keys)
+	return fmt.Errorf("unsupported JSON contract at %s", strings.Join(keys, ", "))
+}
+
+// checkoutURL is a hosted page's link. A CCBill FlexForm link's signature is
+// the SHA-256 digest OpenRails signed it with, an identifier whose hex can
+// hold a Luhn-valid digit run; the rest of the link is text.
+func checkoutURL(v any) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	link, err := url.Parse(s)
+	if err != nil {
+		return safeText(s)
+	}
+	query, err := url.ParseQuery(link.RawQuery)
+	signature, signed := query["signature"]
+	if err != nil || !signed {
+		return safeText(s)
+	}
+	if len(signature) != 1 || !sha256Value(signature[0]) {
+		return false
+	}
+	query.Del("signature")
+	link.RawQuery = query.Encode()
+	return safeText(link.String())
 }
 
 func readJSON(d *json.Decoder, depth int) (any, error) {

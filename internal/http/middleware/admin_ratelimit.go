@@ -103,7 +103,6 @@ func (l *AdminOperationLimiter) AdminRateLimitMW(operation AdminOperation) route
 			var limited *AdminRateLimitError
 			switch {
 			case errors.As(err, &limited):
-				r.SetHeader("Retry-After", fmt.Sprintf("%d", limited.RetryAfterSeconds()))
 				r.APIError(limited.APIError())
 			case err != nil:
 				r.AbortCode(billing.CodeAuthenticationRequired, "")
@@ -129,7 +128,7 @@ func (e *AdminRateLimitError) RetryAfterSeconds() int64 {
 
 // APIError is the refusal's answer.
 func (e *AdminRateLimitError) APIError() *api.APIError {
-	return &api.APIError{HTTPStatus: http.StatusTooManyRequests, Type: api.ErrorTypeRateLimit, Code: api.CodeRateLimitExceeded, Message: e.Error()}
+	return &api.APIError{HTTPStatus: http.StatusTooManyRequests, Type: billing.ErrorTypeRateLimit, Code: billing.CodeRateLimitExceeded, Message: e.Error(), RetryAfter: time.Duration(e.RetryAfterSeconds()) * time.Second}
 }
 
 // Admit meters operation for the staff member the gate admitted to r: nil
@@ -151,19 +150,25 @@ func (l *AdminOperationLimiter) AdmitWeighted(r *request.Request, operation Admi
 	if !ok {
 		return errors.New("no staff member was admitted")
 	}
-	if staff.SubjectKind == billingauth.SubjectApplication && billingauth.SelfActing(staff.Identity) {
+	return l.AdmitStaff(r.Request.Context(), staff, operation, weight, r.RequestID())
+}
+
+// AdmitStaff is AdmitWeighted for staff the gate admitted outside a
+// request: the in-process host.
+func (l *AdminOperationLimiter) AdmitStaff(ctx context.Context, staff billingauth.Staff, operation AdminOperation, weight int64, requestID string) error {
+	if l == nil || staff.SubjectKind == billingauth.SubjectApplication && billingauth.SelfActing(staff.Identity) {
 		return nil
 	}
 	userID := adminActorKey(staff.Invoker.Issuer, staff.Invoker.ID)
-	decision := l.evaluate(r.Request.Context(), userID, operation, weight)
+	decision := l.evaluate(ctx, userID, operation, weight)
 	event := AdminRateLimitEvent{
 		UserID:     userID,
 		Operation:  operation,
 		Counts:     decision.counts,
 		RetryAfter: decision.retryAfter,
-		RequestID:  r.RequestID(),
+		RequestID:  requestID,
 	}
-	if mid, found := merchant.FromContext(r.Request.Context()); found {
+	if mid, found := merchant.FromContext(ctx); found {
 		event.MerchantID = mid.String()
 	}
 	if !decision.allowed {
@@ -171,16 +176,16 @@ func (l *AdminOperationLimiter) AdmitWeighted(r *request.Request, operation Admi
 		if decision.wasLocked {
 			event.Kind = "blocked"
 		}
-		l.emit(r.Request.Context(), event)
+		l.emit(ctx, event)
 		return &AdminRateLimitError{RetryAfter: decision.retryAfter}
 	}
 	event.Kind = "allowed"
-	l.emit(r.Request.Context(), event)
+	l.emit(ctx, event)
 	for _, window := range decision.thresholds {
 		thresholdEvent := event
 		thresholdEvent.Kind = "threshold"
 		thresholdEvent.Counts = map[string]int64{window: decision.counts[window]}
-		l.emit(r.Request.Context(), thresholdEvent)
+		l.emit(ctx, thresholdEvent)
 	}
 	return nil
 }

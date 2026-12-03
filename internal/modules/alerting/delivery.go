@@ -202,8 +202,7 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 		if s.deliverer.email == nil || !s.deliverer.email.IsEnabled() {
 			return fmt.Errorf("%w: email sender is not configured", ErrUndeliverable)
 		}
-		html, plain := renderEmail(alert)
-		if err := s.deliverer.email.SendEmail(ctx, recipient, alertTitle(alert), html, plain); err != nil {
+		if err := s.deliverer.email.Send(ctx, recipient, alert); err != nil {
 			return errors.New("operator alert email delivery failed")
 		}
 	case channel.Type == ChannelWebhook && channel.WebhookID != nil:

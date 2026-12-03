@@ -58,6 +58,8 @@ type CreateMembershipParams struct {
 	// records now() (no provider timestamp).
 	PurchasedAt     *time.Time
 	PaymentMetadata map[string]any
+	// ProviderOrderRef is the NMI order an enrollment sale carried.
+	ProviderOrderRef string
 	// Paid is what an invoice's charge took for this membership, for its
 	// premium_started receipt only: the invoice records the payment.
 	Paid *Paid
@@ -220,6 +222,11 @@ type FailMembershipParams struct {
 	SubscriptionID    *uuid.UUID
 	FailureReason     *string
 	FailureCode       *string
+	// Classified is the provider's whole answer classified
+	// (decline.ClassifyEvidence: its issuer code and text with the rail's
+	// code), which decides a try-again answer's quick ladder; nil classifies
+	// FailureCode alone.
+	Classified *decline.Result
 	// FailureID is the durable identity of the provider attempt, intent or
 	// decline, required: a replay keeps the same notification; distinct
 	// retries use distinct IDs.

@@ -40,7 +40,7 @@ func ParseDurationHours(input string) (int, error) {
 }
 
 // ParseBillingInterval keeps calendar months separate from fixed durations.
-// Exactly one result is nonzero. Access and trial durations remain fixed.
+// Exactly one result is nonzero. Access durations remain fixed.
 func ParseBillingInterval(input string) (hours, months int, err error) {
 	parts := strings.Fields(input)
 	if len(parts) == 2 {

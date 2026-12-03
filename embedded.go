@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/open-rails/openrails/billing"
@@ -19,10 +20,6 @@ func init() {
 			if v != nil {
 				return v.engine
 			}
-		case *LocalClient:
-			if v != nil && v.client != nil {
-				return v.client.engine
-			}
 		case *Client:
 			if v != nil {
 				return v.engine
@@ -33,6 +30,44 @@ func init() {
 	engine.NewClient = func(transport http.RoundTripper, merchant billing.MerchantID) any {
 		return &Client{inprocess: true, baseURL: engine.InprocessBaseURL, client: &http.Client{Transport: transport}, merchantID: merchant}
 	}
+	engine.Send = func(ctx context.Context, handle any, route string, args []string, key string, in, out any) error {
+		c, err := httpHandle(handle)
+		if err != nil {
+			return err
+		}
+		return c.remote(ctx, route, args, key, in, out)
+	}
+	engine.Stream = func(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error {
+		c, err := httpHandle(handle)
+		if err != nil {
+			return err
+		}
+		return c.withHTTPResponse(ctx, method, path, body, header, func(resp *http.Response) error {
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return consume(resp)
+			}
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if err != nil {
+				return fmt.Errorf("%w: read refusal: %w", billing.ErrUnreachable, err)
+			}
+			return statusErrorFromBody(resp.StatusCode, resp.Header, raw)
+		})
+	}
+}
+
+// httpHandle is handle as an HTTP client: a remote handle itself, an
+// in-process one over the engine's in-memory mount.
+func httpHandle(handle any) (*Client, error) {
+	c, ok := handle.(*Client)
+	switch {
+	case !ok || c == nil:
+		return nil, errNoHandle
+	case c.engine == nil || c.inprocess:
+		return c, nil
+	}
+	d := c.derive()
+	d.inprocess, d.baseURL, d.client = true, engine.InprocessBaseURL, &http.Client{Transport: c.engine.Transport()}
+	return d, nil
 }
 
 // Engine is OpenRails running in this process: the pool, the workers, the
@@ -40,9 +75,6 @@ func init() {
 // merchants; Merchant returns the handle each merchant's operations are on.
 type Engine struct {
 	engine *engine.Engine
-	// client calls the engine over its in-process transport; every handle
-	// shares it.
-	client *http.Client
 	// reads are the handles' cached reads, dropped for a merchant as soon as
 	// the engine commits a change to it.
 	reads *reads
@@ -70,7 +102,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{engine: inner, client: &http.Client{Transport: inner.Transport()}}
+	e := &Engine{engine: inner}
 	var refused []config.Degradation
 	if e.reads, refused, err = newReads(inProcess, cfg.ReadCache, 0, e.handle); err != nil {
 		return nil, errors.Join(err, inner.Close(ctx))
@@ -81,16 +113,17 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
 }
 
 func (e *Engine) handle(id billing.MerchantID) *Client {
-	return &Client{engine: e.engine, inprocess: true, baseURL: engine.InprocessBaseURL, client: e.client, merchantID: id, reads: e.reads}
+	return &Client{engine: e.engine, merchantID: id, reads: e.reads}
 }
 
-// Merchant is the handle of merchant id: every merchant-scoped operation,
-// acting as the host itself, with no credential. Holding the Engine is the
-// authority, and the binding never crosses a wire. It does no I/O and
-// refuses only the zero ID: each call reads the merchant from the directory,
-// so a merchant provisioned after New is served at once, and a call for an
-// unknown, deleted or archived one fails with billing.ErrMerchantUnresolved.
-// The caller's context bounds each call.
+// Merchant is the handle of merchant id, acting as the host itself, with no
+// credential: each operation runs its route's checks, then calls OpenRails'
+// service directly, with no JSON and no HTTP. Holding the Engine is the
+// authority. It does no I/O and refuses only the zero ID: each call reads
+// the merchant from the directory, so a merchant provisioned after New is
+// served at once, and a call for an unknown, deleted or archived one fails
+// with billing.ErrMerchantUnresolved. The caller's context bounds each call;
+// nothing else of it reaches the engine.
 func (e *Engine) Merchant(id billing.MerchantID) (*Client, error) {
 	if id.IsZero() {
 		return nil, invalidErr("merchant id is required")
@@ -179,10 +212,10 @@ type Route struct {
 }
 
 // Routes returns the HTTP surface selection selects, with paths for the
-// host's root router (adapters/http, adapters/gin and adapters/fiber mount
-// them): the API under selection.Prefix and the admin console at its own path.
-// It fails when the engine lacks what a selected group needs, before anything
-// mounts. A standalone server's engine refuses: mount server.Routes.
+// host's root router (adapters/http and adapters/gin mount them): the API
+// under selection.Prefix and the admin console at its own path. It fails
+// when the engine lacks what a selected group needs, before anything mounts.
+// A standalone server's engine refuses: mount server.Routes.
 func (e *Engine) Routes(selection Routes) ([]Route, error) {
 	routes, err := e.engine.Routes(engineRoutes(selection))
 	if err != nil {
@@ -199,8 +232,8 @@ func (e *Engine) Routes(selection Routes) ([]Route, error) {
 // selection (the Routes the host mounts), read in process without a request.
 // A host puts it in its own page response and passes it to billing-ui's
 // BillingProvider as config, so the page makes no /v1/config request of its
-// own. A standalone server's engine refuses: read the server's with
-// Client.GetPublicConfig.
+// own. A standalone server's engine refuses: read the server's GET
+// /v1/config.
 func (e *Engine) PublicConfig(selection Routes) (*billing.PublicConfig, error) {
 	doc, err := e.engine.PublicConfig(engineRoutes(selection))
 	if err != nil {
@@ -223,7 +256,7 @@ func (e *Engine) CustomerConfig(selection Routes, r *http.Request) (*billing.Cus
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, statusErrorFromBody(status, body)
+		return nil, statusErrorFromBody(status, http.Header{}, body)
 	}
 	var doc billing.CustomerConfig
 	if err := json.Unmarshal(body, &doc); err != nil {

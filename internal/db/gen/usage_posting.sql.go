@@ -13,23 +13,23 @@ import (
 )
 
 const addUsageTotals = `-- name: AddUsageTotals :exec
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, lease_id,
-    quantity, stated, requests, amount, updated_at)
-SELECT $1::uuid, m.customer_id, m.currency, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell, m.print, m.lapse_at,
-       $2::uuid, m.quantity, m.stated, m.requests, m.amount, $3::timestamptz
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, lapse_at, stream_id,
+    quantity, stated, amount, updated_at)
+SELECT $1::uuid, m.customer_id, m.currency, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell, m.price_id, m.lapse_at,
+       $2::uuid, m.quantity, m.stated, m.amount, $3::timestamptz
 FROM unnest($4::uuid[], $5::text[], $6::timestamptz[], $7::timestamptz[],
-    $8::text[], $9::text[], $10::text[], $11::timestamptz[], $12::bigint[],
-    $13::bigint[], $14::bigint[], $15::bigint[])
-    AS m(customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, quantity, stated, requests, amount)
-ORDER BY m.customer_id, m.currency, m.period_starts_at, m.meter_key, m.cell, m.print, m.lapse_at
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, lease_id) DO UPDATE SET
-    quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated, requests = t.requests + EXCLUDED.requests,
+    $8::text[], $9::text[], $10::uuid[], $11::timestamptz[], $12::bigint[],
+    $13::bigint[], $14::bigint[])
+    AS m(customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, lapse_at, quantity, stated, amount)
+ORDER BY m.customer_id, m.currency, m.period_starts_at, m.meter_key, m.cell, m.price_id, m.lapse_at
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, lapse_at, stream_id) DO UPDATE SET
+    quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated,
     amount = t.amount + EXCLUDED.amount, updated_at = EXCLUDED.updated_at
 `
 
 type AddUsageTotalsParams struct {
 	MerchantID      uuid.UUID
-	LeaseID         uuid.UUID
+	StreamID        uuid.UUID
 	Now             time.Time
 	CustomerIds     []uuid.UUID
 	Currencies      []string
@@ -37,21 +37,20 @@ type AddUsageTotalsParams struct {
 	PeriodEndsAts   []time.Time
 	MeterKeys       []string
 	Cells           []string
-	Prints          []string
+	PriceIds        []uuid.UUID
 	LapseAts        []time.Time
 	Quantities      []int64
 	Stateds         []int64
-	Requests        []int64
 	Amounts         []int64
 }
 
-// Intake adds what one lease settled, per customer, currency, pricing period,
-// meter cell, card print and lapse segment, in key order. Only that lease's
-// syncs write its rows; the caller sums each key once.
+// Intake adds what one stream settled, per customer, currency, pricing period,
+// meter cell, price version and lapse segment, in key order. Only that
+// stream's syncs write its rows; the caller sums each key once.
 func (q *Queries) AddUsageTotals(ctx context.Context, arg AddUsageTotalsParams) error {
 	_, err := q.db.Exec(ctx, addUsageTotals,
 		arg.MerchantID,
-		arg.LeaseID,
+		arg.StreamID,
 		arg.Now,
 		arg.CustomerIds,
 		arg.Currencies,
@@ -59,11 +58,10 @@ func (q *Queries) AddUsageTotals(ctx context.Context, arg AddUsageTotalsParams) 
 		arg.PeriodEndsAts,
 		arg.MeterKeys,
 		arg.Cells,
-		arg.Prints,
+		arg.PriceIds,
 		arg.LapseAts,
 		arg.Quantities,
 		arg.Stateds,
-		arg.Requests,
 		arg.Amounts,
 	)
 	return err
@@ -73,19 +71,20 @@ const foldUsageTotals = `-- name: FoldUsageTotals :exec
 WITH taken AS (
     DELETE FROM billing.usage_totals
     WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
-      AND lease_id <> '00000000-0000-0000-0000-000000000000'::uuid
-      AND ($5::timestamptz IS NULL OR lapse_at < $5::timestamptz AND period_starts_at < $5::timestamptz)
-    RETURNING merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, quantity, stated, requests
+      AND stream_id <> '00000000-0000-0000-0000-000000000000'::uuid
+      AND period_starts_at < $5::timestamptz
+      AND ($6::timestamptz IS NULL OR lapse_at < $6::timestamptz AND period_starts_at < $6::timestamptz)
+    RETURNING merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated
 )
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, lease_id,
-    quantity, stated, requests, amount, updated_at)
-SELECT merchant_id, customer_id, currency, period_starts_at, max(period_ends_at), meter_key, cell, print, period_starts_at,
-       '00000000-0000-0000-0000-000000000000'::uuid, sum(quantity)::bigint, sum(stated)::bigint, sum(requests)::bigint, 0, $1::timestamptz
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, lapse_at, stream_id,
+    quantity, stated, amount, updated_at)
+SELECT merchant_id, customer_id, currency, period_starts_at, max(period_ends_at), meter_key, cell, price_id, period_starts_at,
+       '00000000-0000-0000-0000-000000000000'::uuid, sum(quantity)::bigint, sum(stated)::bigint, 0, $1::timestamptz
 FROM taken
-GROUP BY merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print
-ORDER BY period_starts_at, meter_key, cell, print
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, lease_id) DO UPDATE SET
-    quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated, requests = t.requests + EXCLUDED.requests,
+GROUP BY merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id
+ORDER BY period_starts_at, meter_key, cell, price_id
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, lapse_at, stream_id) DO UPDATE SET
+    quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated,
     updated_at = EXCLUDED.updated_at
 `
 
@@ -94,18 +93,21 @@ type FoldUsageTotalsParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
+	Before     time.Time
 	Cut        *time.Time
 }
 
-// A posting folds the unposted rows it took (all, or those of the lapse
-// segments and periods before a cut) into each period's posted row. The
-// caller holds the customer's queue row, so no intake writes meanwhile.
+// A posting folds the unposted rows it took into each period's posted row:
+// those of the periods that began before before, all of them or those of the
+// lapse segments and periods before a cut. The caller holds the customer's
+// queue row, so no intake writes meanwhile.
 func (q *Queries) FoldUsageTotals(ctx context.Context, arg FoldUsageTotalsParams) error {
 	_, err := q.db.Exec(ctx, foldUsageTotals,
 		arg.Now,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Currency,
+		arg.Before,
 		arg.Cut,
 	)
 	return err
@@ -128,79 +130,6 @@ func (q *Queries) GetUsagePosting(ctx context.Context, arg GetUsagePostingParams
 	var due_at time.Time
 	err := row.Scan(&due_at)
 	return due_at, err
-}
-
-const insertUsageCardPrint = `-- name: InsertUsageCardPrint :exec
-INSERT INTO billing.usage_card_prints (merchant_id, print, card, created_at)
-VALUES ($1::uuid, $2::text, $3::jsonb, $4::timestamptz)
-ON CONFLICT (merchant_id, print) DO NOTHING
-`
-
-type InsertUsageCardPrintParams struct {
-	MerchantID uuid.UUID
-	Print      string
-	Card       []byte
-	Now        time.Time
-}
-
-func (q *Queries) InsertUsageCardPrint(ctx context.Context, arg InsertUsageCardPrintParams) error {
-	_, err := q.db.Exec(ctx, insertUsageCardPrint,
-		arg.MerchantID,
-		arg.Print,
-		arg.Card,
-		arg.Now,
-	)
-	return err
-}
-
-const insertUsageReceipt = `-- name: InsertUsageReceipt :one
-INSERT INTO billing.usage_receipts (merchant_id, customer_id, currency, cut_at, reason, amount, lines, charges, forgiven, created_at)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz, $5::text,
-    $6::bigint, $7::jsonb, $8::jsonb, $9::bigint, $10::timestamptz)
-RETURNING merchant_id, id, customer_id, currency, cut_at, reason, amount, lines, created_at, forgiven, charges
-`
-
-type InsertUsageReceiptParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	CutAt      time.Time
-	Reason     string
-	Amount     int64
-	Lines      []byte
-	Charges    []byte
-	Forgiven   int64
-	Now        time.Time
-}
-
-func (q *Queries) InsertUsageReceipt(ctx context.Context, arg InsertUsageReceiptParams) (BillingUsageReceipt, error) {
-	row := q.db.QueryRow(ctx, insertUsageReceipt,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.CutAt,
-		arg.Reason,
-		arg.Amount,
-		arg.Lines,
-		arg.Charges,
-		arg.Forgiven,
-		arg.Now,
-	)
-	var i BillingUsageReceipt
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.CustomerID,
-		&i.Currency,
-		&i.CutAt,
-		&i.Reason,
-		&i.Amount,
-		&i.Lines,
-		&i.CreatedAt,
-		&i.Forgiven,
-		&i.Charges,
-	)
-	return i, err
 }
 
 const listDueUsagePostings = `-- name: ListDueUsagePostings :many
@@ -229,8 +158,8 @@ type ListDueUsagePostingsRow struct {
 	Currency   string
 }
 
-// CROSS-MERCHANT: the daily posting's due work, in due order. An idle pass
-// reads no row.
+// CROSS-MERCHANT: the period-end posting's due work, in due order. An idle
+// pass reads no row.
 func (q *Queries) ListDueUsagePostings(ctx context.Context, arg ListDueUsagePostingsParams) ([]ListDueUsagePostingsRow, error) {
 	rows, err := q.db.Query(ctx, listDueUsagePostings,
 		arg.DueAt,
@@ -252,53 +181,6 @@ func (q *Queries) ListDueUsagePostings(ctx context.Context, arg ListDueUsagePost
 			&i.MerchantID,
 			&i.CustomerID,
 			&i.Currency,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listForgivenUsageReceipts = `-- name: ListForgivenUsageReceipts :many
-SELECT merchant_id, id, customer_id, currency, cut_at, reason, amount, lines, created_at, forgiven, charges FROM billing.usage_receipts
-WHERE merchant_id = $1::uuid AND jsonb_path_exists(lines, '$[*] ? (@.forgiven != 0)')
-  AND cut_at > $2::timestamptz AND cut_at <= $3::timestamptz
-ORDER BY cut_at, id
-`
-
-type ListForgivenUsageReceiptsParams struct {
-	MerchantID uuid.UUID
-	CutAfter   time.Time
-	CutThrough time.Time
-}
-
-// The merchant's receipts with a line that forgave usage or took forgiveness
-// back, cut after one instant and through another.
-func (q *Queries) ListForgivenUsageReceipts(ctx context.Context, arg ListForgivenUsageReceiptsParams) ([]BillingUsageReceipt, error) {
-	rows, err := q.db.Query(ctx, listForgivenUsageReceipts, arg.MerchantID, arg.CutAfter, arg.CutThrough)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingUsageReceipt
-	for rows.Next() {
-		var i BillingUsageReceipt
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.CustomerID,
-			&i.Currency,
-			&i.CutAt,
-			&i.Reason,
-			&i.Amount,
-			&i.Lines,
-			&i.CreatedAt,
-			&i.Forgiven,
-			&i.Charges,
 		); err != nil {
 			return nil, err
 		}
@@ -342,42 +224,6 @@ func (q *Queries) ListMerchantUsagePostings(ctx context.Context, merchantID uuid
 	return items, nil
 }
 
-const listUsageCardPrints = `-- name: ListUsageCardPrints :many
-SELECT print, card, created_at FROM billing.usage_card_prints
-WHERE merchant_id = $1::uuid AND print = ANY($2::text[])
-`
-
-type ListUsageCardPrintsParams struct {
-	MerchantID uuid.UUID
-	Prints     []string
-}
-
-type ListUsageCardPrintsRow struct {
-	Print     string
-	Card      []byte
-	CreatedAt time.Time
-}
-
-func (q *Queries) ListUsageCardPrints(ctx context.Context, arg ListUsageCardPrintsParams) ([]ListUsageCardPrintsRow, error) {
-	rows, err := q.db.Query(ctx, listUsageCardPrints, arg.MerchantID, arg.Prints)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUsageCardPrintsRow
-	for rows.Next() {
-		var i ListUsageCardPrintsRow
-		if err := rows.Scan(&i.Print, &i.Card, &i.CreatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUsagePositions = `-- name: ListUsagePositions :many
 SELECT customer_id, currency, period_starts_at, meter_key, cell, sum(quantity)::bigint AS quantity
 FROM billing.usage_totals
@@ -402,7 +248,7 @@ type ListUsagePositionsRow struct {
 }
 
 // Where customers stand in each meter cell of their pricing periods from one
-// start on, every lease's settled usage and what posted: the tier position
+// start on, every stream's settled usage and what posted: the tier position
 // intake prices the next items at.
 func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositionsParams) ([]ListUsagePositionsRow, error) {
 	rows, err := q.db.Query(ctx, listUsagePositions, arg.MerchantID, arg.CustomerIds, arg.PeriodStartsAt)
@@ -431,39 +277,43 @@ func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositions
 	return items, nil
 }
 
-const listUsageReceiptsByIDs = `-- name: ListUsageReceiptsByIDs :many
-SELECT merchant_id, id, customer_id, currency, cut_at, reason, amount, lines, created_at, forgiven, charges FROM billing.usage_receipts
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND id = ANY($3::uuid[])
+const listUsagePriceVersions = `-- name: ListUsagePriceVersions :many
+SELECT id, public_id, meter_key::text AS meter_key, currency, metered_terms, created_at FROM billing.prices
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND kind = 'metered'
 `
 
-type ListUsageReceiptsByIDsParams struct {
+type ListUsagePriceVersionsParams struct {
 	MerchantID uuid.UUID
-	CustomerID uuid.UUID
 	Ids        []uuid.UUID
 }
 
-func (q *Queries) ListUsageReceiptsByIDs(ctx context.Context, arg ListUsageReceiptsByIDsParams) ([]BillingUsageReceipt, error) {
-	rows, err := q.db.Query(ctx, listUsageReceiptsByIDs, arg.MerchantID, arg.CustomerID, arg.Ids)
+type ListUsagePriceVersionsRow struct {
+	ID           uuid.UUID
+	PublicID     string
+	MeterKey     string
+	Currency     *string
+	MeteredTerms []byte
+	CreatedAt    time.Time
+}
+
+// The price versions usage was priced under: each prices its own quantity
+// with its terms, in version order.
+func (q *Queries) ListUsagePriceVersions(ctx context.Context, arg ListUsagePriceVersionsParams) ([]ListUsagePriceVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listUsagePriceVersions, arg.MerchantID, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingUsageReceipt
+	var items []ListUsagePriceVersionsRow
 	for rows.Next() {
-		var i BillingUsageReceipt
+		var i ListUsagePriceVersionsRow
 		if err := rows.Scan(
-			&i.MerchantID,
 			&i.ID,
-			&i.CustomerID,
+			&i.PublicID,
+			&i.MeterKey,
 			&i.Currency,
-			&i.CutAt,
-			&i.Reason,
-			&i.Amount,
-			&i.Lines,
+			&i.MeteredTerms,
 			&i.CreatedAt,
-			&i.Forgiven,
-			&i.Charges,
 		); err != nil {
 			return nil, err
 		}
@@ -476,9 +326,9 @@ func (q *Queries) ListUsageReceiptsByIDs(ctx context.Context, arg ListUsageRecei
 }
 
 const listUsageTotals = `-- name: ListUsageTotals :many
-SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, lease_id, quantity, stated, requests, amount, updated_at FROM billing.usage_totals
+SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, lapse_at, stream_id, quantity, stated, amount, updated_at FROM billing.usage_totals
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-ORDER BY period_starts_at, meter_key, cell, print, lapse_at, lease_id
+ORDER BY period_starts_at, meter_key, cell, price_id, lapse_at, stream_id
 `
 
 type ListUsageTotalsParams struct {
@@ -505,12 +355,11 @@ func (q *Queries) ListUsageTotals(ctx context.Context, arg ListUsageTotalsParams
 			&i.PeriodEndsAt,
 			&i.MeterKey,
 			&i.Cell,
-			&i.Print,
+			&i.PriceID,
 			&i.LapseAt,
-			&i.LeaseID,
+			&i.StreamID,
 			&i.Quantity,
 			&i.Stated,
-			&i.Requests,
 			&i.Amount,
 			&i.UpdatedAt,
 		); err != nil {
@@ -583,8 +432,9 @@ type QueueUsagePostingParams struct {
 
 // What the ledger took of usage and running charges: who has either that no
 // posting has taken (money_accounts.usage_post_due_at), the running totals
-// intake settles and postings price, each posting's usage receipt, and the
-// rate cards usage was priced under.
+// intake settles and postings price, and the price versions that priced them.
+// What a posting takes is billed on the period's usage invoice
+// (usage_invoices.sql).
 // Intake queues customers' usage in a currency for posting, in the
 // transaction that settles it, in customer order, and a running charge's
 // start its customer: the earliest due date wins.
@@ -676,58 +526,6 @@ func (q *Queries) ShareUsagePosting(ctx context.Context, arg ShareUsagePostingPa
 	for rows.Next() {
 		var i ShareUsagePostingRow
 		if err := rows.Scan(&i.CustomerID, &i.DueAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const sumPeriodForgiveness = `-- name: SumPeriodForgiveness :many
-SELECT (l.line ->> 'period_starts_at')::timestamptz AS period_starts_at, sum((l.line ->> 'forgiven')::bigint)::bigint AS forgiven
-FROM billing.usage_receipts r
-CROSS JOIN LATERAL jsonb_array_elements(r.lines) AS l(line)
-WHERE r.merchant_id = $1::uuid AND r.customer_id = $2::uuid AND r.currency = $3::text
-  AND r.cut_at >= $4::timestamptz
-  AND (l.line ->> 'period_starts_at')::timestamptz = ANY($5::timestamptz[])
-GROUP BY 1
-`
-
-type SumPeriodForgivenessParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	CutFrom    time.Time
-	Periods    []time.Time
-}
-
-type SumPeriodForgivenessRow struct {
-	PeriodStartsAt time.Time
-	Forgiven       int64
-}
-
-// What a customer's receipts in a currency forgave, net, of each of some
-// pricing periods: every receipt that took usage of a period was cut at or
-// after its start.
-func (q *Queries) SumPeriodForgiveness(ctx context.Context, arg SumPeriodForgivenessParams) ([]SumPeriodForgivenessRow, error) {
-	rows, err := q.db.Query(ctx, sumPeriodForgiveness,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.CutFrom,
-		arg.Periods,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SumPeriodForgivenessRow
-	for rows.Next() {
-		var i SumPeriodForgivenessRow
-		if err := rows.Scan(&i.PeriodStartsAt, &i.Forgiven); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

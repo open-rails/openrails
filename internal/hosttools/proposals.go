@@ -13,8 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
@@ -93,16 +91,7 @@ func withProposals(ctx context.Context, logger *slog.Logger, opts ProposalsOptio
 // bindRiverProducer binds an insert-only River client in the configured River
 // schema, as the runtime does.
 func bindRiverProducer(ctx context.Context, cfg *billing.Config, database *db.DB) error {
-	schema := config.RiverSchemaName(cfg)
-	producer, err := river.NewClient(riverpgxv5.New(database.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: database.Log})
-	if err != nil {
-		return fmt.Errorf("River producer: %w", err)
-	}
-	if err := database.ValidateRiverJobBinding(ctx, database.Pool(), schema); err != nil {
-		return fmt.Errorf("River producer: %w", err)
-	}
-	database.SetRiverJobInserter(producer)
-	return nil
+	return database.BindInsertOnlyRiver(ctx, config.RiverSchemaName(cfg))
 }
 
 // ProposalsList prints the open proposals a set's filter selects (ids are

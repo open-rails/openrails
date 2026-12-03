@@ -13,12 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -27,15 +25,12 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentpage"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 const createPaymentMethodTimeout = 28 * time.Second
@@ -61,22 +56,17 @@ func ListCustomerPaymentMethods(r *httprequest.Request) {
 	if !r.BindQuery(&query) {
 		return
 	}
-	ids, ok := listIDs(r, query.IDs)
-	if !ok {
-		return
-	}
-	if ids == nil {
+	if len(query.IDs) == 0 {
 		listPaymentMethods(r, customer, true)
 		return
 	}
-	methods, err := r.State.PaymentMethodService.ListByIDs(r.Request.Context(), customer.UUID(), uuidutil.Of(ids))
-	if err != nil {
-		writeRefusal(r, err, "failed to list payment methods")
+	svc, ok := billingService(r)
+	if !ok {
 		return
 	}
-	out, err := paymentMethodsView(r, customer, methods, true)
+	out, err := svc.CustomerPaymentMethods(r.Request.Context(), customer, query.IDs)
 	if err != nil {
-		r.InternalError("failed to read payment methods", err)
+		writeRefusal(r, err, "failed to list payment methods")
 		return
 	}
 	r.SuccessJSON(billing.ListPage[billing.PaymentMethod]{Items: out})
@@ -84,12 +74,12 @@ func ListCustomerPaymentMethods(r *httprequest.Request) {
 
 // listPaymentMethods is one page of the customer's cards; ended includes
 // the agreements that can no longer authorize a charge.
-func listPaymentMethods(r *httprequest.Request, customer identity.CustomerID, ended bool) {
+func listPaymentMethods(r *httprequest.Request, customer billing.CustomerID, ended bool) {
 	page, ok := r.Page()
 	if !ok {
 		return
 	}
-	methods, err := r.State.PaymentMethodService.ListPage(r.Request.Context(), customer.UUID(), page)
+	methods, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ListPage(r.Request.Context(), customer.UUID(), page)
 	if err != nil {
 		writeRefusal(r, err, "failed to list payment methods")
 		return
@@ -355,7 +345,8 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 		r.ErrorCode(billing.CodePaymentProviderRejected, "failed to create payment method")
 		return
 	}
-	writePaymentMethod(r, http.StatusCreated, identity.CustomerIDFromString(user.ID), pm)
+	customer, _ := billing.ParseCustomerID(user.ID)
+	writePaymentMethod(r, http.StatusCreated, customer, pm)
 }
 
 // pspRail is the rail of one of the merchant's PSPs, "" when unknown.
@@ -455,7 +446,8 @@ func writeSavedCard(r *httprequest.Request, user *payment.CustomerIdentity, stat
 		writeRefusal(r, err, "failed to save the card")
 		return
 	}
-	out, err := paymentMethodsView(r, identity.CustomerIDFromString(user.ID), []*models.PaymentMethod{saved.Method}, false)
+	customer, _ := billing.ParseCustomerID(user.ID)
+	out, err := paymentMethodsView(r, customer, []*models.PaymentMethod{saved.Method}, false)
 	if err != nil {
 		r.InternalError("failed to read payment method", err)
 		return
@@ -477,12 +469,12 @@ func createPaymentMethodProviderError(err error) *api.APIError {
 
 // DeletePaymentMethod returns 204 only after synchronous provider confirmation.
 func DeletePaymentMethod(r *httprequest.Request) {
-	user := r.GetUser()
-	if user == nil {
+	scope, ok := r.CustomerScope()
+	if !ok {
 		r.ErrorCode(billing.CodeAuthenticationRequired, "")
 		return
 	}
-	deletePaymentMethodForCustomer(r, user.ID)
+	deletePaymentMethod(r, scope.Customer())
 }
 
 // DeleteCustomerPaymentMethod retains the merchant actor and the same provider,
@@ -492,31 +484,26 @@ func DeleteCustomerPaymentMethod(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	deletePaymentMethodForCustomer(r, customer.UUID().String())
+	deletePaymentMethod(r, customer)
 }
 
-func deletePaymentMethodForCustomer(r *httprequest.Request, customerID string) {
-	methodID, err := billing.ParsePaymentMethodID(r.Param("id"))
-	if err != nil || methodID.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid payment method id").WithParam("id"))
-		return
-	}
-	pm, ok := ownedPaymentMethod(r, methodID.UUID(), customerID)
+func deletePaymentMethod(r *httprequest.Request, customer billing.CustomerID) {
+	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	if err := r.State.RailPaymentMethodService.DeletePaymentMethod(r.Request.Context(), pm); err != nil {
-		respondPaymentMethodDeleteError(r, pm, customerID, err)
+	id, _ := billing.ParsePaymentMethodID(r.Param("id"))
+	if err := svc.DeletePaymentMethod(r.Request.Context(), customer, id); err != nil {
+		writeRefusal(r, err, "Failed to delete payment method")
 		return
 	}
-	r.Log.InfoContext(r.Request.Context(), "Payment method successfully deleted", "payment_method_id", pm.ID, "user_id", customerID, "rail", pm.Rail)
 	r.Status(http.StatusNoContent)
 }
 
 // ownedPaymentMethod loads a method the customer owns; another customer's is
 // indistinguishable from a missing one.
 func ownedPaymentMethod(r *httprequest.Request, id uuid.UUID, customerID string) (*models.PaymentMethod, bool) {
-	pm, err := r.State.PaymentMethodService.ValidatePaymentMethodOperation(r.Request.Context(), id, customerID)
+	pm, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ValidatePaymentMethodOperation(r.Request.Context(), id, customerID)
 	switch {
 	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound), errors.Is(err, paymentmethods.ErrPaymentMethodAccessDenied):
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
@@ -526,50 +513,6 @@ func ownedPaymentMethod(r *httprequest.Request, id uuid.UUID, customerID string)
 		return nil, false
 	}
 	return pm, true
-}
-
-func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentMethod, userID string, err error) {
-	fields := []any{"payment_method_id", pm.ID, "user_id", userID, "rail", pm.Rail}
-	switch {
-	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing):
-		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion was not confirmed", logx.Err(err))
-		var processing *paymentmethods.PaymentMethodDeleteProcessingError
-		if !errors.As(err, &processing) {
-			r.ErrorCode(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
-			return
-		}
-		removal := billing.PaymentMethodRemoval{Status: billing.PaymentMethodRemovalPending, Reference: billing.ProviderIntentID(processing.Reference)}
-		message := "Card removal is pending. You can retry this removal."
-		if processing.NeedsSupport {
-			removal.Status = billing.PaymentMethodRemovalNeedsSupport
-			message = "Support needs to finish removing this card. Share the removal reference when you contact support."
-		}
-		r.APIError(api.Coded(billing.CodeServiceUnavailable, message).WithMetadata(map[string]any{"removal": removal}))
-	case errors.Is(err, paymentmethods.ErrPaymentMethodInUse):
-		r.ErrorCode(billing.CodeResourceConflict, "A subscription still uses this payment method: add a new card first")
-	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):
-		r.ErrorCode(billing.CodeResourceConflict, "Payment method cannot be deleted safely; contact support")
-	case errors.Is(err, paymentmethods.ErrPaymentMethodVaultUnqualified):
-		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion refused for an unqualified vault", logx.Err(err))
-		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, "This card can't be removed here. Contact support to remove it."))
-	case errors.Is(err, paymentmethods.ErrPaymentMethodCustodianUnsupported):
-		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"custodian": pm.Custodian}))
-	case errors.Is(err, paymentmethods.ErrPaymentMethodsUnsupportedOnRail):
-		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"rail": pm.Rail}))
-	case errors.Is(err, destructive.ErrHeld):
-		writeRefusal(r, err, "payment method delete refused")
-	case errors.Is(err, merchants.ErrConfigUnavailable), errors.Is(err, paymentmethods.ErrPaymentMethodProviderUnavailable):
-		r.Log.With(fields...).WarnContext(r.Request.Context(), "Payment method delete unavailable because provider credentials could not be loaded", logx.Err(err))
-		r.ErrorCode(billing.CodeServiceUnavailable, "Payment rail credentials are temporarily unavailable")
-	default:
-		var terminal *paymentmethods.PaymentMethodDeleteFailedError
-		if errors.As(err, &terminal) {
-			r.Log.With(fields...).ErrorContext(r.Request.Context(), "Payment method deletion failed permanently at the provider", logx.Err(err))
-			r.ErrorCode(billing.CodePaymentMethodDeleteFailed, "Payment method could not be deleted at the payment provider")
-			return
-		}
-		writeRefusal(r, err, "Failed to delete payment method")
-	}
 }
 
 // SetDefaultPaymentMethod (PUT /me/default-payment-method) makes one of the
@@ -607,7 +550,7 @@ func SetDefaultPaymentMethod(r *httprequest.Request) {
 	r.SuccessJSON(billing.DefaultPaymentMethod{PaymentMethodID: req.PaymentMethodID})
 }
 
-func writePaymentMethod(r *httprequest.Request, status int, customer identity.CustomerID, pm *models.PaymentMethod) {
+func writePaymentMethod(r *httprequest.Request, status int, customer billing.CustomerID, pm *models.PaymentMethod) {
 	out, err := paymentMethodsView(r, customer, []*models.PaymentMethod{pm}, false)
 	if err != nil {
 		r.InternalError("failed to read payment method", err)
@@ -616,127 +559,14 @@ func writePaymentMethod(r *httprequest.Request, status int, customer identity.Cu
 	r.JSON(status, out[0])
 }
 
-// paymentMethodsView builds the wire methods of one customer: each card's
-// derived health, the subscriptions it pays, whether it is the default and
-// its agreements (ended ones too when ended).
-func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, methods []*models.PaymentMethod, ended bool) ([]billing.PaymentMethod, error) {
-	out := make([]billing.PaymentMethod, 0, len(methods))
-	if len(methods) == 0 {
-		return out, nil
-	}
-	ctx := r.Request.Context()
-	charges, err := r.State.PaymentMethodService.LatestCharges(ctx, methods)
+// paymentMethodsView is the service's PaymentMethodViews of the request's
+// merchant.
+func paymentMethodsView(r *httprequest.Request, customer billing.CustomerID, methods []*models.PaymentMethod, ended bool) ([]billing.PaymentMethod, error) {
+	svc, err := billingservice.New(r.Log, r.State)
 	if err != nil {
 		return nil, err
 	}
-	def, err := money.NewMoneyService(r.State.DB, r.Clock).DefaultPaymentMethod(ctx, customer)
-	if err != nil {
-		return nil, err
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]uuid.UUID, len(methods))
-	for i, pm := range methods {
-		ids[i] = pm.ID
-	}
-	agreements, err := mandates.ForPaymentMethods(ctx, r.State.DB.Gen(ctx), mid.UUID(), ids, ended)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	custody := charge.CustodyOf(r.State.DB)
-	for _, pm := range methods {
-		var latest *models.PaymentMethodCharge
-		if c, ok := charges[pm.ID]; ok {
-			latest = &c
-		}
-		view := PaymentMethodToAPI(pm, latest, def != nil && *def == pm.ID, now)
-		view.Mandates = []billing.Mandate{}
-		for _, row := range agreements[pm.ID] {
-			m := mandates.View(row)
-			view.Mandates = append(view.Mandates, m)
-			view.Reusable = view.Reusable || (m.Kind == billing.MandateCardOnFile && m.Status == billing.MandateActive)
-		}
-		_, _, err := subscriptions.DefaultCandidate(ctx, custody, mid.UUID(), pm, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
-			return mandates.Cite(agreements[pm.ID], psp, kinds), nil
-		})
-		if err != nil && !errors.Is(err, subscriptions.ErrDefaultPaymentMethodInvalid) {
-			return nil, err
-		}
-		view.DefaultEligible = err == nil
-		out = append(out, view)
-	}
-	return out, nil
-}
-
-// PaymentMethodToAPI is a stored card on the wire; def: it is its customer's
-// default.
-func PaymentMethodToAPI(pm *models.PaymentMethod, charge *models.PaymentMethodCharge, def bool, now time.Time) billing.PaymentMethod {
-	subs := make([]billing.PaymentMethodSubscription, 0, len(pm.Subscriptions))
-	for _, s := range pm.Subscriptions {
-		if s == nil || (s.Status != models.StatusActive && s.Status != models.StatusPending && s.Status != models.StatusPastDue) {
-			continue
-		}
-		item := billing.PaymentMethodSubscription{ID: billing.SubscriptionID(s.ID), CreatedAt: s.CreatedAt}
-		if s.Product != nil {
-			item.DisplayName = s.Product.DisplayName
-		}
-		subs = append(subs, item)
-	}
-	out := billing.PaymentMethod{
-		ID:                  billing.PaymentMethodID(pm.ID),
-		CustomerID:          billing.CustomerID(pm.CustomerID),
-		Rail:                billing.Rail(pm.Rail),
-		Status:              billing.PaymentMethodStatus(pm.Status),
-		Card:                pm.Card.Details(),
-		BillingDetails:      pm.BillingDetails,
-		Health:              paymentMethodHealth(pm.Card, charge, now),
-		ContactCardholderAt: pm.ContactCardholderAt,
-		Mandates:            []billing.Mandate{},
-		Subscriptions:       subs,
-		Default:             def,
-		CreatedAt:           pm.CreatedAt,
-	}
-	if !pm.Chargeable() {
-		out.Health.Active = false
-	}
-	if pm.ReplacedByID != nil {
-		replacement := billing.PaymentMethodID(*pm.ReplacedByID)
-		out.ReplacedBy = &replacement
-	}
-	if pm.PspID != nil {
-		psp := billing.PSPID(*pm.PspID)
-		out.PSPID = &psp
-	}
-	return out
-}
-
-// paymentMethodHealth derives the card's standing: active unless it expired
-// or its most recent charge failed.
-func paymentMethodHealth(card models.Card, charge *models.PaymentMethodCharge, now time.Time) billing.PaymentMethodHealth {
-	h := billing.PaymentMethodHealth{Active: true}
-	if expires := card.ExpiresAt(); !expires.IsZero() {
-		status := billing.CardExpiryValid
-		switch {
-		case !now.Before(expires):
-			status = billing.CardExpiryExpired
-			h.Active = false
-		case now.AddDate(0, 0, 60).After(expires):
-			status = billing.CardExpiryExpiringSoon
-		}
-		h.ExpiryStatus = &status
-	}
-	if charge != nil {
-		at, outcome := charge.LastChargedAt, billing.ChargeSucceeded
-		if charge.Status != "succeeded" {
-			outcome = billing.ChargeFailed
-			h.Active = false
-		}
-		h.LastChargedAt, h.LastChargeOutcome = &at, &outcome
-	}
-	return h
+	return svc.PaymentMethodViews(r.Request.Context(), customer, methods, ended)
 }
 
 // admitBillingDetails applies the merchant's billing fields to the card's

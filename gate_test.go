@@ -24,7 +24,7 @@ import (
 
 // fakeViews speaks the view protocol: limits count the event's "units";
 // with money, balance costs 1000 micros a unit. Usage settles in order, and
-// each sync replaces its lease's usage holds.
+// each sync replaces its stream's usage holds.
 type fakeViews struct {
 	mu         sync.Mutex
 	merchant   billing.MerchantID
@@ -32,12 +32,12 @@ type fakeViews struct {
 	money      bool
 	balance    int64
 	settled    map[fakeKey]int64
-	usageHolds map[billing.LeaseID]map[fakeKey]int64
-	leases     map[billing.LeaseID]*fakeLease
+	usageHolds map[billing.UsageStreamID]map[fakeKey]int64
+	streams    map[billing.UsageStreamID]*fakeStream
 	down       bool
 	drop       int
 	perSync    int
-	syncs      []billing.SyncLeasesParams
+	syncs      []billing.SyncUsageParams
 	clients    []*Client
 	// broken customers' views are refused (as a policy that fails to
 	// resolve), deferred ones answered null; settleNone settles no new usage;
@@ -68,7 +68,7 @@ type fakeKey struct {
 	window   int64
 }
 
-type fakeLease struct {
+type fakeStream struct {
 	through int64
 	items   map[int64]string
 	last    time.Time
@@ -77,7 +77,7 @@ type fakeLease struct {
 
 func newFakeViews(limits map[string]fakeLimit) *fakeViews {
 	return &fakeViews{merchant: billing.MerchantID(uuid.New()), limits: limits, settled: map[fakeKey]int64{},
-		usageHolds: map[billing.LeaseID]map[fakeKey]int64{}, leases: map[billing.LeaseID]*fakeLease{}}
+		usageHolds: map[billing.UsageStreamID]map[fakeKey]int64{}, streams: map[billing.UsageStreamID]*fakeStream{}}
 }
 
 func (f *fakeViews) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -170,19 +170,19 @@ func (f *fakeViews) window(limit string, at time.Time) (int64, *time.Time, *time
 
 // usedLocked is what is settled and held of a limit's current window, other
 // than except's usage holds.
-func (f *fakeViews) usedLocked(customer billing.CustomerID, limit string, now time.Time, except billing.LeaseID) (settled, held int64) {
+func (f *fakeViews) usedLocked(customer billing.CustomerID, limit string, now time.Time, except billing.UsageStreamID) (settled, held int64) {
 	win, _, _ := f.window(limit, now)
 	settled = f.settled[fakeKey{customer, limit, win}]
-	for lease, lines := range f.usageHolds {
-		if lease != except && f.live(lease, now) {
+	for stream, lines := range f.usageHolds {
+		if stream != except && f.live(stream, now) {
 			held += lines[fakeKey{customer, limit, 0}]
 		}
 	}
 	return settled, held
 }
 
-func (f *fakeViews) live(lease billing.LeaseID, now time.Time) bool {
-	l := f.leases[lease]
+func (f *fakeViews) live(stream billing.UsageStreamID, now time.Time) bool {
+	l := f.streams[stream]
 	return l != nil && !l.closed && now.Sub(l.last) < 10*time.Second
 }
 
@@ -196,7 +196,7 @@ func (f *fakeViews) capacity(limit string) int64 {
 func (f *fakeViews) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(merchant.BoundHeader, f.merchant.String())
 	switch r.URL.Path {
-	case "/v1/app/leases/sync":
+	case "/v1/app/usage/sync":
 		f.sync(w, r)
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
@@ -204,7 +204,7 @@ func (f *fakeViews) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
-	var p billing.SyncLeasesParams
+	var p billing.SyncUsageParams
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
@@ -224,37 +224,37 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.syncs = append(f.syncs, p)
-	lease := f.leases[p.LeaseID]
-	if lease == nil {
-		lease = &fakeLease{items: map[int64]string{}}
-		f.leases[p.LeaseID] = lease
+	stream := f.streams[p.StreamID]
+	if stream == nil {
+		stream = &fakeStream{items: map[int64]string{}}
+		f.streams[p.StreamID] = stream
 	}
-	if !p.Close && !lease.closed {
-		lease.last = now
+	if !p.Close && !stream.closed {
+		stream.last = now
 	}
-	res := billing.SyncLeasesResult{Lease: billing.Lease{ID: p.LeaseID, ExpiresAt: now.Add(10 * time.Second).UTC()},
-		Usage: billing.LeaseUsageResult{Refused: []billing.LeaseUsageRefusal{}}, Views: []billing.View{}, LimitSets: []*billing.LimitSet{}, Pricing: []billing.ViewPricing{}}
+	res := billing.SyncUsageResult{Stream: billing.UsageStream{ID: p.StreamID, ExpiresAt: now.Add(10 * time.Second).UTC()},
+		Usage: billing.UsageItemsResult{Refused: []billing.UsageItemRefusal{}}, Views: []billing.View{}, LimitSets: []*billing.LimitSet{}, Pricing: []billing.ViewPricing{}}
 	fresh := 0
 	for i, u := range p.Usage {
-		if (f.settleNone || f.perSync > 0 && fresh == f.perSync) && u.N > lease.through {
+		if (f.settleNone || f.perSync > 0 && fresh == f.perSync) && u.N > stream.through {
 			break
 		}
 		n := u.N
 		u.N = 0
 		body, _ := json.Marshal(u)
-		if n <= lease.through {
-			if lease.items[n] != string(body) {
-				res.Usage.Refused = append(res.Usage.Refused, billing.LeaseUsageRefusal{N: n, Status: 422, Error: &billing.ErrorDetails{Code: billing.CodeIdempotencyKeyReused}})
+		if n <= stream.through {
+			if stream.items[n] != string(body) {
+				res.Usage.Refused = append(res.Usage.Refused, billing.UsageItemRefusal{N: n, Status: 422, Error: &billing.ErrorDetails{Code: billing.CodeIdempotencyKeyReused}})
 			}
 			continue
 		}
-		if n != lease.through+1 {
+		if n != stream.through+1 {
 			for _, rest := range p.Usage[i:] {
-				res.Usage.Refused = append(res.Usage.Refused, billing.LeaseUsageRefusal{N: rest.N, Status: 409, Error: &billing.ErrorDetails{Code: billing.CodeUsageOutOfOrder}})
+				res.Usage.Refused = append(res.Usage.Refused, billing.UsageItemRefusal{N: rest.N, Status: 409, Error: &billing.ErrorDetails{Code: billing.CodeUsageOutOfOrder}})
 			}
 			break
 		}
-		lease.through, lease.items[n] = n, string(body)
+		stream.through, stream.items[n] = n, string(body)
 		fresh++
 		at := now
 		if u.AdmittedAt != nil {
@@ -266,16 +266,16 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 			f.settled[fakeKey{u.CustomerID, k, win}] += c
 		}
 	}
-	res.Usage.ThroughN = lease.through
-	if p.Close || lease.closed {
-		lease.closed = true
-		delete(f.usageHolds, p.LeaseID)
+	res.Usage.ThroughN = stream.through
+	if p.Close || stream.closed {
+		stream.closed = true
+		delete(f.usageHolds, p.StreamID)
 	} else {
 		lines := map[fakeKey]int64{}
 		for _, h := range p.Holds {
 			lines[fakeKey{h.CustomerID, h.Limit, 0}] += h.Amount
 		}
-		f.usageHolds[p.LeaseID] = lines
+		f.usageHolds[p.StreamID] = lines
 	}
 	viewed := map[billing.CustomerID]bool{}
 	priced := map[string]bool{}
@@ -297,15 +297,15 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		res.LimitSets = append(res.LimitSets, set)
 		if !viewed[vp.CustomerID] {
 			viewed[vp.CustomerID] = true
-			res.Views = append(res.Views, f.view(vp.CustomerID, now, p.LeaseID))
+			res.Views = append(res.Views, f.view(vp.CustomerID, now, p.StreamID))
 		}
 		if vp.EventType != nil && !priced[*vp.EventType] {
 			priced[*vp.EventType] = true
 			res.Pricing = append(res.Pricing, f.pricing(*vp.EventType))
 		}
 	}
-	for id, l := range f.leases {
-		if f.live(id, now) || id == p.LeaseID && !l.closed {
+	for id, l := range f.streams {
+		if f.live(id, now) || id == p.StreamID && !l.closed {
 			res.Gates++
 		}
 	}
@@ -318,7 +318,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
-func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except billing.LeaseID) billing.View {
+func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except billing.UsageStreamID) billing.View {
 	v := billing.View{CustomerID: customer, Currency: "USD", AsOf: now.UTC(), Limits: []billing.ViewLimit{}}
 	for _, k := range f.keys() {
 		settled, held := f.usedLocked(customer, k, now, except)
@@ -463,7 +463,7 @@ func flush(t *testing.T, g *Gate) {
 func warm(t *testing.T, g *Gate, customer billing.CustomerID) {
 	t.Helper()
 	tk := mustAdmit(t, g, work(customer, "warm-"+uuid.NewString(), 1))
-	if err := tk.Capture(t.Context(), capture(1)); err != nil {
+	if err := tk.Capture(t.Context(), new(capture(1))); err != nil {
 		t.Fatal(err)
 	}
 	flush(t, g)
@@ -509,17 +509,17 @@ func TestGateCapturesInPlaceOfItsTake(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		warm(t, g, customer)
 		tk := mustAdmit(t, g, work(customer, "big", 40))
-		lines, err := g.ListCustomerLimits(t.Context(), customer)
+		lines, err := g.Limits(t.Context(), customer)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if lines[0].Remaining != 59 {
 			t.Fatalf("remaining with 40 open = %d, want 59", lines[0].Remaining)
 		}
-		if err := tk.Capture(t.Context(), capture(30)); err != nil {
+		if err := tk.Capture(t.Context(), new(capture(30))); err != nil {
 			t.Fatal(err)
 		}
-		lines, _ = g.ListCustomerLimits(t.Context(), customer)
+		lines, _ = g.Limits(t.Context(), customer)
 		if lines[0].Remaining != 69 {
 			t.Fatalf("remaining after capturing 30 = %d, want 69", lines[0].Remaining)
 		}
@@ -540,7 +540,7 @@ func TestGateSettlesOnceAfterALostReply(t *testing.T) {
 		warm(t, g, customer)
 		tk := mustAdmit(t, g, work(customer, "a", 5))
 		f.set(func(f *fakeViews) { f.drop = 1 })
-		if err := tk.Capture(t.Context(), capture(5)); err != nil {
+		if err := tk.Capture(t.Context(), new(capture(5))); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3 * time.Second)
@@ -548,7 +548,7 @@ func TestGateSettlesOnceAfterALostReply(t *testing.T) {
 		if got := f.settledOf(customer, "quota"); got != 6 {
 			t.Fatalf("settled %d after a lost reply, want 6", got)
 		}
-		lines, _ := g.ListCustomerLimits(t.Context(), customer)
+		lines, _ := g.Limits(t.Context(), customer)
 		if lines[0].Remaining != 994 {
 			t.Fatalf("remaining %d, want 994: settled usage counted once", lines[0].Remaining)
 		}
@@ -565,13 +565,13 @@ func TestGateHoldsOnlyTicketsOpenAcrossASync(t *testing.T) {
 		warm(t, g, customer)
 		short := mustAdmit(t, g, work(customer, "short", 3))
 		long := mustAdmit(t, g, work(customer, "long", 7))
-		if err := short.Capture(t.Context(), capture(3)); err != nil {
+		if err := short.Capture(t.Context(), new(capture(3))); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3500 * time.Millisecond)
 		f.mu.Lock()
 		var held int64
-		for _, l := range f.usageHolds[g.g.lease] {
+		for _, l := range f.usageHolds[g.g.stream] {
 			held += l
 		}
 		f.mu.Unlock()
@@ -584,7 +584,7 @@ func TestGateHoldsOnlyTicketsOpenAcrossASync(t *testing.T) {
 		time.Sleep(2500 * time.Millisecond)
 		f.mu.Lock()
 		held = 0
-		for _, l := range f.usageHolds[g.g.lease] {
+		for _, l := range f.usageHolds[g.g.stream] {
 			held += l
 		}
 		f.mu.Unlock()
@@ -717,7 +717,7 @@ func (o *memOutbox) Put(_ context.Context, items []billing.OutboxItem) error {
 		return errors.New("outbox down")
 	}
 	for _, it := range items {
-		o.items[fmt.Sprintf("%s/%d", it.LeaseID, it.Usage.N)] = it
+		o.items[fmt.Sprintf("%s/%d", it.StreamID, it.Usage.N)] = it
 	}
 	return nil
 }
@@ -732,11 +732,11 @@ func (o *memOutbox) Pending(context.Context) ([]billing.OutboxItem, error) {
 	return out, nil
 }
 
-func (o *memOutbox) Ack(_ context.Context, refs []billing.LeaseUsageRef) error {
+func (o *memOutbox) Ack(_ context.Context, refs []billing.UsageItemRef) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, r := range refs {
-		delete(o.items, fmt.Sprintf("%s/%d", r.LeaseID, r.N))
+		delete(o.items, fmt.Sprintf("%s/%d", r.StreamID, r.N))
 	}
 	return nil
 }
@@ -753,15 +753,15 @@ func TestGateOutboxNeverSkipsANumberAndResendsAfterRestart(t *testing.T) {
 		box.fail = 1
 		box.mu.Unlock()
 		failed := mustAdmit(t, g, work(customer, "failed-put", 2))
-		if err := failed.Capture(t.Context(), capture(2)); err == nil {
+		if err := failed.Capture(t.Context(), new(capture(2))); err == nil {
 			t.Fatal("a capture whose Put failed succeeded")
 		}
-		if err := failed.Capture(t.Context(), capture(2)); err != nil {
+		if err := failed.Capture(t.Context(), new(capture(2))); err != nil {
 			t.Fatal(err)
 		}
 		f.set(func(f *fakeViews) { f.down = true })
 		later := mustAdmit(t, g, work(customer, "unsent", 3))
-		if err := later.Capture(t.Context(), capture(3)); err != nil {
+		if err := later.Capture(t.Context(), new(capture(3))); err != nil {
 			t.Fatal(err)
 		}
 		// The process dies with usage unsent; a new one resends it.
@@ -780,10 +780,10 @@ func TestGateOutboxNeverSkipsANumberAndResendsAfterRestart(t *testing.T) {
 			t.Fatalf("settled %d, want 7: each item once", got)
 		}
 		f.mu.Lock()
-		closed := f.leases[g.g.lease].closed
+		closed := f.streams[g.g.stream].closed
 		f.mu.Unlock()
 		if !closed {
-			t.Fatal("the dead process's lease was not closed by its resend")
+			t.Fatal("the dead process's stream was not closed by its resend")
 		}
 	})
 }
@@ -814,11 +814,11 @@ func hasCode(err error, code billing.ErrorCode) bool {
 	return ok && got == code
 }
 
-func heldOf(f *fakeViews, lease billing.LeaseID) int64 {
+func heldOf(f *fakeViews, stream billing.UsageStreamID) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var total int64
-	for _, l := range f.usageHolds[lease] {
+	for _, l := range f.usageHolds[stream] {
 		total += l
 	}
 	return total
@@ -898,7 +898,7 @@ func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
 		pb, wb := ask(work(broken, "broken", 1))
 		pc, wc := ask(work(cold, "cold", 1))
 		// Queued usage starts the sync that answers both before either waits.
-		if err := mustAdmit(t, g, work(busy, "queued", 1)).Capture(t.Context(), capture(1)); err != nil {
+		if err := mustAdmit(t, g, work(busy, "queued", 1)).Capture(t.Context(), new(capture(1))); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -916,7 +916,7 @@ func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
 		f.mu.Lock()
 		syncs := slices.Clone(f.syncs[before:answered])
 		f.mu.Unlock()
-		first := slices.IndexFunc(syncs, func(p billing.SyncLeasesParams) bool {
+		first := slices.IndexFunc(syncs, func(p billing.SyncUsageParams) bool {
 			return slices.ContainsFunc(p.Views, func(v billing.ViewParams) bool { return v.CustomerID == broken })
 		})
 		if first < 0 {
@@ -1027,15 +1027,15 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 
 		long := mustAdmit(t, g, work(customer, "long", 7))
 		time.Sleep(3500 * time.Millisecond)
-		if got := heldOf(f, g.g.lease); got != 7 {
+		if got := heldOf(f, g.g.stream); got != 7 {
 			t.Fatalf("held %d, want the open ticket's 7", got)
 		}
-		if err := long.Capture(t.Context(), capture(7)); err != nil {
+		if err := long.Capture(t.Context(), new(capture(7))); err != nil {
 			t.Fatal(err)
 		}
 		flush(t, g)
 		carriedNotHeld("long")
-		if got := heldOf(f, g.g.lease); got != 0 {
+		if got := heldOf(f, g.g.stream); got != 0 {
 			t.Fatalf("held %d once carried, want 0", got)
 		}
 
@@ -1043,7 +1043,7 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 		f.set(func(f *fakeViews) { f.drop = 1 })
 		resent := mustAdmit(t, g, work(customer, "resent", 5))
 		time.Sleep(3500 * time.Millisecond)
-		if err := resent.Capture(t.Context(), capture(5)); err != nil {
+		if err := resent.Capture(t.Context(), new(capture(5))); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3 * time.Second)
@@ -1071,7 +1071,7 @@ func TestGateDecidesAndCapturesConcurrentlyWithSyncs(t *testing.T) {
 				if err != nil || !tk.Allowed() {
 					continue
 				}
-				_ = tk.Capture(t.Context(), capture(1))
+				_ = tk.Capture(t.Context(), new(capture(1)))
 			}
 		})
 	}
@@ -1114,10 +1114,10 @@ func TestGateCloseEndsItsLease(t *testing.T) {
 			_ = tk.Release(t.Context())
 			closeGate(t, g)
 			f.mu.Lock()
-			closed := f.leases[g.g.lease].closed
+			closed := f.streams[g.g.stream].closed
 			f.mu.Unlock()
 			if !closed {
-				t.Fatalf("round %d: Close returned with its lease open", i)
+				t.Fatalf("round %d: Close returned with its stream open", i)
 			}
 		}
 	})
@@ -1134,7 +1134,7 @@ func TestGateCloseRidesOutTransientFailures(t *testing.T) {
 		use := func(g *Gate, prefix string, n int) {
 			for i := range n {
 				tk := mustAdmit(t, g, work(customer, fmt.Sprintf("%s-%d", prefix, i), 2))
-				if err := tk.Capture(t.Context(), capture(2)); err != nil {
+				if err := tk.Capture(t.Context(), new(capture(2))); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1179,7 +1179,7 @@ func TestGateFlushCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 		f.set(func(f *fakeViews) { f.down = true })
 		held := f.holdNext(sent)
 		tk := mustAdmit(t, g, work(customer, "outage", 2))
-		if err := tk.Capture(t.Context(), capture(2)); err != nil {
+		if err := tk.Capture(t.Context(), new(capture(2))); err != nil {
 			t.Fatal(err)
 		}
 		<-held
@@ -1206,7 +1206,7 @@ func TestGateFlushCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 	})
 }
 
-// Close ends its lease past a refusal of a sync sent before it began.
+// Close ends its stream past a refusal of a sync sent before it began.
 func TestGateCloseCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
 	f.pool(t, 1)
@@ -1239,8 +1239,8 @@ func TestGateCloseCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if !f.leases[g.g.lease].closed {
-			t.Fatal("Close returned with its lease open")
+		if !f.streams[g.g.stream].closed {
+			t.Fatal("Close returned with its stream open")
 		}
 	})
 }
@@ -1264,7 +1264,7 @@ func TestGateAdmitsUnpricedEventsAtZero(t *testing.T) {
 		for i := range 3 {
 			p.RequestID = fmt.Sprintf("unpriced-%d", i)
 			tk := mustAdmit(t, g, p)
-			if err := tk.Capture(t.Context(), capture(1)); err != nil {
+			if err := tk.Capture(t.Context(), new(capture(1))); err != nil {
 				t.Fatalf("capture %d: %v", i, err)
 			}
 		}
@@ -1283,19 +1283,19 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 	f.pool(t, 1)
 	synctest.Test(t, func(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
-		earlier := newLeaseID()
+		earlier := newStreamID()
 		box := &memOutbox{items: map[string]billing.OutboxItem{}}
 		at := time.Now().UTC()
 		for n := int64(1); n <= 1500; n++ {
-			item := billing.LeaseUsage{N: n, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			item := billing.UsageItem{N: n, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 				Source: "test", SourceID: fmt.Sprintf("earlier-%d", n), Outcome: billing.UsageSucceeded, EventType: "work",
 				Dimensions: map[string]int64{"units": 1}, Metadata: map[string]any{}, OccurredAt: at}
-			box.items[fmt.Sprintf("%s/%d", earlier, n)] = billing.OutboxItem{LeaseID: earlier, Usage: item}
+			box.items[fmt.Sprintf("%s/%d", earlier, n)] = billing.OutboxItem{StreamID: earlier, Usage: item}
 		}
 		g := newTestGate(t, f, GateDeps{Outbox: box})
 		defer closeGate(t, g)
 		mustAdmit(t, g, work(customer, "first", 1))
-		lines, err := g.ListCustomerLimits(t.Context(), customer)
+		lines, err := g.Limits(t.Context(), customer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1426,7 +1426,7 @@ func TestGateAnswersAFirstViewInASyncWithoutUsage(t *testing.T) {
 		f.mu.Lock()
 		before := len(f.syncs)
 		f.mu.Unlock()
-		if err := queued.Capture(t.Context(), capture(3)); err != nil {
+		if err := queued.Capture(t.Context(), new(capture(3))); err != nil {
 			t.Fatal(err)
 		}
 		cold := billing.CustomerID(uuid.New())

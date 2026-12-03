@@ -50,8 +50,8 @@ type GetNoticeFactRow struct {
 	Data       []byte
 }
 
-// A customer fact as its notice job delivers it: recorded_at is the notice's
-// sequence. An erased or pruned fact delivers nothing.
+// A customer fact as its notice and message jobs deliver it: recorded_at is
+// the notice's sequence. An erased or pruned fact delivers nothing.
 func (q *Queries) GetNoticeFact(ctx context.Context, arg GetNoticeFactParams) (GetNoticeFactRow, error) {
 	row := q.db.QueryRow(ctx, getNoticeFact, arg.MerchantID, arg.ID)
 	var i GetNoticeFactRow
@@ -275,4 +275,16 @@ func (q *Queries) SubscriptionNotificationAccess(ctx context.Context, arg Subscr
 	var i SubscriptionNotificationAccessRow
 	err := row.Scan(&i.Retained, &i.RetainedUntil, &i.ClosedAt)
 	return i, err
+}
+
+const transactionStartedAt = `-- name: TransactionStartedAt :one
+SELECT transaction_timestamp()::timestamptz AS started_at
+`
+
+// When the transaction began: a fact's time when its caller names none.
+func (q *Queries) TransactionStartedAt(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, transactionStartedAt)
+	var started_at time.Time
+	err := row.Scan(&started_at)
+	return started_at, err
 }

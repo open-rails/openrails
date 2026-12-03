@@ -79,7 +79,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   changes no served revision skips the work but still reports what the source
   refused, and drops a refusal of a document the source no longer holds
   (`stillRefused`).
-- **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, lease syncs, prices and credit grants take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). A unit's first credit lot records the scale its document in the file or Vault declares then (`credit_lots.unit_scale`), under the lock every catalog write and settings edit takes, taken before any customer lock (`balance.UnitsLock`); its later lots are written at that scale. An edit that removes or rescales a unit something counts (`UnitsInUse`: a balance, a price, a product's credit or a rate card) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its lots' scale (`CountedScales`), or else its previous declaration, with a finding (`KeepCountedUnits`). A unit only prices name, with no lot yet, takes the document's new scale. Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: its lots supply it, and a unit the document dropped keeps serving at it, named by its code.
+- **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, usage syncs, prices and credit grants take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). A unit's first credit lot records the scale its document in the file or Vault declares then (`credit_lots.unit_scale`), under the lock every catalog write and settings edit takes, taken before any customer lock (`balance.UnitsLock`); its later lots are written at that scale. An edit that removes or rescales a unit something counts (`UnitsInUse`: a balance, a price, a product's credit or a rate card) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its lots' scale (`CountedScales`), or else its previous declaration, with a finding (`KeepCountedUnits`). A unit only prices name, with no lot yet, takes the document's new scale. Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: its lots supply it, and a unit the document dropped keeps serving at it, named by its code.
 - **Follow-ups.** `syncMerchantConfig` normalizes settings (`merchantconfig.Normalize`);
   `followPSPPosture`,
   `followStripeWebhooks` and others react to the change.
@@ -105,12 +105,12 @@ Every change to a merchant, messages, PSP or custodian document is appended to `
 
 ### PSPs, custodians and card vaults
 
-- `CreatePSP` probes credentials with the provider before storing anything
+- `POST /v1/merchant/psps` probes credentials with the provider before storing anything
   (`probePaymentProviderCredentials`, bounded by `providerCredentialProbeTimeout`).
-  `UpdatePSP` changes settings, rotates or archives against `expected_revision`;
+  `PATCH /v1/merchant/psps/{id}` changes settings, rotates or archives against `expected_revision`;
   archiving a rail's last active PSP is `409 psp_last_active` unless `allow_last`.
 - A card PSP's `custodian` is where it stores the cards it takes: its own vault (absent), a declared custodian of its environment, or `platform`, the deployment's hosted vault (`PlatformCustodyRefusal`: none for the posture or an identity naming another tenant is `platform_vault_unavailable`, live and test PSPs in it `platform_vault_mixed_class`). `billing.PSP.CardStorageOptions` lists what each PSP may name. Custody: [payment methods](payment-methods.md).
-- A PSP's `takes_new_payments` (absent: on) decides whether routing sends new checkouts to it; off, its subscriptions still renew, and refunds and webhooks still work. `CreatePSP` writes it off, so a PSP added at runtime takes nothing until `UpdatePSP` turns it on.
+- A PSP's `takes_new_payments` (absent: on) decides whether routing sends new checkouts to it; off, its subscriptions still renew, and refunds and webhooks still work. `POST /v1/merchant/psps` writes it off, so a PSP added at runtime takes nothing until `PATCH /v1/merchant/psps/{id}` turns it on.
 
 ### Webhook routing
 
@@ -145,7 +145,7 @@ answers `503`, so the provider retries.
 
 ## Interfaces
 
-- Go: `Client.GetMerchantConfiguration`, `UpdateMerchantConfiguration`, the alert webhook, PSP and custodian methods, `ExportBillingArchive`, `ImportBillingArchive`; `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
+- Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the alert webhook, PSP and custodian routes, `GET /v1/merchant/billing-archive`, `POST /v1/merchant/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
 - HTTP (`RouteGroups.MerchantConfig`): `/v1/merchant/configuration`,
   `/v1/merchant/alert-webhooks`, `/v1/merchant/psps`, `/v1/merchant/custodians`,
   `/v1/merchant/billing-archive`. No route creates or deletes a merchant.
@@ -190,7 +190,7 @@ SQL scalar as a string and checks ledger totals at export and at commit.
 Checks:
 - `internal/modules/merchantconfig/usage_billing.go` refuses negative amounts and a
   minimum invoice above the credit limit.
-- OR-J31-S01 (totals kept) and OR-J31-S02 (`restore-ledger-is-validated-at-commit`).
+- OR-J31-S01 (totals kept) and OR-J31-S24 (a restore whose ledger disagrees is refused at commit).
 
 ### 4. Access control and tenant isolation
 `MerchantConfig` routes need `merchant:config:read` or `merchant:config:manage` (or the
@@ -207,11 +207,11 @@ Checks:
 
 ### 5. Contracts match the code
 The client methods are in `api/go.txt`. Declarations and documents parse strictly.
-Import reads only `archivewire.Version`. The CLI calls the same `ExportBillingArchive`
-and `ImportBillingArchive` in process and over HTTP.
+Import reads only `archivewire.Version`. The CLI calls the same `GET /v1/merchant/billing-archive`
+and `POST /v1/merchant/billing-archive` in process and over HTTP.
 
 Checks:
-- `go run ./scripts/contracts` covers these methods and routes.
+- `go -C tools run ./contracts` covers these methods and routes.
 - `archivewire` refuses a header whose `Version` is not `Version`.
 
 ### 6. Data lifecycle

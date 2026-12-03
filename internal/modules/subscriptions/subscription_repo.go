@@ -15,6 +15,8 @@ import (
 	safecast "github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
@@ -26,6 +28,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -62,11 +66,24 @@ type SubscriptionFilters struct {
 }
 
 type SubscriptionRepo struct {
-	db  *db.DB
-	Log *slog.Logger
+	db    *db.DB
+	clock clockwork.Clock
+	Log   *slog.Logger
 }
 
-func NewSubscriptionRepo(d *db.DB) *SubscriptionRepo { return &SubscriptionRepo{db: d, Log: d.Log} }
+// NewSubscriptionRepo reads and writes subscriptions through d; the first
+// non-nil clock dates its writes and reads, else the real one.
+func NewSubscriptionRepo(d *db.DB, clocks ...clockwork.Clock) *SubscriptionRepo {
+	return &SubscriptionRepo{db: d, clock: timeutil.FirstClock(clocks...), Log: d.Log}
+}
+
+func (r *SubscriptionRepo) now() time.Time { return r.clock.Now() }
+
+// Database exposes the repo's DB handle for callers that compose several
+// writes into one transaction (MerchantTx + NewWithPgxTx).
+func (r *SubscriptionRepo) Database() *db.DB { return r.db }
+
+var ErrActiveSubscriptionExists = errors.New("active or pending subscription already exists for this product")
 
 func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionParams, error) {
 	var priceID *uuid.UUID
@@ -99,13 +116,43 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		CancelType:            cancelType,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
-		GatewayResponse:       s.Metadata,
+		ProviderOrderRef:      normalize.OptionalString(s.ProviderOrderRef),
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,
 	}, nil
 }
 
 func (r *SubscriptionRepo) Create(ctx context.Context, s *models.Subscription) error {
+	if s == nil {
+		return errors.New("subscription is nil")
+	}
+	// An engine-owned subscription takes the customer's slot of the product; a
+	// provider-owned one lands beside what the customer holds.
+	if s.CollectionPolicy == models.CollectionPolicyEngine && (s.Status == models.StatusActive || s.Status == models.StatusPending || s.Status == models.StatusPastDue) {
+		_, err := r.GetActiveOrPendingByUserIDAndProductID(ctx, s.CustomerID.String(), s.ProductID)
+		if err == nil {
+			return ErrActiveSubscriptionExists
+		}
+		if !db.IsNotFound(err) {
+			return fmt.Errorf("check existing subscription: %w", err)
+		}
+	}
+	// A new row's change is dated by the repo clock, as an update's is: its
+	// MRR and risk take their instant from updated_at.
+	if s.UpdatedAt.IsZero() {
+		s.UpdatedAt = r.now()
+	}
+	if err := r.create(ctx, s); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "subscriptions_customer_id_product_id_key" {
+			return ErrActiveSubscriptionExists
+		}
+		return err
+	}
+	return nil
+}
+
+func (r *SubscriptionRepo) create(ctx context.Context, s *models.Subscription) error {
 	if err := db.EnsureCustomerRow(ctx, r.db.Qx(ctx), uuid.Nil, s.CustomerID); err != nil {
 		return err
 	}
@@ -135,23 +182,14 @@ func (r *SubscriptionRepo) Create(ctx context.Context, s *models.Subscription) e
 	if s.CollectionPolicy == "" {
 		s.CollectionPolicy = models.CollectionPolicyProvider
 	}
-	s.LifecycleRev, s.RowVersion = 0, 0
+	s.RowVersion = 0
 	s.RememberLifecycle()
 	return convergejob.Queue(ctx, r.db, tid, s.CustomerID)
 }
 
-// ReplaceForTierChange writes oldSub (pre-mutated by the caller to its
-// canceled state) and inserts newSub in one transaction, the cancel first:
-// subscriptions_customer_id_tier_group_key allows one live subscription per
-// (customer, tier_group). On failure the old subscription stays active.
-func (r *SubscriptionRepo) ReplaceForTierChange(ctx context.Context, oldSub, newSub *models.Subscription, now time.Time) error {
-	return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txRepo := NewSubscriptionRepo(r.db.NewWithPgxTx(tx))
-		if err := txRepo.UpdateAt(ctx, oldSub, now); err != nil {
-			return err
-		}
-		return txRepo.Create(ctx, newSub)
-	})
+// Update saves s dated by the repo clock.
+func (r *SubscriptionRepo) Update(ctx context.Context, s *models.Subscription) error {
+	return r.UpdateAt(ctx, s, r.now())
 }
 
 // UpdateAt saves s; a change that clears the state a notice follows records
@@ -179,7 +217,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	// read-modify-writes must read via GetByPSPSubscriptionIDForUpdate in one
 	// tx, or a concurrent writer's committed changes are reverted.
 	if now.IsZero() {
-		now = time.Now()
+		now = time.Now() //openrails:clock standalone default; services pass the time
 	}
 	s.UpdatedAt = now
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
@@ -217,12 +255,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
 		Rail:                  string(s.Rail),
+		PspID:                 s.PspID,
 		RailSubscriptionID:    s.RailSubscriptionID,
 		PaymentMethodID:       s.PaymentMethodID,
 		CancelType:            cancelType,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
-		GatewayResponse:       s.Metadata,
 		Quantity:              models.IntPtrTo32(s.Quantity),
 		UpdatedAt:             s.UpdatedAt,
 		ExpectedVersion:       s.RowVersion,
@@ -231,13 +269,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	by.ProviderEnd, by.CancelReason = providerEnded, s.CancelReason()
 	if s.LifecycleChanged() {
 		// Status, paid period and cancellation change only in a named
-		// lifecycle decision, against the revision it was decided on.
+		// lifecycle decision, against the row version it was decided on.
 		if s.LifecycleDecision() == "" {
 			return fmt.Errorf("%w: subscription %s (caller %s)", ErrLifecycleUndecided, s.ID, callerName(2))
 		}
-		dp := decidedParams(p, s.LifecycleRev)
 		rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.UpdateSubscriptionDecided(ctx, dp)
+			return q.UpdateSubscriptionAt(ctx, p)
 		})
 		if err != nil {
 			return fmt.Errorf("save %s decision on subscription %s (caller %s): %w", s.LifecycleDecision(), s.ID, callerName(2), err)
@@ -267,7 +304,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 			return err
 		}
 		stopped := s.StoppedBilling()
-		s.LifecycleRev++
 		s.RowVersion++
 		s.RememberLifecycle()
 		if err := convergejob.Queue(ctx, r.db, scopeMerchantID, s.CustomerID); err != nil || !stopped {
@@ -296,33 +332,24 @@ func (r *SubscriptionRepo) LockTierChangeTx(ctx context.Context, txDB *db.DB, id
 	return NewSubscriptionRepo(txDB).GetByIDForUpdate(ctx, id)
 }
 
-// SaveSolanaTierChangeTx records the confirmation result in the caller's transaction.
+// SaveSolanaTierChangeTx records a confirmed Solana plan change on the
+// subscription it replaced, in the caller's transaction.
 func (r *SubscriptionRepo) SaveSolanaTierChangeTx(ctx context.Context, txDB *db.DB, id uuid.UUID, receipt *models.SolanaTierChangeReceipt) error {
-	repo := NewSubscriptionRepo(txDB)
-	// Re-read after cancellation so its lifecycle fields and revision are retained.
-	sub, err := repo.GetByIDForUpdate(ctx, id)
-	if err != nil {
-		return err
-	}
-	metadata := make(map[string]json.RawMessage)
-	if len(sub.Metadata) != 0 {
-		if err := json.Unmarshal(sub.Metadata, &metadata); err != nil {
-			return err
-		}
-	}
-	if metadata == nil {
-		metadata = make(map[string]json.RawMessage)
-	}
 	encoded, err := json.Marshal(receipt)
 	if err != nil {
 		return err
 	}
-	metadata["solana_tier_change_receipt"] = encoded
-	sub.Metadata, err = json.Marshal(metadata)
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	return repo.UpdateAt(ctx, sub, sub.UpdatedAt)
+	rows, err := subscriptionlog.Write(ctx, txDB.Gen(ctx), mid.UUID(), []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.SetSubscriptionTierChangeReceipt(ctx, gen.SetSubscriptionTierChangeReceiptParams{MerchantID: mid.UUID(), ID: id, Receipt: encoded})
+	})
+	if err == nil && len(rows) == 0 {
+		err = fmt.Errorf("%w: subscription %s", ErrSubscriptionMoved, id)
+	}
+	return err
 }
 
 var (
@@ -349,9 +376,8 @@ func callerName(skip int) string {
 	return fmt.Sprintf("%s:%d", name, line)
 }
 
-// attachSubscriptionRelations stitches Price and PaymentMethod onto subs;
-// withProduct also loads Price.Product.
-func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs []*models.Subscription, withProduct bool) error {
+// attachSubscriptionRelations stitches Price and PaymentMethod onto subs.
+func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs []*models.Subscription) error {
 	if len(subs) == 0 {
 		return nil
 	}
@@ -367,43 +393,20 @@ func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs
 	q := r.db.Gen(ctx)
 	prices := map[uuid.UUID]*models.Price{}
 	if len(priceIDs) > 0 {
-		if withProduct {
-			scopeMerchantID, scopeErr := merchant.Require(ctx)
-			if scopeErr != nil {
-				return scopeErr
-			}
-			rows, err := q.ListPricesWithProductByIDs(ctx, gen.ListPricesWithProductByIDsParams{MerchantID: scopeMerchantID.UUID(), Ids: priceIDs})
+		scopeMerchantID, scopeErr := merchant.Require(ctx)
+		if scopeErr != nil {
+			return scopeErr
+		}
+		rows, err := q.ListPricesByIDs(ctx, gen.ListPricesByIDsParams{MerchantID: scopeMerchantID.UUID(), Ids: priceIDs})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			price, err := models.PriceFromGen(row)
 			if err != nil {
 				return err
 			}
-			for _, row := range rows {
-				price, err := models.PriceFromGen(row.BillingPrice)
-				if err != nil {
-					return err
-				}
-				product, err := models.ProductFromGen(row.BillingProduct)
-				if err != nil {
-					return err
-				}
-				price.Product = product
-				prices[price.ID] = price
-			}
-		} else {
-			scopeMerchantID, scopeErr := merchant.Require(ctx)
-			if scopeErr != nil {
-				return scopeErr
-			}
-			rows, err := q.ListPricesByIDs(ctx, gen.ListPricesByIDsParams{MerchantID: scopeMerchantID.UUID(), Ids: priceIDs})
-			if err != nil {
-				return err
-			}
-			for _, row := range rows {
-				price, err := models.PriceFromGen(row)
-				if err != nil {
-					return err
-				}
-				prices[price.ID] = price
-			}
+			prices[price.ID] = price
 		}
 	}
 	bindingPrices := make([]*models.Price, 0, len(prices))
@@ -454,12 +457,12 @@ func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs
 }
 
 // oneWithDetails maps a single gen row and attaches the standard relations.
-func (r *SubscriptionRepo) oneWithDetails(ctx context.Context, row gen.BillingSubscription, withProduct bool) (*models.Subscription, error) {
+func (r *SubscriptionRepo) oneWithDetails(ctx context.Context, row gen.BillingSubscription) (*models.Subscription, error) {
 	sub, err := models.SubscriptionFromGen(row)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.attachSubscriptionRelations(ctx, []*models.Subscription{sub}, withProduct); err != nil {
+	if err := r.attachSubscriptionRelations(ctx, []*models.Subscription{sub}); err != nil {
 		return nil, err
 	}
 	return sub, nil
@@ -470,7 +473,7 @@ func (r *SubscriptionRepo) manyWithDetails(ctx context.Context, rows []gen.Billi
 	if err != nil {
 		return nil, err
 	}
-	if err := r.attachSubscriptionRelations(ctx, subs, false); err != nil {
+	if err := r.attachSubscriptionRelations(ctx, subs); err != nil {
 		return nil, err
 	}
 	return subs, nil
@@ -485,7 +488,7 @@ func (r *SubscriptionRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.S
 	if err != nil {
 		return nil, err
 	}
-	return r.oneWithDetails(ctx, row, false)
+	return r.oneWithDetails(ctx, row)
 }
 
 // GetByIDForUpdate holds the subscription row until the caller's transaction
@@ -499,23 +502,7 @@ func (r *SubscriptionRepo) GetByIDForUpdate(ctx context.Context, id uuid.UUID) (
 	if err != nil {
 		return nil, err
 	}
-	return r.oneWithDetails(ctx, row, false)
-}
-
-func (r *SubscriptionRepo) GetLatestByUserID(ctx context.Context, userID string) (*models.Subscription, error) {
-	tsid, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return nil, err
-	}
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	row, err := r.db.Gen(ctx).GetLatestSubscriptionByCustomer(ctx, gen.GetLatestSubscriptionByCustomerParams{MerchantID: scopeMerchantID.UUID(), CustomerID: tsid})
-	if err != nil {
-		return nil, err
-	}
-	return r.oneWithDetails(ctx, row, false)
+	return r.oneWithDetails(ctx, row)
 }
 
 // GetActiveOrPendingByUserIDAndProductID finds any lifecycle-owning subscription for a user and product.
@@ -537,17 +524,12 @@ func (r *SubscriptionRepo) GetActiveOrPendingByUserIDAndProductID(ctx context.Co
 	if err != nil {
 		return nil, err
 	}
-	return r.oneWithDetails(ctx, row, false)
+	return r.oneWithDetails(ctx, row)
 }
 
+// GetActiveSubscription is the customer's subscription active at the repo
+// clock's now.
 func (r *SubscriptionRepo) GetActiveSubscription(ctx context.Context, userID string) (*models.Subscription, error) {
-	return r.GetActiveSubscriptionAt(ctx, userID, time.Now())
-}
-
-func (r *SubscriptionRepo) GetActiveSubscriptionAt(ctx context.Context, userID string, now time.Time) (*models.Subscription, error) {
-	if now.IsZero() {
-		now = time.Now()
-	}
 	tsid, err := db.ResolveCustomerID(userID)
 	if err != nil {
 		return nil, err
@@ -559,12 +541,12 @@ func (r *SubscriptionRepo) GetActiveSubscriptionAt(ctx context.Context, userID s
 	row, err := r.db.Gen(ctx).GetActiveSubscriptionByCustomerAt(ctx, gen.GetActiveSubscriptionByCustomerAtParams{
 		MerchantID: scopeMerchantID.UUID(),
 		CustomerID: tsid,
-		Now:        now,
+		Now:        r.now(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return r.oneWithDetails(ctx, row, false)
+	return r.oneWithDetails(ctx, row)
 }
 
 // GetByPSPSubscriptionIDForUpdate is the row-locked (FOR UPDATE) variant for
@@ -623,14 +605,14 @@ func (r *SubscriptionRepo) getByPSPSubscriptionID(ctx context.Context, rail, rai
 			}
 		}
 	}
-	return r.oneWithDetails(ctx, row, false)
+	return r.oneWithDetails(ctx, row)
 }
 
-// GetByGatewayOrder reads the subscription whose gateway response names the
-// order reference.
-func (r *SubscriptionRepo) GetByGatewayOrder(ctx context.Context, rail, orderID string) (*models.Subscription, error) {
-	if strings.TrimSpace(orderID) == "" {
-		return nil, errors.New("gateway order reference is required")
+// GetByProviderOrderRef reads the subscription whose enrollment sale carried
+// the NMI order reference.
+func (r *SubscriptionRepo) GetByProviderOrderRef(ctx context.Context, orderRef string) (*models.Subscription, error) {
+	if strings.TrimSpace(orderRef) == "" {
+		return nil, errors.New("provider order reference is required")
 	}
 	merchantID, err := merchant.Require(ctx)
 	if err != nil {
@@ -640,43 +622,17 @@ func (r *SubscriptionRepo) GetByGatewayOrder(ctx context.Context, rail, orderID 
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.db.Gen(ctx).GetSubscriptionByGatewayOrder(ctx, gen.GetSubscriptionByGatewayOrderParams{
-		MerchantID: merchantID.UUID(),
-		PspID:      pspID,
-		Rail:       strings.TrimSpace(rail),
-		OrderID:    strings.TrimSpace(orderID),
-	})
+	row, err := r.db.Gen(ctx).GetSubscriptionByProviderOrderRef(ctx, gen.GetSubscriptionByProviderOrderRefParams{
+		MerchantID: merchantID.UUID(), PspID: pspID, ProviderOrderRef: strings.TrimSpace(orderRef)})
 	if err != nil {
 		return nil, err
 	}
-	return r.oneWithDetails(ctx, row, false)
+	return r.oneWithDetails(ctx, row)
 }
 
-func (r *SubscriptionRepo) GetActiveSubscriptionsByUserID(ctx context.Context, userID string) ([]models.Subscription, error) {
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	tsid, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := r.db.Gen(ctx).ListActiveSubscriptionsByCustomer(ctx, gen.ListActiveSubscriptionsByCustomerParams{MerchantID: tid.UUID(), CustomerID: tsid})
-	if err != nil {
-		return nil, err
-	}
-	subs, err := r.manyWithDetails(ctx, rows)
-	if err != nil {
-		return nil, err
-	}
-	return derefSubs(subs), nil
-}
-
+// GetPaginatedByUserID is one page of the customer's subscriptions with their
+// details, and how many they hold.
 func (r *SubscriptionRepo) GetPaginatedByUserID(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error) {
-	return r.GetSubscriptionsWithDetailsForUser(ctx, userID, page, pageSize)
-}
-
-func (r *SubscriptionRepo) GetSubscriptionsWithDetailsForUser(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error) {
 	tsid, err := db.ResolveCustomerID(userID)
 	if err != nil {
 		return nil, 0, err
@@ -871,29 +827,6 @@ func (r *SubscriptionRepo) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]*m
 	return r.manyWithDetails(ctx, rows)
 }
 
-// GetActiveOrPendingByUserIDAndTierGroup finds a lifecycle-owning subscription for a user
-// where the product belongs to the specified tier group.
-// Returns the subscription with its Price and Product loaded.
-func (r *SubscriptionRepo) GetActiveOrPendingByUserIDAndTierGroup(ctx context.Context, userID string, tierGroup string) (*models.Subscription, error) {
-	tsid, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return nil, err
-	}
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	row, err := r.db.Gen(ctx).GetLifecycleSubscriptionByCustomerAndTierGroup(ctx, gen.GetLifecycleSubscriptionByCustomerAndTierGroupParams{
-		MerchantID: scopeMerchantID.UUID(),
-		CustomerID: tsid,
-		TierGroup:  &tierGroup,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return r.oneWithDetails(ctx, row, true)
-}
-
 func derefSubs(subs []*models.Subscription) []models.Subscription {
 	out := make([]models.Subscription, 0, len(subs))
 	for _, s := range subs {
@@ -971,15 +904,4 @@ func (r *SubscriptionRepo) ListDueResumedSubscriptions(ctx context.Context, now 
 		out = append(out, *s)
 	}
 	return out, nil
-}
-
-func decidedParams(p gen.UpdateSubscriptionAtParams, rev int64) gen.UpdateSubscriptionDecidedParams {
-	return gen.UpdateSubscriptionDecidedParams{
-		ID: p.ID, PriceID: p.PriceID, ProductID: p.ProductID, AccessDurationHoursSnapshot: p.AccessDurationHoursSnapshot, ProviderAccessDefaultSnapshot: p.ProviderAccessDefaultSnapshot, Status: p.Status,
-		StartedAt: p.StartedAt, EndedAt: p.EndedAt, CurrentPeriodStartsAt: p.CurrentPeriodStartsAt, CurrentPeriodEndsAt: p.CurrentPeriodEndsAt,
-		Rail: p.Rail, RailSubscriptionID: p.RailSubscriptionID, PaymentMethodID: p.PaymentMethodID,
-		CancelType: p.CancelType, CanceledAt: p.CanceledAt,
-		DeletionScheduledAt: p.DeletionScheduledAt, GatewayResponse: p.GatewayResponse, Quantity: p.Quantity,
-		UpdatedAt: p.UpdatedAt, MerchantID: p.MerchantID, ExpectedRev: rev, ExpectedVersion: p.ExpectedVersion,
-	}
 }

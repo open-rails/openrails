@@ -22,11 +22,11 @@ const (
 	usagePostingBatch = 200
 )
 
-// UsagePostingWorker is the daily posting: each customer whose pending usage
-// is due (the accounting-zone day of its oldest usage ended) posts it, on the
-// money service's clock. An idle pass reads no row. A
-// customer whose posting failed stays due and fails the pass once the others
-// are done.
+// UsagePostingWorker is the period-end posting: each customer whose usage
+// period ended (its draft usage invoice's, or its oldest pending usage's)
+// posts it and is billed, on the money service's clock. An idle pass reads no
+// row. A customer whose posting failed stays due and fails the pass once the
+// others are done.
 type UsagePostingWorker struct {
 	DB    *db.DB
 	Money *money.MoneyService
@@ -40,7 +40,7 @@ func (w UsagePostingWorker) DueBy(ctx context.Context, at time.Time) (bool, erro
 }
 
 func (w UsagePostingWorker) Pass(ctx context.Context) error {
-	now := w.Money.Clock().Now().UTC()
+	now := w.Money.Clock().Now()
 	args := gen.ListDueUsagePostingsParams{DueAt: now, RowLimit: usagePostingBatch}
 	failed := failures.New("usage postings")
 	for {

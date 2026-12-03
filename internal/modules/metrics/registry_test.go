@@ -41,7 +41,7 @@ func TestRegistry(t *testing.T) {
 // A name the registry does not serve is refused; a planned one says so.
 func TestUnknownNames(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-	_, verr := ValidateAt(&Query{Measures: []string{"net_revenue", "trials"}, Range: &QueryRange{Last: "30d"},
+	_, verr := ValidateAt(&Query{Measures: []string{"net_revenue", "revenue_nrr"}, Range: &QueryRange{Last: "30d"},
 		Filters: map[string][]string{"attempt_kind": {"renewal"}}}, now)
 	if verr == nil {
 		t.Fatal("unknown names were accepted")
@@ -54,7 +54,7 @@ func TestUnknownNames(t *testing.T) {
 		t.Errorf("net_revenue: %+v", fe)
 	}
 	if fe := got["measures[1]"]; !strings.Contains(fe.Message, "planned") {
-		t.Errorf("trials: %+v", fe)
+		t.Errorf("revenue_nrr: %+v", fe)
 	}
 	if fe := got["filters.attempt_kind"]; fe.Code != "unknown_filter_dimension" {
 		t.Errorf("attempt_kind: %+v", fe)

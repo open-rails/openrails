@@ -244,10 +244,6 @@ func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProv
 	if decl.UnitAmount != nil {
 		fields["unit_amount"] = catalogOptionalMoney(decl.UnitAmount)
 	}
-	if rail == string(models.RailCCBill) {
-		fields["trial_unit_amount"] = catalogOptionalMoney(decl.TrialUnitAmount)
-		fields["trial_duration_hours"] = catalogJSON(decl.TrialDurationHours)
-	}
 	if decl.Archived.Set {
 		fields["archived"] = catalogJSON(decl.Archived.Value)
 	}

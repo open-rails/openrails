@@ -27,8 +27,10 @@ const (
 )
 
 // CustomerInvoiceProfile is a customer's enterprise invoicing profile: net-N
-// terms, collection method and the document fields snapshotted onto every
-// invoice at finalize. Absent = zero value (due immediately,
+// terms, collection method and document fields. The terms and document fields
+// are the invoice's content, copied when it is issued and kept as issued; the
+// collection method is how it is collected, which an open usage invoice
+// follows when it changes. Absent = zero value (due immediately,
 // charge_automatically, no document fields).
 type CustomerInvoiceProfile struct {
 	NetTermsDays     int                     `json:"net_terms_days"`

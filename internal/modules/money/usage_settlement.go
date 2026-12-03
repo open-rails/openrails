@@ -11,7 +11,7 @@ import (
 )
 
 // UsageSettlement collects accepted events and changed balances while the
-// lease settles. Its delivery commits with that settlement.
+// stream settles. Its delivery commits with that settlement.
 type UsageSettlement struct {
 	store   *eventstore.Store
 	events  []eventstore.UsageEvent
@@ -34,7 +34,7 @@ func (u *UsageSettlement) Ping(ctx context.Context) error {
 	return u.store.Ping(ctx)
 }
 
-// Enqueue commits the prepared events with the lease and its receipts.
-func (u *UsageSettlement) Enqueue(ctx context.Context, q *gen.Queries, merchantID, leaseID uuid.UUID) error {
-	return usagedelivery.Enqueue(ctx, q, merchantID, leaseID, u.events)
+// Enqueue commits the prepared events with the stream and its receipts.
+func (u *UsageSettlement) Enqueue(ctx context.Context, q *gen.Queries, merchantID, streamID uuid.UUID) error {
+	return usagedelivery.Enqueue(ctx, q, merchantID, streamID, u.events)
 }

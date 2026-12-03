@@ -12,6 +12,18 @@ import (
 	"github.com/google/uuid"
 )
 
+const configurationClock = `-- name: ConfigurationClock :one
+SELECT clock_timestamp()::timestamptz AS now
+`
+
+// The database clock, which follow-ups of a change compare by.
+func (q *Queries) ConfigurationClock(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, configurationClock)
+	var now time.Time
+	err := row.Scan(&now)
+	return now, err
+}
+
 const insertChangeLogEntry = `-- name: InsertChangeLogEntry :exec
 INSERT INTO billing.merchant_config_changes (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes, reason, request_id, operation_id)
 VALUES ($1::uuid, COALESCE($2::timestamptz, clock_timestamp()), $3::text, $4::text,

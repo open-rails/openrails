@@ -37,11 +37,12 @@ const (
 )
 
 var (
-	errInprocessCustomerToken = errors.New("openrails: an in-process host mints customer tokens with its own AuthKit; CreateCustomerToken and CreateCustomerAssertion are a remote handle's")
+	errInprocessCustomerToken = errors.New("openrails: an in-process host mints customer tokens with its own AuthKit; Customers().CreateToken is a remote handle's")
 	errNoAssertionKey         = errors.New("openrails: the handle's credential has no assertion key (RemoteCredential.Assertion)")
 )
 
-// customerAssertion is CreateCustomerAssertion.
+// customerAssertion signs the assertion naming params.CustomerID as the
+// merchant's customer, valid for two minutes and redeemed once.
 func (c *Client) customerAssertion(ctx context.Context, params billing.CustomerTokenParams) (string, error) {
 	key, err := c.assertionKey()
 	if err != nil {
@@ -78,7 +79,7 @@ func (c *Client) customerAssertion(ctx context.Context, params billing.CustomerT
 	return signed, nil
 }
 
-// customerToken is CreateCustomerToken.
+// customerToken is Customers().CreateToken.
 func (c *Client) customerToken(ctx context.Context, params billing.CustomerTokenParams) (*billing.CustomerToken, error) {
 	assertion, err := c.customerAssertion(ctx, params)
 	if err != nil {
@@ -130,7 +131,7 @@ func (c *Client) customerToken(ctx context.Context, params billing.CustomerToken
 
 func (c *Client) assertionKey() (*AssertionKey, error) {
 	switch {
-	case c == nil || c.inprocess:
+	case c == nil || c.engine != nil || c.inprocess:
 		return nil, errInprocessCustomerToken
 	case c.assertion == nil:
 		return nil, errNoAssertionKey

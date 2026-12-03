@@ -25,17 +25,17 @@ A customer's prepaid balance in a currency is a set of credit lots: staff grants
 
 ### Spending
 
-- A gate decides a request against available (the balance less what is spent for sure and what other gates' usage holds claim) less what it holds itself; a hold moves no money. A lease sync takes its usage into the event store, pending at its provisional price until it posts (OR-J22-S01).
+- A gate decides a request against available (the balance less what is spent for sure and what other gates' usage holds claim) less what it holds itself; a hold moves no money. A usage sync takes its usage into the event store, pending at its provisional price until it posts (OR-J22-S01).
 - A posting (`postUsageTx`, of usage and running charges together) runs `spendBalanceThenOwedTx` once for what it takes. The balance leg is capped at what the spendable lots have available (`ListSpendableCreditLots`: started and unexpired with units left, `credit_lots_live_idx`), and `balance.Book.Spend` locks and draws them soonest expiry first, one `spend` per lot at the posting's key. The rest is owed: one `owed_accrual` per usage invoice line (each period's meter, the running charges), each dated in its period, usage revenue as it accrues; a period whose price fell gives its difference back as a new lot worth its units at face (`balance.Book.GiveBack`, a positive `spend`), a revenue adjustment. A posting of usage is never re-gated (`preAuthorized`): beyond the balance it is owed even without a credit line.
-- A spend's money is recognised on read at the lot's rate: usage revenue outside an invoice, the line's revenue for an invoice priced in the lot's unit (`balance.Book.SpendInto`). A gift's spend is no revenue.
+- A spend's money is recognised on read at the lot's rate: usage revenue unless it pays a bill (a usage invoice's posting is usage), the line's revenue for an invoice priced in the lot's unit (`balance.Book.SpendInto`). A gift's spend is no revenue.
 - Owed repaid from a lot (`owed.Repay`) is an `owed_repayment` on the lot: the balance and owed fall together. Owed accrued at face; a lot worth less paid it at a discount, a revenue adjustment, and one worth more brings the rest as usage revenue.
-- A deposit posts nothing: pending usage and running charges post at the end of their accounting day, or first when lots are drawn or retired. Before a lot is expired or refunded, or an invoice is paid from the balance, the usage and the running charges that accrued while it lived post first, on one receipt (`SettleRunningCharges`, through the usage ledger the runtime binds, `db.UsageLedger`); an expiry posts through the lapse, expires, then posts the usage since, so usage after it never keeps the lot from what came before (OR-J22-S03, OR-J24-S61).
-- A merchant's unit is never owed (`balance.ErrMerchantUnitOwed`, `balances_owed_currency_check`). A gate decides a request in a unit against its balance alone (a billing policy's money limits do not bind it). Usage in a unit arrives on a lease sync, in a unit the merchant declares (`MoneyService.UsageCurrencies`). A posting in a unit credits a period whose price fell first (taking back what it forgave before), then takes what the lots live before its cut (`spendableUnits`) and that credit hold, and forgives the rest, never owed: shared across the periods whose price rose by their amounts and each period's across its positive lines, by largest remainder, as each receipt line's `forgiven` (`usage_receipts.forgiven` sums them). A period whose price fell takes back what its earlier receipts forgave, on its falling lines, before it credits anything. No posting reads the event store, so one runs while it is out of reach (OR-J48-S20). Forgiveness shows in the `usage_charged` measure as `charge: forgiven` by metered price with no invoker, moved out of `charged` at the posting's cut, read from the receipt lines (`MoneyService.UsageForgiveness`).
+- A deposit posts nothing: pending usage and running charges post at the end of their pricing period, or first when lots are drawn or retired. Before a lot is expired or refunded, or an invoice is paid from the balance, the usage and the running charges that accrued while it lived post first, into the period's usage invoice (`SettleRunningCharges`, through the usage ledger the runtime binds, `db.UsageLedger`); an expiry posts through the lapse, then expires the lot, so usage after it never keeps the lot from what came before (OR-J22-S03, OR-J24-S61, OR-J24-S102).
+- A merchant's unit is never owed (`balance.ErrMerchantUnitOwed`, `balances_owed_currency_check`). A gate decides a request in a unit against its balance alone (a billing policy's money limits do not bind it). Usage in a unit arrives on a usage sync, in a unit the merchant declares (`MoneyService.UsageCurrencies`). A posting in a unit credits a period whose price fell first (taking back what it forgave before), then takes what the lots live before its cut (`spendableUnits`) and that credit hold, and forgives the rest, never owed: shared across the periods whose price rose by their amounts and each period's across its positive lines, by largest remainder, as each usage invoice line's `forgiven`, out of the invoice's total. A period whose price fell takes back what its earlier invoices forgave (`SumUsagePeriodForgiveness`), on its falling lines, before it credits anything. No posting reads the event store, so one runs while it is out of reach (OR-J48-S20). Forgiveness shows in the `usage_charged` measure as `charge: forgiven` by metered price with no invoker, moved out of `charged` when its invoice's period ends, read from the issued invoices' lines (`MoneyService.UsageForgiveness`, OR-J24-S103).
 - An invoice in a merchant's unit draws its lots the same way, one `spend` per lot naming the invoice (`invoices`' `payFromBalance`, `SpendInto`): the line earns its lots' money, per currency they were paid in, over its service.
 
 ### Lapse
 
-A lot with `expires_at` schedules a balance deadline. The credit-expiry phase of the hourly billing pass retries remaining due lots. Spending stops at `expires_at` because the lot query excludes it; the balance holds the lot until its expiry posts (OR-J22-S50, OR-J04-S44). `balance.Book.ExpireLapsedBy` then posts the remainder as `expire` at (`credit_expire`, `credit_expiry`, lot id), after settling what accrued up to the lapse; a paid lot's money left is breakage, on read. Callers include the balance deadline (`MoneyService.CheckBalanceDeadline`), the daily posting, an invoice paid from the balance, a reversal and a released refund (`MarkFailed`).
+A lot with `expires_at` schedules a balance deadline. The credit-expiry phase of the hourly billing pass retries remaining due lots. Spending stops at `expires_at` because the lot query excludes it; the balance holds the lot until its expiry posts (OR-J22-S50, OR-J04-S44). `balance.Book.ExpireLapsedBy` then posts the remainder as `expire` at (`credit_expire`, `credit_expiry`, lot id), after settling what accrued up to the lapse; a paid lot's money left is breakage, on read. Callers include the balance deadline (`MoneyService.CheckBalanceDeadline`), the period-end posting, an invoice paid from the balance, a reversal and a released refund (`MarkFailed`). The posting before a lapse adds the usage before it to the period's draft usage invoice, drawing the lapsing lot (OR-J24-S102).
 
 ### Refunds and chargebacks
 
@@ -51,13 +51,13 @@ The credit expiry pass selects due lots by their own expiry times and posts the 
 
 ## Interfaces
 
-- Go: `Client.CreateCreditGrants`, `ListCreditGrants`, `GetCreditGrant`,
-  `GetBalance`, `ListBalanceTransactions`; spending through
-  a gate's usage (`SyncLeases`) and running charges.
+- Go: `Customers.Credit`, `Customers.Get` (`billing.Balance` per currency); HTTP: `GET /v1/admin/credit-grants`, `GET /v1/admin/credit-grants/{id}`,
+  `GET /v1/admin/customers/{customer_id}/balance`, `GET /v1/admin/customers/{customer_id}/balance/transactions`; spending through
+  a gate's usage (`POST /v1/app/usage/sync`) and running charges.
 - HTTP: `POST /v1/admin/credit-grants` (`merchant:customer:manage`); `GET /v1/admin/credit-grants`,
   `GET /v1/admin/credit-grants/{id}` (`merchant:customer:read`); the customer's
   `GET /v1/me/balance/transactions` and `PUT /v1/me/low-balance-lines/{currency}`;
-  `POST /v1/app/leases/sync` (`merchant:usage:manage`).
+  `POST /v1/app/usage/sync` (`merchant:usage:manage`).
 - Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: `currency`,
   `amount` or `from_payment`, `expires_after_days`); a price's `customer_amount`.
 - Events: `balance.low`, `balance.depleted` (`billing.BalanceHostEvent`).
@@ -94,11 +94,11 @@ Checks:
 - A lot's money is read as `revenue.Worth` of its units left, never by a per-spend rate, so rounding never drifts and the last unit releases the remainder (OR-J40-S10); `balance-audit` compares each lot's `units_remaining` and each balance with their transactions.
 
 ### 4. Access control and tenant isolation
-Staff routes need `merchant:customer:read` or `manage`, lease syncs `merchant:usage:manage`; a customer reads its own balance and sets its own line (`selfAccountCustomer`). `credit_lots` keys on `(merchant_id, id)` with composite foreign keys to `customers`, `payments`, `products` and `invoice_lines`; `balance_transactions.lot_id` references it with the customer and unit.
+Staff routes need `merchant:customer:read` or `manage`, usage syncs `merchant:usage:manage`; a customer reads its own balance and sets its own line (`selfAccountCustomer`). `credit_lots` keys on `(merchant_id, id)` with composite foreign keys to `customers`, `payments`, `products` and `invoice_lines`; `balance_transactions.lot_id` references it with the customer and unit.
 
 Checks:
 - Each query in `internal/db/queries/credit_lots.sql` and `purchased_credits.sql` filters `merchant_id`.
-- `GetCreditGrant` resolves a grant by merchant and id, so another merchant's id is
+- `GET /v1/admin/credit-grants/{id}` resolves a grant by merchant and id, so another merchant's id is
   `credit_grant_not_found`.
 - OR-J22-S01 reads the customer through another merchant and sees nothing.
 
@@ -109,11 +109,11 @@ are in `api/schema.txt`. The in-process client calls the same routes as the remo
 one.
 
 Checks:
-- `go run ./scripts/contracts` verifies the generated credit API and schema.
+- `go -C tools run ./contracts` verifies the generated credit API and schema.
 - OR-J22-S62 verifies the current staff grant and read routes and the removal of the manual lot actions.
 
 ### 6. Data lifecycle
-`credit_lots` and `usage_receipts` are permanent. `usage_totals` are deleted after their late usage window closes. Low-balance thresholds live on `customers`, which is state alongside `money_accounts`.
+`credit_lots` and `invoices` are permanent. `usage_totals` are deleted after their late usage window closes. Low-balance thresholds live on `customers`, which is state alongside `money_accounts`.
 
 Checks:
 - Those classes are in `internal/retention/tables.go` and the table comments.
@@ -127,10 +127,10 @@ Checks:
 - `ListDueCreditExpiries` and `ListDueUsagePostings` filter on the due instant and page in key order.
 
 ### 8. Abuse protection
-Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `UpdateCustomer`, `ResetCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. Lease syncs are server-to-server; they, the customer's balance reads and its low-balance line are in no bucket.
+Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `Customers.Update`, `POST /v1/admin/customers/{customer_id}/limit-resets`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's balance reads and its low-balance line are in no bucket.
 
 Checks:
-- `CreateCreditGrants` carries `Limit: middleware.AdminOperationGrant` in
+- `POST /v1/admin/credit-grants` carries `Limit: middleware.AdminOperationGrant` in
   `internal/http/routes/credits.go`.
 - Only staff grant credits through the admin route.
 
@@ -141,15 +141,15 @@ Staff refunds run through `destructive.Refund`. A settled cash debit posts the m
 
 - J22: OR-J22-S01 pending usage posted at the day's end (`TestCredits`); OR-J22-S03, OR-J22-S06,
   OR-J22-S50 usage before a lapse, the lapse and a view after it (`TestCreditExpiry`);
-  OR-J22-S04 atomic batches and replay (`TestCreditAtomicity`,
-  `TestLedgerMaintenance`); OR-J22-S05 recurring credits (`TestRecurringCredits`);
+  OR-J22-S04 atomic batches (`TestCreditAtomicity`) and OR-J22-S302 replay
+  (`TestLedgerMaintenance`); OR-J22-S05 recurring credits (`TestRecurringCredits`);
   OR-J22-S07 to S09 and S51 refunds, chargebacks and won disputes of a mixed
   invoice, S52 a refund refused after the lapse, S55 a refused arrears refund
   still lapses, S56 a refund after expiry settles entirely in cash, and S57 a partial arrears refund leaves the remaining units to expire (`TestMixedInvoiceCreditRefunds`);
   OR-J22-S62 manual lot actions are absent and grants stay readable (`TestCreditLifecycleSurface`);
   OR-J22-S54 an already-expired or overflowing grant is refused (`TestCredits`);
   OR-J22-S59 packs sell, read and move by archive (`TestCreditBooksEdges`).
-- J48 (merchant units): OR-J48-S01 packs at their own rates, S02 the same units bought in EUR, S03 a plan allowance and a gift, S04 a unit-priced product paid from the balance, S05 usage by metered price soonest-expiring lot first and never owed, S06 expiry, S07 refund by lot, S08 a gate decides on the unit balance and an overrun is forgiven usage, S09 a pack's reversals in the order they settle, S10 a price fall takes back forgiveness first, S20 a posting forgives with the event store out of reach, S11 a lease sync takes usage in a declared unit only, S12 the first balance in a unit takes the units lock, S13 a unit-priced invoice's revenue per paid currency, recorded once and moved by an archive, S14 a pack's chargeback taking its spent units' money as contra and its won dispute giving it back, S15 a line paid with given units earning nothing, S16 a unit line earning its spends' lot money, S17 a refund at the provider, S18 a chargeback of a pack that paid usage and a pass, S19 a chargeback of one currency's pack (`TestMerchantUnits`).
+- J48 (merchant units): OR-J48-S01 packs at their own rates, S02 the same units bought in EUR, S03 a plan allowance and a gift, S04 a unit-priced product paid from the balance, S05 usage by metered price soonest-expiring lot first and never owed, S06 expiry, S07 refund by lot, S08 a gate decides on the unit balance and an overrun is forgiven usage, S09 a pack's reversals in the order they settle, S10 a price fall takes back forgiveness first, S20 a posting forgives with the event store out of reach, S11 a usage sync takes usage in a declared unit only, S12 the first balance in a unit takes the units lock, S13 a unit-priced invoice's revenue per paid currency, recorded once and moved by an archive, S14 a pack's chargeback taking its spent units' money as contra and its won dispute giving it back, S15 a line paid with given units earning nothing, S16 a unit line earning its spends' lot money, S17 a refund at the provider, S18 a chargeback of a pack that paid usage and a pass, S19 a chargeback of one currency's pack (`TestMerchantUnits`).
 - OR-J22-S10 a lot's view equals its balance transactions through spend, expiry, refund and recovery, and `balance-audit` names lot drift; OR-J22-S11 a refunded pack raises no refunded-source grant finding; OR-J22-S13 two lapsed lots expire only what each still holds; OR-J22-S63 a chargeback of a lapsed lot and its won dispute reconcile expired and refunded units; OR-J26-S62 a usage invoice's change is a bought lot (`TestCreditLotCounters`).
 - OR-J40-S10 a $50 pack of 55 credits is worth exactly $10 for 11 credits and the remainder with its last; OR-J40-S11 expiry; OR-J40-S12 owed repaid from a gift and from a bonus pack below face; OR-J40-S13 refunds of spent and unspent credit and a won dispute (`TestCreditBooks`).
 - OR-J22-S64 to S66: a balance is its lots and transactions, concurrent movements commit in lock order, and a unit's scale is its lots' (`TestBalance`).

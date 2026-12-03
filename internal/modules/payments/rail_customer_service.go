@@ -54,7 +54,7 @@ func (s *RailCustomerService) Upsert(ctx context.Context, userID, rail, customer
 	if err != nil {
 		return err
 	}
-	return LinkPSPCustomer(ctx, s.DB, customerRowID, pspID, customerID, time.Now().UTC())
+	return LinkPSPCustomer(ctx, s.DB, customerRowID, pspID, customerID, time.Now().UTC()) //openrails:clock audit timestamp
 }
 
 // LinkPSPCustomer links a PSP's remote customer to a customer, replacing the

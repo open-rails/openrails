@@ -326,7 +326,7 @@ func applyRateLimitDecisionHTTP(w http.ResponseWriter, r *http.Request, next htt
 		writeJSONResponse(w, apiErr.HTTPStatus, apiErr.ToResponse())
 	case RateLimitCaptchaRequired:
 		w.Header().Set("X-Captcha-Required", "true")
-		apiErr := api.NewAPIError(http.StatusForbidden, api.ErrorTypeInvalidRequest, billing.CodeCaptchaRequired, "Captcha verification required").
+		apiErr := api.NewAPIError(http.StatusForbidden, billing.ErrorTypeInvalidRequest, billing.CodeCaptchaRequired, "Captcha verification required").
 			WithMetadata(map[string]any{
 				"provider": config.CaptchaProvider(captchaCfg),
 				"site_key": strings.TrimSpace(captchaSiteKey(captchaCfg)),
@@ -339,7 +339,7 @@ func applyRateLimitDecisionHTTP(w http.ResponseWriter, r *http.Request, next htt
 		if msg == "" {
 			msg = "Captcha verification failed"
 		}
-		apiErr := api.NewAPIError(http.StatusForbidden, api.ErrorTypeInvalidRequest, billing.CodeCaptchaInvalid, msg)
+		apiErr := api.NewAPIError(http.StatusForbidden, billing.ErrorTypeInvalidRequest, billing.CodeCaptchaInvalid, msg)
 		writeJSONResponse(w, apiErr.HTTPStatus, apiErr.ToResponse())
 	case RateLimitTooMany:
 		apiErr := api.Coded(billing.CodeRateLimitExceeded, "Rate limit exceeded")
@@ -630,13 +630,13 @@ const (
 	PayURLPaysPerMinute  = 10
 )
 
-// PayURLRateLimit limits the requests under one pay URL,
-// keyed by its invoice (key; "" passes), whatever address presents it.
+// PayURLRateLimit limits the requests under one pay URL, keyed by the
+// document it pays (key; "" passes), whatever address presents it.
 func PayURLRateLimit(rt *app.Runtime, bucket string, perMinute int, key func(*request.Request) string) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *request.Request) {
-			invoice := key(r)
-			if rt == nil || rt.Config == nil || unlimited(rt.Config.RateLimits) || invoice == "" || limitSubject(r, rt, "cks:"+invoice, bucket, perMinute) {
+			document := key(r)
+			if rt == nil || rt.Config == nil || unlimited(rt.Config.RateLimits) || document == "" || limitSubject(r, rt, "cks:"+document, bucket, perMinute) {
 				next(r)
 			}
 		}

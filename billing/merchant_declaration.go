@@ -25,8 +25,8 @@ type MerchantDocument struct {
 	// AlertWebhooks are where the merchant's operational alerts are posted.
 	AlertWebhooks []AlertWebhookConfig `yaml:"alert_webhooks,omitempty"`
 	// Messages is the merchant's messages document: which event types send
-	// its customers a message, and its own templates. A document whose
-	// templates do not render is refused alone. Nil sends the defaults.
+	// its customers a message. A document naming an unknown event type is
+	// refused alone. Nil sends the defaults.
 	Messages *MessageSettings `yaml:"messages,omitempty"`
 	// Notifications is where the merchant's customers' account-inbox notices
 	// go: an inbox reached over HTTP. An embedded host's Deps.Notifications

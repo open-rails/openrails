@@ -40,7 +40,7 @@ func (d *DB) lockMerchant(ctx context.Context, merchant billing.MerchantID, name
 		_ = conn.Close(cleanup)
 	}
 	key := "openrails:" + strings.ReplaceAll(name, " ", "-") + ":" + d.rw.schema() + ":" + merchant.String()
-	if err := gen.New(conn).LockUsagePolicy(acquire, key); err != nil {
+	if err := gen.New(conn).LockUsagePolicy(acquire, key); err != nil { //openrails:session conn is a session dialed for the lock
 		close()
 		return nil, fmt.Errorf("lock %s: %w", name, err)
 	}

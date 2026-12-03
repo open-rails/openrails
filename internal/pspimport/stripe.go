@@ -160,7 +160,7 @@ func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (
 	}
 	remote := sub
 	remote.Raw = nil
-	data := subscriptionData{Plan: sub.PlanID, Currency: sub.Currency, NextBillingAt: sub.NextBillingAt, MethodRef: stripeRef(x.DefaultPaymentMethod), Evidence: raw,
+	data := subscriptionData{Plan: sub.PlanID, Items: sub.Items, Currency: sub.Currency, NextBillingAt: sub.NextBillingAt, MethodRef: stripeRef(x.DefaultPaymentMethod), Evidence: raw,
 		Remote: &remote}
 	if t := stripeTime(x.StartDate); t != nil {
 		data.StartedAt = *t

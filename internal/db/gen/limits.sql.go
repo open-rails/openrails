@@ -693,6 +693,32 @@ func (q *Queries) RecordLimitReset(ctx context.Context, arg RecordLimitResetPara
 	return err
 }
 
+const shortenLimitSessions = `-- name: ShortenLimitSessions :exec
+WITH ended AS (
+    UPDATE billing.limit_windows SET window_ends_at = window_starts_at + make_interval(secs => $1::double precision)
+    WHERE merchant_id = $2::uuid AND limit_key = $3::text AND source_id IS NULL
+      AND window_ends_at > window_starts_at + make_interval(secs => $1::double precision)
+    RETURNING customer_id, window_starts_at
+)
+UPDATE billing.consumptions c SET window_ends_at = c.window_starts_at + make_interval(secs => $1::double precision)
+FROM ended e
+WHERE c.merchant_id = $2::uuid AND c.limit_key = $3::text
+  AND c.customer_id = e.customer_id AND c.window_starts_at = e.window_starts_at
+`
+
+type ShortenLimitSessionsParams struct {
+	WindowSeconds float64
+	MerchantID    uuid.UUID
+	LimitKey      string
+}
+
+// A session limit shortened: its sessions, and the units they counted, end
+// by the new length.
+func (q *Queries) ShortenLimitSessions(ctx context.Context, arg ShortenLimitSessionsParams) error {
+	_, err := q.db.Exec(ctx, shortenLimitSessions, arg.WindowSeconds, arg.MerchantID, arg.LimitKey)
+	return err
+}
+
 const upsertCatalogGrant = `-- name: UpsertCatalogGrant :execrows
 INSERT INTO billing.catalog_grants AS prior (merchant_id, tier, entitlements)
 VALUES ($1::uuid, $2::text, $3::text[])

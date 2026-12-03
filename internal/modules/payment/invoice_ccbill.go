@@ -162,7 +162,7 @@ func (s *CollectionService) payCCBill(ctx context.Context, in InvoicePayInput, t
 		if err != nil {
 			return err
 		}
-		now := s.now().UTC().Truncate(time.Microsecond)
+		now := s.now()
 		if current.PaymentStatus == string(billing.PaymentIntentRequiresAction) && current.OperationID != nil {
 			live, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: *current.OperationID})
 			if err != nil {
@@ -268,7 +268,7 @@ func closeLapsed(ctx context.Context, q *gen.Queries, collection gen.BillingProv
 }
 
 func (s *CollectionService) confirmCheckoutCCBill(ctx context.Context, attempt gen.BillingProviderIntent) (InvoiceCharge, error) {
-	if ccbillPageLive(attempt, s.now().UTC()) || attempt.CheckoutSessionID == nil {
+	if ccbillPageLive(attempt, s.now()) || attempt.CheckoutSessionID == nil {
 		return InvoiceCharge{}, nil
 	}
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -281,7 +281,7 @@ func (s *CollectionService) confirmCheckoutCCBill(ctx context.Context, attempt g
 		if err != nil || current.OperationID == nil || *current.OperationID != attempt.ID {
 			return err
 		}
-		return s.releaseLapsedCheckoutCCBill(ctx, d, &current, s.now().UTC())
+		return s.releaseLapsedCheckoutCCBill(ctx, d, &current, s.now())
 	})
 	return InvoiceCharge{Failed: err == nil}, err
 }
@@ -290,7 +290,7 @@ func (s *CollectionService) confirmCheckoutCCBill(ctx context.Context, attempt g
 // when CCBill reports it, so a live page waits, and a lapsed one frees the
 // invoice.
 func (s *CollectionService) confirmInvoiceCCBill(ctx context.Context, attempt gen.BillingProviderIntent) (InvoiceCharge, error) {
-	if ccbillPageLive(attempt, s.now().UTC()) || attempt.InvoiceID == nil {
+	if ccbillPageLive(attempt, s.now()) || attempt.InvoiceID == nil {
 		return InvoiceCharge{}, nil
 	}
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -299,7 +299,7 @@ func (s *CollectionService) confirmInvoiceCCBill(ctx context.Context, attempt ge
 		if err != nil {
 			return err
 		}
-		return s.releaseLapsedCCBill(ctx, d, &current, s.now().UTC())
+		return s.releaseLapsedCCBill(ctx, d, &current, s.now())
 	})
 	return InvoiceCharge{Failed: err == nil}, err
 }
@@ -335,7 +335,7 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 	if why := ccbillSaleContradicts(attempt, sale); why != "" {
 		return unhonored("terms_mismatch", "%s", why)
 	}
-	now := s.now().UTC().Truncate(time.Microsecond)
+	now := s.now()
 	start := now
 	if sale.SoldAt != nil && sale.SoldAt.Before(now) {
 		start = sale.SoldAt.UTC().Truncate(time.Microsecond)

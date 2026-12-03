@@ -296,16 +296,18 @@ func (r refundReservations) terminally(ctx context.Context, intent gen.BillingPr
 	return TerminalWithEvidence(reason, evidence)
 }
 
-// errRefundDisputed: a chargeback or open dispute decides the charge, so its
-// refund is not sent.
-var errRefundDisputed = errors.New("a dispute decides the charge; its refund is not sent")
+// errRefundDisputed: what disputes of the charge claim leaves too little for
+// the refund, so it is not sent.
+var errRefundDisputed = errors.New("a dispute of the charge claims what the refund would return; it is not sent")
 
 // fenceSend is a refund's last check before its first provider call, under
 // the charge's lock a chargeback's booking takes: its reservation is still
-// pending and, on a first send, no dispute decides the charge
-// (PaymentDisputeDecides); the send fence (refund_sent_at, dated at) commits
-// with the check. A chargeback booked first released the reservation; one
-// booked after sees the fence and leaves the refund to its provider.
+// pending and, on a first send, what the charge's open or lost disputes claim
+// beyond their booked reversals (PaymentUnbookedDisputeAmount) leaves room for
+// it beside every refund and reversal; the send fence (refund_sent_at, dated
+// at) commits with the check. A won or closed dispute claims nothing. A
+// chargeback booked first released the reservation; one booked after sees
+// the fence and leaves the refund to its provider.
 func (r refundReservations) fenceSend(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, at time.Time) error {
 	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
@@ -326,11 +328,21 @@ func (r refundReservations) fenceSend(ctx context.Context, intent gen.BillingPro
 			return err
 		}
 		if EvidenceString(current, refundSentKey) == "" {
-			disputed, err := q.PaymentDisputeDecides(ctx, gen.PaymentDisputeDecidesParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID})
+			svc := payments.NewPaymentService(txDB, r.Clock)
+			original, err := svc.GetByID(ctx, p.OriginalPaymentID)
 			if err != nil {
 				return err
 			}
-			if disputed {
+			claimed, err := q.PaymentUnbookedDisputeAmount(ctx, gen.PaymentUnbookedDisputeAmountParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID, ChargeAmount: original.Amount})
+			if err != nil {
+				return err
+			}
+			// The reservation is among the refunds counted.
+			returned, err := svc.GetRefundTotalByPaymentID(ctx, p.OriginalPaymentID)
+			if err != nil {
+				return err
+			}
+			if claimed > 0 && returned+claimed > original.Amount {
 				return errRefundDisputed
 			}
 		}

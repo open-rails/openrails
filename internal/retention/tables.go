@@ -36,10 +36,7 @@ var Tables = map[string]Table{
 	"credit_lots":             {Permanent, permanent},
 	"payments":                {Permanent, permanent},
 	"disputes":                {Permanent, permanent},
-	"usage_receipts":          {Permanent, permanent},
-	"usage_card_prints":       {Permanent, permanent},
 	"running_charges":         {Permanent, permanent},
-	"catalog_applications":    {Permanent, permanent},
 	"merchant_config_changes": {Permanent, permanent},
 	"maintenance_runs":        {Permanent, permanent},
 	"mandates":                {Permanent, permanent},
@@ -60,10 +57,9 @@ var Tables = map[string]Table{
 	"idempotency_keys":         {Rows, "rows are deleted at expires_at."},
 	"limit_windows":            {Rows, "rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at."},
 	"consumptions":             {Rows, "rows are deleted a day after window_ends_at; a lifetime limit's go with the customer."},
-	"leases":                   {Rows, "rows are deleted 61 days after last_sync_at."},
-	"usage_holds":              {Rows, "rows; each sync replaces its lease's rows, close clears them, and they go with the lease."},
+	"usage_streams":            {Rows, "rows are deleted 61 days after last_sync_at."},
+	"usage_holds":              {Rows, "rows; each sync replaces its stream's rows, close clears them, and they go with the stream."},
 	"webhook_health_daily":     {Rows, "rows are deleted 13 months (397 days) after day_at."},
-	"delivery_receipts":        {Rows, "rows are deleted two years (731 days) after created_at."},
 	"usage_totals":             {Rows, "rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted."},
 
 	"merchants":              {Class: State},
@@ -95,7 +91,8 @@ var Tables = map[string]Table{
 // EventStoreTTLs are how long the event store keeps each usage table, as its
 // migrations' TTLs state them.
 var EventStoreTTLs = map[string]string{
-	"usage_events":  "90 days after occurred_at",
+	"usage_events":  "Config.ClickHouse.EventsKeptDays (7) after ingested_at, by whole days",
+	"usage_periods": "kept: no TTL, per pricing period, meter cell and price version; a merchant purge deletes its rows",
 	"limit_usage":   "a day after the window ends; a window without an end is kept",
 	"usage_history": "kept: no TTL, by UTC quarter hour; a merchant purge deletes its rows",
 }

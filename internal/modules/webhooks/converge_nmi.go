@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // NMIConvergeService fetch-and-converges one NMI subscription: it probes
@@ -42,7 +43,7 @@ type NMIConvergeService struct {
 	Rail                         string
 	NMIClient                    *nmi.NMIClient
 	PriceService                 *catalog.PriceService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
@@ -51,12 +52,7 @@ type NMIConvergeService struct {
 	Log     *slog.Logger
 }
 
-func (s *NMIConvergeService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *NMIConvergeService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 // Converge resolves the reference to a local subscription and converges it to
 // fetched provider truth. Returns the affected customer id (uuid.Nil when
@@ -73,9 +69,9 @@ func (s *NMIConvergeService) Converge(ctx context.Context, reference string) (uu
 	if rail == "" {
 		return uuid.Nil, fmt.Errorf("nmi converge: rail is required")
 	}
-	now := s.now().UTC()
+	now := s.now()
 
-	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionService, reference)
+	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionRepo, reference)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return s.convergeUnheld(ctx, rail, reference, now)
@@ -189,7 +185,7 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 		return uuid.Nil, fmt.Errorf("nmi converge: adopt %s: %w", reference, err)
 	}
 	s.Log.InfoContext(ctx, "nmi converge: adopted a live subscription; converging it as held", "rail", rail, "subscription_reference", reference, "customer_id", owners[0])
-	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionService, reference)
+	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionRepo, reference)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: load adopted %s: %w", reference, err)
 	}
@@ -197,10 +193,10 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 }
 
 // resolveNMISubscriptionByReference resolves an NMI event reference to the
-// local subscription: rail subscription id first, then the order-id metadata
-// stamped at signup. Unresolved is a db.IsNotFound error.
-func resolveNMISubscriptionByReference(ctx context.Context, rail string, subSvc *subscriptions.SubscriptionService, reference string) (*models.Subscription, error) {
-	if subSvc == nil {
+// local subscription: rail subscription id first, then the order reference
+// its enrollment sale carried. Unresolved is a db.IsNotFound error.
+func resolveNMISubscriptionByReference(ctx context.Context, rail string, subRepo *subscriptions.SubscriptionRepo, reference string) (*models.Subscription, error) {
+	if subRepo == nil {
 		return nil, fmt.Errorf("subscription service is required")
 	}
 	ref := strings.TrimSpace(reference)
@@ -208,16 +204,16 @@ func resolveNMISubscriptionByReference(ctx context.Context, rail string, subSvc 
 		return nil, sql.ErrNoRows
 	}
 
-	subscription, err := subSvc.GetByPSPSubscriptionID(ctx, rail, ref)
+	subscription, err := subRepo.GetByPSPSubscriptionID(ctx, rail, ref)
 	if err == nil {
 		return subscription, nil
 	} else if !db.IsNotFound(err) {
 		return nil, fmt.Errorf("load subscription by rail subscription ID: %w", err)
 	}
 
-	subscription, err = subSvc.GetByGatewayOrder(ctx, rail, ref)
+	subscription, err = subRepo.GetByProviderOrderRef(ctx, ref)
 	if err != nil && !db.IsNotFound(err) {
-		return nil, fmt.Errorf("load subscription by NMI order metadata: %w", err)
+		return nil, fmt.Errorf("load subscription by NMI order reference: %w", err)
 	}
 	return subscription, err
 }

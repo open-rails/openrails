@@ -226,7 +226,7 @@ SET status = 'in_flight',
     updated_at = now()
 WHERE pi.merchant_id = $2::uuid AND pi.id = $3
   AND pi.status IN ('pending', 'failed_retryable')
-  AND (pi.intent_type = 'subscription_collection' OR (pi.status = 'pending' AND pi.attempts > 0) OR pi.expires_at IS NULL OR pi.expires_at > $4::timestamptz)
+  AND (pi.expires_at IS NULL OR pi.expires_at > $4::timestamptz)
   AND CASE $5::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
         WHEN 'due' THEN pi.next_attempt_at <= $4::timestamptz AND pi.blocked_by IS NULL
@@ -249,10 +249,11 @@ type ClaimProviderIntentByIDParams struct {
 // just enqueued it and takes only its first attempt; 'due' is its scheduled
 // wake, once the next attempt and any producer hold are due, so a second wake
 // never retries early; 'now' is an explicit retry by the operation's owner or
-// an operator, whatever its backoff. All honor the relevance window; anything
-// not claimable is left to the scheduled executor. An in_flight row is never
-// claimed again: a lapsed claim is recovered to unknown_needs_verify and read
-// back first. A wake never claims an operation blocked on a cause: its
+// an operator, whatever its backoff. All honor the relevance window, however
+// often the operation was tried before; anything not claimable is left to the
+// scheduled executor, which expires it past its window. An in_flight row is
+// never claimed again: a lapsed claim is recovered to unknown_needs_verify and
+// read back first. A wake never claims an operation blocked on a cause: its
 // release does; an explicit retry clears the block and the gates decide again.
 func (q *Queries) ClaimProviderIntentByID(ctx context.Context, arg ClaimProviderIntentByIDParams) (BillingProviderIntent, error) {
 	row := q.db.QueryRow(ctx, claimProviderIntentByID,
@@ -773,7 +774,7 @@ SET status = 'expired',
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
-WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND (pi.status = 'failed_retryable' OR (pi.status = 'pending' AND pi.attempts = 0))
+WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND pi.status IN ('pending', 'failed_retryable')
   AND NOT (pi.intent_type IN ('invoice_collection','subscription_collection') AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'submitted_at')
   AND NOT (pi.intent_type = 'nmi_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
@@ -786,7 +787,6 @@ WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND (pi.status = 'failed_re
             WHERE h.cleared_at IS NULL AND h.scope_key = ANY ($5::text[])
         )
       )
-  AND pi.intent_type <> 'subscription_collection'
 `
 
 type ExpireProviderIntentByIDParams struct {
@@ -797,6 +797,9 @@ type ExpireProviderIntentByIDParams struct {
 	TripKeys         []string
 }
 
+// Past its relevance window a pending or retrying operation expires, however
+// often a park, a block or a failure put it back; the submission marks below
+// keep one that may have reached its provider.
 func (q *Queries) ExpireProviderIntentByID(ctx context.Context, arg ExpireProviderIntentByIDParams) (int64, error) {
 	result, err := q.db.Exec(ctx, expireProviderIntentByID,
 		arg.ID,
@@ -1771,118 +1774,6 @@ func (q *Queries) ListOverdueProviderOperations(ctx context.Context, arg ListOve
 	for rows.Next() {
 		var i ListOverdueProviderOperationsRow
 		if err := rows.Scan(&i.MerchantID, &i.ID, &i.NextAttemptAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPaidEngineAgreementsAtBoundary = `-- name: ListPaidEngineAgreementsAtBoundary :many
-WITH paid_first_period AS (
-    SELECT o.merchant_id, o.id, o.origin, o.checkout_session_id
-    FROM billing.invoice_lines l
-    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
-    WHERE l.merchant_id=$1::uuid AND l.subscription_id=$2::uuid
-      AND o.status='paid'
-      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=$3::timestamptz
-        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=$3::timestamptz)
-)
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token FROM billing.provider_intents
-WHERE merchant_id=$1::uuid AND id IN (
-    SELECT i.id FROM billing.provider_intents i
-    WHERE i.merchant_id=$1::uuid AND i.status='succeeded' AND i.intent_type='initial_membership'
-      AND i.payload->'terms'->>'subscription_id'=$2::uuid::text
-      AND (i.payload->'terms'->>'period_end')::timestamptz=$3::timestamptz
-      -- A seat increase changes the agreement's seats, not its price.
-      AND NOT i.payload->'terms' ? 'adds'
-    UNION ALL
-    SELECT i.id FROM billing.provider_intents i
-    WHERE i.merchant_id=$1::uuid AND i.status='succeeded' AND i.intent_type='subscription_collection'
-      AND i.subscription_id=$2::uuid
-      AND (i.payload->'renewal'->>'period_end')::timestamptz=$3::timestamptz
-    UNION ALL
-    -- The first period can come from a card sale on an issued invoice or on
-    -- the session that produced a paid checkout invoice.
-    SELECT i.id FROM paid_first_period o
-    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.invoice_id = o.id
-    WHERE o.origin <> 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale'
-    UNION ALL
-    SELECT i.id FROM paid_first_period o
-    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.checkout_session_id = o.checkout_session_id
-    WHERE o.origin = 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale')
-ORDER BY id LIMIT 2
-`
-
-type ListPaidEngineAgreementsAtBoundaryParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	PeriodEnd      time.Time
-}
-
-// Select by obligation identity and boundary, not mutable catalog/account
-// filters: an ambiguous or mismatched retained owner must fail qualification.
-// Each source is its own index read, so a renewal never scans past sales.
-func (q *Queries) ListPaidEngineAgreementsAtBoundary(ctx context.Context, arg ListPaidEngineAgreementsAtBoundaryParams) ([]BillingProviderIntent, error) {
-	rows, err := q.db.Query(ctx, listPaidEngineAgreementsAtBoundary, arg.MerchantID, arg.SubscriptionID, arg.PeriodEnd)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingProviderIntent
-	for rows.Next() {
-		var i BillingProviderIntent
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Rail,
-			&i.IntentType,
-			&i.SubscriptionID,
-			&i.PaymentID,
-			&i.PriceID,
-			&i.Payload,
-			&i.IdempotencyKey,
-			&i.Status,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LeaseExpiresAt,
-			&i.Origin,
-			&i.OriginReason,
-			&i.Actor,
-			&i.LastFailureReason,
-			&i.ExpiresAt,
-			&i.ResultEvidence,
-			&i.CreatedAt,
-			&i.ExecutedAt,
-			&i.UpdatedAt,
-			&i.PspID,
-			&i.CustodianID,
-			&i.Subject,
-			&i.Credential,
-			&i.DestructiveActionID,
-			&i.SentAttempt,
-			&i.ApprovedAt,
-			&i.ApprovedBy,
-			&i.ApprovalReason,
-			&i.CanceledAt,
-			&i.CanceledBy,
-			&i.CancelReason,
-			&i.AdmittedAt,
-			&i.BlockedBy,
-			&i.CustomerID,
-			&i.InvoiceID,
-			&i.CheckoutSessionID,
-			&i.Amount,
-			&i.Currency,
-			&i.Reference,
-			&i.TransactionID,
-			&i.RailState,
-			&i.BoundAt,
-			&i.ClaimToken,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

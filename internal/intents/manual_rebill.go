@@ -43,7 +43,7 @@ func NewManualRebillHandler(d *db.DB, cfg *billing.Config, resolver railresolve.
 }
 func (h *ManualRebillHandler) Type() string                         { return subscriptions.TypeManualRebill }
 func (h *ManualRebillHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
-func (h *ManualRebillHandler) now() time.Time                       { return h.Clock.Now().UTC() }
+func (h *ManualRebillHandler) now() time.Time                       { return h.Clock.Now() }
 func (h *ManualRebillHandler) PrunePolicy() (bool, bool)            { return true, true }
 func (h *ManualRebillHandler) CommitsTerminalOutcome() bool         { return true }
 
@@ -189,6 +189,9 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if err != nil {
 			return err
 		}
+		if in.ExpiresAt != nil && !h.now().Before(*in.ExpiresAt) {
+			return fmt.Errorf("%w: its relevance window passed", errRebillSuperseded)
+		}
 		failures := c.Declines
 		charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
 		if err != nil {
@@ -204,7 +207,7 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if paid {
 			return errRebillSuperseded
 		}
-		terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, h.now(), nil)
+		terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, h.now())
 		if err != nil {
 			return err
 		}

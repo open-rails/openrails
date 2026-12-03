@@ -19,7 +19,7 @@ import (
 func newUsageCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "usage", Short: "Operate the usage event store"}
 	attach := &cobra.Command{Use: "attach", Args: cobra.NoArgs, Short: "Attach the configured ClickHouse as the event store in place of the one this database recorded",
-		Long: `Attaches the configured ClickHouse (clickhouse.addr, clickhouse.database) as
+		Long: `Attaches the configured ClickHouse (clickhouse.url, including its database path) as
 this database's event store, creating its tables, when the database recorded
 another: an empty or different ClickHouse that New refuses.
 
@@ -60,5 +60,6 @@ func openAttachedStore(ctx context.Context, database *db.DB) (*eventstore.Store,
 	cli.closes = append(cli.closes, func() { _ = conn.Close() })
 	cli.mu.Unlock()
 	chdb := config.ClickHouseDatabase(&h.Server.Engine)
-	return eventstore.Open(ctx, conn, chdb, eventstore.Options{Logger: slog.Default(), Serialize: migrate.ClickHouseLock(database.Pool().Config(), chdb)})
+	return eventstore.Open(ctx, conn, chdb, eventstore.Options{Logger: slog.Default(), EventsKeptDays: config.EventsKeptDays(&h.Server.Engine),
+		Serialize: migrate.ClickHouseLock(database.Pool().Config(), chdb)})
 }

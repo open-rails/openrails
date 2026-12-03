@@ -51,7 +51,7 @@ type NMIWebhookService struct {
 	ProductService               *catalog.ProductService
 	Data                         NMIWebhookEvent
 	Rail                         string
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
 	DeduplicationService         *DeduplicationService
@@ -108,12 +108,7 @@ func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *NMIWebhookService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *NMIWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 func (s *NMIWebhookService) normalizedRail() (string, error) {
 	rail := strings.TrimSpace(strings.ToLower(s.Rail))
@@ -455,7 +450,7 @@ func (s *NMIWebhookService) nmiChargebackMatchFromPayment(ctx context.Context, p
 		match.CardLast4 = *payment.CardLast4
 	}
 	if payment.SubscriptionID != nil {
-		sub, err := s.SubscriptionService.GetByID(ctx, *payment.SubscriptionID)
+		sub, err := s.SubscriptionRepo.GetByID(ctx, *payment.SubscriptionID)
 		if err != nil {
 			return nil, fmt.Errorf("load payment subscription: %w", err)
 		}
@@ -919,14 +914,14 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			cbMetadata["termination_status"] = "failed"
 			cbMetadata["termination_error"] = "subscription lifecycle service unavailable"
 			rememberTerminationError(errors.New("subscription lifecycle service unavailable"))
-		} else if s.SubscriptionService == nil {
+		} else if s.SubscriptionRepo == nil {
 			effects.reconcileErrors++
 			cbMetadata["termination_status"] = "failed"
 			cbMetadata["termination_error"] = "subscription service unavailable"
 			rememberTerminationError(errors.New("subscription service unavailable"))
 		} else {
 
-			subscription, subErr := s.SubscriptionService.GetByID(ctx, subscriptionID)
+			subscription, subErr := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 			if subErr != nil {
 				effects.reconcileErrors++
 				cbMetadata["termination_status"] = "failed"
@@ -1057,7 +1052,7 @@ func (s *NMIWebhookService) handleRefundSuccess(ctx context.Context) error {
 	// Try to find subscription - refund may be for a subscription payment
 	var subscription *models.Subscription
 	if nmiSubID != "" {
-		subscription, err = s.SubscriptionService.GetByPSPSubscriptionID(ctx, s.Rail, nmiSubID)
+		subscription, err = s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, s.Rail, nmiSubID)
 		if err != nil && !db.IsNotFound(err) {
 			return fmt.Errorf("resolve subscription for NMI refund: %w", err)
 		} else if db.IsNotFound(err) {

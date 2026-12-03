@@ -58,6 +58,9 @@ type Charge struct {
 	// Reuse: the charge stored the card for the customer's one-click buys,
 	// its card_on_file agreement.
 	Reuse bool
+	// KeepDefault: the customer keeps their default card; the subscriptions
+	// this charge buys keep its card as their own.
+	KeepDefault bool
 	// Enrolled is the subscription the provider opened for the invoice's one
 	// recurring line with this charge: the provider collects it.
 	Enrolled *Enrolled
@@ -257,23 +260,27 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if err := subscriptions.ResolveInvoicePaymentNotices(ctx, d, before); err != nil {
 		return "", err
 	}
-	services := map[uuid.UUID]revenue.Service{}
-	for _, line := range invoice.Lines {
-		if slices.ContainsFunc(owned, func(o intents.OwnedLine) bool { return o.Position == line.Position }) {
-			continue
-		}
-		if err := s.fulfil(ctx, d, invoice, line, charge, services, now); err != nil {
-			return "", fmt.Errorf("fulfil invoice line %s: %w", line.ID, err)
-		}
-	}
-	if err := servicelog.Record(ctx, q, invoice.MerchantID, invoice.ID, services); err != nil {
-		return "", err
-	}
 	if charge != nil && !charge.Manual && charge.Reuse {
 		if err := mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
 			Rail: charge.Rail, Lineage: *charge.lineage(), AcceptedAt: now}); err != nil {
 			return "", err
 		}
+	}
+	own, err := s.adoptCard(ctx, d, invoice, charge)
+	if err != nil {
+		return "", err
+	}
+	services := map[uuid.UUID]revenue.Service{}
+	for _, line := range invoice.Lines {
+		if slices.ContainsFunc(owned, func(o intents.OwnedLine) bool { return o.Position == line.Position }) {
+			continue
+		}
+		if err := s.fulfil(ctx, d, invoice, line, charge, own, services, now); err != nil {
+			return "", fmt.Errorf("fulfil invoice line %s: %w", line.ID, err)
+		}
+	}
+	if err := servicelog.Record(ctx, q, invoice.MerchantID, invoice.ID, services); err != nil {
+		return "", err
 	}
 	if err := s.collected(ctx, q, invoice, charge, now); err != nil {
 		return "", err
@@ -393,10 +400,28 @@ func linePaid(invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge) *su
 	return &subscriptions.Paid{Amount: line.Amount, Currency: invoice.Currency}
 }
 
+// adoptCard settles the card a customer paid a purchase with
+// (subscriptions.AdoptPurchaseCard): own reports that the subscriptions it
+// buys keep it as their own card rather than follow the default.
+func (s *Service) adoptCard(ctx context.Context, d *db.DB, invoice *Invoice, charge *Charge) (bool, error) {
+	if charge == nil || charge.Manual || charge.Enrolled != nil || charge.PaymentMethodID == uuid.Nil || s.Memberships == nil ||
+		invoice.Origin != string(billing.InvoiceOriginCheckout) && invoice.Origin != string(billing.InvoiceOriginMerchant) {
+		return false, nil
+	}
+	card := subscriptions.PurchaseCard{Customer: invoice.CustomerID, Card: charge.PaymentMethodID, PSP: charge.PSPID, KeepDefault: charge.KeepDefault}
+	if invoice.HasRecurring() {
+		recurring := *charge.lineage()
+		recurring.Kind = paycharge.AgreementRecurring
+		card.Recurring = &recurring
+	}
+	return s.Memberships.AdoptPurchaseCard(ctx, d, card)
+}
+
 // fulfil delivers one paid line: a subscription for a recurring line, a
 // credit lot for a credit product, product access otherwise. A subscription's
-// first period is the service its line's revenue is recognised over.
-func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, services map[uuid.UUID]revenue.Service, now time.Time) error {
+// first period is the service its line's revenue is recognised over; own: it
+// keeps the charge's card as its own (adoptCard).
+func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]revenue.Service, now time.Time) error {
 	q := d.Gen(ctx)
 	switch {
 	case line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil:
@@ -415,7 +440,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 		}
 		terms := subscriptions.InitialMembershipTerms{
 			Rail: models.Rail(charge.Rail), CollectionPolicy: models.CollectionPolicyEngine, SubscriptionID: uuidutil.NewV7(), CustomerID: invoice.CustomerID, PSPID: charge.PSPID,
-			ProductID: models.DerefUUID(line.ProductID), PriceID: models.DerefUUID(line.PriceID), PaymentMethodID: charge.PaymentMethodID, ProductName: line.Description,
+			ProductID: models.DerefUUID(line.ProductID), PriceID: models.DerefUUID(line.PriceID), PaymentMethodID: charge.PaymentMethodID, OwnCard: own, ProductName: line.Description,
 			RecurringAmount: line.Amount, Currency: invoice.Currency, AccessDurationHours: intPtr(line.AccessDurationHours), ProviderAccessDefault: line.ProviderAccessDefault,
 			RecurringIntervalHours: intPtr(line.BillingIntervalHours),
 			AcceptedAt:             now, PeriodStart: now, PeriodEnd: end, Quantity: models.DerefIntPtr(line.Quantity),

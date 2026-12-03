@@ -53,7 +53,7 @@ func New(database *db.DB, clock clockwork.Clock) *Service {
 	return &Service{DB: database, Clock: timeutil.FirstClock(clock), Log: slog.New(slog.DiscardHandler)}
 }
 
-func (s *Service) now() time.Time { return s.Clock.Now().UTC().Truncate(time.Microsecond) }
+func (s *Service) now() time.Time { return s.Clock.Now() }
 
 // Report is what a rail reports of one dispute case.
 type Report struct {

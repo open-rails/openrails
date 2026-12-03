@@ -3,8 +3,14 @@
 package critical_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,9 +24,14 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/open-rails/authkit/authtest"
+	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
+	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/cardguard"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -48,7 +59,7 @@ func archiveTarget(t *testing.T, source *world, configure ...func(*world)) (*wor
 func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 	t.Helper()
 	var out bytes.Buffer
-	require.NoError(t, client.ExportBillingArchive(t.Context(), &out))
+	require.NoError(t, exportArchive(t.Context(), client, &out))
 	require.NotEmpty(t, out.Bytes())
 	return out.Bytes()
 }
@@ -59,12 +70,15 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *openrails.Client) {
 	t.Helper()
 	target, client := archiveTarget(t, s.world, func(w *world) {
-		w.clock.Advance(s.clock.Now().Sub(w.clock.Now()))
+		// The source's clock, unless the wall has passed it since.
+		if at := s.clock.Now(); at.After(w.clock.Now()) {
+			w.clock.advanceTo(at)
+		}
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 		w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 	})
 	s.node.SetClock(target.clock.Now)
-	_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+	_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 	require.NoError(t, err)
 	// The merchant's configuration names the same treasury.
 	require.NoError(t, target.engine.Close(t.Context()))
@@ -97,31 +111,143 @@ func archivedRow(t *testing.T, w *world, merchant billing.MerchantID, table, whe
 }
 
 func TestBillingArchive(t *testing.T) {
+	t.Run("OR-J31-S22/an-archive-import-that-keeps-sending-is-read-past-the-listeners-read-timeout", func(t *testing.T) {
+		source := newAuthorityWorld(t, fullWrites)
+		customer := billing.CustomerID(uuid.New())
+		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 12345, Source: "critical", SourceID: "steady-upload"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source.world)
+		mux := http.NewServeMux()
+		require.NoError(t, openrailshttp.Mount(mux, target.engine, openrails.Routes{Auth: source.auth.Authenticator(), RouteGroups: openrails.RouteGroups{MerchantConfig: true}}))
+		server := httptest.NewUnstartedServer(mux)
+		server.Config.ReadTimeout = time.Second
+		server.Start()
+		defer server.Close()
+
+		for _, steady := range []bool{false, true} {
+			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+			require.NoError(t, conn.SetDeadline(time.Now().Add(8*time.Second)))
+			_, err = fmt.Fprintf(conn, "POST /v1/merchant/billing-archive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-ndjson\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", server.Listener.Addr(), source.alphaKey.Secret, len(archive))
+			require.NoError(t, err)
+			started := time.Now()
+			chunk := (len(archive) + 11) / 12
+			for offset := 0; offset < len(archive); offset += chunk {
+				if steady {
+					time.Sleep(250 * time.Millisecond)
+				}
+				_, err = conn.Write(archive[offset:min(offset+chunk, len(archive))])
+				require.NoError(t, err)
+				if !steady {
+					break
+				}
+			}
+			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			require.NoError(t, err)
+			raw, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			require.NoError(t, conn.Close())
+			if !steady {
+				require.Equal(t, http.StatusBadRequest, response.StatusCode, string(raw))
+				require.GreaterOrEqual(t, time.Since(started), 750*time.Millisecond)
+				require.Less(t, time.Since(started), 2500*time.Millisecond, "a silent peer is cut by the listener's read timeout")
+				restored, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+				require.NoError(t, err)
+				require.Empty(t, restored.Items)
+				continue
+			}
+			require.Equal(t, http.StatusOK, response.StatusCode, string(raw))
+			require.Greater(t, time.Since(started), 2*server.Config.ReadTimeout)
+			var receipt billing.BillingArchiveImport
+			require.NoError(t, json.Unmarshal(raw, &receipt))
+			require.Equal(t, client.MerchantID(), receipt.MerchantID)
+			require.Positive(t, receipt.Rows)
+			restored, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+			require.NoError(t, err)
+			same(t, grants, restored.Items)
+			balance(t, client, customer, 12345, 0, 12345)
+		}
+	})
+	t.Run("OR-J31-S23/an-archive-upload-holds-no-merchant-lock-until-the-whole-archive-has-arrived", func(t *testing.T) {
+		source := newAuthorityWorld(t, fullWrites)
+		customer := billing.CustomerID(uuid.New())
+		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 6789, Source: "critical", SourceID: "slow-upload"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source.world)
+		mux := http.NewServeMux()
+		require.NoError(t, openrailshttp.Mount(mux, target.engine, openrails.Routes{Auth: source.auth.Authenticator(), RouteGroups: openrails.RouteGroups{MerchantConfig: true}}))
+		server := httptest.NewUnstartedServer(mux)
+		server.Config.ReadTimeout = 10 * time.Second
+		server.Start()
+		defer server.Close()
+
+		conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+		require.NoError(t, err)
+		defer conn.Close()
+		require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+		_, err = fmt.Fprintf(conn, "POST /v1/merchant/billing-archive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-ndjson\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", server.Listener.Addr(), source.alphaKey.Secret, len(archive))
+		require.NoError(t, err)
+		half := len(archive) / 2
+		require.Greater(t, half, bytes.IndexByte(archive, '\n'), "the first half carries the archive's header")
+		_, err = conn.Write(archive[:half])
+		require.NoError(t, err)
+		merchants := pgx.Identifier{target.schema, "merchants"}.Sanitize()
+		locked := func() bool {
+			tx, err := target.pool.Begin(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+merchants+" WHERE id = $1 FOR UPDATE NOWAIT", client.MerchantID().UUID())
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				return true
+			}
+			require.NoError(t, err)
+			return false
+		}
+		for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+			require.False(t, locked(), "the merchant row is free while its archive is still arriving")
+		}
+		_, err = conn.Write(archive[half:])
+		require.NoError(t, err)
+		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		require.NoError(t, err)
+		raw, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		require.Equal(t, http.StatusOK, response.StatusCode, string(raw))
+		restored, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+		require.NoError(t, err)
+		same(t, grants, restored.Items, "the spooled archive restores")
+	})
 	t.Run("restore-resumes-credit-expiry-and-running-depletion", func(t *testing.T) {
 		source := newWorld(t, futureNoon)
 		start := source.clock.Now()
 		running, _ := fundedCustomer(t, source)
-		_, err := source.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "restored-running", CustomerID: running, Currency: "USD", RatePerHour: 100})
+		_, err := source.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "restored-running", CustomerID: running, Currency: "USD", RatePerHour: 100})
 		require.NoError(t, err)
 		lapse := start.Add(time.Hour)
 		expiring, lot := fundForBalance(t, source, 1200, &lapse)
 		artifact := archiveBytes(t, source.alpha)
-		target, client := archiveTarget(t, source, func(w *world) { advanceTo(w, start) })
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(artifact))
+		target, client := archiveTarget(t, source, func(w *world) { w.clock.advanceTo(start) })
+		_, err = importArchive(t.Context(), client, bytes.NewReader(artifact))
 		require.NoError(t, err)
 		fleet := quietFleet(t, target)
 
 		cutoff := start.Add(10 * time.Hour)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			charge, chargeErr := findBalanceDeadline(t, fleet, running, cutoff)
 			credit, creditErr := findBalanceDeadline(t, fleet, expiring, lapse)
 			return chargeErr == nil && creditErr == nil && charge != nil && credit != nil
 		}, 10*time.Second, 20*time.Millisecond, "the restored active charge and credit lot schedule their deadlines")
-		advanceTo(target, lapse)
+		target.clock.advanceTo(lapse)
 		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, expiring, lapse))
 		require.EqualValues(t, 1200, lotExpired(t, client, lot))
 		requireDepletedNotice(t, target, expiring, "expired")
-		advanceTo(target, cutoff)
+		target.clock.advanceTo(cutoff)
 		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, running, cutoff))
 		requireDepletedNotice(t, target, running, "")
 	})
@@ -133,7 +259,7 @@ func TestBillingArchive(t *testing.T) {
 		archive := archiveBytes(t, a.alpha)
 		_, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
 		before := time.Now()
-		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		f := pspFreshness(t, client, "nmi")
 		require.True(t, f.HasData)
@@ -160,11 +286,11 @@ func TestBillingArchive(t *testing.T) {
 			return err
 		}))
 		require.Equal(t, intents.StatusFailedTerminal, row.Status)
-		require.Equal(t, a.clock.Now().UTC().Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
+		require.Equal(t, a.clock.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
 		require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
-		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		var evidence []byte
 		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT result_evidence FROM "+pgx.Identifier{target.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), row.ID).Scan(&evidence))
@@ -182,22 +308,22 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, 201, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
 		customer := billing.CustomerID(uuid.New())
-		grants, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 12345, Source: "critical", SourceID: "archive-credit"}})
+		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 12345, Source: "critical", SourceID: "archive-credit"}})
 		require.NoError(t, err)
 		lines := []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(15))}, {Currency: "USD", Amount: ptr(int64(0))}}
-		_, err = source.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: lines})
+		_, err = source.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: lines})
 		require.NoError(t, err)
 		price := hostProduct(t, source.alpha, "archive-item")
-		product, err := source.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "archive-comp", DisplayName: "Archive comp", Entitlements: []string{"archive:comp"}})
+		product, err := invoke[*billing.Product](t.Context(), source.alpha, "CreateProduct", billing.CreateProductParams{Key: "archive-comp", DisplayName: "Archive comp", Entitlements: []string{"archive:comp"}})
 		require.NoError(t, err)
 		start := source.clock.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
 		book := billing.DeclaredBilling{AsOf: start, AdminGrants: []billing.DeclaredAdminGrant{{Customer: customer, Product: product.ID, SourceID: "archive-import", StartsAt: start, EndsAt: ptr(start.Add(time.Hour))}},
 			Customers: []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: "archive-contact", Email: "archive-contact@directory.invalid"}}}}
-		_, err = source.alpha.ImportBilling(t.Context(), book)
+		_, err = source.alpha.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		book.AsOf = start.Add(time.Hour)
 		book.AdminGrants[0].EndsAt = ptr(start.Add(24 * time.Hour))
-		_, err = source.alpha.ImportBilling(t.Context(), book)
+		_, err = source.alpha.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		importedHistory := func(w *world) string {
 			t.Helper()
@@ -206,7 +332,7 @@ func TestBillingArchive(t *testing.T) {
 				source.alpha.MerchantID().UUID(), customer.UUID(), product.ID.UUID()).Scan(&state))
 			return state
 		}
-		before, err := source.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
+		before, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
 		require.NotEmpty(t, before.Events)
 		archive := archiveBytes(t, source.alpha)
@@ -222,7 +348,7 @@ func TestBillingArchive(t *testing.T) {
 		var allocated int64
 		require.NoError(t, warmed.QueryRow(t.Context(), "SELECT nextval($1::regclass)", targetSequence).Scan(&allocated))
 		require.EqualValues(t, 1001, allocated)
-		receipt, err := target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		receipt, err := importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
 		var restoredNumber int64
 		targetInvoices := pgx.Identifier{targetWorld.schema, "invoices"}.Sanitize()
@@ -235,35 +361,35 @@ func TestBillingArchive(t *testing.T) {
 		require.Positive(t, receipt.Rows)
 		require.False(t, receipt.AlreadyImported)
 		require.Equal(t, importedHistory(source), importedHistory(targetWorld), "an imported grant's window, its end corrected, restores exactly")
-		access, err := target.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"archive:comp"}})
+		access, err := target.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"archive:comp"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["archive:comp"])
 		require.Empty(t, customerNoticeJobs(t, targetWorld), "a financial restore queues no notice")
 		require.Empty(t, accountNotices(t, inbox, actor.alice.ID), "a financial restore must not replay old inbox messages")
 		balance(t, target, customer, 12345, 0, 12345)
-		restored, err := target.GetCustomer(t.Context(), customer)
+		restored, err := target.Customers().Get(t.Context(), customer)
 		require.NoError(t, err)
 		require.Equal(t, lines, restored.Settings.LowBalanceLines)
 		require.Nil(t, restored.Contact, "the destination directory provisions its own copy")
 		require.Len(t, restored.Balances, 1, "the EUR alert preference opens no EUR account")
-		after, err := target.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+		after, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), target, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1)
 		require.Equal(t, grants[0].ID, after.Items[0].ID)
-		gotPrice, err := target.GetPrice(t.Context(), price.ID)
+		gotPrice, err := invoke[*billing.Price](t.Context(), target, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 10_000_000, gotPrice.UnitAmount)
-		events, err := target.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
+		events, err := invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, events.Events, "deployment event-log rows are not portable billing records")
-		_, err = target.ListEvents(t.Context(), billing.EventListParams{After: before.NextCursor, Limit: 100})
+		_, err = invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
 		var expired *billing.StatusError
 		require.ErrorAs(t, err, &expired)
 		require.Equal(t, billing.CodeEventCursorExpired, expired.Code)
-		sourceEvents, err := source.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
+		sourceEvents, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
-		require.Equal(t, before.Events, sourceEvents.Events)
-		replay, err := target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		same(t, before.Events, sourceEvents.Events)
+		replay, err := importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.True(t, replay.AlreadyImported)
 		require.Equal(t, receipt.Digest, replay.Digest)
@@ -272,26 +398,26 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S02/wrong-merchant-corrupt-and-occupied-target-refuse-atomically", func(t *testing.T) {
 		source := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "archive-source"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "archive-source"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source)
-		_, err = target.beta.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), target.beta, bytes.NewReader(archive))
 		require.Error(t, err)
 		for _, invalid := range [][]byte{archive[:len(archive)/2], bytes.Replace(archive, []byte("archive-source"), []byte("archive-forged"), 1)} {
 			require.NotEqual(t, archive, invalid)
-			_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(invalid))
+			_, err = importArchive(t.Context(), client, bytes.NewReader(invalid))
 			require.Error(t, err)
-			items, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+			items, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 			require.NoError(t, err)
 			require.Empty(t, items.Items)
 		}
-		_, err = client.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 700, Source: "critical", SourceID: "already-here"}})
+		_, err = client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 700, Source: "critical", SourceID: "already-here"}})
 		require.NoError(t, err)
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.Error(t, err)
 		balance(t, client, customer, 700, 0, 700)
-		grants, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+		grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, grants.Items, 1)
 		require.Equal(t, ptr("already-here"), grants.Items[0].SourceID)
@@ -299,7 +425,7 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S17/a-destination-holding-any-merchant-table-is-not-empty", func(t *testing.T) {
 		source := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "archive-source"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "archive-source"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source)
@@ -308,12 +434,12 @@ func TestBillingArchive(t *testing.T) {
 		imports := pgx.Identifier{target.schema, "imports"}.Sanitize()
 		_, err = target.pool.Exec(t.Context(), "INSERT INTO "+imports+" (merchant_id,kind,status,as_of,imported,updated,skipped,blocked) VALUES ($1,'book','landed',now(),0,0,0,0)", merchant)
 		require.NoError(t, err)
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refused.Code)
 		require.Equal(t, "imports", refused.Metadata["table"], "a restore refuses a destination holding any merchant table, a table added later included")
-		items, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+		items, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, items.Items)
 		_, err = target.pool.Exec(t.Context(), "DELETE FROM "+imports+" WHERE merchant_id=$1", merchant)
@@ -326,7 +452,7 @@ func TestBillingArchive(t *testing.T) {
 				Scan(&writes, &rebillsHeld, &destructiveArmed)
 		}
 		require.NoError(t, readControls())
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err, "the same destination emptied takes the restore")
 		require.NoError(t, readControls())
 		require.Equal(t, "readonly", writes)
@@ -349,10 +475,10 @@ func TestBillingArchive(t *testing.T) {
 		member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
 		importLegacyCCBill(t, a, a.clock.Now())(member, sale)
 		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
-		missing, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.missing"})
+		missing, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.missing"})
 		require.NoError(t, err)
 		require.Len(t, missing.Items, 1)
-		approved, err := a.alpha.ApproveProposals(t.Context(), "archived-approval", billing.ApproveProposalsParams{IDs: []billing.FindingID{missing.Items[0].ID}, Notes: "Record the confirmed provider charge"})
+		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "archived-approval", billing.ApproveProposalsParams{IDs: []billing.FindingID{missing.Items[0].ID}, Notes: "Record the confirmed provider charge"})
 		require.NoError(t, err)
 		require.Len(t, approved.Data, 1)
 		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
@@ -362,7 +488,7 @@ func TestBillingArchive(t *testing.T) {
 		// destination holds only its own restore receipt.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		rows, err := target.pool.Query(t.Context(), "SELECT kind FROM "+pgx.Identifier{target.schema, "maintenance_runs"}.Sanitize()+" WHERE merchant_id = $1", client.MerchantID().UUID())
 		require.NoError(t, err)
@@ -382,7 +508,7 @@ func TestBillingArchive(t *testing.T) {
 		buyNow(t, a, p, "laptop", 5_000_000, book)
 		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		held, err := a.alpha.GetCheckoutSession(t.Context(), stalled.ID)
+		held, err := a.alpha.Checkouts().Get(t.Context(), stalled.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, held.Status)
 		require.Nil(t, held.InvoiceID)
@@ -393,11 +519,11 @@ func TestBillingArchive(t *testing.T) {
 			" + (SELECT count(*) FROM " + table("payments") + " WHERE status = 'pending')" +
 			" + (SELECT count(*) FROM " + table("webhook_events") + " WHERE completed_at IS NULL)" +
 			" + (SELECT count(*) FROM " + table("destructive_actions") + " WHERE state IN ('reserved','started','uncertain'))"
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var n int64
 			return a.pool.QueryRow(t.Context(), inFlight).Scan(&n) == nil && n == 0
 		}, 20*time.Second, 50*time.Millisecond, "the refund and its operation finish")
-		payment, err := a.alpha.GetPayment(t.Context(), *held.Payment.PaymentID)
+		payment, err := a.alpha.Payments().Get(t.Context(), *held.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, &stalled.ID, payment.CheckoutSessionID)
 		require.Nil(t, payment.InvoiceID)
@@ -408,15 +534,15 @@ func TestBillingArchive(t *testing.T) {
 		// and the session they name.
 		archive := archiveBytes(t, a.alpha)
 		_, client := archiveTarget(t, a.world)
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		restored, err := client.GetCheckoutSession(t.Context(), stalled.ID)
+		restored, err := client.Checkouts().Get(t.Context(), stalled.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, restored.Status)
 		require.Nil(t, restored.InvoiceID)
 		require.Equal(t, held.Payment.PaymentID, restored.Payment.PaymentID)
 		require.Equal(t, held.Lines, restored.Lines)
-		kept, err := client.GetPayment(t.Context(), payment.ID)
+		kept, err := client.Payments().Get(t.Context(), payment.ID)
 		require.NoError(t, err)
 		require.Equal(t, &stalled.ID, kept.CheckoutSessionID)
 		require.Nil(t, kept.InvoiceID)
@@ -428,21 +554,31 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, &stalled.ID, kept.Refunds[0].CheckoutSessionID)
 	})
 	t.Run("OR-J31-S20/a-ccbill-flexform-sale-moves-with-the-book-and-its-attempt", func(t *testing.T) {
-		// Alice buys a membership on a CCBill FlexForm, and CCBill reports
-		// the sale.
+		// A buyer pays a membership on a CCBill FlexForm, and CCBill reports
+		// the sale. The page's signature, a SHA-256 digest of the username,
+		// holds a Luhn-valid 13-digit run: an identifier, not a card.
 		a := ccbillWebhookWorld(t, func(w *world) { w.posture = "full" })
+		u, err := a.auth.CreateUser(t.Context(), iam.NewUser{Email: "flexformbuyer411@example.com", Username: "flexformbuyer411", Password: authtest.Password, EmailVerified: true})
+		require.NoError(t, err)
+		buyer := authtest.User{User: u, Email: "flexformbuyer411@example.com", Password: authtest.Password}
 		price := ccbillMemberPrice(t, a.alpha)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", signIn(t, a.auth, buyer).AccessToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
 			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "archived-ccbill"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
-		status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, ccbillReservation(t, raw), "0778899001122334491", "0812233445566778861"))
+		require.NotNil(t, session.Payment.NextAction)
+		page, err := url.Parse(*session.Payment.NextAction.URL)
+		require.NoError(t, err)
+		require.True(t, cardguard.ContainsPAN(page.Query().Get("signature")), "the signature holds a card-like run")
+		sale := ccbillLateSale(a, ccbillReservation(t, raw), "0778899001122334491", "0812233445566778861")
+		sale["username"] = buyer.Username
+		status, body := ccbillNotice(t, a, "NewSaleSuccess", sale)
 		require.Equal(t, http.StatusOK, status, body)
-		complete, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		complete, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionComplete, complete.Status)
 		require.NotNil(t, complete.InvoiceID)
-		member := onlySubscription(t, a.alpha, customerOf(a.alice))
+		member := onlySubscription(t, a.alpha, customerOf(buyer))
 		require.Equal(t, billing.RailCCBill, member.Rail)
 
 		// The collection holds the FlexForm it opened and what it sold.
@@ -456,7 +592,7 @@ func TestBillingArchive(t *testing.T) {
 		state, ok := paid["rail_state"].(map[string]any)
 		require.True(t, ok, "%v", paid)
 		require.Equal(t, "critical-flex", state["flex_id"])
-		require.Equal(t, a.alice.Username, state["username"])
+		require.Equal(t, buyer.Username, state["username"])
 		require.Equal(t, "720", state["interval_hours"])
 		require.Contains(t, state, "recurring_billing_option_id")
 		require.Contains(t, state, "price_id")
@@ -464,15 +600,15 @@ func TestBillingArchive(t *testing.T) {
 		// The book exports and restores with the collection as it stood.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.Equal(t, paid, attempt(target))
-		restored, err := client.GetCheckoutSession(t.Context(), session.ID)
+		restored, err := client.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionComplete, restored.Status)
 		require.Equal(t, complete.InvoiceID, restored.InvoiceID)
 		require.Equal(t, complete.Payment.PaymentID, restored.Payment.PaymentID)
-		kept := onlySubscription(t, client, customerOf(a.alice))
+		kept := onlySubscription(t, client, customerOf(buyer))
 		require.Equal(t, member.ID, kept.ID)
 		require.Equal(t, billing.RailCCBill, kept.Rail)
 	})
@@ -484,9 +620,9 @@ func TestBillingArchive(t *testing.T) {
 		require.Len(t, provider.effects(t), 1)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world)
-		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		psps, err := client.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), client, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		require.Equal(t, "acct_e2e", psps.Items[0].AccountID)
@@ -506,7 +642,7 @@ func TestBillingArchive(t *testing.T) {
 		serveCheckoutPage(t, page, target.engine)
 		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
 		request := billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: input.Lines, PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done"}}
-		_, err = client.CreateCheckoutSession(t.Context(), "destination-checkout", request)
+		_, err = client.Checkouts().Create(t.Context(), "destination-checkout", request)
 		var held *billing.StatusError
 		require.ErrorAs(t, err, &held)
 		require.Equal(t, billing.CodeProviderWritesDisabled, held.Code)
@@ -514,7 +650,7 @@ func TestBillingArchive(t *testing.T) {
 		// Final source writers really stop before the operator authorizes the copy.
 		require.NoError(t, source.engine.Close(context.Background()))
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
-		session, err := client.CreateCheckoutSession(t.Context(), "destination-after-arm", request)
+		session, err := client.Checkouts().Create(t.Context(), "destination-after-arm", request)
 		require.NoError(t, err)
 		require.NotNil(t, session.PayURL)
 		address, err := url.Parse(*session.PayURL)
@@ -531,29 +667,29 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S04/unresolved-operation-refuses-export-without-changing-custody", func(t *testing.T) {
 		source, provider := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
-		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "held-work"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "held-work"}})
 		require.NoError(t, err)
 		// A live gate holds usage for an open request.
-		lease := newLease()
-		syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
+		stream := newStream()
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
 		var partial bytes.Buffer
-		err = source.alpha.ExportBillingArchive(t.Context(), &partial)
+		err = exportArchive(t.Context(), source.alpha, &partial)
 		require.Error(t, err)
 		require.Empty(t, partial.Bytes())
 		balance(t, source.alpha, customer, 1000, 0, 1000)
 		status, raw := source.request(t, "POST", "/v1/me/checkout-sessions", source.aliceToken, saleInput(t, source, provider), map[string]string{"Idempotency-Key": "after-failed-export"})
 		require.Equal(t, 201, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
-		syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease, Close: true})
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		balance(t, source.alpha, customer, 1000, 0, 1000)
 		require.NotEmpty(t, archiveBytes(t, source.alpha))
 	})
 	t.Run("OR-J31-S06/nmi-receipts-naming-their-card-move-with-the-book", func(t *testing.T) {
 		source, provider, customer := usageBillingWorld(t, false)
 		// A sale and a usage collection, each holding the receipt that names the card NMI reported.
-		product, err := source.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "archived-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
+		product, err := invoke[*billing.Product](t.Context(), source.alpha, "CreateProduct", billing.CreateProductParams{Key: "archived-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 		require.NoError(t, err)
-		price, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
+		price, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 		require.NoError(t, err)
 		sale := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
 			Payment: &billing.PaymentParams{Token: provider.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
@@ -564,8 +700,8 @@ func TestBillingArchive(t *testing.T) {
 		oneUsage(t, source.alpha, usageInput(customer, "archived-work", 3))
 		source.clock.Advance(time.Second)
 		runUsageDue(t, startFleet(t, source.world))
-		require.Eventually(t, func() bool {
-			rows, err := source.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		eventually(t, func() bool {
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), source.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		cards := func(w *world) map[string]string {
@@ -585,10 +721,10 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, held, cards(source.world))
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world, func(w *world) { w.deps.NMITransport = source.deps.NMITransport })
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.Equal(t, held, cards(target))
-		payment, err := client.GetPayment(t.Context(), *paid.Payment.PaymentID)
+		payment, err := client.Payments().Get(t.Context(), *paid.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, "5454", *payment.Card.Last4)
 	})
@@ -607,13 +743,13 @@ func TestBillingArchive(t *testing.T) {
 		_, err := provider.core.CompleteCheckoutSession(t.Context(), strings.TrimPrefix(*session.Payment.NextAction.URL, stripemock.CheckoutURL))
 		require.NoError(t, err)
 		var complete *billing.CheckoutSession
-		require.Eventually(t, func() bool {
-			complete, err = source.alpha.GetCheckoutSession(t.Context(), session.ID)
+		eventually(t, func() bool {
+			complete, err = source.alpha.Checkouts().Get(t.Context(), session.ID)
 			return err == nil && complete.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 20*time.Millisecond)
 		require.NotNil(t, complete.InvoiceID)
 		require.NotEmpty(t, complete.Lines)
-		paid, err := source.alpha.GetInvoice(t.Context(), *complete.InvoiceID)
+		paid, err := source.alpha.Invoices().Get(t.Context(), *complete.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Equal(t, &session.ID, paid.CheckoutSessionID)
@@ -621,14 +757,14 @@ func TestBillingArchive(t *testing.T) {
 
 		archive := archiveBytes(t, source.alpha)
 		_, client := archiveTarget(t, source.world)
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		restoredSession, err := client.GetCheckoutSession(t.Context(), session.ID)
+		restoredSession, err := client.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionComplete, restoredSession.Status)
 		require.Equal(t, complete.InvoiceID, restoredSession.InvoiceID)
 		require.Equal(t, complete.Lines, restoredSession.Lines)
-		restoredInvoice, err := client.GetInvoice(t.Context(), *restoredSession.InvoiceID)
+		restoredInvoice, err := client.Invoices().Get(t.Context(), *restoredSession.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, restoredInvoice.Status)
 		require.Equal(t, &session.ID, restoredInvoice.CheckoutSessionID)
@@ -642,7 +778,7 @@ func TestBillingArchive(t *testing.T) {
 		// its watch: a pending one stays with the deployment that watches the
 		// chain.
 		quietFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
@@ -656,11 +792,11 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, fleet.Stop(t.Context()))
 		sends := s.wire.sends()
 		pullAt := due.Add(pullMargin)
-		advanceTo(target, pullAt)
+		target.clock.advanceTo(pullAt)
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
 		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var reason string
 			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND blocked_by = 'merchant.readonly'").Scan(&reason)
 			return err == nil && strings.Contains(reason, "writes are readonly")
@@ -668,19 +804,19 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, fleet.Stop(t.Context()))
 		require.Equal(t, sends, s.wire.sends(), "a restored pull sends nothing before the operator arms")
 		armedAt := pullAt.Add(5 * time.Minute)
-		advanceTo(target, armedAt)
+		target.clock.advanceTo(armedAt)
 		// Raising the writes releases the pull: the workers stopped, it runs
 		// once they start.
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		// A restored merchant's rebills are held as a new one's: they wait for their own release.
 		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
-			current, err := client.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			current, err := client.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(armedAt.Add(168*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond, "the restored pull renews the period once the writes are raised")
 		require.Equal(t, sends+1, s.wire.sends())
-		payments, err := client.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), client, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 2, "the restored subscribe payment and one renewal")
 		require.EqualValues(t, 20_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
@@ -691,7 +827,7 @@ func TestBillingArchive(t *testing.T) {
 		_, sub := s.subscribe(t)
 		merchant := s.alpha.MerchantID()
 		fleet := quietFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
@@ -701,7 +837,7 @@ func TestBillingArchive(t *testing.T) {
 		// The cranker pulls her first renewal.
 		require.NoError(t, fleet.Stop(t.Context()))
 		sends := s.wire.sends()
-		advanceTo(s.world, sub.CurrentPeriodEndsAt.Add(pullMargin))
+		s.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(pullMargin))
 		renewedAt := s.clock.Now()
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
@@ -749,16 +885,16 @@ func TestBillingArchive(t *testing.T) {
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		sends = s.wire.sends()
-		advanceTo(target, renewedAt.Add(168*time.Hour+pullMargin))
+		target.clock.advanceTo(renewedAt.Add(168*time.Hour + pullMargin))
 		nextAt := target.clock.Now()
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
-			current, err := client.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			current, err := client.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(nextAt.Add(168*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond, "the restored subscription's next pull renews it")
 		require.Equal(t, sends+1, s.wire.sends())
-		payments, err := client.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), client, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 3, "the subscribe, the source's renewal and the destination's")
 		require.EqualValues(t, 30_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))

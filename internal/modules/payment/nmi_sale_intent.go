@@ -329,7 +329,7 @@ func (h *NMISaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingProv
 	// is written before the fence, so a fenced sale always carries it.
 	store := intents.NewStore(h.database())
 	if in.Rail != string(models.RailStripe) {
-		if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Sale.now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Sale.now().Format(time.RFC3339Nano)); err != nil {
 			return intents.Ambiguous("cannot retain sale submission time: " + err.Error()), false
 		}
 	}
@@ -628,7 +628,7 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			outcome.Evidence = saleResultEvidence(evidence)
 			return nil
 		}
-		now := h.Sale.now().UTC()
+		now := h.Sale.now()
 		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleUnresolvedFinding, in.ID.String()); err != nil {
 			return err
 		}

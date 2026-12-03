@@ -88,10 +88,11 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 		if row.ID != p.OperationID {
 			return apperr.Conflictf("purchase key belongs to another accepted purchase")
 		}
-		// The sale is its payable's collection from the start: the live
+		// The sale is its payable's collection from its acceptance, on the
+		// application's clock (created_at is the database's): the live
 		// collection index refuses a second while it runs.
 		n, err := d.Gen(ctx).BindCollection(ctx, gen.BindCollectionParams{MerchantID: p.MerchantID, ID: row.ID, CustomerID: customer,
-			InvoiceID: uuidPtrOrNil(terms.InvoiceID), CheckoutSessionID: uuidPtrOrNil(terms.CheckoutSessionID), Amount: terms.Amount, Currency: terms.Currency, Now: row.CreatedAt})
+			InvoiceID: uuidPtrOrNil(terms.InvoiceID), CheckoutSessionID: uuidPtrOrNil(terms.CheckoutSessionID), Amount: terms.Amount, Currency: terms.Currency, Now: terms.AcceptedAt})
 		if err != nil {
 			return err
 		}

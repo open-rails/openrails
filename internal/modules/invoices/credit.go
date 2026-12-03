@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -32,7 +32,7 @@ func fundCreditLine(ctx context.Context, d *db.DB, line gen.BillingInvoiceLine, 
 	}
 	expires := now.AddDate(0, 0, credit.ExpiresAfterDays)
 	_, err = purchasedcredits.New(d, clock).Fund(ctx, purchasedcredits.Params{
-		CustomerID: identity.CustomerID(line.CustomerID), PaymentID: paymentID, ProductID: models.DerefUUID(line.ProductID), InvoiceLineID: line.ID,
+		CustomerID: billing.CustomerID(line.CustomerID), PaymentID: paymentID, ProductID: models.DerefUUID(line.ProductID), InvoiceLineID: line.ID,
 		Amount: credit.Amount * quantity, PaidAmount: line.Amount, Currency: credit.Currency, StartsAt: now, ExpiresAt: &expires,
 		Description: line.Description,
 	})

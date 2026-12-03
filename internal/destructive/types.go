@@ -91,7 +91,7 @@ func Digest(terms any) string {
 }
 
 // Command is a validated logical action. Key binds its existing idempotency
-// key or target lifecycle revision; a re-cancel after resume uses a new key.
+// key or its target's row version; a re-cancel after resume uses a new key.
 type Command struct {
 	origin     string
 	MerchantID uuid.UUID

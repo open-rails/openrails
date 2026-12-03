@@ -1,11 +1,11 @@
 -- name: CreateUsageDelivery :one
-INSERT INTO billing.usage_deliveries (merchant_id, lease_id, customer_ids, events)
+INSERT INTO billing.usage_deliveries (merchant_id, stream_id, customer_ids, events)
 VALUES ($1, $2, $3, $4)
 RETURNING id;
 
--- name: ListLeaseUsageDeliveries :many
+-- name: ListStreamUsageDeliveries :many
 SELECT id FROM billing.usage_deliveries
-WHERE merchant_id = $1 AND lease_id = $2
+WHERE merchant_id = $1 AND stream_id = $2
 ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
 

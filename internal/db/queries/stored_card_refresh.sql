@@ -22,6 +22,28 @@ WHERE due_at > '-infinity' AND due_at <= sqlc.arg(now)::timestamptz
 ORDER BY due_at, merchant_id, payment_method_id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- A vault's card settings changed: a page, after the cursor, of its active
+-- cards a live subscription renews on, each due for a look by due_at, when
+-- every replica serves the change.
+-- name: MarkVaultStoredCardChecks :many
+INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
+SELECT pm.merchant_id, pm.id, sqlc.arg(due_at)::timestamptz
+FROM billing.custodians v
+JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.custodian_id = v.id
+WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.key = sqlc.arg(custodian_key)::text
+  AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
+  AND pm.id > sqlc.arg(after_payment_method_id)::uuid
+  AND EXISTS (SELECT 1 FROM billing.subscriptions s
+      LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
+      WHERE s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
+        AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
+        AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
+        AND s.current_period_ends_at IS NOT NULL)
+ORDER BY pm.id
+LIMIT sqlc.arg(row_limit)::int
+ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = LEAST(stored_card_checks.due_at, EXCLUDED.due_at)
+RETURNING payment_method_id;
+
 -- name: PlanStoredCardCheck :execrows
 UPDATE billing.stored_card_checks SET due_at = sqlc.arg(due_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id) AND payment_method_id = sqlc.arg(payment_method_id);

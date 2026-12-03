@@ -17,7 +17,7 @@ func applyCatalog(ctx context.Context, shop *openrails.Client, path string, out 
 	if err != nil {
 		return err
 	}
-	receipt, err := shop.ApplyCatalog(ctx, products)
+	receipt, err := shop.Catalog().Apply(ctx, products)
 	if err != nil {
 		return err
 	}

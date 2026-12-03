@@ -170,6 +170,8 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 // Restore validates and inserts billing rows in one PostgreSQL transaction.
 // It discards imported ClickHouse usage if that transaction fails.
 // A matching committed receipt is a no-op even if the target has since advanced.
+// in is read inside the transaction, under the merchant-row lock: pass a local
+// spool, never a client's stream.
 func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.Reader) (Result, error) {
 	var result Result
 	if database == nil || id.IsZero() {
@@ -275,14 +277,10 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		if err := q.SetCatalogRevision(ctx, gen.SetCatalogRevisionParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision}); err != nil {
 			return err
 		}
-		invalidReceipts, err := q.CatalogApplicationsAfterRevisionExist(ctx, gen.CatalogApplicationsAfterRevisionExistParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision})
-		if err != nil {
+		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		if invalidReceipts {
-			return &Error{Code: "integrity", Table: "catalog_applications"}
-		}
-		if err := validateReferences(ctx, tx, id); err != nil {
+		if err := refuseFuturePayments(ctx, tx, id, db.BusinessTimeOf(q, restoreNow)); err != nil {
 			return err
 		}
 		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())

@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
@@ -109,7 +108,7 @@ func TestReplicaSet(t *testing.T) {
 		set := newReplicaSet(t, w, 3, nil)
 		set.start(t, false)
 		const kind = "openrails.billing_pass"
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, job := range set.jobs(t, kind) {
 				if job.State == rivertype.JobStateCompleted {
 					return true
@@ -117,7 +116,7 @@ func TestReplicaSet(t *testing.T) {
 			}
 			return false
 		}, time.Minute, 100*time.Millisecond, "the one leader queues the billing pass at once and a replica runs it")
-		require.Never(t, func() bool { return len(set.jobs(t, kind)) > 1 }, 5*time.Second, 100*time.Millisecond, "no other replica queues one")
+		holds(t, func() bool { return len(set.jobs(t, kind)) <= 1 }, 5*time.Second, 100*time.Millisecond, "no other replica queues one")
 		var leaders int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_leader"}.Sanitize()).Scan(&leaders))
 		require.Equal(t, 1, leaders, "one leader for every replica")
@@ -154,7 +153,7 @@ func TestReplicaSet(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		set := newReplicaSet(t, a.world, 3, nil)
 		set.start(t, true)
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
 		renewalSettled(t, a, p, sub, due)
 	})
@@ -165,7 +164,7 @@ func TestReplicaSet(t *testing.T) {
 		bought := stripeWritesByKey(p.core)
 		set := newReplicaSet(t, a.world, 3, nil)
 		set.start(t, true)
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
 		operations := set.jobs(t, "openrails.provider_operation")
 		require.NotEmpty(t, operations, "the renewal is a provider operation")
@@ -187,11 +186,17 @@ func TestReplicaSet(t *testing.T) {
 
 	t.Run("OR-J04-S106/a-webhook-delivered-to-every-replica-is-applied-once", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
+		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		set := newReplicaSet(t, tw.world, 3, nil)
 		set.mount(t, openrails.Routes{Auth: tw.auth.Authenticator()})
 		set.start(t, true)
+		// A schedule NMI holds on a price no product maps: it lands as one
+		// orphan, however many replicas the notice reaches.
+		vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		tw.ownVault(t, customerOf(tw.alice), vault)
+		sub := tw.nmiSchedule(t, vault, "gold", "20.00")
 		set.atOnce(t, func(_ int, r *replica) {
-			nmiNotice(t, r.url, "evt_every_replica", "recurring.subscription.add", map[string]any{"subscription_id": "sub_every_replica"})
+			nmiNotice(t, r.url, "evt_every_replica", "recurring.subscription.add", map[string]any{"subscription_id": sub})
 		})
 		set.settle(t, kindConverge, kindPlace)
 		var ops, rows int
@@ -234,7 +239,7 @@ func TestReplicaSet(t *testing.T) {
 
 		charged := len(p.effects(t))
 		writes := len(p.core.Mutations(""))
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
 		require.Len(t, p.effects(t), charged, "no renewal is charged")
 		require.Len(t, p.core.Mutations(""), writes, "and nothing is written to Stripe")
@@ -246,7 +251,7 @@ func TestReplicaSet(t *testing.T) {
 		_, open = replicaFinding(t, a.world, a.alpha.MerchantID())
 		require.False(t, open, "resolved once they agree")
 		require.False(t, posture(a.alpha.MerchantID()).ReadOnly())
-		advanceTo(a.world, nextHour(a.clock.Now()))
+		a.clock.advanceTo(nextHour(a.clock.Now()))
 		set.replicas = set.replicas[:1]
 		passOnEveryReplica(t, set)
 		renewalSettled(t, a, p, sub, due)
@@ -270,17 +275,17 @@ func TestReplicaSet(t *testing.T) {
 			require.Equal(t, "critical", severity)
 		}
 		charged := len(p.effects(t))
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
 		require.Len(t, p.effects(t), charged, "no renewal is charged")
 	})
 
 	t.Run("OR-J04-S110/replicas-whose-clocks-differ-by-five-minutes-never-take-each-others-live-claim", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		ahead := clockwork.NewFakeClockAt(a.clock.Now().Add(5 * time.Minute))
+		ahead := newBusinessClock(t, a.clock.Now().Add(5*time.Minute))
 		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Clock = ahead })
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		var id uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
@@ -334,18 +339,18 @@ func TestReplicaSet(t *testing.T) {
 			set.settle(t, "openrails.billing_pass", "openrails.merchant_due", "openrails.provider_operation")
 		}
 		missed := due.Add(24*time.Hour + 20*time.Minute)
-		advanceTo(a.world, missed)
-		advanceTo(a.world, nextHour(missed))
+		a.clock.advanceTo(missed)
+		a.clock.advanceTo(nextHour(missed))
 		fire()
-		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
 			"NMI is asked about the overdue renewal once and its skip handed to collection")
-		advanceTo(a.world, nextHour(a.clock.Now()))
+		a.clock.advanceTo(nextHour(a.clock.Now()))
 		fire()
 		nmiRenewalReadback(t, a, p, sub)
 	})
 
 	t.Run("OR-J04-S112/replicas-of-different-versions-raise-the-finding-hold-nothing-and-leave-a-newer-kind-to-the-newer-build", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, fullWrites)
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, true)
 		// The second replica reports another build, as a host deployed ahead
@@ -371,10 +376,10 @@ func TestReplicaSet(t *testing.T) {
 		require.NoError(t, err)
 		job, err := producer.Insert(t.Context(), registeredJob{KindName: "openrails.from_a_newer_build"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
-		require.Never(t, func() bool {
+		holds(t, func() bool {
 			row, err := set.replicas[0].river.JobGet(t.Context(), job.Job.ID)
 			require.NoError(t, err)
-			return row.State != rivertype.JobStateAvailable || row.Attempt > 0
+			return row.State == rivertype.JobStateAvailable && row.Attempt == 0
 		}, 5*time.Second, 100*time.Millisecond)
 	})
 
@@ -382,26 +387,33 @@ func TestReplicaSet(t *testing.T) {
 		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		const otherBase = "https://billing-other-host.example.test"
 		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) { cfg.PublicURL = otherBase })
-		set.start(t, true)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		first, other := set.replicas[0], set.replicas[1]
+		// The host at the other URL works the queue first and registers the
+		// endpoint at its own callback.
+		other.river = engineRiver(t, other.engine)
+		other.river.PeriodicJobs().Clear()
+		require.NoError(t, other.engine.Start(t.Context()))
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
-		set.settle(t, riverjobs.KindStripeWebhookReconcile)
-		endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
-		require.Len(t, endpoints, 1, "one endpoint for the account")
-		registered := endpoints[0]["url"]
-		require.Contains(t, []any{stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e", otherBase + "/v1/webhooks/stripe/acct_e2e"}, registered,
-			"at the callback of the replica that registered it")
+		otherURL := otherBase + "/v1/webhooks/stripe/acct_e2e"
+		eventually(t, func() bool {
+			endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
+			return len(endpoints) == 1 && endpoints[0]["url"] == otherURL &&
+				len(stripeWebhookPasses(t, other.river, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled)) == 0
+		}, 20*time.Second, 20*time.Millisecond, "one endpoint, at the callback of the replica that registered it")
 		writes := len(p.provider.core.Mutations(""))
-		// Each replica's registration runs again: neither moves it.
-		for _, r := range set.replicas {
-			rt := engine.Graph(r.engine).Runtime
-			worker := riverjobs.StripeWebhookReconcileWorker{StripeClients: rt.StripeClients, DB: rt.DB, Config: rt.Config, Merchants: rt.Merchants, Clock: rt.Clock, Log: slog.Default()}
-			require.NoError(t, worker.Work(t.Context(), &river.Job[riverjobs.StripeWebhookReconcileArgs]{JobRow: &rivertype.JobRow{},
-				Args: riverjobs.StripeWebhookReconcileArgs{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.ID.UUID()}}))
-		}
-		endpoints = p.provider.core.WebhookEndpoints("acct_e2e")
+		// It stops working jobs but still serves, so its URL is a live
+		// replica's; the host at the world's URL runs the registration again.
+		require.NoError(t, other.river.Stop(t.Context()))
+		first.river = engineRiver(t, first.engine)
+		first.river.PeriodicJobs().Clear()
+		require.NoError(t, first.engine.Start(t.Context()))
+		job, err := first.river.Insert(t.Context(), riverjobs.StripeWebhookReconcileArgs{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.ID.UUID()}, nil)
+		require.NoError(t, err)
+		require.Equal(t, rivertype.JobStateCompleted, set.awaitFinal(t, job.Job.ID).State)
+		endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
 		require.Len(t, endpoints, 1)
-		require.Equal(t, registered, endpoints[0]["url"])
+		require.Equal(t, otherURL, endpoints[0]["url"], "the other replica's endpoint is kept")
 		require.Len(t, p.provider.core.Mutations(""), writes, "nothing is written to Stripe")
 	})
 
@@ -412,7 +424,7 @@ func TestReplicaSet(t *testing.T) {
 			return billing.MerchantDeclaration{MerchantDocument: doc}
 		}
 		const shared = "slug: alpha\ndisplay_name: Alpha\n"
-		w := newWorld(t, func(w *world) { setCfgMerchant(&w.cfg, "alpha", declared(shared)) })
+		w := newWorld(t, fullWrites, func(w *world) { setCfgMerchant(&w.cfg, "alpha", declared(shared)) })
 		set := newReplicaSet(t, w, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
 			// Another build reads the same document into what it knows: here
 			// a setting its decoding fills.
@@ -451,7 +463,7 @@ func TestReplicaSet(t *testing.T) {
 		w := newWorld(t)
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, false)
-		require.Eventually(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) == 1 }, time.Minute, 100*time.Millisecond)
+		eventually(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) == 1 }, time.Minute, 100*time.Millisecond)
 		// A process running only OpenRails, no host jobs of its own, joins
 		// the running set on the same database, Redis and configuration.
 		alone, err := openrails.New(t.Context(), w.cfg, w.deps)
@@ -467,7 +479,7 @@ func TestReplicaSet(t *testing.T) {
 			_, open := replicaFinding(t, w, m)
 			require.False(t, open)
 		}
-		require.Never(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) > 1 }, 5*time.Second, 100*time.Millisecond,
+		holds(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) <= 1 }, 5*time.Second, 100*time.Millisecond,
 			"joining queues no second pass")
 		var leaders int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_leader"}.Sanitize()).Scan(&leaders))
@@ -497,13 +509,14 @@ func TestWithoutLeases(t *testing.T) {
 		sales := p.core.Sales()
 		require.Len(t, sales, 1)
 		sale := sales[0]
-		receipts, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, receipts.Items, 1)
 		receipt := receipts.Items[0]
 		since, until := sale.At.Add(-time.Hour), sale.At.Add(time.Hour)
-		// NMI no longer lists the sale, and its receipt lands while the prune
-		// reads NMI.
+		// NMI no longer lists the sale, but lists another in the window, and
+		// the sale's receipt lands while the prune reads NMI.
+		p.core.AddSale(nmimock.Sale{Vault: sale.Vault, Amount: "5.00", At: sale.At.Add(-30 * time.Minute)})
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Hidden = true })
 		landed := func(f reconcile.RailFetcher) reconcile.RailFetcher {
 			return duringRead{RailFetcher: f, land: func() {
@@ -521,15 +534,14 @@ func TestWithoutLeases(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		ccbillRebills(t, w, dataLink, []time.Time{w.clock.Now().Truncate(time.Second).Add(-3 * time.Hour)})
 		// A sandbox account's DataLink is not paced: a paced refresh queued
 		// while it was is left with nothing to read.
 		rt := engine.Graph(w.engine).Runtime
 		refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
 			StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Verifier: worldVerifier(w), Log: slog.Default()}
-		psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		mid, psp := w.alpha.MerchantID().UUID(), psps.Items[0].ID.UUID()

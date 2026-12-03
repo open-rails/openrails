@@ -219,7 +219,7 @@ func (s *CollectionService) ccbillStandIns(ctx context.Context, price *models.Pr
 func sameSaleTerms(a, b *models.Price) bool {
 	eq := func(x, y *int) bool { return x == nil && y == nil || x != nil && y != nil && *x == *y }
 	return a.Amount == b.Amount && a.Currency == b.Currency && eq(a.BillingIntervalHours, b.BillingIntervalHours) && eq(a.BillingIntervalMonths, b.BillingIntervalMonths) && eq(a.AccessDurationHours, saleAccessHours(b)) &&
-		a.TrialUnitAmount == nil && b.TrialUnitAmount == nil && a.Quantity == nil && b.Quantity == nil
+		a.Quantity == nil && b.Quantity == nil
 }
 
 // A CCBill default is its declared fixed service interval. Calendar providers
@@ -340,6 +340,8 @@ type InvoicePayInput struct {
 	Identify func(context.Context, *CustomerIdentity) error
 	Prices   []*models.Price
 	Products []*models.Product
+	// KeepDefault: the card pays without becoming the customer's default.
+	KeepDefault bool
 }
 
 // InvoiceCard is a card just entered in a PSP's own fields: its single-use
@@ -568,7 +570,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 		}
 	}
 	if card == nil {
-		method, err := s.paymentMethodService.ValidatePaymentMethodOperation(ctx, methodID, in.User.ID)
+		method, err := paymentmethods.NewPaymentMethodRepo(s.db).ValidatePaymentMethodOperation(ctx, methodID, in.User.ID)
 		if err != nil {
 			if errors.Is(err, paymentmethods.ErrPaymentMethodNotFound) || errors.Is(err, paymentmethods.ErrPaymentMethodAccessDenied) {
 				return InvoiceCharge{}, fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
@@ -642,7 +644,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
-		now := s.now().UTC().Truncate(time.Microsecond)
+		now := s.now()
 		attempt, err := s.lockPayable(ctx, d, mid.UUID(), document, now)
 		if err != nil {
 			return err
@@ -652,7 +654,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 			RequestFingerprint:     fingerprint, Provider: target.Rail, PSP: target.PSP,
 			Amount: attempt.Amount, Currency: attempt.Currency, Description: description,
 			UserID: document.customer.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoiceID, CheckoutSessionID: sessionID, Recurring: document.recurring,
-			ClientNetwork: network,
+			ClientNetwork: network, KeepDefault: in.KeepDefault,
 		}
 		var charged *uuid.UUID
 		if card != nil {
@@ -970,13 +972,15 @@ func invoiceSaleFingerprint(invoice uuid.UUID, in InvoicePayInput, key string) s
 }
 
 // checkoutCardFingerprint binds a key to the checkout card request, including
-// card storage choice and billing details. The provider intent retains its hash.
+// card storage and default choices and billing details. The provider intent
+// retains its hash.
 func checkoutCardFingerprint(id uuid.UUID, in InvoicePayInput) (string, error) {
 	raw, err := json.Marshal(struct {
-		ID, Method uuid.UUID
-		Card       *InvoiceCard
-		Key        string
-	}{ID: id, Method: in.PaymentMethodID, Card: in.Card, Key: in.Key})
+		ID, Method  uuid.UUID
+		Card        *InvoiceCard
+		Key         string
+		KeepDefault bool
+	}{ID: id, Method: in.PaymentMethodID, Card: in.Card, Key: in.Key, KeepDefault: in.KeepDefault})
 	if err != nil {
 		return "", err
 	}
@@ -1175,7 +1179,7 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 		}
 		paid := invoices.Charge{PaymentID: p.PaymentID, OperationID: in.ID, PSPID: *in.PspID, Rail: in.Rail,
 			TransactionID: receipt.TransactionID(), Amount: p.Amount, Currency: p.Currency, PurchasedAt: p.AcceptedAt,
-			TokenType: saleTokenType(p), Metadata: metadata, Cites: p.Instrument.Mandate, StoringRef: storing, Reuse: reuse}
+			TokenType: saleTokenType(p), Metadata: metadata, Cites: p.Instrument.Mandate, StoringRef: storing, Reuse: reuse, KeepDefault: p.KeepDefault}
 		switch {
 		case method != nil:
 			paid.PaymentMethodID = *method

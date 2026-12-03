@@ -192,7 +192,7 @@ func (s *MoneyService) OpenDueRenewalInvoice(ctx context.Context, subscriptionID
 		if err != nil || !subscriptions.EngineRenewalDue(sub, at) {
 			return err
 		}
-		terms, err := intents.PrepareEngineRenewalTerms(ctx, d, sub, at)
+		terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, at)
 		if err != nil {
 			return err
 		}
@@ -319,7 +319,7 @@ func (s *MoneyService) quoteCollection(ctx context.Context, d *db.DB, sub *model
 	if err != nil {
 		return quote, err
 	}
-	terms, err := intents.PrepareEngineRenewalTerms(ctx, d, sub, admittedAt)
+	terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, admittedAt)
 	if err != nil {
 		return quote, err
 	}

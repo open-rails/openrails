@@ -46,14 +46,8 @@ func TestProviderReads(t *testing.T) {
 	})
 
 	t.Run("OR-J60-S11/a-ccbill-decline-states-no-amount-and-its-attempt-records-none", func(t *testing.T) {
-		a := ccbillWebhookWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			at := now.Truncate(24 * time.Hour).Add(time.Hour)
-			if at.After(now) {
-				at = at.Add(-24 * time.Hour)
-			}
-			w.clock.Advance(at.Sub(now))
-		})
+		// One in the morning, UTC.
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(time.Hour)) })
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
@@ -63,7 +57,7 @@ func TestProviderReads(t *testing.T) {
 
 		// CCBill declines the rebill: its RenewalFailure names no amount or
 		// currency.
-		a.clock.Advance(ccbillPaidThrough(paid).Add(time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(ccbillPaidThrough(paid).Add(time.Hour))
 		const declined = "0912233445566779911"
 		status, body := ccbillNotice(t, a, "RenewalFailure", map[string]any{"subscriptionId": ccbillStored, "transactionId": declined,
 			"failureReason": "Insufficient funds", "failureCode": "BE-140", "renewalDate": paid.Format(time.DateOnly), "nextRetryDate": paid.Add(72 * time.Hour).Format(time.DateOnly)})
@@ -79,7 +73,7 @@ func TestProviderReads(t *testing.T) {
 		require.NotNil(t, due, "the decline attempted a renewal")
 		// The import's sale was CCBill's rebill of the period before: the
 		// decline's renewal is the one due since.
-		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueSince: now})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueSince: now})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)
 		require.True(t, renewals.Items[0].DueAt.Equal(*due))
@@ -97,13 +91,13 @@ func TestPSPImportReads(t *testing.T) {
 	}
 
 	t.Run("OR-J60-S06/a-stripe-subscription-that-ended-before-the-history-read-ends-undated-not-at-its-start", func(t *testing.T) {
-		iw := bootImportWorldDeclaring(t, true, func(w *world) { w.clock.Advance(-200 * 24 * time.Hour) }, "stripe")
+		iw := bootImportWorldDeclaring(t, true, nil, "stripe")
 		iw.api = iw.alpha
 		iw.stripe.AddProduct("prod_basic", "Basic")
 		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
 		day := 24 * time.Hour
 		t0 := iw.clock.Now().Truncate(time.Second)
-		at := func(d time.Duration) { iw.clock.Advance(t0.Add(d).Sub(iw.clock.Now())) }
+		at := func(d time.Duration) { iw.clock.advanceTo(t0.Add(d)) }
 		// Carol paid two months, then went unpaid: Stripe states no end.
 		carol := iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil), "pm_alice", "price_basic", 999, t0, t0.Add(30*day))
 		at(30 * day)
@@ -118,9 +112,9 @@ func TestPSPImportReads(t *testing.T) {
 		// The history read begins long after her last charge.
 		since := t0.Add(100 * day)
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since})
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
 		require.NoError(t, err)
-		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
+		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
 		requireLanded(t, iw.apply(t, imp.ID)[carol])
@@ -178,12 +172,12 @@ func TestPSPImportReads(t *testing.T) {
 		iw.stripe.RenewSubscription(sub, true)
 		iw.stripe.RenewSubscription(sub, true)
 		iw.start(t)
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
-		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "gold", Key: "stripe-gold", PSP: "stripe", PriceID: "price_gold"})
+		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "gold", Key: "stripe-gold", PSP: "stripe", PriceID: "price_gold"})
 		require.NoError(t, err)
 		alice := customerOf(iw.alice)
-		res, err := iw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
+		res, err := iw.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
 			Customers:      []billing.DeclaredCustomer{{Customer: alice}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card", Customer: alice, Rail: "stripe", RailCustomerRef: customer, RailMethodRef: "pm_alice"}}})
 		require.NoError(t, err)
@@ -194,7 +188,7 @@ func TestPSPImportReads(t *testing.T) {
 		rt := embedded.Graph(iw.engine).Runtime
 		database, err := producerDB(iw.pool, iw.schema)
 		require.NoError(t, err)
-		psps, err := iw.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), iw.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		builder := reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
@@ -219,13 +213,13 @@ func TestPSPImportReads(t *testing.T) {
 	})
 
 	t.Run("OR-J60-S12/a-paused-stripe-subscription-lands-live-until-stripe-says-otherwise", func(t *testing.T) {
-		iw := bootImportWorldDeclaring(t, true, func(w *world) { w.clock.Advance(-60 * 24 * time.Hour) }, "stripe")
+		iw := bootImportWorldDeclaring(t, true, nil, "stripe")
 		iw.api = iw.alpha
 		iw.stripe.AddProduct("prod_basic", "Basic")
 		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
 		day := 24 * time.Hour
 		t0 := iw.clock.Now().Truncate(time.Second)
-		at := func(d time.Duration) { iw.clock.Advance(t0.Add(d).Sub(iw.clock.Now())) }
+		at := func(d time.Duration) { iw.clock.advanceTo(t0.Add(d)) }
 		// Stripe paused Alice's subscription: a payment method resumes it.
 		paused := iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil), "pm_alice", "price_basic", 999, t0, t0.Add(30*day))
 		at(30 * day)
@@ -234,9 +228,9 @@ func TestPSPImportReads(t *testing.T) {
 		iw.start(t)
 
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
 		require.NoError(t, err)
-		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
+		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
 		requireLanded(t, iw.apply(t, imp.ID)[paused])

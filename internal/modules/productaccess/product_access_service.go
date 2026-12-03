@@ -8,10 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/open-rails/openrails/internal/destructive"
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/open-rails/openrails/internal/destructive"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -53,12 +54,7 @@ func NewService(database *db.DB, clocks ...clockwork.Clock) *Service {
 // SetClock overrides the service clock (tests).
 func (s *Service) SetClock(c clockwork.Clock) { s.clock = timeutil.FirstClock(c) }
 
-func (s *Service) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now()
-}
+func (s *Service) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // Grant is one free product grant. Exactly one of EndsAt and Hours, or
 // neither for an indefinite grant. Hours extends after the customer's latest
@@ -215,7 +211,7 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		if err := local.RevokeAccess(ctx, entitlements.RevokeAccessParams{AccessID: &current.ID, Reason: reason, AsOf: asOf}); err != nil {
 			return true, err
 		}
-		if err := tellAccessEnded(ctx, txDB, local, command.MerchantID, accessID, s.now().UTC()); err != nil {
+		if err := tellAccessEnded(ctx, txDB, local, command.MerchantID, accessID, s.now()); err != nil {
 			return true, err
 		}
 		return true, convergejob.Queue(ctx, txDB, billing.MerchantID(command.MerchantID), window.CustomerID)
@@ -292,7 +288,7 @@ func (s *Service) HasPermanentAccess(ctx context.Context, customer, product uuid
 	if err != nil {
 		return false, err
 	}
-	return s.db.Gen(ctx).HasPermanentProductAccess(ctx, gen.HasPermanentProductAccessParams{MerchantID: mid.UUID(), CustomerID: customer, ProductID: product, AtTime: s.now().UTC()})
+	return s.db.Gen(ctx).HasPermanentProductAccess(ctx, gen.HasPermanentProductAccessParams{MerchantID: mid.UUID(), CustomerID: customer, ProductID: product, AtTime: s.now()})
 }
 
 // Filter selects windows: of these customers and products (nil: any), live
@@ -315,7 +311,7 @@ func (s *Service) ListPage(ctx context.Context, f Filter, after *uuid.UUID, limi
 		return nil, false, err
 	}
 	rows, err := s.db.Gen(ctx).ListProductAccessPage(ctx, gen.ListProductAccessPageParams{
-		MerchantID: mid.UUID(), CustomerIds: f.Customers, ProductIds: f.Products, LiveOnly: f.LiveOnly, AtTime: s.now().UTC(), AfterID: after, FetchLimit: int32(limit + 1),
+		MerchantID: mid.UUID(), CustomerIds: f.Customers, ProductIds: f.Products, LiveOnly: f.LiveOnly, AtTime: s.now(), AfterID: after, FetchLimit: int32(limit + 1),
 	})
 	if err != nil {
 		return nil, false, err

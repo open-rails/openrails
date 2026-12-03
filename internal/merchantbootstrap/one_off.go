@@ -10,6 +10,7 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
@@ -58,6 +59,12 @@ func OpenMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, cl
 		return nil, err
 	}
 	svc.WithPlatformVaultStore(conn.PlatformKV)
+	// A settings change queues its follow-up with its history entry, for the fleet.
+	if err := database.BindInsertOnlyRiver(ctx, config.RiverSchemaName(cfg)); err != nil {
+		closeAll()
+		return nil, err
+	}
+	svc.WithJobs(database)
 	svc.StripeClients = stripeapi.NewFactory(nil, controls.View{DB: database})
 	if vault, ok := source.(*merchantdocs.VaultSource); ok {
 		key, err := vault.FingerprintKey(ctx)

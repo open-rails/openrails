@@ -4,20 +4,30 @@ package critical_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	vaultapi "github.com/hashicorp/vault/api"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,6 +51,268 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+			require.NoError(t, err)
+		})
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := listener.Addr().(*net.TCPAddr).Port
+		redisListener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		redisAddr := redisListener.Addr().String()
+		require.NoError(t, redisListener.Close())
+		require.NoError(t, listener.Close())
+		cmd := hostCLICommand(t, w, map[string]any{
+			"port":       port,
+			"public_url": criticalPublicURL,
+			"auth":       map[string]any{"keys": map[string]any{"path": keys}},
+			"redis":      map[string]string{"url": "redis://" + redisAddr + "/0"},
+			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + w.schema},
+		}, "run-server", "--no-workers")
+		log := &lockedBuffer{}
+		cmd.Stderr = log
+		require.NoError(t, cmd.Start())
+		done := make(chan struct{})
+		var waitErr error
+		go func() {
+			waitErr = cmd.Wait()
+			close(done)
+		}()
+		t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+		serverURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+		client := &http.Client{Timeout: 5 * time.Second}
+		eventually(t, func() bool {
+			response, err := client.Get(serverURL + "/health/live")
+			if err != nil {
+				return false
+			}
+			defer response.Body.Close()
+			return response.StatusCode == http.StatusOK
+		}, 90*time.Second, 200*time.Millisecond, "the server listens without workers: %s", log)
+		for i := range 5 {
+			requestID := fmt.Sprintf("critical-readiness-%d", i)
+			request, err := http.NewRequest(http.MethodGet, serverURL+"/health/ready", nil)
+			require.NoError(t, err)
+			request.Header.Set("X-Request-ID", requestID)
+			response, err := client.Do(request)
+			require.NoError(t, err)
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, response.Body.Close())
+			require.NoError(t, err)
+			require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, "%s", body)
+			require.Equal(t, requestID, response.Header.Get("X-Request-ID"))
+			var envelope struct {
+				Error billing.ErrorDetails `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(body, &envelope))
+			same(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
+		}
+		eventually(t, func() bool {
+			return strings.Contains(log.String(), "redis: connection pool: failed to dial after")
+		}, 15*time.Second, 100*time.Millisecond, "unreachable Redis emits an internal pool log: %s", log)
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		select {
+		case <-done:
+			require.NoError(t, waitErr, "%s", log)
+		case <-time.After(15 * time.Second):
+			t.Fatalf("server did not stop: %s", log)
+		}
+		redisWarnings, readinessWarnings := 0, 0
+		for _, line := range strings.Split(strings.TrimSpace(log.String()), "\n") {
+			var entry map[string]any
+			if !assert.NoError(t, json.Unmarshal([]byte(line), &entry), "stderr must contain only JSON objects: %s", line) {
+				continue
+			}
+			require.NotNil(t, entry, "stderr must contain only JSON objects: %s", line)
+			message, _ := entry["msg"].(string)
+			if message == "not ready" || message == "draining" {
+				assert.NotEqual(t, "ERROR", entry["level"], "no error per readiness probe: %s", line)
+			}
+			if strings.Contains(message, "redis: connection pool: failed to dial after") {
+				assert.Equal(t, "WARN", entry["level"], line)
+				redisWarnings++
+			}
+			if message == "not ready" && entry["level"] == "WARN" {
+				readinessWarnings++
+			}
+		}
+		require.Positive(t, redisWarnings, "the Redis internal log is preserved as a structured warning")
+		require.Equal(t, 1, readinessWarnings, "readiness warns once when its state changes")
+	})
+	t.Run("OR-J04-S118/a-prune-whose-log-directory-cannot-be-written-refuses-before-it-reads-or-changes-anything", func(t *testing.T) {
+		w := newWorld(t)
+		file := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(file, []byte("not a directory"), 0600))
+		logDir := filepath.Join(file, "logs")
+		output, err := hostCLIResult(t, w, "prune", "--merchant", "alpha", "--log-dir", logDir)
+		require.Error(t, err, "%s", output)
+		require.Contains(t, output, "prune log directory")
+		require.Contains(t, output, logDir)
+		require.Contains(t, output, "pass --log-dir")
+
+		logDir = t.TempDir()
+		output, err = hostCLIResult(t, w, "prune", "--merchant", "alpha", "--log-dir", logDir)
+		require.Error(t, err, "%s", output)
+		require.Contains(t, output, "no armed PSP")
+		logs, err := os.ReadDir(logDir)
+		require.NoError(t, err)
+		require.Empty(t, logs, "a prune that fails before its report leaves no empty log")
+	})
+	t.Run("OR-J04-S117/the-metrics-report-the-event-store-as-an-optional-dependency-that-goes-down-and-comes-back", func(t *testing.T) {
+		w := newWorld(t)
+		proxy := newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"))
+		address := proxy.listener.Addr().String()
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		metricsPort := listener.Addr().(*net.TCPAddr).Port
+		require.NoError(t, listener.Close())
+		serverURL, log, _ := runServer(t, w, keys, map[string]any{
+			"metrics_port": metricsPort,
+			"clickhouse":   map[string]string{"url": "clickhouse://" + address + "/" + w.schema},
+		})
+		client := &http.Client{Timeout: 5 * time.Second}
+		get := func(target string) (int, string) {
+			response, err := client.Get(target)
+			if err != nil {
+				return 0, ""
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				return 0, ""
+			}
+			return response.StatusCode, string(body)
+		}
+		ready := func() bool {
+			status, _ := get(serverURL + "/health/ready")
+			return status == http.StatusOK
+		}
+		eventually(t, ready, 90*time.Second, 200*time.Millisecond, "the server becomes ready: %s", log)
+		metric := func(value int) bool {
+			status, body := get(fmt.Sprintf("http://127.0.0.1:%d/metrics", metricsPort))
+			return status == http.StatusOK && strings.Contains(body, fmt.Sprintf("openrails_dependency_up{dependency=\"clickhouse\",class=\"optional\"} %d\n", value))
+		}
+		eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
+		proxy.cut()
+		eventually(t, func() bool {
+			assert.True(t, ready(), "an event store outage never fails readiness: %s", log)
+			return metric(0)
+		}, 30*time.Second, 200*time.Millisecond, "the event store is reported down: %s", log)
+		require.True(t, ready(), "the server stays ready while the event store is down: %s", log)
+		newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"), address)
+		eventually(t, func() bool {
+			assert.True(t, ready(), "the server stays ready during recovery: %s", log)
+			return metric(1)
+		}, 45*time.Second, 200*time.Millisecond, "the event store is reported up again: %s", log)
+	})
+	t.Run("OR-J04-S120/a-database-that-refuses-the-servers-password-or-names-no-database-fails-boot-at-once", func(t *testing.T) {
+		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
+		require.NotEmpty(t, binary)
+		dsn := os.Getenv("OPENRAILS_CRITICAL_DSN")
+		require.NotEmpty(t, dsn)
+		for _, c := range []struct {
+			name string
+			code string
+			says string
+		}{
+			{"wrong-password", "28P01", "password authentication failed"},
+			{"missing-database", "3D000", "does not exist"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				u, err := url.Parse(dsn)
+				require.NoError(t, err)
+				if c.name == "wrong-password" {
+					u.User = url.UserPassword(u.User.Username(), "critical-wrong-password")
+				} else {
+					u.Path = "/openrails_critical_missing"
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				command := exec.CommandContext(ctx, binary, "run-worker")
+				command.Dir = t.TempDir()
+				command.Env = []string{
+					"DATABASE_URL=" + u.String(),
+					"PUBLIC_URL=http://localhost:3053",
+					"VAULT_SECRETS_PATH=" + t.TempDir(),
+				}
+				out, err := command.CombinedOutput()
+				require.NoError(t, ctx.Err(), "boot must fail within 20 seconds: %s", out)
+				var exited *exec.ExitError
+				require.ErrorAs(t, err, &exited, "%s", out)
+				require.NotZero(t, exited.ExitCode())
+				require.Contains(t, string(out), c.says)
+				require.Contains(t, string(out), c.code)
+			})
+		}
+	})
+	t.Run("OR-J04-S115/a-config-file-the-operator-names-that-does-not-exist-refuses-boot", func(t *testing.T) {
+		w := newWorld(t)
+		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
+		require.NotEmpty(t, binary)
+		dir := t.TempDir()
+		env := []string{
+			"DATABASE_URL=" + os.Getenv("OPENRAILS_CRITICAL_DSN"),
+			"DATABASE_SCHEMA=" + w.schema,
+			"PUBLIC_URL=http://localhost:3053",
+			"VAULT_SECRETS_PATH=" + t.TempDir(),
+		}
+		command := exec.CommandContext(t.Context(), binary, "migrate", "status")
+		command.Dir, command.Env = dir, env
+		out, err := command.CombinedOutput()
+		require.NoError(t, err, "the implicit config.yaml is optional: %s", out)
+		for _, flag := range []string{"--config", "-c", ""} {
+			missing := filepath.Join(dir, "missing.yaml")
+			args := []string{"migrate", "status"}
+			if flag != "" {
+				args = append([]string{flag, missing}, args...)
+			}
+			command := exec.CommandContext(t.Context(), binary, args...)
+			command.Dir, command.Env = dir, env
+			if flag == "" {
+				command.Env = append(env, "OPENRAILS_CONFIG="+missing)
+			}
+			out, err := command.CombinedOutput()
+			require.Error(t, err, "%s: a named file must exist: %s", flag, out)
+			require.Contains(t, string(out), missing)
+		}
+	})
+	t.Run("OR-J04-S116/OPENRAILS_CONFIG-names-the-configuration-file-when-config-is-unset", func(t *testing.T) {
+		w := newWorld(t)
+		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
+		require.NotEmpty(t, binary)
+		path := filepath.Join(t.TempDir(), "settings.yaml")
+		data, err := json.Marshal(map[string]any{
+			"database":   map[string]string{"url": os.Getenv("OPENRAILS_CRITICAL_DSN"), "schema": w.schema},
+			"public_url": "http://localhost:3053",
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, data, 0600))
+		dir := t.TempDir()
+		command := exec.CommandContext(t.Context(), binary, "migrate", "status")
+		command.Dir = dir
+		command.Env = []string{"OPENRAILS_CONFIG=" + path, "VAULT_SECRETS_PATH=" + t.TempDir()}
+		out, err := command.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.Contains(t, string(out), "(schema "+w.schema+")")
+
+		require.NoError(t, os.Mkdir(filepath.Join(command.Dir, "config"), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(command.Dir, "config", "settings.yaml"), data, 0600))
+		command = exec.CommandContext(t.Context(), binary, "migrate", "status")
+		command.Dir = dir
+		command.Env = []string{"OPENRAILS_CONFIG=settings.yaml", "VAULT_SECRETS_PATH=" + t.TempDir()}
+		out, err = command.CombinedOutput()
+		require.NoError(t, err, "named relative files are also found under config/: %s", out)
+		require.Contains(t, string(out), "(schema "+w.schema+")")
+	})
 	t.Run("OR-J04-S72/boots-on-a-pool-without-a-connection-string", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			// The host builds its pool from settings, not a URL: nothing
@@ -57,9 +329,9 @@ func TestHostDeps(t *testing.T) {
 			require.Empty(t, pool.Config().ConnString())
 			w.deps.Postgres = pool
 		})
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "settings-pool", DisplayName: "Settings pool"})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "settings-pool", DisplayName: "Settings pool"})
 		require.NoError(t, err)
-		got, err := w.alpha.GetProduct(t.Context(), product.ID)
+		got, err := invoke[*billing.Product](t.Context(), w.alpha, "GetProduct", product.ID)
 		require.NoError(t, err)
 		require.Equal(t, "Settings pool", got.DisplayName)
 		require.NoError(t, configurationState(t, w.engine))
@@ -112,7 +384,7 @@ func TestHostDeps(t *testing.T) {
 		state := configurationState(t, w.engine)
 		require.ErrorContains(t, state, "vault: Config names a Vault mount but Deps.Vault is nil")
 		require.ErrorContains(t, state, "vault.merchant_configuration")
-		_, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		_, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused, "Vault holds the configuration, and no file stands in for it")
 		require.Equal(t, http.StatusServiceUnavailable, refused.Status)
@@ -193,7 +465,7 @@ func TestHostDeps(t *testing.T) {
 			declared.DisplayName = merchant.DisplayName
 			setCfgMerchant(&w.cfg, "alpha", declared)
 		})
-		state, err := a.alpha.GetMerchantConfiguration(t.Context())
+		state, err := a.alpha.Merchant().Get(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, "Alpha Embedded", state.DisplayName)
 		// A typo of a PSP key refuses the document.
@@ -218,10 +490,10 @@ func TestHostDeps(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
-		require.Eventually(t, func() bool {
-			page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
+		eventually(t, func() bool {
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
 			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
 		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
-		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
+		eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
 	})
 }

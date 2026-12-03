@@ -11,7 +11,7 @@ import (
 func Checkout(ctx context.Context, shop *openrails.Client, customer billing.CustomerID, price billing.PriceID, key string) (string, error) {
 	// guide:checkout
 	// key is made when the buyer decides, stored, and resent on every retry.
-	session, err := shop.CreateCheckoutSession(ctx, key, billing.CreateCheckoutSessionParams{
+	session, err := shop.Checkouts().Create(ctx, key, billing.CreateCheckoutSessionParams{
 		CustomerID: customer,
 		Lines:      []billing.LineParams{{PriceID: price}},
 		PayURL: &billing.CheckoutPayURLParams{

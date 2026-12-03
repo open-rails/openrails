@@ -65,14 +65,14 @@ func (q *Queries) DeleteAbandonedCollectionsBefore(ctx context.Context, arg Dele
 
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.print, t.lapse_at, t.lease_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.print, e.lapse_at, e.lease_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.lapse_at, t.stream_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.lapse_at, e.stream_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = $1::uuid AND e.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
+    WHERE e.merchant_id = $1::uuid AND e.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
       AND e.period_ends_at < $2::timestamptz
       AND NOT EXISTS (SELECT 1 FROM billing.usage_totals u
           WHERE u.merchant_id = e.merchant_id AND u.customer_id = e.customer_id AND u.currency = e.currency
-            AND u.period_starts_at = e.period_starts_at AND u.lease_id <> '00000000-0000-0000-0000-000000000000'::uuid)
+            AND u.period_starts_at = e.period_starts_at AND u.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid)
     ORDER BY e.period_ends_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
@@ -129,7 +129,7 @@ WHERE merchant_id = $1::uuid
     SELECT pi.id FROM billing.provider_intents pi
     WHERE pi.merchant_id = $1::uuid
       AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
+      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
       AND pi.updated_at < $2::timestamptz
     ORDER BY pi.updated_at
     LIMIT $3::int
@@ -147,33 +147,6 @@ type DeleteFinishedOutboxIntentsBeforeParams struct {
 // record of that: it is not one of these types and is never deleted here.
 func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg DeleteFinishedOutboxIntentsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteFinishedOutboxIntentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteLeasesBefore = `-- name: DeleteLeasesBefore :execrows
-DELETE FROM billing.leases l
-WHERE (l.merchant_id, l.id) IN (
-    SELECT e.merchant_id, e.id
-    FROM billing.leases e
-    WHERE e.merchant_id = $1::uuid AND e.last_sync_at < $2::timestamptz
-    ORDER BY e.last_sync_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteLeasesBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A lease goes with its holds.
-func (q *Queries) DeleteLeasesBefore(ctx context.Context, arg DeleteLeasesBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteLeasesBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -270,7 +243,7 @@ WHERE merchant_id = $1::uuid
   AND id IN (
     SELECT sc.id FROM billing.subscription_changes sc
     WHERE sc.merchant_id = $1::uuid
-      AND sc.occurred_at < now() - make_interval(days => $2::int) AND sc.kind NOT IN ('terms', 'pending_change')
+      AND sc.occurred_at < ((now() AT TIME ZONE 'UTC') - make_interval(days => $2::int)) AT TIME ZONE 'UTC' AND sc.kind NOT IN ('terms', 'pending_change')
     ORDER BY sc.occurred_at
     LIMIT $3::int
 )
@@ -284,6 +257,33 @@ type DeleteSubscriptionChangesPastRetentionParams struct {
 
 func (q *Queries) DeleteSubscriptionChangesPastRetention(ctx context.Context, arg DeleteSubscriptionChangesPastRetentionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSubscriptionChangesPastRetention, arg.MerchantID, arg.RetentionDays, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteUsageStreamsBefore = `-- name: DeleteUsageStreamsBefore :execrows
+DELETE FROM billing.usage_streams s
+WHERE (s.merchant_id, s.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.usage_streams e
+    WHERE e.merchant_id = $1::uuid AND e.last_sync_at < $2::timestamptz
+    ORDER BY e.last_sync_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteUsageStreamsBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// A usage stream goes with its holds.
+func (q *Queries) DeleteUsageStreamsBefore(ctx context.Context, arg DeleteUsageStreamsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUsageStreamsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -421,7 +421,7 @@ FROM (
        FROM billing.provider_intents pi
       WHERE ($1::uuid IS NULL OR pi.merchant_id > $1::uuid)
         AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
+        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
         AND pi.updated_at < $10::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
@@ -443,10 +443,10 @@ FROM (
         AND cs.window_ends_at < $12::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT le.merchant_id AS mid
-       FROM billing.leases le
-      WHERE ($1::uuid IS NULL OR le.merchant_id > $1::uuid)
-        AND le.last_sync_at < $13::timestamptz
+    (SELECT DISTINCT us.merchant_id AS mid
+       FROM billing.usage_streams us
+      WHERE ($1::uuid IS NULL OR us.merchant_id > $1::uuid)
+        AND us.last_sync_at < $13::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
@@ -458,7 +458,7 @@ FROM (
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
-        AND ut.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
+        AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
         AND ut.period_ends_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q

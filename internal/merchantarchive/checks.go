@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
@@ -18,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -35,12 +35,11 @@ var excludedTables = map[string]string{
 	"book_identity":       "the deployment's database and event store identity",
 	"psp_sync_state":      "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
 	"usage_deliveries":         "outstanding event-store delivery: an archive requires a complete usage snapshot",
-	"leases":                   "gate leases: a live one refuses the archive, and gates sync new ones at the destination",
-	"usage_holds":              "live gates' usage holds: a live lease refuses the archive, and gates hold afresh at the destination",
+	"usage_streams":            "gates' usage streams: a live one refuses the archive, and gates sync new ones at the destination",
+	"usage_holds":              "live gates' usage holds: a live stream refuses the archive, and gates hold afresh at the destination",
 	"payment_attempts":         "decline analytics, kept 25 months; money is payments and provider_intents",
 	"idempotency_keys":         "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":        "presentation",
-	delivery.Table:             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
 	"carts":                    "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
 	"operator_findings":        "operator observations",
 	"operator_finding_records": "operator observations: the records a finding affects",
@@ -64,14 +63,13 @@ var excludedColumns = map[string]string{
 	"merchants":                "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at manifest_bound_at cancel_window_started_at cancels_in_window",
 	"psp_sync_state":           "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":     "merchant_id psp_id custodian_id day_at rejected drift",
-	"usage_deliveries":         "merchant_id id lease_id customer_ids events created_at",
-	"leases":                   "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
-	"usage_holds":              "merchant_id lease_id customer_id limit_key unit amount updated_at",
+	"usage_deliveries":         "merchant_id id stream_id customer_ids events created_at",
+	"usage_streams":            "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
+	"usage_holds":              "merchant_id stream_id customer_id limit_key unit amount updated_at",
 	"payment_attempts":         "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at renewal_due_at provider_listed_at card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network checkout_session_id",
 	"idempotency_keys":         "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                    "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":        "merchant_id layout updated_at updated_by",
-	delivery.Table:             "scope_id id subject_id source_id category channel status attempts last_error_code address sent_at created_at updated_at",
 	"stored_card_checks":       "merchant_id payment_method_id due_at",
 	"psp_reads":                "merchant_id subscription_id psp_id reasons due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":                  "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
@@ -97,7 +95,7 @@ var omittedColumns = map[string]string{
 	// unverified_reason is our read evidence: the restored row awaits its
 	// provider until the destination reads it. card_subscription follows from
 	// rail and collection_policy.
-	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason card_subscription",
+	"subscriptions": "row_version rail_subscription_key unverified_reason card_subscription",
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval or cancel is the source operator's (a
 	// canceled row's reason still names it): the destination's decides anew.
@@ -247,6 +245,19 @@ func checkColumns(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// refuseFuturePayments refuses a restored payment dated more than
+// payments.FutureSkew after now, as a payment's write does.
+func refuseFuturePayments(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.Time) error {
+	var count int64
+	if err := tx.QueryRow(ctx, refuseQuery("payments", "occurred_at > $2::timestamptz"), id.UUID(), now.Add(payments.FutureSkew)).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return &Error{Code: "integrity", Table: "payments", Count: count}
+	}
+	return nil
+}
+
 func refuseQuery(table, predicate string) string {
 	return "SELECT count(*) FROM billing." + table + " WHERE merchant_id=$1 AND (" + predicate + ")"
 }
@@ -283,8 +294,8 @@ var preflightChecks = []rowCheck{
 	{"provider_intents", "status IN ('pending','in_flight','requires_action','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payments", "status='pending'"},
 	{"usage_deliveries", "TRUE"},
-	// A live gate lease's usage holds claim capacity the archive would drop.
-	{"leases", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.LeaseLifetime/time.Second))},
+	// A live usage stream's holds claim capacity the archive would drop.
+	{"usage_streams", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.StreamLifetime/time.Second))},
 	{"webhook_events", "completed_at IS NULL"},
 	// A provider fact kept for its cause (an orphan) is no read's to restore:
 	// the archive refuses until its cause is fixed or a person discards it.
@@ -415,8 +426,7 @@ var referenceChecks = []rowCheck{
 	 AND (status IN ('active','pending','past_due','unknown') OR COALESCE(current_period_ends_at,ended_at)>now())
 	 AND EXISTS(SELECT 1 FROM billing.products p WHERE p.merchant_id=$1 AND p.id=subscriptions.product_id AND p.tier_group IS DISTINCT FROM subscriptions.tier_group)`},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
-	 OR NOT EXISTS(SELECT 1 FROM billing.usage_card_prints p WHERE p.merchant_id=$1 AND p.print=usage_totals.print)`},
-	{"usage_receipts", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_receipts.customer_id)`},
+	 OR NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')`},
 	{"balance_transactions", `source_id LIKE 'invoice_collection:%' AND
 	 (source<>'invoice_charge' OR operation<>'invoice_payment' OR type<>'owed_payment' OR
 	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1

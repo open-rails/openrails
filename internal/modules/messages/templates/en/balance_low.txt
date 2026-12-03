@@ -1,3 +1,0 @@
-Your balance is down to {{default "a little" .Event.AvailableAmount}}.
-
-{{with .Links.ManageBilling}}Add funds to keep going: {{.}}{{else}}Add funds in your account to keep going.{{end}}

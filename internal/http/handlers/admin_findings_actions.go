@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/internal/destructive"
+	billingservice "github.com/open-rails/openrails/internal/service"
 
 	"github.com/google/uuid"
 
@@ -288,9 +288,11 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 	}
 
 	var commands []destructive.Command
+	// The cancel runs on the read its command is admitted for.
+	var sub *models.Subscription
 	if hasCancel {
-		sub, err := r.State.SubscriptionService.GetByID(r.Request.Context(), subID)
-		if err != nil {
+		var err error
+		if sub, err = r.State.SubscriptionRepo.GetByID(r.Request.Context(), subID); err != nil {
 			return err
 		}
 		if sub.Status != models.StatusCanceled {
@@ -302,15 +304,19 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 		}
 	}
 	if hasRefund {
+		billingSvc, err := billingservice.New(r.Log, r.State)
+		if err != nil {
+			return err
+		}
 		request, err := findingRefundRequest(params, reason)
 		if err != nil {
 			return err
 		}
-		command, err := adminRefundCommand(r.Request.Context(), r, paymentID, request, findingRefundKey(finding.ID, paymentID))
+		command, err := billingSvc.RefundCommand(r.Request.Context(), paymentID, request, findingRefundKey(finding.ID, paymentID))
 		if err != nil {
 			return err
 		}
-		if _, found, err := preparedRefundReplay(r.Request.Context(), r, paymentID, findingRefundKey(finding.ID, paymentID)); err != nil {
+		if found, err := billingSvc.RefundReplayed(r.Request.Context(), paymentID, findingRefundKey(finding.ID, paymentID)); err != nil {
 			return err
 		} else if !found {
 			commands = append(commands, command)
@@ -330,7 +336,7 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 	}
 
 	if hasCancel {
-		if err := cancelSubscriptionForFinding(r, subID, reason, result); err != nil {
+		if err := cancelSubscriptionForFinding(r, sub, reason, result); err != nil {
 			return err
 		}
 	}
@@ -343,24 +349,20 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 // cancelSubscriptionForFinding cancels one local subscription through the
 // lifecycle chokepoint and schedules its provider cancel in the same
 // transaction; the breaker gates the intent's execution, never its enqueue.
-func cancelSubscriptionForFinding(r *httprequest.Request, subID uuid.UUID, reason string, result map[string]any) error {
-	if r.State.AdminSubscriptionService == nil || r.State.SubscriptionService == nil {
+func cancelSubscriptionForFinding(r *httprequest.Request, sub *models.Subscription, reason string, result map[string]any) error {
+	if r.State.AdminSubscriptionService == nil {
 		return errors.New("subscription services unavailable")
 	}
 	ctx := r.Request.Context()
-	sub, err := r.State.SubscriptionService.GetByID(ctx, subID)
-	if err != nil {
-		return fmt.Errorf("load subscription %s: %w", subID, err)
-	}
 	if sub.Status == models.StatusCanceled {
 		result["cancel"] = "noop_already_canceled"
 		return nil
 	}
-	if err := r.State.AdminSubscriptionService.CancelSubscription(ctx, subID, reason, true, false); err != nil {
+	if err := r.State.AdminSubscriptionService.CancelSubscription(ctx, sub, reason, true, false); err != nil {
 		return err
 	}
 	result["cancel"] = "canceled"
-	result["subscription_id"] = billing.SubscriptionID(subID).String()
+	result["subscription_id"] = billing.SubscriptionID(sub.ID).String()
 	if sub.RailSubscriptionID != "" {
 		result["provider_cancel"] = "queued"
 	}
@@ -383,7 +385,11 @@ func refundPaymentForFinding(r *httprequest.Request, finding reconcile.FindingRe
 		return err
 	}
 	idempotencyKey := findingRefundKey(finding.ID, paymentID)
-	refund, status, err := executeAdminRefund(ctx, r, paymentID, request, idempotencyKey)
+	billingSvc, err := billingservice.New(r.Log, r.State)
+	if err != nil {
+		return err
+	}
+	refund, settled, err := billingSvc.ExecuteRefund(ctx, paymentID, request, idempotencyKey)
 	if err != nil {
 		return fmt.Errorf("refund payment %s: %w", paymentID, err)
 	}
@@ -396,7 +402,7 @@ func refundPaymentForFinding(r *httprequest.Request, finding reconcile.FindingRe
 	}
 	// 201 = executed inline; 202 = queued on the durable intent ledger (the
 	// scheduled executor/verifier owns completion — effectively-once).
-	if status == http.StatusAccepted {
+	if !settled {
 		result["refund"] = "queued"
 	} else {
 		result["refund"] = "completed"
@@ -408,14 +414,14 @@ func findingRefundKey(finding, payment uuid.UUID) string {
 	return "finding:" + finding.String() + ":refund:" + payment.String()
 }
 
-func findingRefundRequest(params map[string]any, reason string) (RefundRequest, error) {
-	request := RefundRequest{Full: true, Reason: reason}
+func findingRefundRequest(params map[string]any, reason string) (billing.RefundPaymentParams, error) {
+	request := billing.RefundPaymentParams{Full: true, Reason: reason}
 	if raw, ok := params["amount"]; ok && raw != nil {
 		amount, err := paramAmount(raw)
 		if err != nil {
 			return request, err
 		}
-		request = RefundRequest{Amount: amount, Reason: reason}
+		request = billing.RefundPaymentParams{Amount: amount, Reason: reason}
 	}
 	if revoke, ok := params["revoke_access"].(bool); ok {
 		request.RevokeAccess = revoke

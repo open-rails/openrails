@@ -102,7 +102,7 @@ func TestReversalsReduceThePrice(t *testing.T) {
 			{ID: "r2", Kind: Refund, At: second, Recorded: second, Amount: 2_000_000},
 		}}}}
 	a := bill.Apply()
-	require.Equal(t, start, a.Paid)
+	require.WithinDuration(t, start, a.Paid, 0)
 	line := Line{Account: SubscriptionRevenue, Service: plan, Paid: a.Paid, Moves: a.Lines[0]}
 	require.Equal(t, []posting{
 		{"2026-06-07T12:00:00Z", SubscriptionRevenue, 2_166_666},
@@ -129,7 +129,7 @@ func TestReversalsReduceThePrice(t *testing.T) {
 		{ID: "second", At: start, Amount: 10_000_000, Reversals: []Reversal{{ID: "r", Kind: Refund, At: first, Recorded: first, Amount: 10_000_000}}},
 	}}
 	a = twice.Apply()
-	require.Equal(t, []Move{{At: start, Amount: 10_000_000}}, a.Lines[0])
+	require.Equal(t, []Move{{At: start, Amount: 10_000_000}}, a.Lines[0]) //openrails:testequal values computed from UTC dates, no zone or monotonic reading
 	require.Empty(t, a.Postings)
 
 	// A mixed credit invoice: the credit line's 10.00 comes out of its lot's

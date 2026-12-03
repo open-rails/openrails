@@ -65,7 +65,7 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 		}
 		access := s.access(q, mid.UUID())
 		for _, w := range windows {
-			if err := access.Retract(ctx, w.ID, s.now().UTC(), string(models.AccessRevokeRefund)); err != nil {
+			if err := access.Retract(ctx, w.ID, s.now(), string(models.AccessRevokeRefund)); err != nil {
 				return err
 			}
 		}

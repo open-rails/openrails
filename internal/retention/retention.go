@@ -48,9 +48,9 @@ const (
 	// the event store and the syncs in flight at the end. Its counter (the
 	// event store's limit_usage) expires as long after the end.
 	LimitWindows = Day
-	// Leases keeps a gate's lease 61 days past its last sync, so its late
+	// UsageStreams keeps a usage stream 61 days past its last sync, so its late
 	// reports and replays still resolve.
-	Leases = 61 * Day
+	UsageStreams = 61 * Day
 	// LimitResets keeps a staff reset's window start 61 days: a retry with its
 	// source_id replays it.
 	LimitResets = 61 * Day
@@ -67,8 +67,6 @@ const (
 	// holds for its cause 540 days past its last sighting, the longest card
 	// network dispute window; placing it drops it at once.
 	KeptFacts = 540 * Day
-	// CustomerMessages keeps delivery records for two years for processor case review.
-	CustomerMessages = 731 * Day
 )
 
 // Days is a period as the whole days the sweep statements take.
@@ -95,21 +93,17 @@ var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 // to a provider: once finished, nothing reads them back, and they are deleted
 // after ProviderWrites. Every other intent type is the record of money moved
 // or refused, a membership enrolled, a card erased or a checkout origin
-// registered, and is permanent. The partial index
-// provider_intents_updated_at_idx and the cleanup query
-// DeleteFinishedOutboxIntentsBefore list the same types; nothing checks them.
+// registered, and is permanent. The cleanup queries name exactly these types
+// and the partial index provider_intents_updated_at_idx covers them
+// (TestOutboxIntentTypesAreOneList); a handler runs each
+// (TestOutboxIntentTypesHaveHandlers in internal/app).
 var OutboxIntentTypes = []string{
 	"nmi_delete_subscription",
 	"stripe_cancel_subscription",
 	"stripe_resume_subscription",
 	"ccbill_cancel_subscription",
-	"nmi_payment_method_update",
 	"nmi_payment_source_update",
 	"nmi_schedule_pause",
 	"nmi_card_vault",
-	"network_token",
-	"stripe_archive_price",
-	"stripe_archive_product",
-	"solana_sunset_plan",
 	"account_updater",
 }

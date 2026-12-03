@@ -17,7 +17,7 @@ type Route struct {
 }
 
 // FromTable binds a table's registrations for a host router. A router that
-// matches in registration order (Fiber) must see a literal segment before a
+// matches in registration order must see a literal segment before a
 // wildcard at the same position, so the routes are ordered that way whatever
 // order they were declared in.
 func FromTable(table *router.Table) []Route {

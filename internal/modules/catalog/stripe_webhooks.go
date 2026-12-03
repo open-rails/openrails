@@ -357,7 +357,7 @@ func (s *StripeCatalogService) ReconcileWebhookEndpoint(ctx context.Context, des
 	}
 	now := desired.Now
 	if now.IsZero() {
-		now = time.Now()
+		now = time.Now() //openrails:clock default when Now is unset
 	}
 	now = now.UTC()
 
@@ -573,7 +573,7 @@ type RetireSupersededResult struct {
 func (s *StripeCatalogService) RetireSupersededWebhookEndpoints(ctx context.Context, p RetireSupersededParams) (RetireSupersededResult, error) {
 	now := p.Now
 	if now.IsZero() {
-		now = time.Now()
+		now = time.Now() //openrails:clock default when Now is unset
 	}
 	now = now.UTC()
 	overlap := p.Overlap

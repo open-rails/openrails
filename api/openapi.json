@@ -3,7 +3,7 @@
   "info": {
     "title": "OpenRails",
     "version": "v1",
-    "description": "OpenRails' HTTP API, from the API root: a standalone server serves it at /, an embedded host beneath its mount (usually /billing). Generated from the route catalog (internal/http/routes) by `go run ./scripts/contracts -write`; do not edit."
+    "description": "OpenRails' HTTP API, from the API root: a standalone server serves it at /, an embedded host beneath its mount (usually /billing). Generated from the route catalog (internal/http/routes) by `go -C tools run ./contracts -write`; do not edit."
   },
   "paths": {
     "/": {
@@ -216,6 +216,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "draft",
                 "open",
                 "paid",
                 "uncollectible",
@@ -799,7 +800,7 @@
           "app"
         ],
         "operationId": "CreateInvoice",
-        "description": "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site (POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). It never charges a card. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (insufficient_credits when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
+        "description": "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site (POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). With collection_method charge_automatically the customer's default card is charged at once, and a decline retried on your dunning policy; it waits for a card while they have none, and stays open, charged no more, once the policy is spent. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (insufficient_credits when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -1019,6 +1020,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "draft",
                 "open",
                 "paid",
                 "uncollectible",
@@ -2556,7 +2558,7 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Completed changes replay by their content hash. Applying a catalog is an operator action.",
+        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Applying a document again reconciles it with the catalog as it is then. Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2565,6 +2567,13 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -2608,6 +2617,8 @@
           "catalog_revision_conflict",
           "currency_unsupported",
           "event_store_required",
+          "idempotency_key_in_use",
+          "idempotency_key_reused",
           "meter_in_use",
           "meter_price_conflict",
           "price_not_sellable",
@@ -2616,6 +2627,7 @@
           "product_tier_group_in_use",
           "resource_conflict",
           "revision_mismatch",
+          "service_unavailable",
           "usage_meter_not_found"
         ],
         "x-openrails-error-sets": [
@@ -3372,7 +3384,6 @@
           "product_not_found",
           "resource_conflict",
           "revision_mismatch",
-          "trial_unsupported_on_rail",
           "usage_meter_not_found"
         ],
         "x-openrails-error-sets": [
@@ -3529,8 +3540,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -3600,8 +3610,7 @@
           "product_not_found",
           "provider_price_unreadable",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -3668,8 +3677,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -3743,8 +3751,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -3811,8 +3818,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -3910,8 +3916,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -6753,6 +6758,59 @@
           "tier:merchant",
           "request"
         ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "EnsureCustomers",
+        "description": "EnsureCustomers makes the customers the body names that OpenRails has not billed yet, so they are listed and read like any other. Ensuring one again changes nothing.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnsureCustomersParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "invalid_query"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
       }
     },
     "/v1/admin/customers/{customer_id}": {
@@ -6889,15 +6947,13 @@
           "tier:merchant",
           "request"
         ]
-      }
-    },
-    "/v1/admin/customers/{customer_id}/erase": {
-      "post": {
+      },
+      "delete": {
         "tags": [
           "admin"
         ],
-        "operationId": "EraseCustomer",
-        "description": "EraseCustomer erases a customer's personal data the merchant's directory no longer names: its contact, its message log, its notification facts, its checkouts' attribution and what its usage carried. Its billing stays. The host calls it when the account is deleted; a customer the merchant has no record of is a no-op.",
+        "operationId": "DeleteCustomer",
+        "description": "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
         "parameters": [
           {
             "name": "customer_id",
@@ -6936,9 +6992,15 @@
           "root": "root:customer:manage"
         },
         "x-openrails-errors": [
+          "cancel_unsupported_on_rail",
           "invalid_customer_id",
+          "invalid_param",
+          "payment_in_progress",
+          "resource_conflict",
           "service_credential_customer_scope_denied",
-          "service_unavailable"
+          "service_unavailable",
+          "subscription_not_active",
+          "subscription_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -8735,7 +8797,7 @@
           "app"
         ],
         "operationId": "Consume",
-        "description": "Consume takes params.Quantity units (1 when zero) of a named meter from params.CustomerID's limits on it exactly, under the customer's lock: for an action rare enough to decide one at a time, such as a vote. It answers the customer's lines on the meter after it. A line the units do not fit is refused limit_reached with its reset, and a customer holding no limit on the meter allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey is required: a retry with it for the customer answers the same consumption; with another meter or quantity it is idempotency_key_reused. A meter a metered price prices is refused meter_priced: its usage goes through a Gate. Release the consumption if the action fails.",
+        "description": "Consume decides a strict admission (params.Strict): params.Usage takes its units of each meter reading its event type from params.CustomerID's limits exactly, under the customer's lock, all or none. It answers what it took and the customer's lines on those meters after it. A line the units do not fit is refused limit_reached with its reset, and a customer holding no limit on them allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey (a Gate sends the request id) is required: a retry with it for the customer answers the same consumption; with other units it is idempotency_key_reused. A meter a metered price prices is refused meter_priced. Reverse the consumption if the action fails.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8758,7 +8820,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConsumeParams"
+                "$ref": "#/components/schemas/AdmitParams"
               }
             }
           }
@@ -8812,13 +8874,13 @@
         ]
       }
     },
-    "/v1/app/consumptions/{id}/release": {
+    "/v1/app/consumptions/{id}/reverse": {
       "post": {
         "tags": [
           "app"
         ],
-        "operationId": "ReleaseConsumption",
-        "description": "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count no more. Releasing it again answers it released. The release commits whatever happens next: its Limits are empty when the lines cannot be read.",
+        "operationId": "ReverseConsumption",
+        "description": "ReverseConsumption reverses a consumption when the action it admitted failed: its units count no more. Reversing it again answers it reversed. The reversal commits whatever happens next: its Limits are empty when the lines cannot be read.",
         "parameters": [
           {
             "name": "id",
@@ -8872,13 +8934,13 @@
         ]
       }
     },
-    "/v1/app/leases/sync": {
+    "/v1/app/usage/sync": {
       "post": {
         "tags": [
           "app"
         ],
-        "operationId": "SyncLeases",
-        "description": "SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate). A sync carries the lease's usage, numbered within the lease, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by lease and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's leases are live. The first sync under a new LeaseID creates the lease; a lease answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
+        "operationId": "SyncUsage",
+        "description": "SyncUsage syncs one usage stream, the protocol under Gate (hosts call NewGate). A sync carries the stream's usage, numbered within the stream, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the usage it carries and answers how far the usage settled (a resend is matched by stream and number), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream; a stream answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8894,7 +8956,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SyncLeasesParams"
+                "$ref": "#/components/schemas/SyncUsageParams"
               }
             }
           }
@@ -8905,7 +8967,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SyncLeasesResult"
+                  "$ref": "#/components/schemas/SyncUsageResult"
                 }
               }
             }
@@ -8929,11 +8991,11 @@
           "currency_unsupported",
           "idempotency_key_reused",
           "invalid_param",
-          "lease_not_found",
           "resource_conflict",
           "service_unavailable",
           "usage_not_priced",
-          "usage_out_of_order"
+          "usage_out_of_order",
+          "usage_stream_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -13735,229 +13797,6 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/messages": {
-      "get": {
-        "tags": [
-          "admin"
-        ],
-        "operationId": "ListCustomerMessages",
-        "description": "ListCustomerMessages lists the messages OpenRails sent a customer about its billing facts, newest first, and those it did not send and why: each one's event, status, attempts and recipient. It keeps no body.",
-        "parameters": [
-          {
-            "name": "customer_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/CustomerMessage"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:customer:read",
-          "root": "root:customer:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_customer_id",
-          "service_credential_customer_scope_denied"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/messages/preview": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "PreviewMessage",
-        "description": "PreviewMessage renders an event type's message from the merchant's templates over a sample customer and fact, in params.Language or the default language. params.Template, when set, is rendered in place of that language's template and not saved: a template is checked before it is saved.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PreviewMessageParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MessagePreview"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_param",
-          "message_template_invalid",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/messages/test": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "CreateTestMessage",
-        "description": "CreateTestMessage sends one sample message, as PreviewMessage renders it, to the merchant's alert email address. It is sent to no other address, at most ten an hour.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateTestMessageParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TestMessage"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-errors": [
-          "alert_email_required",
-          "invalid_param",
-          "message_send_failed",
-          "message_template_invalid",
-          "rate_limit_exceeded",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
     "/v1/app/events": {
       "get": {
         "tags": [
@@ -14386,7 +14225,8 @@
         "x-openrails-errors": [
           "event_store_required",
           "metrics_query_invalid",
-          "service_unavailable"
+          "service_unavailable",
+          "usage_events_expired"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -16187,6 +16027,52 @@
           "application_permissions"
         ]
       },
+      "AdmitParams": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "invoker": {
+            "type": "string"
+          },
+          "invoker_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "delegated"
+            ]
+          },
+          "resource": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "estimated_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/UsageEstimate"
+          },
+          "source": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "strict": {
+            "type": "boolean"
+          }
+        }
+      },
       "Agreement": {
         "type": "object",
         "properties": {
@@ -16520,26 +16406,6 @@
               }
             ]
           },
-          "trial_unit_amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "trial_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "customer_amount": {
             "oneOf": [
               {
@@ -16783,17 +16649,6 @@
               }
             ]
           },
-          "trial_duration": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A positive whole number of hours, days, or weeks, normalized to trial_duration_hours. Calendar units are not fixed durations."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "access_duration_hours": {
             "oneOf": [
               {
@@ -16807,18 +16662,6 @@
             ]
           },
           "billing_interval_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "trial_duration_hours": {
             "oneOf": [
               {
                 "type": "integer",
@@ -16857,14 +16700,6 @@
               "required": [
                 "billing_interval",
                 "billing_interval_hours"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "trial_duration",
-                "trial_duration_hours"
               ]
             }
           },
@@ -17045,13 +16880,6 @@
                 "type": "null"
               }
             ]
-          },
-          "trial_unit_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "trial_duration_hours": {
-            "type": "integer"
           },
           "one_off": {
             "type": "boolean"
@@ -17343,10 +17171,10 @@
           "source_id": {
             "type": "string"
           },
-          "usage": {
+          "invoice_id": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/UsageReceipt"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -17369,7 +17197,7 @@
           "resource",
           "source",
           "source_id",
-          "usage",
+          "invoice_id",
           "created_at"
         ]
       },
@@ -18029,9 +17857,6 @@
           "applied_revision": {
             "type": "integer"
           },
-          "replayed": {
-            "type": "boolean"
-          },
           "products_changed": {
             "type": "integer"
           },
@@ -18067,7 +17892,6 @@
           "application_id",
           "base_revision",
           "applied_revision",
-          "replayed",
           "products_changed",
           "prices_changed",
           "entitlement_changes",
@@ -18337,6 +18161,9 @@
             "format": "date-time"
           },
           "include_validity": {
+            "type": "boolean"
+          },
+          "tenure": {
             "type": "boolean"
           }
         }
@@ -18863,21 +18690,6 @@
           "errors_since"
         ]
       },
-      "ConsumeParams": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "meter": {
-            "type": "string"
-          },
-          "quantity": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
-      },
       "Consumption": {
         "type": "object",
         "properties": {
@@ -18887,12 +18699,18 @@
           "customer_id": {
             "type": "string"
           },
-          "meter": {
-            "type": "string"
-          },
-          "quantity": {
-            "type": "string",
-            "description": "A number as a decimal string."
+          "units": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "limits": {
             "type": "array",
@@ -18921,7 +18739,7 @@
               }
             ]
           },
-          "released_at": {
+          "reversed_at": {
             "oneOf": [
               {
                 "type": "string",
@@ -18936,12 +18754,11 @@
         "required": [
           "id",
           "customer_id",
-          "meter",
-          "quantity",
+          "units",
           "limits",
           "refusal",
           "consumed_at",
-          "released_at"
+          "reversed_at"
         ]
       },
       "CreateAlertWebhookParams": {
@@ -19075,6 +18892,13 @@
           },
           "pay_url": {
             "$ref": "#/components/schemas/InvoicePayURLParams"
+          },
+          "collection_method": {
+            "type": "string",
+            "enum": [
+              "charge_automatically",
+              "send_invoice"
+            ]
           }
         }
       },
@@ -19098,6 +18922,9 @@
             "$ref": "#/components/schemas/PaymentParams"
           },
           "reusable": {
+            "type": "boolean"
+          },
+          "keep_default": {
             "type": "boolean"
           },
           "pay_url": {
@@ -19457,13 +19284,6 @@
               }
             ]
           },
-          "trial_unit_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "trial_duration_hours": {
-            "type": "integer"
-          },
           "one_off": {
             "type": "boolean"
           },
@@ -19497,27 +19317,6 @@
           "to": {
             "type": "string",
             "format": "date-time"
-          }
-        }
-      },
-      "CreateTestMessageParams": {
-        "type": "object",
-        "properties": {
-          "event_type": {
-            "type": "string"
-          },
-          "language": {
-            "type": "string"
-          },
-          "template": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/MessageTemplate"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         }
       },
@@ -20117,111 +19916,6 @@
           "remaining",
           "window_starts_at",
           "resets_at"
-        ]
-      },
-      "CustomerMessage": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "customer_id": {
-            "type": "string"
-          },
-          "event_id": {
-            "type": "string"
-          },
-          "event_type": {
-            "type": "string"
-          },
-          "channel": {
-            "type": "string",
-            "enum": [
-              "email"
-            ]
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "disabled",
-              "failed",
-              "no_contact",
-              "queued",
-              "rate_limited",
-              "readonly",
-              "sending",
-              "sent",
-              "test_environment"
-            ]
-          },
-          "attempts": {
-            "type": "integer"
-          },
-          "last_error": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "event_missing",
-                  "event_unreadable",
-                  "invalid_recipient",
-                  "no_from_address",
-                  "no_sender",
-                  "refused",
-                  "render_failed",
-                  "send_failed",
-                  "sender_refused",
-                  "unavailable"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "recipient": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sent_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "customer_id",
-          "event_id",
-          "event_type",
-          "channel",
-          "status",
-          "attempts",
-          "last_error",
-          "recipient",
-          "sent_at",
-          "created_at",
-          "updated_at"
         ]
       },
       "CustomerSettings": {
@@ -21401,6 +21095,17 @@
           "first_paid_at"
         ]
       },
+      "EnsureCustomersParams": {
+        "type": "object",
+        "properties": {
+          "customer_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "EntitlementChange": {
         "type": "object",
         "properties": {
@@ -21504,6 +21209,19 @@
                 "type": "null"
               }
             ]
+          },
+          "tenure": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -21511,7 +21229,8 @@
           "quantities",
           "held",
           "evaluated_at",
-          "valid_until"
+          "valid_until",
+          "tenure"
         ]
       },
       "EntitlementReplacement": {
@@ -21545,7 +21264,6 @@
           "code": {
             "type": "string",
             "enum": [
-              "alert_email_required",
               "already_owned",
               "application_required",
               "as_of_required",
@@ -21620,15 +21338,12 @@
               "invoice_not_payable",
               "invoice_not_voidable",
               "invoker_scoped_principal",
-              "lease_not_found",
               "limit_not_found",
               "line_unavailable",
               "merchant_config_read_only",
               "merchant_mismatch",
               "merchant_unit_unsupported",
               "merchant_unresolved",
-              "message_send_failed",
-              "message_template_invalid",
               "meter_in_use",
               "meter_price_conflict",
               "meter_priced",
@@ -21729,7 +21444,6 @@
               "subscription_resumable",
               "too_many_buckets",
               "total_changed",
-              "trial_unsupported_on_rail",
               "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
@@ -21738,6 +21452,7 @@
               "usage_meter_not_found",
               "usage_not_priced",
               "usage_out_of_order",
+              "usage_stream_not_found",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -22407,27 +22122,6 @@
               }
             ]
           },
-          "trial_unit_amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "trial_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "sell_via": {
             "type": "array",
             "items": {
@@ -22445,8 +22139,6 @@
           "access_duration_hours",
           "billing_interval_hours",
           "billing_interval_months",
-          "trial_unit_amount",
-          "trial_duration_hours",
           "sell_via"
         ]
       },
@@ -22816,6 +22508,7 @@
           "status": {
             "type": "string",
             "enum": [
+              "draft",
               "open",
               "paid",
               "uncollectible",
@@ -22828,6 +22521,13 @@
               "engine",
               "nmi_schedule",
               "provider"
+            ]
+          },
+          "collection_method": {
+            "type": "string",
+            "enum": [
+              "charge_automatically",
+              "send_invoice"
             ]
           },
           "collection_psp_id": {
@@ -22994,6 +22694,7 @@
           "origin",
           "status",
           "collection_owner",
+          "collection_method",
           "collection_psp_id",
           "source",
           "number",
@@ -23152,6 +22853,16 @@
                 "type": "null"
               }
             ]
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InvoiceLineUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -23168,7 +22879,74 @@
           "billing_interval_months",
           "access_duration_hours",
           "subscription_id",
-          "product_access_id"
+          "product_access_id",
+          "usage"
+        ]
+      },
+      "InvoiceLineUsage": {
+        "type": "object",
+        "properties": {
+          "meter_key": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cell": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forgiven": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "running_charge_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "period_starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "period_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "meter_key",
+          "cell",
+          "quantity",
+          "forgiven",
+          "running_charge_id",
+          "period_starts_at",
+          "period_ends_at"
         ]
       },
       "InvoicePayURLParams": {
@@ -23374,172 +23152,6 @@
           "tax",
           "billing_contacts",
           "delinquent"
-        ]
-      },
-      "Lease": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "expires_at"
-        ]
-      },
-      "LeaseUsage": {
-        "type": "object",
-        "properties": {
-          "n": {
-            "type": "integer"
-          },
-          "customer_id": {
-            "type": "string"
-          },
-          "invoker": {
-            "type": "string"
-          },
-          "invoker_type": {
-            "type": "string",
-            "enum": [
-              "customer",
-              "delegated"
-            ]
-          },
-          "roles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "resource": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "failed",
-              "succeeded"
-            ]
-          },
-          "event_type": {
-            "type": "string"
-          },
-          "dimensions": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "integer"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "metadata": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "occurred_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "admitted_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      "LeaseUsageRefusal": {
-        "type": "object",
-        "properties": {
-          "n": {
-            "type": "integer"
-          },
-          "status": {
-            "type": "integer"
-          },
-          "error": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ErrorDetails"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "n",
-          "status",
-          "error"
-        ]
-      },
-      "LeaseUsageResult": {
-        "type": "object",
-        "properties": {
-          "through_n": {
-            "type": "integer"
-          },
-          "refused": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LeaseUsageRefusal"
-            }
-          }
-        },
-        "required": [
-          "through_n",
-          "refused"
         ]
       },
       "Limit": {
@@ -24404,61 +24016,6 @@
             "type": "string"
           },
           "statement_descriptor": {
-            "type": "string"
-          }
-        }
-      },
-      "MessagePreview": {
-        "type": "object",
-        "properties": {
-          "event_type": {
-            "type": "string"
-          },
-          "language": {
-            "type": "string"
-          },
-          "subject": {
-            "type": "string"
-          },
-          "text": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "html": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "event_type",
-          "language",
-          "subject",
-          "text",
-          "html"
-        ]
-      },
-      "MessageTemplate": {
-        "type": "object",
-        "properties": {
-          "subject": {
-            "type": "string"
-          },
-          "html": {
-            "type": "string"
-          },
-          "text": {
             "type": "string"
           }
         }
@@ -26285,6 +25842,9 @@
           },
           "reusable": {
             "type": "boolean"
+          },
+          "keep_default": {
+            "type": "boolean"
           }
         }
       },
@@ -27763,27 +27323,6 @@
           "refusal"
         ]
       },
-      "PreviewMessageParams": {
-        "type": "object",
-        "properties": {
-          "event_type": {
-            "type": "string"
-          },
-          "language": {
-            "type": "string"
-          },
-          "template": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/MessageTemplate"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
       "PreviewMyCheckoutSessionParams": {
         "type": "object",
         "properties": {
@@ -28570,7 +28109,6 @@
           "code": {
             "type": "string",
             "enum": [
-              "alert_email_required",
               "already_owned",
               "application_required",
               "as_of_required",
@@ -28645,15 +28183,12 @@
               "invoice_not_payable",
               "invoice_not_voidable",
               "invoker_scoped_principal",
-              "lease_not_found",
               "limit_not_found",
               "line_unavailable",
               "merchant_config_read_only",
               "merchant_mismatch",
               "merchant_unit_unsupported",
               "merchant_unresolved",
-              "message_send_failed",
-              "message_template_invalid",
               "meter_in_use",
               "meter_price_conflict",
               "meter_priced",
@@ -28754,7 +28289,6 @@
               "subscription_resumable",
               "too_many_buckets",
               "total_changed",
-              "trial_unsupported_on_rail",
               "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
@@ -28763,6 +28297,7 @@
               "usage_meter_not_found",
               "usage_not_priced",
               "usage_out_of_order",
+              "usage_stream_not_found",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -31760,16 +31295,16 @@
           "source"
         ]
       },
-      "SyncLeasesParams": {
+      "SyncUsageParams": {
         "type": "object",
         "properties": {
-          "lease_id": {
+          "stream_id": {
             "type": "string"
           },
           "usage": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/LeaseUsage"
+              "$ref": "#/components/schemas/UsageItem"
             }
           },
           "holds": {
@@ -31789,14 +31324,14 @@
           }
         }
       },
-      "SyncLeasesResult": {
+      "SyncUsageResult": {
         "type": "object",
         "properties": {
-          "lease": {
-            "$ref": "#/components/schemas/Lease"
+          "stream": {
+            "$ref": "#/components/schemas/UsageStream"
           },
           "usage": {
-            "$ref": "#/components/schemas/LeaseUsageResult"
+            "$ref": "#/components/schemas/UsageItemsResult"
           },
           "views": {
             "type": "array",
@@ -31827,28 +31362,13 @@
           }
         },
         "required": [
-          "lease",
+          "stream",
           "usage",
           "views",
           "limit_sets",
           "refused_views",
           "pricing",
           "gates"
-        ]
-      },
-      "TestMessage": {
-        "type": "object",
-        "properties": {
-          "recipient": {
-            "type": "string"
-          },
-          "message": {
-            "$ref": "#/components/schemas/MessagePreview"
-          }
-        },
-        "required": [
-          "recipient",
-          "message"
         ]
       },
       "TieredPrice": {
@@ -32595,6 +32115,28 @@
           "discount"
         ]
       },
+      "UsageEstimate": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "dimensions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        }
+      },
       "UsageHold": {
         "type": "object",
         "properties": {
@@ -32613,45 +32155,30 @@
           }
         }
       },
-      "UsageReceipt": {
+      "UsageItem": {
         "type": "object",
         "properties": {
-          "through": {
-            "type": "string",
-            "format": "date-time"
+          "n": {
+            "type": "integer"
           },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "lines": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UsageReceiptLine"
-            }
-          },
-          "charges": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UsageReceiptCharge"
-            }
-          }
-        },
-        "required": [
-          "through",
-          "amount",
-          "lines",
-          "charges"
-        ]
-      },
-      "UsageReceiptCharge": {
-        "type": "object",
-        "properties": {
-          "running_charge_id": {
+          "customer_id": {
             "type": "string"
           },
-          "reference": {
+          "invoker": {
             "type": "string"
+          },
+          "invoker_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "delegated"
+            ]
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "resource": {
             "oneOf": [
@@ -32663,71 +32190,119 @@
               }
             ]
           },
-          "starts_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "ends_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        },
-        "required": [
-          "running_charge_id",
-          "reference",
-          "resource",
-          "starts_at",
-          "ends_at",
-          "amount"
-        ]
-      },
-      "UsageReceiptLine": {
-        "type": "object",
-        "properties": {
-          "period_starts_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "period_ends_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "meter_key": {
+          "currency": {
             "type": "string"
           },
-          "cell": {
+          "source": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "failed",
+              "succeeded"
+            ]
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "dimensions": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
               },
               {
                 "type": "null"
               }
             ]
           },
-          "requests": {
-            "type": "integer"
-          },
-          "quantity": {
-            "type": "integer"
+          "metadata": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "occurred_at": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "format": "date-time"
+          },
+          "admitted_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "UsageItemRefusal": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
-          "period_starts_at",
-          "period_ends_at",
-          "meter_key",
-          "cell",
-          "requests",
-          "quantity",
-          "amount"
+          "n",
+          "status",
+          "error"
+        ]
+      },
+      "UsageItemsResult": {
+        "type": "object",
+        "properties": {
+          "through_n": {
+            "type": "integer"
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageItemRefusal"
+            }
+          }
+        },
+        "required": [
+          "through_n",
+          "refused"
         ]
       },
       "UsageRow": {
@@ -32825,6 +32400,22 @@
           "to",
           "group_by",
           "buckets"
+        ]
+      },
+      "UsageStream": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "expires_at"
         ]
       },
       "View": {
@@ -33411,11 +33002,6 @@
     ]
   },
   "x-openrails-error-codes": {
-    "alert_email_required": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The merchant has no alert_email to send a test message to."
-    },
     "already_owned": {
       "status": 409,
       "type": "invalid_request_error",
@@ -33786,11 +33372,6 @@
       "type": "authorization_error",
       "meaning": "An invoker-scoped credential spends a customer's balance but may not manage the account."
     },
-    "lease_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No lease of the merchant has this id, which is older than the replay horizon; start a new lease."
-    },
     "limit_not_found": {
       "status": 404,
       "type": "invalid_request_error",
@@ -33820,16 +33401,6 @@
       "status": 403,
       "type": "authorization_error",
       "meaning": "The credential is bound to no merchant here."
-    },
-    "message_send_failed": {
-      "status": 502,
-      "type": "api_error",
-      "meaning": "The email sender did not accept the message."
-    },
-    "message_template_invalid": {
-      "status": 400,
-      "type": "invalid_request_error",
-      "meaning": "The message template does not render against its event type's sample data; the message says why."
     },
     "meter_in_use": {
       "status": 409,
@@ -34331,11 +33902,6 @@
       "type": "invalid_request_error",
       "meaning": "The total changed. Preview it again."
     },
-    "trial_unsupported_on_rail": {
-      "status": 400,
-      "type": "invalid_request_error",
-      "meaning": "This rail cannot run a trial first phase."
-    },
     "trust_tier_pending": {
       "status": 503,
       "type": "api_error",
@@ -34354,7 +33920,7 @@
     "usage_events_expired": {
       "status": 400,
       "type": "invalid_request_error",
-      "meaning": "Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start."
+      "meaning": "Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start."
     },
     "usage_meter_invalid": {
       "status": 400,
@@ -34374,7 +33940,12 @@
     "usage_out_of_order": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "A usage item skips a number the lease has not settled; send the items in order."
+      "meaning": "A usage item skips a number its stream has not settled; send the items in order."
+    },
+    "usage_stream_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."
     },
     "webhook_account_mismatch": {
       "status": 400,

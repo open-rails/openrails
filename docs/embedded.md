@@ -136,13 +136,12 @@ and closes none.
 
 | Field | Meaning |
 |---|---|
-| `Postgres` | Required: your `*pgxpool.Pool`. Its role owns every object OpenRails creates; another owner is your `SET ROLE`. |
+| `Postgres` | Required: your `*pgxpool.Pool`, its sessions in UTC (`New` warns about another zone; set `timezone=UTC` in its connection string or as the database's default). Its role owns every object OpenRails creates; another owner is your `SET ROLE`. |
 | `PostgresSession` | A direct-connection `*pgxpool.Config` when `Postgres` goes through a transaction pooler ([PgBouncer](#pgbouncer)). |
 | `Redis` | Abuse state (rate limits, lockouts, captcha, card-testing declines, spent DPoP proofs) and each NMI account's request pace, shared across instances. Without it each process counts alone: right for one instance. No money path needs Redis. |
 | `Vault` | A logged-in `*vaultapi.Client` (`helpers/vault`'s session); you keep it logged in, and `Config.Vault` names its mounts. Until your session's first login sets its token, OpenRails' Vault calls (and so its probes) wait for it, up to 30 seconds after `New`. |
 | `ClickHouse` | The event store usage needs, a `driver.Conn` from `github.com/ClickHouse/clickhouse-go/v2` (native protocol). Nil turns usage off ([event store](#event-store)). |
-| `Email` | Your `EmailSender` for [customer messages](guide.md#customer-messages) and operator alerts; `smtpmail.EmailSender(s)` (package `adapters/smtpmail`) wraps a `helpers/smtp` sender, whose `From` is the default sender. nil sends none. Messages go to the customer's address from `UserInfo`, else from your import or the verified email its credential claims. |
-| `MessageRenderer` | Renders customer messages in your code: content it returns true for is sent instead of the merchant's templates, and an error is retried. Nil renders every message from the templates. |
+| `Email` | A `message.Sender` (`github.com/open-rails/helpers/message`) for [customer messages](guide.md#customer-messages) and operator alerts: `message/email` over `helpers/smtp` (below), your own, or User Intelligence's outbox, which queues and records each message. Nil sends none. Messages go to the customer's address from `UserInfo`, else from your import or the verified email its credential claims. OpenRails keeps no record of what it sent. |
 | `Logger` | A `*slog.Logger`; nil is `slog.Default()`, read once in `New`. OpenRails never changes your logger or the default, and never logs secrets, card data or SQL arguments. At info it logs a standing state once per change and a loop's failures as one line; requests log at debug. |
 | `UserInfo` | Your directory, for customer contacts and staff search: `ak.UserInfo()`, or your own `Get` and `Search`. Without it, OpenRails knows only what your import declared and customers' verified token claims; a host without a directory implements `userinfo.Lookup` or runs AuthKit's, whose SCIM endpoint other systems push to ([customers](client.md#customers)). |
 | `Notifications` | The host's inbox channels: where each merchant's customer notices go ([account inbox](#account-inbox)). |
@@ -151,20 +150,34 @@ and closes none.
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
 | `ProviderEndpoints` | Test seam: loopback fakes the provider clients reach instead of NMI, Stripe, Solana RPC and CCBill DataLink, and extra CCBill webhook source CIDRs for accounts that move no money. Each URL's host is a loopback IP literal; refused beside a live PSP. |
 
+A direct email sender: helpers' one built-in layout, headed by your app's name; a message's `From` (the merchant profile's `from_email`) replaces the transport's.
+
+```go guide:embedded-email
+transport, err := smtp.New(smtp.Config{Host: "smtp.example.com", Port: 587, Username: user, Password: pass, From: "Shop <billing@shop.example>"})
+if err != nil {
+	return err
+}
+sender, err := email.New(email.Config{Transport: transport, AppName: "Shop"})
+if err != nil {
+	return err
+}
+deps.Email = sender
+```
+
 `Deps` holds no auth: your `Routes.Auth` guards what you mount.
 
 ## Event store
 
 Usage needs an event store on ClickHouse: `Deps.ClickHouse`, with `Config.ClickHouse.Database` naming its database. Money stays in PostgreSQL. Whether `Deps.ClickHouse` is set decides what is served; no setting does.
 
-- **With ClickHouse:** usage reporting (`SyncLeases` and the `Gate`), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
-- **With PostgreSQL only:** subscriptions, one-time purchases, carts and checkout, entitlements, meters, limits and exact consumptions (`Consume`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
+- **With ClickHouse:** usage reporting (`POST /v1/app/usage/sync` and the `Gate`), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
+- **With PostgreSQL only:** subscriptions, one-time purchases, carts and checkout, entitlements, meters, limits and strict admissions (`AdmitParams.Strict`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
 
-Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `ApplyCatalog` refuses a document declaring metered prices, and `UpdateMerchantConfiguration` refuses the settings only usage reads. `NewGate` over the engine returns `billing.ErrEventStoreRequired`. Metered prices already stored stay dormant: `New` names them in one log line and a `consistency.dormant_usage` finding. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
+Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `Catalog.Apply` refuses a document declaring metered prices, and `Merchant.Update` refuses the settings only usage reads. A `Gate` over the engine starts, since a strict admission needs no store, and its first sync answers `billing.ErrEventStoreRequired` to every other `Admit`. Metered prices already stored stay dormant: `New` names them in one log line and a `consistency.dormant_usage` finding. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
 
 `New` creates or upgrades the ClickHouse database as it does PostgreSQL's schemas, and records the store's identity in PostgreSQL when one first attaches. It refuses a ClickHouse with another identity, an empty or different one, under a database that has used one, and refuses to start without ClickHouse while PostgreSQL holds usage the balances have not taken (`billing.ErrEventStoreRequired`, naming the merchants): only the store can post it. You open and close the connection.
 
-A customer's balance holds its usage as pending, in PostgreSQL, at once; usage posts to the balance once a day, after the day ends in the merchant's `accounting.timezone` (UTC by default), in the billing pass, before a usage invoice and before a credit lot's expiry, revocation or refund ([usage](client.md#usage-and-running-charges)). The event store holds what usage was: back it up nightly as you back up PostgreSQL ([backups](standalone.md#backup-and-restore)). While ClickHouse is out of reach, lease syncs answer 503 `service_unavailable` and pending usage cannot post (so its customer's lots cannot expire, be revoked or refunded); balances read and move as before.
+A customer's balance holds its usage as pending, in PostgreSQL, at once; usage posts to the balance and is billed on the period's usage invoice at the end of its pricing period, in the billing pass, and earlier into that invoice before a credit lot's expiry, revocation or refund ([usage](client.md#usage-and-running-charges)). The event store holds what usage was: back it up nightly as you back up PostgreSQL ([backups](standalone.md#backup-and-restore)). While ClickHouse is out of reach, usage syncs answer 503 `service_unavailable` and pending usage cannot post (so its customer's lots cannot expire, be revoked or refunded); balances read and move as before.
 
 ## Merchants
 
@@ -176,10 +189,10 @@ sign-ins are its customers and staff, and an optional tenant `Binding`.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
   declared merchant is created on first boot and keeps its UUID;
   `Engine.DeclaredMerchant(slug)` returns it.
-- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Client.UpdateMerchantControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
+- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Merchant().UpdateControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
 
   ```go guide:merchant-writes
-  controls, err := shop.UpdateMerchantControls(ctx, billing.UpdateMerchantControlsParams{
+  controls, err := shop.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{
   	Writes:      catalog.Value(billing.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
   	RebillsHeld: catalog.Value(false),                      // renewals and retries run
   	Reason:      reason,                                    // recorded in the merchant's configuration history
@@ -227,7 +240,7 @@ Every process running OpenRails against one billing database, embedded in any ho
 
 - **One queue.** Every replica's River works the same `<schema>_river`: one leader schedules periodic work (a crashed leader is replaced within about 20 seconds), unique jobs coalesce across replicas, and each job runs on one. The billing pass is unique while it is unfinished; each merchant's due work and each pull are their own unique jobs.
 - **The database holds the claims**: River's job claims, row locks and unique indexes, the provider intents' claim, idempotency claims, webhook deduplication and charge admission. Every lease and claim runs on the database's clock, so a replica's own clock never decides whose claim is live. All replicas share one writable primary; keep clocks NTP-synchronized.
-- **Shared dependencies.** Every replica uses the same PostgreSQL database and schema, the same Redis (`Deps.Redis`: abuse state and the providers' request pacing) and the same ClickHouse (`Deps.ClickHouse`, or none on every replica), runs the same OpenRails version once deployed and declares the same merchant configuration (a Vault-served configuration agrees by construction; a declared document is compared by the digest of the document as declared, which `ParseMerchantDocument` records, so builds that decode one document differently agree). A Redis that stops answering costs sharing, not service: each replica counts in memory meanwhile.
+- **Shared dependencies.** Every replica uses the same PostgreSQL database and schema, the same Redis (`Deps.Redis`: abuse state and the providers' request pacing) and the same ClickHouse (`Deps.ClickHouse`, or none on every replica), runs the same OpenRails version once deployed and declares the same merchant configuration (a Vault-served configuration agrees by construction; a declared document is compared by the digest of the document as declared, which `ParseMerchantDocument` records and a standalone server records for each entry of its boot manifest, so builds that decode one document differently agree, and so do a standalone server and hosts declaring the same document). A Redis that stops answering costs sharing, not service: each replica counts in memory meanwhile.
 - **Checked, not trusted.** Each replica registers in `replicas` and reports these every 15 seconds; its Redis holds an id (`openrails:replica_set:redis`) every replica on it reads, which a flush replaces for all of them and another Redis never shares. While live replicas disagree on Redis, ClickHouse or a merchant's configuration, reported for 5 minutes or more, the provider writes that depend on it wait: the merchant's write posture is readonly (Redis or ClickHouse: every merchant; a merchant's configuration: that merchant), its pages and reads serve, and a critical `life.replica_set` finding, the `openrails_replicas` probe and the log name what differs. Once the replicas agree, what waited runs. A rolling deploy settles within the 5 minutes.
 - **Versions may differ while hosts deploy one after another.** It raises the `life.replica_set` finding (high) naming them and holds nothing: a replica takes only the job kinds it knows, so a kind only a newer build has waits, its attempts untouched, for a replica running it. River's leader still rescues and schedules from its own build: a job of a newer kind stuck in a crashed replica is discarded by an older leader, and a periodic pass only a newer build declares runs once one leads.
 - **Caches.** A configuration edit through OpenRails reaches every replica at once (`NOTIFY`); one made in Vault directly is reloaded, in the background, by the first use of that merchant 30 seconds or more after its last load, or on restart. A handle's cached catalog reads show another replica's edit within a minute ([caching](client.md#caching)).
@@ -281,7 +294,7 @@ if err != nil {
 ```
 
 Mount on the root router so the adapter applies `Prefix` once: `adapters/http`
-(`net/http`, Chi), `adapters/gin` and `adapters/fiber` each have `Mount`.
+(`net/http`, Chi) and `adapters/gin` each have `Mount`.
 `Engine.Routes(selection)` returns the same routes as `[]Route` (method, path,
 handler) for any other router; `openrailsgin.MountRoutes` mounts such a list.
 
@@ -302,7 +315,7 @@ whose permissions `Auth` knows. The mount strips ambient cookies: browsers send
 credentials in `Authorization`. Customer and public routes answer any origin
 without credentials; staff routes send no CORS headers. In-process `Client`
 calls pass through none of this and count against no rate limit. Point each
-PSP's webhooks at `{Prefix}/v1/webhooks/{rail}/{account_id}`, or a CCBill PSP's with a webhook token at `{Prefix}/v1/webhooks/ccbill/{account_id}/{token}` ([CCBill](client.md#ccbill)); keep that path out of your own request logs.
+PSP's webhooks at `{Prefix}/v1/webhooks/{rail}/{account_id}`, or a CCBill PSP's with a webhook token at `{Prefix}/v1/webhooks/ccbill/{account_id}/{token}` ([CCBill](merchant-configuration.md#ccbill)); keep that path out of your own request logs.
 
 ## Auth
 
@@ -360,11 +373,7 @@ one merchant, declare your issuer; with several, mint sessions bound to the stor
 
 ## Calling the engine
 
-`Engine.Merchant(id)` returns the merchant's `*Client`; `Engine.DeclaredMerchant(slug)`
-gives a declared merchant's id. The handle acts as the host application at that
-merchant and checks no permission: authorize your own request first. It reads
-the directory on each call, so a merchant provisioned while running is served at
-once and a deleted one is `merchant_unresolved`.
+`Engine.Merchant(id)` returns the merchant's `*Client`; `Engine.DeclaredMerchant(slug)` gives a declared merchant's id. The handle acts as the host application at that merchant and holds every permission there: authorize your own request first. Each operation runs its route's checks (the merchant live, its rules, operation limits, the event store) and then calls OpenRails' service directly, with no JSON and no HTTP; its refusal is the `*billing.StatusError` the route would answer. It reads the directory on each call, so a merchant provisioned while running is served at once and a deleted one is `merchant_unresolved`.
 
 - `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
   person: the destructive-action breaker and the provider records name them.
@@ -373,13 +382,12 @@ once and a deleted one is `merchant_unresolved`.
 - `NewGate(client, deps)` admits usage in process over the same handle
   ([the Gate](client.md#limits-and-the-gate)).
 
-`Engine.LocalMerchant(id)` returns a `*LocalClient` for what only the engine in
-your process can do: commit with your own rows. `StartRunningChargeTx` and
-`StopRunningChargeTx` take a `pgx.Tx` from your pool, so a crash leaves both
-your row and the billing change, or neither:
+### Transactions
+
+`Client.WithTx(tx)` returns a handle whose `Charges.Start` and `Charges.Stop` join `tx`, a transaction from your pool on the engine's database, so a crash leaves both your row and the billing change, or neither; every other call on it is refused:
 
 ```go guide:embedded-tx
-local, err := bill.LocalMerchant(merchant)
+shop, err := bill.Merchant(merchant)
 if err != nil {
 	return err
 }
@@ -388,7 +396,11 @@ if err != nil {
 	return err
 }
 defer func() { _ = tx.Rollback(ctx) }()
-if _, err := local.StartRunningChargeTx(ctx, tx, billing.StartRunningChargeParams{
+inTx, err := shop.WithTx(tx) // Charges().Start and Stop join tx; nothing else runs on it
+if err != nil {
+	return err
+}
+if _, err := inTx.Charges().Start(ctx, billing.StartRunningChargeParams{
 	Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: 3_600_000,
 }); err != nil {
 	return err
@@ -399,15 +411,13 @@ if _, err := tx.Exec(ctx, `INSERT INTO app.jobs (id, customer_id) VALUES ($1, $2
 return tx.Commit(ctx)
 ```
 
-A fact either method records (a balance crossing, say) is numbered in your
+A fact either operation records (a balance crossing, say) is numbered in your
 transaction, so it holds the merchant's event log until you commit or roll
 back: every other billing transaction of that merchant that records a fact
-waits for it. Call these methods last, commit promptly, and run the
+waits for it. Call these operations last, commit promptly, and run the
 transaction at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE it fails with
 a serialization error once another fact of the merchant commits after its
 snapshot.
-
-`LocalClient.Client()` returns the merchant's ordinary handle.
 
 ### Account inbox
 
@@ -467,8 +477,8 @@ router.Use(gin.LoggerWithFormatter(openrailsgin.RedactLog(format)))
 to the page alone, so no app, sign-in or admin route answers there; forwarded
 headers never select it. `RedactLog` logs those requests without query strings
 or error details, and `PaymentRequest(c)` tells your own loggers and panic
-recovery the same. Build the assets from the pinned module with
-`scripts/build-payment-page.sh`. Two apps sharing one billing database: the one
+recovery the same. The assets ship with each release as `openrails-pay-<version>.tar.gz`:
+extract it and pass `os.DirFS` of that directory as `Deps.CheckoutAssets`. Two apps sharing one billing database: the one
 that does not serve the page sets `CheckoutOrigin` with no assets, only to issue
 pay URLs.
 

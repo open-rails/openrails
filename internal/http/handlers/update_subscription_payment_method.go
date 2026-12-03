@@ -68,7 +68,7 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	ctx, cancel := r.Budget(15 * time.Second)
 	defer cancel()
 
-	subscription, err := r.State.SubscriptionService.GetByID(ctx, subscriptionID)
+	subscription, err := r.State.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			r.ErrorCode(billing.CodeResourceNotFound, "Subscription not found")
@@ -162,7 +162,7 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	}
 	paymentMethodID := move.Target
 
-	paymentMethod, err := r.State.PaymentMethodService.ValidatePaymentMethodOperation(ctx, paymentMethodID, targetUserID)
+	paymentMethod, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ValidatePaymentMethodOperation(ctx, paymentMethodID, targetUserID)
 	if err != nil {
 		switch {
 		case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):
@@ -286,6 +286,6 @@ func writeUpdatedSubscription(r *httprequest.Request, userID string, customer bo
 // subscription's; nothing reached the provider. Same answer at the HTTP
 // pre-check and at the durable seam.
 func writePaymentMethodPSPMismatch(r *httprequest.Request) {
-	r.APIError(api.NewAPIError(http.StatusConflict, api.ErrorTypeInvalidRequest, billing.CodePaymentMethodPSPMismatch,
+	r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentMethodPSPMismatch,
 		"This payment method belongs to a different provider account than the subscription. Add the card again on the subscription's provider."))
 }

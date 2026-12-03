@@ -22,17 +22,13 @@ func readInvoiceCollection(r *httprequest.Request, actor *billingservice.Invoice
 	if !ok {
 		return
 	}
-	key := invoiceKey(r)
-	if key == "" {
-		return
-	}
 	svc := invoiceService(r)
 	if svc == nil {
 		return
 	}
-	receipt, err := svc.GetInvoiceCollection(r.Request.Context(), actor, id, key)
+	receipt, err := svc.GetInvoiceCollection(r.Request.Context(), actor, id, r.Header("Idempotency-Key"))
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -55,17 +51,13 @@ func readCheckoutCollection(r *httprequest.Request, actor *billingservice.Invoic
 	if !ok {
 		return
 	}
-	key := invoiceKey(r)
-	if key == "" {
-		return
-	}
 	svc := invoiceService(r)
 	if svc == nil {
 		return
 	}
-	result, err := svc.GetCheckoutSessionCollection(r.Request.Context(), actor, id, key)
+	result, err := svc.GetCheckoutSessionCollection(r.Request.Context(), actor, id, r.Header("Idempotency-Key"))
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")

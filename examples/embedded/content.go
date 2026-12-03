@@ -68,7 +68,7 @@ func held(c *gin.Context, bill *openrails.Client, entitlements ...string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	check, err := bill.CheckEntitlements(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
+	check, err := bill.Access().Check(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
 	if err != nil {
 		return nil, err
 	}
@@ -97,10 +97,13 @@ func courseRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, med
 			}
 		}
 		// guide:buyer-prices
-		listed, err := bill.ListProducts(c, billing.ProductListParams{Archived: new(false), ForSale: new(true), Keys: keys, PageRequest: billing.PageRequest{Limit: len(keys)}})
-		if err != nil {
-			c.AbortWithStatus(http.StatusServiceUnavailable)
-			return
+		var listed []billing.Product
+		for product, err := range bill.Catalog().ListProducts(c, billing.ProductListParams{Archived: new(false), ForSale: new(true), Keys: keys}) {
+			if err != nil {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+				return
+			}
+			listed = append(listed, product)
 		}
 		// guide:hide
 		owned, err := held(c, bill, entitlements...)
@@ -111,7 +114,7 @@ func courseRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, med
 		// guide:show
 		// Each product's prices as a buyer sees them, for the page's BuyButtons.
 		prices := map[string][]billing.Price{} // by product key
-		for _, product := range listed.Items {
+		for _, product := range listed {
 			prices[product.Key] = billing.BuyerPrices(product.Prices)
 		}
 		// guide:end
@@ -149,12 +152,14 @@ func courseRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, med
 		// Everything on sale granting a key that unlocks it: the course, the
 		// bundle, the membership, with their prices as a buyer sees them. The
 		// buy page sells them.
-		listed, err := bill.ListProducts(c, billing.ProductListParams{Archived: new(false), ForSale: new(true), Entitlements: course.unlock(), PageRequest: billing.PageRequest{Limit: billing.MaxBatchItems}})
-		if err != nil {
-			c.AbortWithStatus(http.StatusServiceUnavailable)
-			return
+		var products []billing.Product
+		for product, err := range bill.Catalog().ListProducts(c, billing.ProductListParams{Archived: new(false), ForSale: new(true), Entitlements: course.unlock()}) {
+			if err != nil {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+				return
+			}
+			products = append(products, product)
 		}
-		products := listed.Items
 		for i := range products {
 			products[i].Prices = billing.BuyerPrices(products[i].Prices)
 		}

@@ -63,10 +63,10 @@ func importNMIBookAs(t *testing.T, a *authorityWorld, p *nmiJournal, key string,
 func importNMIBookAttributing(t *testing.T, a *authorityWorld, p *nmiJournal, key string, attributed int, offsets ...time.Duration) legacyNMIBook {
 	t.Helper()
 	p.core.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key + "-membership", DisplayName: "NMI membership", Entitlements: []string{key + ":member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key + "-membership", DisplayName: "NMI membership", Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
 	// Declared terms stand in while NMI cannot be read.
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: key + "-monthly", PSP: key, PlanID: "monthly",
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: key + "-monthly", PSP: key, PlanID: "monthly",
 		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	b := legacyNMIBook{asOf: a.clock.Now().Truncate(time.Second)}
@@ -90,7 +90,7 @@ func importNMIBookAttributing(t *testing.T, a *authorityWorld, p *nmiJournal, ke
 		b.customers, b.schedules, b.dues = append(b.customers, customer), append(b.schedules, schedule), append(b.dues, due)
 	}
 	require.NoError(t, p.persist(t.Context()))
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
+	imported, err := a.alpha.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 	readable := pspReadable(t, a.alpha, key)
@@ -115,7 +115,7 @@ func importNMIBookAttributing(t *testing.T, a *authorityWorld, p *nmiJournal, ke
 // pspReadable reports whether alpha's PSP key has the credentials to be read.
 func pspReadable(t *testing.T, client *openrails.Client, key string) bool {
 	t.Helper()
-	page, err := client.ListPSPs(t.Context(), billing.PSPListParams{})
+	page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), client, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range page.Items {
 		if psp.Key == key {
@@ -129,7 +129,7 @@ func pspReadable(t *testing.T, client *openrails.Client, key string) bool {
 // pspFreshness is the known-through of alpha's PSP key, as ListPSPs serves it.
 func pspFreshness(t *testing.T, client *openrails.Client, key string) billing.PSPFreshness {
 	t.Helper()
-	page, err := client.ListPSPs(t.Context(), billing.PSPListParams{})
+	page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), client, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range page.Items {
 		if psp.Key == key {
@@ -143,7 +143,7 @@ func pspFreshness(t *testing.T, client *openrails.Client, key string) billing.PS
 // pspEvents counts the merchant's host events of kind.
 func pspEvents(t *testing.T, client *openrails.Client, kind billing.HostEventType) []billing.Event {
 	t.Helper()
-	page, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(kind)}, Limit: 100})
+	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(kind)}, Limit: 100})
 	require.NoError(t, err)
 	return page.Events
 }
@@ -174,7 +174,7 @@ func unverifiedTransitions(t *testing.T, w *world, id billing.SubscriptionID) in
 // catchUpsSettled waits until no PSP catch-up is outstanding.
 func catchUpsSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_catch_up").States(rivertype.JobStateAvailable,
 			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
 		return err == nil && len(jobs.Jobs) == 0
@@ -238,10 +238,10 @@ func TestKnownThrough(t *testing.T) {
 		// The first renewal is read: NMI renewed it.
 		p.core.RenewSchedule(b.schedules[0], true)
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[0].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
-			sub, err := a.alpha.GetSubscription(t.Context(), b.subs[0])
+		eventually(t, func() bool {
+			sub, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[0])
 			return err == nil && sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt.Equal(b.dues[0].Add(720*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond, "the read records the renewal")
 		lastRead := a.clock.Now().UTC()
@@ -252,13 +252,13 @@ func TestKnownThrough(t *testing.T) {
 		p.core.RenewSchedule(b.schedules[1], true)
 		p.core.RenewSchedule(b.schedules[2], true)
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[1].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[1].Add(25 * time.Hour))
 		failedAt := a.clock.Now().UTC()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, b.subs[1], "unverified")
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPUnreachable }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPUnreachable }, 20*time.Second, 20*time.Millisecond,
 			"the failed read makes the PSP stale")
-		first, err := a.alpha.GetSubscription(t.Context(), b.subs[1])
+		first, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[1])
 		require.NoError(t, err)
 		require.Equal(t, billing.UnverifiedAwaitingProvider, *first.UnverifiedReason)
 		require.Nil(t, first.MRRRisk, "awaiting the provider is not at risk")
@@ -273,14 +273,14 @@ func TestKnownThrough(t *testing.T) {
 		// The third renewal's deadline passes while the PSP is stale: it keeps
 		// its last known state. A day unreadable with live subscriptions is a
 		// warning, told once.
-		a.clock.Advance(b.dues[2].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[2].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		catchUpsSettled(t, fleet)
-		third, err := a.alpha.GetSubscription(t.Context(), b.subs[2])
+		third, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[2])
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, third.Status)
 		require.True(t, third.CurrentPeriodEndsAt.Equal(b.dues[2]))
-		require.Eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPStale)) == 1 }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPStale)) == 1 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, billing.PSPSeverityWarning, pspFreshness(t, a.alpha, "nmi").Severity)
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -293,10 +293,10 @@ func TestKnownThrough(t *testing.T) {
 		down.Store(false)
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond)
 		catchUpsSettled(t, fleet)
 		for i := 1; i < 3; i++ {
-			sub, err := a.alpha.GetSubscription(t.Context(), b.subs[i])
+			sub, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[i])
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, sub.Status)
 			require.True(t, sub.CurrentPeriodEndsAt.Equal(b.dues[i].Add(720*time.Hour)), "the renewal the gap hid is recorded")
@@ -310,7 +310,7 @@ func TestKnownThrough(t *testing.T) {
 		require.Zero(t, f.CatchUp.Failed)
 		require.Zero(t, f.CatchUp.Canceled)
 		require.Zero(t, f.CatchUp.Unconfirmed)
-		require.Eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPRecovered)) == 1 }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPRecovered)) == 1 }, 20*time.Second, 20*time.Millisecond)
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("PSP data is up to date"))
 		require.Zero(t, troubleNotices(t, a.world, b.customers), "no payment-failed, past-due or cancellation notice")

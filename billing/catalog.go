@@ -108,10 +108,9 @@ type ProductListParams struct {
 // AccessDurationHours of access (null: no scheduled expiry). BillingIntervalHours
 // or BillingIntervalMonths separately sets its cadence (both null: one-time).
 // On an own calendar price, absent access duration follows each billing period.
-// A recurring price may start with a trial at TrialUnitAmount. A credit-only
-// product delivers a credit lot instead of product ownership. A price's terms
-// never change; Key names its current version, and selling on other terms
-// means a new price under the same key.
+// A credit-only product delivers a credit lot instead of product ownership. A
+// price's terms never change; Key names its current version, and selling on
+// other terms means a new price under the same key.
 //
 // A price is ours unless Provider is set: OpenRails vaults the card and runs
 // the billing, without synchronizing provider catalog objects. A provider
@@ -147,8 +146,6 @@ type FixedPriceTerms struct {
 	AccessDurationHours   *int                    `json:"access_duration_hours"`
 	BillingIntervalHours  *int                    `json:"billing_interval_hours"`
 	BillingIntervalMonths *int                    `json:"billing_interval_months"`
-	TrialUnitAmount       *int64                  `json:"trial_unit_amount,string"`
-	TrialDurationHours    *int                    `json:"trial_duration_hours"`
 	// SellVia restricts a merchant-owned fixed price to these sale methods.
 	SellVia []catalog.SellVia `json:"sell_via"`
 }
@@ -275,8 +272,6 @@ type CreateProviderPriceParams struct {
 	UnitAmount           *int64             `json:"unit_amount,omitempty,string"`
 	BillingIntervalHours *int               `json:"billing_interval_hours,omitempty"`
 	AccessDurationHours  catalog.Field[int] `json:"access_duration_hours,omitzero"`
-	TrialUnitAmount      *int64             `json:"trial_unit_amount,omitempty,string"`
-	TrialDurationHours   *int               `json:"trial_duration_hours,omitempty"`
 	OneOff               bool               `json:"one_off,omitempty"`
 	Archived             bool               `json:"archived,omitempty"`
 }

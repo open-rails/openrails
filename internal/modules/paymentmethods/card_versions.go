@@ -212,6 +212,12 @@ type AccountUpdaters interface {
 	AccountUpdater(ctx context.Context, method gen.BillingPaymentMethod) (AccountUpdater, bool, error)
 }
 
+// NetworkTokens provisions a stored card's network token at its vault, under
+// the idempotency key key; ok is false when the vault provisions none.
+type NetworkTokens interface {
+	NetworkToken(ctx context.Context, method gen.BillingPaymentMethod, key string) (card Card, ok bool, err error)
+}
+
 // AccountUpdater asks a holder for one stored card's current card. A repeated
 // key returns the first answer.
 type AccountUpdater interface {
@@ -301,11 +307,6 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		if out.Reissued || out.Change == CardBrandChanged {
 			next.ContactCardholderAt = nil
 		}
-	}
-	// Log the change on the subscriptions the card pays before closing it
-	// releases its default.
-	if err := subscriptionlog.CardVersion(ctx, q, m.MerchantID, m.CustomerID, m.ID, string(out.Change), string(ev.Source), subscriptionlog.By(ctx, string(out.Change))); err != nil {
-		return out, err
 	}
 	n, err := q.SetPaymentMethodCard(ctx, gen.SetPaymentMethodCardParams{
 		MerchantID: ev.MerchantID, ID: m.ID,
