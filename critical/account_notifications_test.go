@@ -114,6 +114,25 @@ func (b *operatorInbox) notices(t *testing.T) []notify.Item {
 	return accountNotices(t, b.store, b.operator)
 }
 
+// incidentNoticesDelivered waits until every incident notice job queued so
+// far has completed. A cancelled or discarded job is a failure.
+func incidentNoticesDelivered(t *testing.T, w *world) {
+	t.Helper()
+	client, err := river.NewClient(riverpgxv5.New(w.pool), &river.Config{Schema: w.schema + "_river"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		jobs, err := client.JobList(t.Context(), river.NewJobListParams().Kinds(incidents.NoticeKind).First(200))
+		require.NoError(t, err)
+		for _, job := range jobs.Jobs {
+			require.NotContains(t, []rivertype.JobState{rivertype.JobStateCancelled, rivertype.JobStateDiscarded}, job.State, "incident notice job %d: %v", job.ID, job.Errors)
+			if job.State != rivertype.JobStateCompleted {
+				return false
+			}
+		}
+		return true
+	}, 30*time.Second, 20*time.Millisecond, "every incident notice job completes")
+}
+
 // change is one delivery to a notice as a test sees it.
 type change struct {
 	ID        string
@@ -1272,4 +1291,53 @@ func retriesLeftOf(t *testing.T, item notify.Item) int {
 	require.NoError(t, json.Unmarshal(item.Data, &data))
 	require.NotNil(t, data.RetriesLeft)
 	return *data.RetriesLeft
+}
+
+func TestIncidentNotices(t *testing.T) {
+	t.Run("OR-J06-S162/an-incident-needing-a-person-is-published-to-the-merchants-operators-and-withdrawn-when-it-resolves", func(t *testing.T) {
+		var box *operatorInbox
+		a := newAuthorityWorld(t, withOperatorInbox(t, &box))
+		startFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		refused := incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused}
+		subscription := uuid.NewString()
+		raise(t, a.world, database, refused, incidents.Item{Key: subscription})
+		incident := onlyIncident(t, a.world, incidents.RenewalStalled)
+		require.True(t, incident.NeedsPerson)
+
+		var notice notify.Item
+		require.Eventually(t, func() bool {
+			notices := box.notices(t)
+			if len(notices) != 1 {
+				return false
+			}
+			notice = notices[0]
+			return true
+		}, 20*time.Second, 20*time.Millisecond, "the open incident is published to the merchant's operator")
+		require.Equal(t, incidents.NoticeID(incident.ID.UUID(), incident.Episode), notice.Origin.ID)
+		require.Equal(t, a.alpha.MerchantID().String(), notice.Origin.Scope)
+		require.Equal(t, incidents.NoticeKindOf, notice.Kind)
+		require.Equal(t, incident.Severity, notice.Severity)
+		require.True(t, notice.ActionRequested)
+		var data map[string]any
+		require.NoError(t, json.Unmarshal(notice.Data, &data))
+		require.Equal(t, incident.ID.String(), data["incident_id"])
+		require.Equal(t, incidents.RenewalStalled, data["type"])
+		require.Equal(t, incidents.RenewalRefused, data["subject"])
+		require.True(t, strings.HasSuffix(data["link"].(string), "/ops?incident="+incident.ID.String()), "it links the incident: %v", data["link"])
+		require.NotEmpty(t, data["actions"], "and names what a person may do")
+		require.Empty(t, accountNotices(t, box.store, a.alice.ID), "no customer is told")
+
+		clearItem(t, a.world, database, incidents.RenewalStalled, subscription)
+		require.Eventually(t, func() bool { return len(box.notices(t)) == 0 }, 20*time.Second, 20*time.Millisecond,
+			"resolved, its notice is withdrawn")
+		_, err := box.store.Get(t.Context(), notify.Recipient{Audience: notify.AudienceUser, ID: box.operator}, notice.ID)
+		require.ErrorIs(t, err, notify.ErrNotFound)
+
+		// An incident OpenRails is repairing needs no person: no one is told.
+		raise(t, a.world, database, incidents.Incident{Type: incidents.OperationUnsettled, Subject: incidents.OperationStuck, Repairing: true},
+			incidents.Item{Key: uuid.NewString()})
+		incidentNoticesDelivered(t, a.world)
+		require.Empty(t, box.notices(t), "an incident needing no person is told to no one")
+	})
 }
