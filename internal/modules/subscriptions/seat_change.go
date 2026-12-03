@@ -40,7 +40,8 @@ func LockSeatMembership(ctx context.Context, d *db.DB, terms InitialMembershipTe
 	if err != nil {
 		return nil, err
 	}
-	if sub.CustomerID != terms.CustomerID || sub.PspID != terms.PSPID || sub.Rail != rail || !SeatsChangeable(sub) || sub.PriceID != terms.PriceID || sub.Quantity == nil || *sub.Quantity != a.FromQuantity || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(terms.PeriodEnd) {
+	// Completed, it may have moved to another PSP since: the charge stands where it ran.
+	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || !SeatsChangeable(sub) || sub.PriceID != terms.PriceID || sub.Quantity == nil || *sub.Quantity != a.FromQuantity || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(terms.PeriodEnd) {
 		return nil, ErrUpgradeReplacedChanged
 	}
 	if !admission {

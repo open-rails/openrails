@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -90,7 +91,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 		case key == "":
 			return nil, false, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required with a payment.")
 		}
-		pay, err = readInvoicePayment(p.Payment, p.Reusable)
+		pay, err = readInvoicePayment(p.Payment, p.Reusable, p.KeepDefault)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -143,7 +144,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			}
 		}
 		view, failed, err := s.PayCheckoutSession(ctx, actor, billing.CheckoutSessionID(session.ID), billing.PayParams{
-			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable,
+			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable, KeepDefault: p.KeepDefault,
 		}, key)
 		return view, replayed, failed, err
 	}
@@ -187,7 +188,7 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		}
 		return nil
 	}
-	pm, err := s.rt.PaymentMethodService.ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
+	pm, err := paymentmethods.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
 	if err != nil {
 		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
 	}
@@ -229,9 +230,14 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 		return nil, false, err
 	}
 	defer release()
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required")
+	// Attribution drops a card number field by field; it never refuses a sale.
+	scanned := p
+	scanned.Attribution = nil
+	if field := cardguard.PANField(scanned); field != "" {
+		return nil, false, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
+	if key, err = RequireIdempotencyKey(key); err != nil {
+		return nil, false, err
 	}
 	if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
 		return nil, false, err
@@ -316,6 +322,17 @@ func checkoutRequestDigest(p any) ([]byte, error) {
 	return sum[:], nil
 }
 
+// GetMerchantCheckoutSession reads one of the merchant's checkouts with its
+// customer's contact.
+func (s *Service) GetMerchantCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	session, err := s.GetCheckoutSession(ctx, InvoiceActor{}, id)
+	if err != nil {
+		return nil, err
+	}
+	session.CustomerContact = s.CustomerContacts(ctx, []billing.CustomerID{session.CustomerID})[session.CustomerID]
+	return session, nil
+}
+
 func (s *Service) GetCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -391,7 +408,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if session.Total != p.ExpectedTotal {
 		return nil, false, invoices.ErrTotalChanged
 	}
-	pay, err := readInvoicePayment(&p.Payment, p.Reusable)
+	pay, err := readInvoicePayment(&p.Payment, p.Reusable, p.KeepDefault)
 	if err != nil {
 		return nil, false, err
 	}
@@ -415,7 +432,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	user := &payment.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
 	identify := func(ctx context.Context, user *payment.CustomerIdentity) error { return s.identify(ctx, actor, user) }
 	outcome, err := s.rt.CollectionService.PayCheckout(ctx, session, payment.InvoicePayInput{
-		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana,
+		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana, KeepDefault: pay.keepDefault,
 		User: user, Identify: identify, Key: key, Prices: lines.prices, Products: lines.products,
 	})
 	if err != nil {

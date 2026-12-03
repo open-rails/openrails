@@ -102,7 +102,7 @@ func (s *CollectionService) startSolanaSubscribe(ctx context.Context, target pay
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrCollectionValidation, err)
 	}
-	validUntil := s.now().UTC().Add(defaultCollectionTTL)
+	validUntil := s.now().Add(defaultCollectionTTL)
 	state := map[string]any{
 		"flow": solanaSubscribeFlow, "token_symbol": strings.ToUpper(terms.mintSymbol), "token_mint": cfg.Mint, "token_decimals": strconv.Itoa(decimals),
 		"token_amount": strconv.FormatUint(terms.amount, 10), "quote_expires_at": validUntil.Format(time.RFC3339),
@@ -230,12 +230,12 @@ func (s *CollectionService) enrollSolanaInvoice(ctx context.Context, attempt *mo
 		if attempt.CheckoutSessionID != nil {
 			outcome, err = s.checkouts.Settle(ctx, d, *attempt.CheckoutSessionID, &charge)
 			if err == nil && outcome == invoices.OutcomeRefunded {
-				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now().UTC(), enrolled.Signature, review)
+				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now(), enrolled.Signature, review)
 			}
 		} else {
 			outcome, err = s.invoices.Paid(ctx, d, *attempt.InvoiceID, charge)
 			if err == nil && outcome == invoices.OutcomeRefunded {
-				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now().UTC(), enrolled.Signature, review)
+				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now(), enrolled.Signature, review)
 			}
 		}
 		if err != nil {
@@ -251,10 +251,10 @@ func (s *CollectionService) enrollSolanaInvoice(ctx context.Context, attempt *mo
 		if paid.SubscriptionID == nil {
 			return fmt.Errorf("collection %s names no subscription", attempt.ID)
 		}
-		return solanasubs.Enroll(ctx, d, *paid.SubscriptionID, sub.SubscriberWallet, sub.PlanCreatedAtFingerprint, s.now().UTC())
+		return solanasubs.Enroll(ctx, d, *paid.SubscriptionID, sub.SubscriberWallet, sub.PlanCreatedAtFingerprint, s.now())
 	})
 	if subscriptions.IsMembershipSlotTaken(err) || errors.Is(err, errSolanaInvoiceClosed) {
-		return errors.Join(err, solanamodule.RecordOrphanedFirstPull(ctx, s.db, s.now().UTC(), enrolled.Signature, review))
+		return errors.Join(err, solanamodule.RecordOrphanedFirstPull(ctx, s.db, s.now(), enrolled.Signature, review))
 	}
 	return err
 }

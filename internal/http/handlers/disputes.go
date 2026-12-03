@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // ListDisputes lists the merchant's disputes, newest first.
@@ -30,7 +31,7 @@ func ListDisputes(r *httprequest.Request) {
 	params := gen.ListDisputesParams{
 		MerchantID: mid, Kinds: texts(query.Kind), Statuses: texts(query.Status), Reasons: texts(query.Reason), Networks: texts(query.Network),
 		PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID), PaymentID: idOf(query.PaymentID),
-		Since: instant(query.Since), Until: instant(query.Until),
+		Since: timeutil.Instant(query.Since), Until: timeutil.Instant(query.Until),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {

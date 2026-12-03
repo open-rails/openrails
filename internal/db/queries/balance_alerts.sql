@@ -22,14 +22,15 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_
 
 -- name: ListInheritedLowLineAccounts :many
 -- A page, after the cursor, of the customers with an account in currency, no
--- low line of their own in it, and a low alert told before changed_at or a
--- balance at or under line: those a changed default line may tell.
+-- low line of their own in it, and a low alert told before changed_at, a
+-- stored balance at or under line, or usage or running charges not yet posted
+-- (the stored balance leaves them out): those a changed default line may tell.
 SELECT a.customer_id FROM billing.money_accounts a
 JOIN billing.customers c ON c.merchant_id = a.merchant_id AND c.id = a.customer_id
 WHERE a.merchant_id=sqlc.arg(merchant_id)::uuid AND a.currency=sqlc.arg(currency)::text
   AND a.customer_id > sqlc.arg(after_customer_id)::uuid
   AND NOT COALESCE(c.low_balance_amounts ? sqlc.arg(currency)::text, false)
-  AND (a.low_alerted_at < sqlc.arg(changed_at)::timestamptz OR a.balance <= sqlc.arg(line)::bigint)
+  AND (a.low_alerted_at < sqlc.arg(changed_at)::timestamptz OR a.balance <= sqlc.arg(line)::bigint OR a.usage_post_due_at IS NOT NULL)
 ORDER BY a.customer_id
 LIMIT sqlc.arg(row_limit)::int;
 

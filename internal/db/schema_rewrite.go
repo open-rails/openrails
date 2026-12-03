@@ -93,11 +93,15 @@ func (t schemaTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 }
 
 func (t schemaTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return schemaDBTX{t.Tx, t.rw}.Query(ctx, sql, args...)
+	rows, err := schemaDBTX{t.Tx, t.rw}.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return utcRows{rows}, nil
 }
 
 func (t schemaTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return schemaDBTX{t.Tx, t.rw}.QueryRow(ctx, sql, args...)
+	return utcRow{schemaDBTX{t.Tx, t.rw}.QueryRow(ctx, sql, args...)}
 }
 
 func (t schemaTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {

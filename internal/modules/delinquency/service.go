@@ -11,7 +11,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
@@ -19,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // A change to a usage invoice announces, in its transaction, the transition
@@ -138,20 +138,15 @@ type Service struct {
 
 // NewService builds the delinquency service over a merchant-scoped DB.
 func NewService(database *db.DB, clock clockwork.Clock) *Service {
-	return &Service{db: database, clock: clock}
+	return &Service{db: database, clock: timeutil.FirstClock(clock)}
 }
 
-func (s *Service) now() time.Time {
-	if s == nil || s.clock == nil {
-		return time.Now().UTC()
-	}
-	return s.clock.Now().UTC()
-}
+func (s *Service) now() time.Time { return s.clock.Now() }
 
 // IsDelinquent is the admission gate's question, computed from the
 // customer's usage invoices now: one indexed read, and its policy only when
 // something is overdue.
-func (s *Service) IsDelinquent(ctx context.Context, customer identity.CustomerID, currency string) (bool, error) {
+func (s *Service) IsDelinquent(ctx context.Context, customer billing.CustomerID, currency string) (bool, error) {
 	if s == nil || s.db == nil || customer.IsZero() || currency == "" {
 		return false, nil
 	}

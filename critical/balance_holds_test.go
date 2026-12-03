@@ -71,7 +71,7 @@ func TestBalanceHolds(t *testing.T) {
 		require.EqualValues(t, 1000, line.Capacity)
 		require.EqualValues(t, 100, line.Used, "pending usage is spent for sure")
 		require.EqualValues(t, 300, line.Remaining, "available is the balance less what is spent and held")
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 100, Held: 600, Remaining: 300},
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 100, Held: 600, Remaining: 300},
 			customerLimit(t, w.alpha, customer, catalog.BalanceLimit), "the customer's limits read the same")
 		// A hold is not money: the balance moves only as usage settles.
 		balance(t, w.alpha, customer, 900, 100, 1000)
@@ -109,7 +109,7 @@ func TestBalanceHolds(t *testing.T) {
 		require.EqualValues(t, 400, balanceHeldReaches(t, w, observer, customer, 600).Remaining)
 		// The job ends at two units: the sync that settles its usage drops its
 		// hold, and the 400 it did not use is available again.
-		require.NoError(t, long.Capture(t.Context(), computeUnits(2)))
+		require.NoError(t, long.Capture(t.Context(), new(computeUnits(2))))
 		gateFlush(t, g)
 		line := balanceView(t, w, observer, customer)
 		require.Equal(t, [3]int64{200, 0, 800}, [3]int64{line.Used, line.Held, line.Remaining})
@@ -179,7 +179,7 @@ func TestBalanceHolds(t *testing.T) {
 		wg.Wait()
 		// The jobs end at their estimates and settle once.
 		for _, ticket := range running {
-			require.NoError(t, ticket.Capture(t.Context(), computeUnits(1)))
+			require.NoError(t, ticket.Capture(t.Context(), new(computeUnits(1))))
 		}
 		for _, g := range gates {
 			gateFlush(t, g)

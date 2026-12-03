@@ -2,36 +2,48 @@ package alerting
 
 import (
 	"context"
-	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/open-rails/helpers/message"
+
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
-// MailSender preserves the operator alert channel, separate from customer facts.
+// MailSender emails the merchant's operator its alerts through the
+// deployment's sender.
 type MailSender struct {
-	sender   config.EmailSender
+	sender   message.Sender
 	profiles *merchantconfig.Store
 }
 
-func NewMailSender(sender config.EmailSender, profiles *merchantconfig.Store) *MailSender {
+func NewMailSender(sender message.Sender, profiles *merchantconfig.Store) *MailSender {
 	return &MailSender{sender: sender, profiles: profiles}
 }
+
 func (s *MailSender) IsEnabled() bool { return s != nil && s.sender != nil }
-func (s *MailSender) SendEmail(ctx context.Context, to, subject, html, plain string) error {
+
+// Send emails alert to to, from the merchant's profile address when it has
+// one.
+func (s *MailSender) Send(ctx context.Context, to string, alert Alert) error {
 	if !s.IsEnabled() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	from := config.EmailAddress{Name: "OpenRails"}
+	m := message.Message{To: message.Recipient{Email: to}, Category: "openrails.alert", Title: alertTitle(alert), Body: alert.Summary, Locale: "en"}
+	if u, err := url.Parse(alert.DashboardLink); err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
+		m.Link = &message.Link{Label: "Open dashboard", URL: alert.DashboardLink}
+	} else if alert.DashboardLink != "" {
+		m.Body += "\n\nDashboard: " + alert.DashboardLink
+	}
 	if s.profiles != nil {
 		if cfg, _, err := s.profiles.Get(ctx); err == nil {
-			from.Address = strings.TrimSpace(cfg.Profile.FromEmail)
-			if name := strings.TrimSpace(cfg.Profile.DisplayName); name != "" {
-				from.Name = name
+			if from := strings.TrimSpace(cfg.Profile.FromEmail); from != "" {
+				m.From = &message.Address{Name: strings.TrimSpace(cfg.Profile.DisplayName), Email: from}
 			}
 		}
 	}
-	return s.sender.Send(ctx, config.Email{From: from, To: to, Subject: subject, HTML: html, Text: plain})
+	return s.sender.Send(ctx, m)
 }

@@ -90,7 +90,7 @@ func (v *Verifier) Close() {
 // (re)connect of the listener and by the hourly psp_read_retry scan.
 func (v *Verifier) RetryDue(ctx context.Context) error {
 	v.init()
-	accounts, err := v.DB.GenDirectory().ListDuePSPReadAccounts(ctx, v.Clock.Now().UTC())
+	accounts, err := v.DB.GenDirectory().ListDuePSPReadAccounts(ctx, v.Clock.Now())
 	if err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 	v.init()
 	return v.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
 		d := v.DB.NewWithPgxTx(tx)
-		psps, err := d.Gen(ctx).ExpeditePSPReads(ctx, gen.ExpeditePSPReadsParams{MerchantID: mid.UUID(), Now: v.Clock.Now().UTC()})
+		psps, err := d.Gen(ctx).ExpeditePSPReads(ctx, gen.ExpeditePSPReadsParams{MerchantID: mid.UUID(), Now: v.Clock.Now()})
 		if err != nil {
 			return err
 		}

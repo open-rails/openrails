@@ -43,7 +43,7 @@ func storageWorld(t *testing.T, hosted bool) (*authorityWorld, *merchantBT) {
 		_, err := a.deps.Vault.Logical().WriteWithContext(t.Context(), a.cfg.Vault.KVMount+"/data/openrails/platform_vault/"+merchantBTTenant, map[string]any{"data": map[string]any{"api_key": "private-merchant", "collection_applications": map[string]any{a.alpha.MerchantID().UUID().String(): map[string]string{"id": merchantBTApplication, "public_api_key": "public-merchant"}}}})
 		require.NoError(t, err)
 	}
-	_, err := a.alphaRemote.SetCustodian(t.Context(), "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant, Settings: map[string]any{"public_api_key": "public-merchant"}, Credentials: map[string]string{"api_key": "private-merchant"}})
+	_, err := invoke[*billing.Custodian](t.Context(), a.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant, Settings: map[string]any{"public_api_key": "public-merchant"}, Credentials: map[string]string{"api_key": "private-merchant"}})
 	require.NoError(t, err)
 	return a, vendor
 }
@@ -74,43 +74,43 @@ func saveStoredCard(t *testing.T, a *authorityWorld, customer string, psp billin
 func TestCardStoragePerPSP(t *testing.T) {
 	t.Run("OR-J12-S24/a-psp-stores-new-cards-where-it-names-and-a-change-moves-none", func(t *testing.T) {
 		a, vendor := storageWorld(t, true)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), nmiStoragePSP(""))
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP(""))
 		require.NoError(t, err)
 		require.Empty(t, psp.Custodian, "a new PSP stores its cards in its own vault")
 		require.Equal(t, []string{"", "owned", billing.PlatformCustodian}, psp.CardStorageOptions, "its own vault, the merchant's tenant of its environment, the hosted vault")
 
-		psp, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Custodian: ptr(billing.PlatformCustodian)})
+		psp, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Custodian: ptr(billing.PlatformCustodian)})
 		require.NoError(t, err)
 		require.Equal(t, billing.PlatformCustodian, psp.Custodian)
 		hosted := saveStoredCard(t, a, a.aliceToken, psp.ID, vendor.collect(merchantBTTenant))
 		require.Nil(t, hosted.PSPID, "a custodian's card belongs to no PSP")
 		require.Equal(t, "platform", storedIn(t, a, hosted.ID))
 
-		psp, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Custodian: ptr("owned")})
+		psp, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Custodian: ptr("owned")})
 		require.NoError(t, err)
 		require.Equal(t, "owned", psp.Custodian)
 		owned := saveStoredCard(t, a, a.bobToken, psp.ID, vendor.collect(merchantBTTenant))
 		require.Equal(t, "basis_theory", storedIn(t, a, owned.ID), "the next card goes where the PSP now says")
 		require.Equal(t, "platform", storedIn(t, a, hosted.ID), "changing storage moves no saved card")
-		cards, err := a.alpha.ListPaymentMethods(t.Context(), hosted.CustomerID, billing.PaymentMethodListParams{})
+		cards, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", hosted.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, cards.Items, 1)
 		require.Equal(t, billing.PaymentMethodActive, cards.Items[0].Status, "the hosted card stays active")
 
-		listed, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		listed, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1)
 		require.Equal(t, []string{"", "owned", billing.PlatformCustodian}, listed.Items[0].CardStorageOptions)
 	})
 
-	t.Run("OR-J12-S24/without-a-hosted-vault-a-psp-cannot-name-it", func(t *testing.T) {
+	t.Run("OR-J12-S205/without-a-hosted-vault-a-psp-cannot-name-it", func(t *testing.T) {
 		a, _ := storageWorld(t, false)
-		_, err := a.alphaRemote.CreatePSP(t.Context(), nmiStoragePSP(billing.PlatformCustodian))
+		_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP(billing.PlatformCustodian))
 		requireCode(t, err, billing.CodePlatformVaultUnavailable)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), nmiStoragePSP(""))
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP(""))
 		require.NoError(t, err)
 		require.Equal(t, []string{"", "owned"}, psp.CardStorageOptions)
-		_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Custodian: ptr(billing.PlatformCustodian)})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Custodian: ptr(billing.PlatformCustodian)})
 		requireCode(t, err, billing.CodePlatformVaultUnavailable)
 	})
 }

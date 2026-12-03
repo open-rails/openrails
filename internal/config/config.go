@@ -536,12 +536,25 @@ func Validate(cfg *billing.Config) error {
 	return ValidateClickHouse(cfg.ClickHouse)
 }
 
-// ValidateClickHouse refuses a database name that is not a plain identifier.
+// ValidateClickHouse refuses a database name that is not a plain identifier,
+// and raw usage events kept less than a day.
 func ValidateClickHouse(c billing.ClickHouseConfig) error {
 	if d := ClickHouseDatabase(&billing.Config{ClickHouse: c}); !schemaIdentRe.MatchString(d) {
 		return fmt.Errorf("clickhouse database %q is not a valid identifier (letters, digits, underscore only; must start with a letter or underscore)", d)
 	}
+	if c.EventsKeptDays < 0 {
+		return fmt.Errorf("clickhouse events kept %d days: raw usage events are kept at least a day", c.EventsKeptDays)
+	}
 	return nil
+}
+
+// EventsKeptDays is how long the event store keeps raw usage events:
+// ClickHouse.EventsKeptDays, or DefaultConfig's.
+func EventsKeptDays(c *billing.Config) int {
+	if c != nil && c.ClickHouse.EventsKeptDays > 0 {
+		return c.ClickHouse.EventsKeptDays
+	}
+	return defaults.ClickHouse.EventsKeptDays
 }
 
 // validateSourceCIDR refuses a malformed CIDR and, deliberately, a /0

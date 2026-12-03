@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -37,7 +36,7 @@ func TestCreditBooksEdges(t *testing.T) {
 		price := s.pack(t, "pack-55", 55_000_000, 50_000_000, 365)
 		payment, lot := s.buy(t, price, 50_000_000, "pack-55")
 		s.spend(t, 55_000_000, "all-of-it")
-		refund, err := a.alphaRemote.RefundPayment(t.Context(), "spent-pack", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Refund pack"})
+		refund, err := a.alphaRemote.Payments().Refund(t.Context(), "spent-pack", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Refund pack"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
@@ -67,7 +66,7 @@ func (s *creditShop) chargeback(t *testing.T, payment billing.PaymentID, id stri
 	charge, intent := m.charge(t, payment)
 	dispute := stripemock.Object{"id": id, "object": "dispute", "amount": cents, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 	m.notice(t, "evt_"+id, "charge.dispute.created", dispute)
-	read, err := s.a.alpha.GetPayment(t.Context(), payment)
+	read, err := s.a.alpha.Payments().Get(t.Context(), payment)
 	require.NoError(t, err)
 	for _, r := range read.Refunds {
 		if r.Kind == billing.PaymentChargeback {
@@ -107,7 +106,7 @@ func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback
 // owes gives the customer usage owed beyond its balance.
 func (s *creditShop) owes(t *testing.T, amount int64, request string) {
 	t.Helper()
-	_, err := s.a.alpha.UpdateCustomer(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
+	_, err := s.a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
 	require.NoError(t, err)
 	s.usage(t, amount, request)
 }
@@ -124,18 +123,18 @@ func lotUnits(t *testing.T, w *world, lot uuid.UUID) int64 {
 // A restore brings a partly spent pack and a gift as they stood: each lot's
 // remaining units, the balance, and the revenue read from them.
 func restoresCreditBooks(t *testing.T) {
-	s := newCreditShop(t, func(w *world) { w.clock.Advance(-48 * time.Hour) })
+	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-archive")
-	gift, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 46_000_000, 0, 46_000_000)
 	booksAudited(t, w)
 
 	archive := archiveBytes(t, a.alpha)
 	target, client := archiveTarget(t, w)
-	_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+	_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 	require.NoError(t, err, "the restore's commit accepts both lots")
 	balance(t, client, s.customer, 46_000_000, 0, 46_000_000)
 	for _, lot := range []billing.CreditGrantID{pack, gift[0].ID} {
@@ -223,7 +222,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 		w := s.a.world
 		payment, lot := s.buy(t, s.pack(t, "tiny", 3, 1_000_000, 365), 1_000_000, "tiny")
 		for i, cents := range []int64{400_000, 300_000, 300_000} {
-			refund, err := s.a.alpha.RefundPayment(t.Context(), "piece-"+string(rune('a'+i)), payment, billing.RefundPaymentParams{Amount: cents, Reason: "Piece"})
+			refund, err := s.a.alpha.Payments().Refund(t.Context(), "piece-"+string(rune('a'+i)), payment, billing.RefundPaymentParams{Amount: cents, Reason: "Piece"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		}
@@ -269,13 +268,13 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UU
 	t.Helper()
 	w := s.a.world
 	mid := w.alpha.MerchantID().UUID()
-	_, err := s.a.alpha.UpdateCustomer(t.Context(), s.customer, billing.UpdateCustomerParams{})
+	_, err := s.a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{})
 	require.NoError(t, err)
 	var psp uuid.UUID
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(w, "psps")+" WHERE merchant_id=$1 AND rail='stripe' ORDER BY created_at LIMIT 1", mid).Scan(&psp))
 	invoice := uuid.New()
-	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoices")+" (merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, collection_owner, completed_at, created_at, updated_at)"+
-		" VALUES ($1, $2, $3, 'checkout', 'paid', 'USD', $4, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider', $5, $5, $5)",
+	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoices")+" (merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, collection_owner, collection_method, completed_at, created_at, updated_at)"+
+		" VALUES ($1, $2, $3, 'checkout', 'paid', 'USD', $4, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider', 'charge_automatically', $5, $5, $5)",
 		mid, invoice, s.customer.UUID(), amount, w.clock.Now())
 	require.NoError(t, err)
 	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, credit_grant, source)"+
@@ -340,7 +339,7 @@ func packsMoveByArchive(t *testing.T) {
 	var bought []billing.PaymentID
 	for _, key := range []string{"first-pack", "second-pack"} {
 		payment, _ := s.buy(t, price, 50_000_000, key)
-		read, err := a.alpha.GetPayment(t.Context(), payment)
+		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 		require.EqualValues(t, 50_000_000, read.Amount)
 		bought = append(bought, payment)
@@ -348,11 +347,11 @@ func packsMoveByArchive(t *testing.T) {
 	balance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)
 
 	target, client := archiveTarget(t, w)
-	_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archiveBytes(t, a.alpha)))
+	_, err := importArchive(t.Context(), client, bytes.NewReader(archiveBytes(t, a.alpha)))
 	require.NoError(t, err)
 	destinationRead(t, target, client)
 	for _, payment := range bought {
-		_, err := client.GetPayment(t.Context(), payment)
+		_, err := client.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 	}
 	balance(t, client, s.customer, 110_000_000, 0, 110_000_000)

@@ -11,25 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const catalogApplicationsAfterRevisionExist = `-- name: CatalogApplicationsAfterRevisionExist :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.catalog_applications
-    WHERE merchant_id = $1::uuid AND applied_revision > $2::bigint
-)
-`
-
-type CatalogApplicationsAfterRevisionExistParams struct {
-	MerchantID uuid.UUID
-	Revision   int64
-}
-
-func (q *Queries) CatalogApplicationsAfterRevisionExist(ctx context.Context, arg CatalogApplicationsAfterRevisionExistParams) (bool, error) {
-	row := q.db.QueryRow(ctx, catalogApplicationsAfterRevisionExist, arg.MerchantID, arg.Revision)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const checkBillingRestoreBalances = `-- name: CheckBillingRestoreBalances :exec
 SELECT billing.check_billing_restore_balances($1::uuid)
 `

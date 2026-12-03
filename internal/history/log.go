@@ -84,6 +84,12 @@ func WithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, requestKey{}, id)
 }
 
+// RequestIDFrom is the request a change is made in, "" outside one.
+func RequestIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(requestKey{}).(string)
+	return id
+}
+
 // WithSource names how changes arrive: cli for operator tooling. It wins
 // over the source an admitted staff identity implies; with no identity, job
 // is the default.

@@ -37,18 +37,18 @@ func TestDestructiveSafeguards(t *testing.T) {
 		s.node.Fund(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint), 1)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		sends := s.wire.sends()
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
+		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
 		held := func() []billing.Finding {
-			page, err := s.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
 			require.NoError(t, err)
 			return page.Items
 		}
-		require.Eventually(t, func() bool { return len(held()) == 1 }, 20*time.Second, 20*time.Millisecond, "the spent schedule's cancellation is refused")
+		eventually(t, func() bool { return len(held()) == 1 }, 20*time.Second, 20*time.Millisecond, "the spent schedule's cancellation is refused")
 		settleOperations(t, fleet)
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionPastDue, current.Status, "with the switch off a spent schedule cancels nothing")
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:paid"), "and the member keeps access")
@@ -85,7 +85,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		}
 		landA, landB := make(chan landed, 1), make(chan landed, 1)
 		go func() {
-			res, err := b.a.alpha.ImportBilling(t.Context(), book)
+			res, err := b.a.alpha.Merchant().Import(t.Context(), book)
 			landA <- landed{res, err}
 		}()
 		select {
@@ -94,10 +94,10 @@ func TestDestructiveSafeguards(t *testing.T) {
 			t.Fatal("A never reached its landing")
 		}
 		go func() {
-			res, err := b.a.alpha.ImportBilling(t.Context(), book)
+			res, err := b.a.alpha.Merchant().Import(t.Context(), book)
 			landB <- landed{res, err}
 		}()
-		require.Eventually(t, func() bool { return b.waitingOn("name: LockMerchantImports") }, 30*time.Second, 20*time.Millisecond, "B waits for A's book")
+		eventually(t, func() bool { return b.waitingOn("name: LockMerchantImports") }, 30*time.Second, 20*time.Millisecond, "B waits for A's book")
 		release()
 		a := <-landA
 		require.NoError(t, a.err)
@@ -115,12 +115,12 @@ func TestDestructiveSafeguards(t *testing.T) {
 	t.Run("OR-J34-S41/an-archive-exports-right-after-a-catalog-edit", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
-		meter, err := w.alpha.GetMeter(t.Context(), "compute")
+		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "compute")
 		require.NoError(t, err)
 		require.NotNil(t, meter.PriceID)
-		price, err := w.alpha.GetPrice(t.Context(), *meter.PriceID)
+		price, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", *meter.PriceID)
 		require.NoError(t, err)
-		archived, err := w.alpha.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{
+		archived, err := invoke[*billing.Price](t.Context(), w.alpha, "UpdatePrice", price.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(true), ExpectedRevision: &price.Revision,
 		})
 		require.NoError(t, err)
@@ -141,7 +141,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, cancelActions(t, a, "started"), 1, "the staff cancel's NMI delete waits for its provider effect")
 		var out bytes.Buffer
-		err := a.alpha.ExportBillingArchive(t.Context(), &out)
+		err := exportArchive(t.Context(), a.alpha, &out)
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
@@ -151,11 +151,11 @@ func TestDestructiveSafeguards(t *testing.T) {
 	t.Run("OR-J34-S43/a-prune-left-running-holds-no-restore-or-export", func(t *testing.T) {
 		source := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "pruned-target"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "pruned-target"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source)
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 
 		// A prune of the restored book that a crash left running.
@@ -169,7 +169,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 
 		// Its book's restore replays, and the book exports: a run is the
 		// deployment's receipt, not the book's.
-		replay, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		replay, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.True(t, replay.AlreadyImported)
 		archiveBytes(t, client)
@@ -188,11 +188,11 @@ func TestDestructiveSafeguards(t *testing.T) {
 		book := billing.DeclaredBilling{AsOf: b.started.Add(time.Hour), DefaultPSP: billing.PSPRef{Key: "nmi"},
 			Customers:     []billing.DeclaredCustomer{{Customer: holder}, {Customer: other}},
 			Subscriptions: []billing.DeclaredSubscription{b.live(other, "other-live"), b.live(holder, "holder-second")}}
-		res, err := b.a.alpha.ImportBilling(t.Context(), book)
+		res, err := b.a.alpha.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{"other-live", "holder-second"}, res.Imported, "NMI bills the second schedule whether or not the book records it")
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		held, err := b.a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: holder})
+		held, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), b.a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: holder})
 		require.NoError(t, err)
 		require.Len(t, held.Items, 2, "the second lands beside the first")
 		for _, s := range held.Items {
@@ -203,7 +203,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 
 	t.Run("OR-J34-S34/a-card-removal-counts-once-whoever-asks", func(t *testing.T) {
 		a, journal := newNMIWorld(t, merchantHourly(2))
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		save := func() billing.PaymentMethod {
@@ -236,14 +236,14 @@ func TestDestructiveSafeguards(t *testing.T) {
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+third.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
 		require.Equal(t, "merchant", holds.Items[0].Scope)
 		require.Equal(t, "delete_payment_method", holds.Items[0].Action)
 		require.EqualValues(t, 2, holds.Items[0].Observed)
 		require.EqualValues(t, 2, holds.Items[0].Ceiling)
-		kept, err := a.alpha.ListPaymentMethods(t.Context(), third.CustomerID, billing.PaymentMethodListParams{})
+		kept, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", third.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		index := slices.IndexFunc(kept.Items, func(m billing.PaymentMethod) bool { return m.ID == third.ID })
 		require.NotEqual(t, -1, index, "the refused removal keeps the card")
@@ -265,9 +265,9 @@ func newNMIBook(t *testing.T, configure ...func(*world)) *nmiBook {
 	t.Helper()
 	a, p := newNMIWorld(t, configure...)
 	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
 	require.NoError(t, err)
 	return &nmiBook{t: t, a: a, nmi: p, price: price.ID, started: a.clock.Now()}
 }
@@ -287,14 +287,14 @@ func (b *nmiBook) live(customer billing.CustomerID, ref string) billing.Declared
 
 func (b *nmiBook) land(client *openrails.Client, book billing.DeclaredBilling) {
 	b.t.Helper()
-	res, err := client.ImportBilling(b.t.Context(), book)
+	res, err := client.Merchant().Import(b.t.Context(), book)
 	require.NoError(b.t, err)
 	require.Empty(b.t, res.Blocked, "%v", res.Reasons)
 }
 
 func (b *nmiBook) status(customer billing.CustomerID) billing.SubscriptionStatus {
 	b.t.Helper()
-	subs, err := b.a.alpha.ListSubscriptions(b.t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+	subs, err := invoke[*billing.ListPage[billing.Subscription]](b.t.Context(), b.a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 	require.NoError(b.t, err)
 	require.Len(b.t, subs.Items, 1)
 	return subs.Items[0].Status

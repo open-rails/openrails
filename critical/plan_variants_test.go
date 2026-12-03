@@ -29,17 +29,17 @@ func providerVariants(t *testing.T) {
 	// Full writes: a merchant takes new payments only under them.
 	a := ccbillWebhookWorld(t, fullWrites)
 	flex := ccbillMemberPrice(t, a.alpha)
-	read, err := a.alpha.GetPrice(t.Context(), flex)
+	read, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", flex)
 	require.NoError(t, err)
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: read.ProductID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: read.ProductID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
 		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
-	_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-b", PSP: "ccbill", FlexID: "critical-flex-b",
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-b", PSP: "ccbill", FlexID: "critical-flex-b",
 		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	plans := func() bool {
 		t.Helper()
-		board, err := a.alpha.GetDashboard(t.Context())
+		board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 		require.NoError(t, err)
 		for _, w := range board.Widgets {
 			if w.ID == "section-plans" || strings.HasPrefix(w.ID, "kpi-net-expansion") || w.ID == "entry-plans" {
@@ -81,7 +81,7 @@ func providerVariants(t *testing.T) {
 	require.Equal(t, "ccbill-member:member-monthly", held["from_plan"])
 	require.EqualValues(t, 1, whole(t, held["plan_holders"]))
 
-	_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-15", PSP: "ccbill", FlexID: "critical-flex-15",
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-15", PSP: "ccbill", FlexID: "critical-flex-15",
 		Currency: "USD", UnitAmount: ptr(int64(15_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	require.True(t, plans(), "a second price point is a second plan")

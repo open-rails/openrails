@@ -36,7 +36,7 @@ var ErrPSPConfigUnavailable = errors.New("merchant configuration unavailable")
 func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		now := v.Clock.Now().UTC()
+		now := v.Clock.Now()
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
 		switch arming {
 		case PSPArmingUnavailable:

@@ -15,7 +15,7 @@ import (
 // until an operator turns writes on, once. Starting the site never does.
 func turnOnWrites(ctx context.Context, shop *openrails.Client, reason string, out io.Writer) error {
 	// guide:merchant-writes
-	controls, err := shop.UpdateMerchantControls(ctx, billing.UpdateMerchantControlsParams{
+	controls, err := shop.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{
 		Writes:      catalog.Value(billing.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
 		RebillsHeld: catalog.Value(false),                      // renewals and retries run
 		Reason:      reason,                                    // recorded in the merchant's configuration history

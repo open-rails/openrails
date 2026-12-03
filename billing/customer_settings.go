@@ -119,3 +119,8 @@ type UpdateCustomerParams struct {
 	BillingPolicy   catalog.Field[string]         `json:"billing_policy,omitzero"`
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
 }
+
+// EnsureCustomersParams names 1 to MaxBatchItems customers to make.
+type EnsureCustomersParams struct {
+	CustomerIDs []CustomerID `json:"customer_ids"`
+}

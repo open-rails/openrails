@@ -1,15 +1,19 @@
 -- Invoices: bills, their lines, what a customer holds and numbers.
 
 -- name: CreateInvoice :exec
+-- A merchant invoice charged automatically opens its dunning case, its first
+-- charge due at once.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    idempotency_key, request_digest, created_at, updated_at, collection_method
-) VALUES (
+    idempotency_key, request_digest, created_at, updated_at, collection_method,
+    dunning_declines, dunning_transient_declines, next_collection_attempt_at
+) SELECT
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint,
     sqlc.narg(idempotency_key)::text, sqlc.narg(request_digest)::bytea, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
-    sqlc.arg(collection_method)::text
-);
+    sqlc.arg(collection_method)::text,
+    CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN sqlc.arg(now)::timestamptz END
+FROM (SELECT sqlc.arg(origin)::text = 'merchant' AND sqlc.arg(collection_method)::text = 'charge_automatically' AS dunned) c;
 
 -- name: GetCheckoutCustomer :one
 -- Who a new checkout's customer is: their paid purchases (paid invoices in
@@ -87,6 +91,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND 
 -- anyway stays on it (refunded).
 UPDATE billing.invoices
 SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
     payment_id = sqlc.narg(payment_id)::uuid,
     payment_status = CASE WHEN sqlc.narg(payment_id)::uuid IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
@@ -216,9 +221,11 @@ SET payment_method_id = sqlc.arg(payment_method_id)::uuid, updated_at = sqlc.arg
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- name: SetInvoicePaid :execrows
+-- Paid, its dunning schedule ends; the counts stay as evidence.
 UPDATE billing.invoices
 SET status = 'paid', payment_status = 'succeeded', number = sqlc.arg(number)::bigint, payment_id = sqlc.narg(payment_id)::uuid,
-    completed_at = sqlc.arg(now)::timestamptz, last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
+    completed_at = sqlc.arg(now)::timestamptz, last_payment_error = NULL,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status NOT IN ('paid', 'void');
 
 -- name: SetInvoiceLatePayment :execrows
@@ -234,13 +241,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- bill closes void holding that payment, which is refunded.
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'succeeded', payment_id = sqlc.arg(payment_id)::uuid,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
     voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND collection_owner = 'engine' AND status = 'open' AND payment_id IS NULL;
 
 -- name: VoidInvoice :execrows
+-- Void, its dunning schedule ends; the counts stay as evidence.
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = sqlc.arg(now)::timestamptz,
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing';
@@ -310,7 +320,8 @@ WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg
 -- A subscription's open renewal bills of cycles before due, which collection
 -- passed over unbilled when it resumed after a pause: none is owed.
 UPDATE billing.invoices
-SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz, payment_status = 'requires_payment_method'
+SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz, payment_status = 'requires_payment_method',
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open' AND payment_status <> 'processing'
   AND period_starts_at < sqlc.arg(due)::timestamptz;
@@ -319,7 +330,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
 -- A canceled or deleted subscription's open engine renewal invoices are void
 -- (renewals.VoidEnded tells the host of each).
 UPDATE billing.invoices o
-SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
+SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now(),
+    next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
 RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at;
+
+-- name: RepointRenewalInvoices :exec
+-- A subscription moved to another PSP: its open engine renewal invoices on the
+-- old one follow it, but one whose collection is live, which finishes there
+-- (renewals.Repoint).
+UPDATE billing.invoices o
+SET psp_id = sqlc.arg(to_psp_id)::uuid, updated_at = now()
+WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.subscription_bill_kind = 'renewal'
+  AND o.status = 'open' AND o.payment_status = 'requires_payment_method' AND o.psp_id = sqlc.arg(from_psp_id)::uuid;

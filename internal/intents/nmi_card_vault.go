@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TypeNMICardVault vaults a card the server itself received (card_entry:
@@ -95,12 +96,7 @@ func (h *NMICardVaultHandler) CheckRelevance(context.Context, gen.BillingProvide
 	return StillRelevant(), nil
 }
 
-func (h *NMICardVaultHandler) now() time.Time {
-	if h.Clock != nil {
-		return h.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (h *NMICardVaultHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 // reenterCard ends a vaulting that cannot be established or repeated.
 func reenterCard(reason string) Outcome {
@@ -239,7 +235,7 @@ func (t *CardVaultThrough) ExecuteCardVault(ctx context.Context, req paymentmeth
 			Card: nmiCard{LastFour: req.Card.LastFour(), CardType: req.Card.Brand(), ExpiryDate: req.Card.Expiry()}},
 		IdempotencyKey: NMICardVaultIdempotencyKey(req.PaymentMethodID),
 		// A worker has no card: it looks only after this request has had its turn.
-		NextAttemptAt: time.Now().UTC().Add(cardVaultAttendance),
+		NextAttemptAt: time.Now().UTC().Add(cardVaultAttendance), //openrails:clock queue eligibility: a worker waits for the request carrying the card
 		Origin:        OriginUser,
 		OriginReason:  "customer card entry",
 	})

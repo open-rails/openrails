@@ -41,10 +41,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 type CCBillWebhookService struct {
@@ -55,7 +55,7 @@ type CCBillWebhookService struct {
 	ProductService               *catalog.ProductService
 	PriceService                 *catalog.PriceService
 	NotificationService          *subscriptions.NotificationService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	ProfileRepo                  *identitydir.Customers
 	PaymentService               *payments.PaymentService
@@ -68,12 +68,7 @@ type CCBillWebhookService struct {
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *CCBillWebhookService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *CCBillWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 // parseCCBillDateUsingTimestamp parses a date-only field (nextRenewalDate,
 // nextRetryDate) as the END of that day, so no access gap opens.
@@ -124,16 +119,6 @@ func parseCCBillAmountCents(currency, rawAmount, parseFieldName, invalidFieldNam
 	}
 
 	return amountCents, nil
-}
-
-func ccbillInitialChargeAmount(price *models.Price) moneyutil.Micros {
-	if price == nil {
-		return 0
-	}
-	if initialAmount, _, ok := price.GetTrial(); ok {
-		return moneyutil.Micros(initialAmount)
-	}
-	return moneyutil.Micros(price.Amount)
 }
 
 // requireCCBillCurrency is the CCBill currency ingestion boundary: its result
@@ -462,7 +447,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 	railSubID := strings.TrimSpace(data.SubscriptionID)
 	transactionID := strings.TrimSpace(data.TransactionID)
 	if railSubID != "" {
-		sub, err := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), railSubID)
+		sub, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), railSubID)
 		if err == nil {
 			s.Log.InfoContext(ctx, "CCBill NewSaleSuccess for a held membership; no-op", "subscription_id", sub.ID, "rail_subscription_id", railSubID, "transaction_id", transactionID)
 			return nil
@@ -616,10 +601,11 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 			s.Log.WarnContext(ctx, "Payment form mismatch in new sale failure", logx.Err(err), "flex_id", formID)
 		}
 
+		customer, _ := billing.ParseCustomerID(userID)
 		if userID != "" {
 			notification := &models.NotificationEvent{
 				ID:         uuidutil.NewV7(),
-				CustomerID: identity.CustomerIDFromString(userID).UUID(),
+				CustomerID: customer.UUID(),
 				EventType:  models.NotificationPaymentMethodFailed,
 				Data: billing.NotificationData{Source: "customer_checkout", FailureCode: failureCode, FailureReason: failureReason,
 					PSPID: billing.PSPID(db.PSPIDFromContext(ctx)), Rail: billing.RailCCBill,
@@ -637,7 +623,7 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 				return err
 			}
 			if err := attempts.Record(ctx, db.NewWithPgxTx(s.Log, tx).Gen(ctx), attempts.Attempt{
-				MerchantID: price.MerchantID, CustomerID: identity.CustomerIDFromString(userID).UUID(), PSPID: psp, Rail: string(models.RailCCBill),
+				MerchantID: price.MerchantID, CustomerID: customer.UUID(), PSPID: psp, Rail: string(models.RailCCBill),
 				Kind: attempts.Initial, Owner: attempts.OwnerProvider, NewCard: true, ObservedVia: "webhook", Target: price.ID.String(),
 				Answer: decline.Evidence{Code: strings.TrimSpace(failureCode), Text: strings.TrimSpace(failureReason)}, TransactionID: strings.TrimSpace(transactionID),
 				Amount: price.Amount, Currency: price.Currency, At: s.now(),
@@ -706,9 +692,8 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(txdb)
-		productService := catalog.NewProductService(txdb)
 		entitlementService := entitlements.NewEntitlementService(txdb, s.Clock)
-		subService := subscriptions.NewSubscriptionService(txdb, priceService, productService, nil, s.Clock)
+		subRepo := subscriptions.NewSubscriptionRepo(txdb, s.Clock)
 
 		subscription, err := subscriptions.NewSubscriptionRepo(txdb).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), originalSubscriptionID)
 		if err != nil {
@@ -730,12 +715,11 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		}
 
 		// Validate the billed amount matches the new price.
-		expectedAmountMicros := ccbillInitialChargeAmount(newPrice)
-		billedAmountCents, err := parseCCBillAmountCents(currencyValue, billedAmountStr, "billedInitialPrice", "billedAmount", expectedAmountMicros == 0)
+		billedAmountCents, err := parseCCBillAmountCents(currencyValue, billedAmountStr, "billedInitialPrice", "billedAmount", newPrice.Amount == 0)
 		if err != nil {
 			return err
 		}
-		expectedAmountCents, err := moneyutil.NativeToRailMinorExact(newPrice.Currency, int64(expectedAmountMicros))
+		expectedAmountCents, err := moneyutil.NativeToRailMinorExact(newPrice.Currency, newPrice.Amount)
 		if err != nil {
 			return err
 		}
@@ -770,7 +754,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			return billingErr
 		}
 
-		now := s.now().UTC()
+		now := s.now()
 		purchasedAt := ccbillEventPurchasedAt(data.Timestamp)
 		periodEnd, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate)
 		if err != nil || purchasedAt == nil || periodEnd == nil || !periodEnd.After(*purchasedAt) {
@@ -834,7 +818,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			return fmt.Errorf("failed to validate subscription: %w", err)
 		}
 
-		if err = subService.Update(ctx, subscription); err != nil {
+		if err = subRepo.Update(ctx, subscription); err != nil {
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
 
@@ -915,7 +899,7 @@ func (s *CCBillWebhookService) updateAccessForUpgrade(
 	if oldPrice.ProductID == newPrice.ProductID {
 		return nil
 	}
-	now := s.now().UTC()
+	now := s.now()
 	st := models.AccessSourceSubscription
 	sid := subscription.ID.String()
 	if err := entitlementService.RevokeAccess(ctx, entitlements.RevokeAccessParams{
@@ -965,9 +949,10 @@ func (s *CCBillWebhookService) handleUpgradeFailure(ctx context.Context) error {
 		}
 
 		if userID != "" {
+			customer, _ := billing.ParseCustomerID(userID)
 			notification := &models.NotificationEvent{
 				ID:         uuidutil.NewV7(),
-				CustomerID: identity.CustomerIDFromString(userID).UUID(),
+				CustomerID: customer.UUID(),
 				EventType:  models.NotificationPaymentMethodFailed,
 				Data: billing.NotificationData{Source: "customer_subscription_change", FailureCode: failureCode, FailureReason: failureReason,
 					PSPID: billing.PSPID(db.PSPIDFromContext(ctx)), Rail: billing.RailCCBill,
@@ -1028,11 +1013,9 @@ func (s *CCBillWebhookService) handleCustomerDataUpdate(ctx context.Context) err
 
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
-		priceService := catalog.NewPriceService(txdb)
-		productService := catalog.NewProductService(txdb)
-		subService := subscriptions.NewSubscriptionService(txdb, priceService, productService, nil, s.Clock)
+		subRepo := subscriptions.NewSubscriptionRepo(txdb, s.Clock)
 
-		sub, err := subService.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), pSubscriptionID)
+		sub, err := subRepo.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), pSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", pSubscriptionID)
@@ -1081,7 +1064,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			s.Log.InfoContext(ctx, "CCBill UserReactivation on a live subscription; access follows payments", "subscription_id", sub.ID, "status", sub.Status)
 			return nil
 		}
-		changed, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.Resume{At: s.now().UTC()}, ccbillNotice{})
+		changed, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.Resume{At: s.now()}, ccbillNotice{})
 		if errors.Is(err, lifecycle.ErrIllegal) {
 			return raiseCCBillFinding(ctx, d, sub, ccbillReactivationUnappliedFinding,
 				"CCBill reactivated a membership with no paid period left. Access returns with CCBill's next RenewalSuccess; confirm the charge in CCBill.",
@@ -1196,7 +1179,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
 		repo := subscriptions.NewSubscriptionRepo(txdb)
-		paymentService := payments.NewPaymentService(txdb)
+		paymentService := payments.NewPaymentService(txdb, s.Clock)
 
 		sub, err := repo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), pSubscriptionID)
 		if err != nil {
@@ -1238,7 +1221,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 				if voided.Status != models.StatusCanceled {
 					voided.SetCancelReason("CCBill void processed")
 				}
-				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: s.now().UTC()},
+				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: s.now()},
 					ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonRail})
 				if err != nil {
 					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
@@ -1361,7 +1344,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		if sub.Status != models.StatusCanceled {
 			sub.SetCancelReason(fmt.Sprintf("CHARGEBACK: %s", chargebackReason))
 		}
-		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now().UTC()},
+		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now()},
 			ccbillNotice{revoke: models.AccessRevokeChargeback, ended: subscriptions.PremiumEndReasonChargeback})
 		if err != nil {
 			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
@@ -1690,7 +1673,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 			}
 			return fmt.Errorf("subscription not found: %w", err)
 		}
-		now := s.now().UTC()
+		now := s.now()
 		at := ccbillEventPurchasedAt(data.Timestamp)
 		if at == nil {
 			return errors.New("CCBill decline requires its actual receipt time")
@@ -1790,7 +1773,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	if data.SubscriptionID == "" {
 		return fmt.Errorf("missing required field: subscriptionId")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	canceled := now
 	if at := ccbillEventPurchasedAt(data.Timestamp); at != nil && !at.After(now) {
 		canceled = at.UTC()
@@ -1836,7 +1819,7 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	return s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
 		if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 			s.Log.WarnContext(ctx, "Ignoring CCBill expiration inside a paid period", "subscription_id", sub.ID, "current_period_ends_at", sub.CurrentPeriodEndsAt)

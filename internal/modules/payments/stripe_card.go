@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -192,8 +192,9 @@ func UpsertStripeCardForCustomer(
 	if strings.TrimSpace(userID) == "" {
 		return nil, false, nil
 	}
+	customer, _ := billing.ParseCustomerID(userID)
 
-	now := time.Now().UTC()
+	now := time.Now().UTC() //openrails:clock default, replaced by the supplied clock
 	if clock != nil {
 		now = clock.Now()
 	}
@@ -204,7 +205,7 @@ func UpsertStripeCardForCustomer(
 	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):
 		pm = &models.PaymentMethod{
 			ID:              uuidutil.NewV7(),
-			CustomerID:      identity.CustomerIDFromString(userID).UUID(),
+			CustomerID:      customer.UUID(),
 			Rail:            models.RailStripe,
 			PspID:           &pspID,
 			RailCustomerRef: customerID,
@@ -226,7 +227,7 @@ func UpsertStripeCardForCustomer(
 	case err != nil:
 		return nil, false, fmt.Errorf("lookup stripe payment method: %w", err)
 	}
-	if pm.CustomerID != identity.CustomerIDFromString(userID).UUID() || pm.RailCustomerRef != "" && pm.RailCustomerRef != customerID {
+	if pm.CustomerID != customer.UUID() || pm.RailCustomerRef != "" && pm.RailCustomerRef != customerID {
 		return nil, false, errors.New("stripe payment method belongs to a different customer")
 	}
 	if pm.RailCustomerRef == "" {

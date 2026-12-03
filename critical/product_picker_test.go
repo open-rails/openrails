@@ -31,7 +31,6 @@ func pageWithoutUsageStore(t *testing.T) {
 	var down *downConn
 	var hung *hungConn
 	a, p := newPaymentWorld(t, func(w *world) {
-		w.clock.Advance(-7 * 24 * time.Hour)
 		down = &downConn{Conn: w.deps.ClickHouse}
 		hung = &hungConn{Conn: down}
 		w.deps.ClickHouse = hung
@@ -151,18 +150,16 @@ func (r hungRow) ScanStruct(any) error { return r.err }
 // comics alone: she keeps MRR) and upgrades basic to premium: within plans no
 // churn, between the two products churn on basic and new on premium.
 func twoProducts(t *testing.T) {
-	// A week back: the scenario's hours ahead stay before the database's now,
-	// which a payment may not pass.
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
+	a, p := newPaymentWorld(t)
 	monthly := func(amount int64) billing.CreatePriceParams {
 		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	}
 	tier := func(key string, rank int, amount int64) billing.PriceID {
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("s30-plans"), TierRank: rank, Entitlements: []string{"s30-plans:paid"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("s30-plans"), TierRank: rank, Entitlements: []string{"s30-plans:paid"}})
 		require.NoError(t, err)
 		price := monthly(amount)
 		price.ProductID, price.Key = product.ID, key
-		created, err := a.alpha.CreatePrice(t.Context(), price)
+		created, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", price)
 		require.NoError(t, err)
 		return created.ID
 	}
@@ -170,7 +167,7 @@ func twoProducts(t *testing.T) {
 	basicPrice, premiumPrice := tier("s30-basic", 1, 10_000_000), tier("s30-premium", 2, 20_000_000)
 	comics, basic, premium := productOf(t, a, comicsPrice), productOf(t, a, basicPrice), productOf(t, a, premiumPrice)
 	const plans = "tier_group:s30-plans"
-	_, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "s30-unpriced", DisplayName: "s30-unpriced", Entitlements: []string{"s30-unpriced:paid"}})
+	_, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "s30-unpriced", DisplayName: "s30-unpriced", Entitlements: []string{"s30-unpriced:paid"}})
 	require.NoError(t, err)
 
 	aliceComics := buyAs(t, a, p, a.aliceToken, comicsPrice, 10_000_000, "s30-alice-comics")
@@ -234,7 +231,7 @@ func twoProducts(t *testing.T) {
 	require.Len(t, narrowed.Answers["members"].Result.Rows, 1, "members of the plans alone")
 	require.Empty(t, narrowed.Answers["attempts"].Products, "attempts take no product")
 
-	_, err = a.alpha.CancelSubscription(t.Context(), aliceComics.ID, billing.CancelSubscriptionParams{Reason: "Alice leaves comics", RevokeAccess: true})
+	_, err = a.alpha.Subscriptions().Cancel(t.Context(), aliceComics.ID, billing.CancelSubscriptionParams{Reason: "Alice leaves comics", RevokeAccess: true})
 	require.NoError(t, err)
 	a.clock.Advance(time.Hour)
 	// Her own upgrade applies now; a staff change waits for the renewal. While

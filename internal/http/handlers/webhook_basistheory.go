@@ -68,7 +68,7 @@ func processMerchantBasisTheoryWebhookBody(r *httprequest.Request, merchantID bi
 		IPAddress:      r.ClientIP(),
 		Signature:      sig,
 		SignatureValid: &verified,
-		ReceivedAt:     time.Now(),
+		ReceivedAt:     time.Now(), //openrails:clock webhook receipt time
 		// A custodian event carries the custodian's identity, never a PSP's: a
 		// tenant id in a field named PspID would be a category error.
 		CustodianAccountID: tenantID,

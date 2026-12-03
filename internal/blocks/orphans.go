@@ -25,8 +25,8 @@ import (
 const RaceWindow = time.Hour
 
 // FindingUnattributed is a provider subscription naming no plan or no
-// customer: no fix of a cause places it, so it is no orphan, but it is
-// unplaced like one.
+// customer, or billing several prices: no fix of a cause places it, so it is
+// no orphan, but it is unplaced like one.
 const FindingUnattributed = "life.subscription.unattributed"
 
 // OrphanKind is the provider fact an orphan record keeps.

@@ -8,7 +8,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/balancedeadline"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/modules/money"
 )
@@ -30,7 +29,7 @@ func (w BalanceDeadlineWorker) Work(ctx context.Context, job *river.Job[balanced
 	}
 	return w.DB.RunInMerchantScope(ctx, billing.MerchantID(a.MerchantID), "balance deadline", func(ctx context.Context) error {
 		return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return w.Money.CheckBalanceDeadline(ctx, w.DB.NewWithPgxTx(tx), identity.CustomerID(a.CustomerID), a.Currency)
+			return w.Money.CheckBalanceDeadline(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(a.CustomerID), a.Currency)
 		})
 	})
 }

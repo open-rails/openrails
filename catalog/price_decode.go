@@ -30,7 +30,6 @@ func (p *ApplyPrice) UnmarshalJSON(raw []byte) error {
 		Amount          Field[string] `json:"amount,omitzero"`
 		AccessDuration  Field[string] `json:"access_duration,omitzero"`
 		BillingInterval Field[string] `json:"billing_interval,omitzero"`
-		TrialDuration   Field[string] `json:"trial_duration,omitzero"`
 	}
 	decoder = json.NewDecoder(bytes.NewReader(decoded.Fixed))
 	decoder.DisallowUnknownFields()
@@ -67,29 +66,6 @@ func (p *ApplyPrice) UnmarshalJSON(raw []byte) error {
 				fixed.BillingIntervalHours = Value(hours)
 			}
 		}
-	}
-	for _, field := range []struct {
-		name  string
-		text  Field[string]
-		hours *Field[int]
-	}{
-		{"trial_duration", fixed.TrialDuration, &fixed.TrialDurationHours},
-	} {
-		if !field.text.Set {
-			continue
-		}
-		if field.hours.Set {
-			return fmt.Errorf("%s and %s_hours cannot both be set", field.name, field.name)
-		}
-		if field.text.Null {
-			*field.hours = Null[int]()
-			continue
-		}
-		hours, err := syntax.ParseDurationHours(field.text.Value)
-		if err != nil {
-			return fmt.Errorf("%s: %w", field.name, err)
-		}
-		*field.hours = Value(hours)
 	}
 	if fixed.AccessDuration.Set {
 		if fixed.AccessDurationHours.Set {

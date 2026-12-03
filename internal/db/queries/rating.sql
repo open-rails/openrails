@@ -8,6 +8,7 @@ SELECT cm.key AS meter_key,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
        cm.group_by,
        price.public_id AS price_id,
+       price.id AS price_version,
        price.currency,
        price.metered_terms
 FROM billing.catalog_meters cm

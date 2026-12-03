@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const lifetime = 24 * time.Hour
@@ -41,7 +42,7 @@ type Service struct {
 }
 
 func New(database *db.DB, invoices *invoices.Service, clock clockwork.Clock, abandon func(context.Context, uuid.UUID) error) *Service {
-	return &Service{database: database, invoices: invoices, clock: clock, abandon: abandon}
+	return &Service{database: database, invoices: invoices, clock: timeutil.FirstClock(clock), abandon: abandon}
 }
 
 // CreateInput is a prepared purchase. Keys and digests are bound at the
@@ -388,7 +389,7 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 	return page, nil
 }
 
-func (s *Service) now() time.Time { return s.clock.Now().UTC().Truncate(time.Microsecond) }
+func (s *Service) now() time.Time { return s.clock.Now() }
 
 func (s *Service) abandonAttempt(ctx context.Context, id *uuid.UUID) {
 	if id == nil || s.abandon == nil {

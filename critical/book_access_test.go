@@ -69,7 +69,7 @@ func accessAt(t *testing.T, w *world, customer billing.CustomerID, entitlement s
 		at   time.Time
 		want bool
 	}{{end.Add(-time.Minute), true}, {end.Add(time.Hour), after}} {
-		got, err := w.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: check.at})
+		got, err := w.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: check.at})
 		require.NoError(t, err)
 		require.Equal(t, check.want, got.Entitlements[entitlement], "%s at %s (end %s)", entitlement, check.at, end)
 	}
@@ -79,12 +79,12 @@ func accessAt(t *testing.T, w *world, customer billing.CustomerID, entitlement s
 // shortened access, each window once.
 func shortenedRecords(t *testing.T, w *world) []string {
 	t.Helper()
-	page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "import.access.shortened", Status: "auto_fixed"})
+	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "import.access.shortened", Status: "auto_fixed"})
 	require.NoError(t, err)
 	var keys []string
 	for _, f := range page.Items {
 		require.Equal(t, billing.FindingClassInfo, f.Class, "an informational finding, out of the bell")
-		subjects, err := w.alpha.ListFindingSubjects(t.Context(), f.ID, billing.FindingSubjectListParams{IncludeCleared: true})
+		subjects, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), w.alpha, "ListFindingSubjects", f.ID, billing.FindingSubjectListParams{IncludeCleared: true})
 		require.NoError(t, err)
 		for _, s := range subjects.Items {
 			keys = append(keys, s.SubjectKey)
@@ -118,7 +118,7 @@ func TestBookAccess(t *testing.T) {
 		actionsBeforeRead := c.count(t, "destructive_actions", "true")
 		fleet := quietFleet(t, c.a.world)
 		reads := func() {
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
 				return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles Ann's subscription")
@@ -145,7 +145,7 @@ func TestBookAccess(t *testing.T) {
 		settle(t, fleet, "openrails.psp_reads")
 		read := c.stored(t, ann).Read
 		c.a.clock.Advance(time.Hour)
-		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{billing.SubscriptionID(sub)}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{billing.SubscriptionID(sub)}})
 		require.NoError(t, err)
 		reads()
 		require.True(t, c.stored(t, ann).Read.After(*read), "read again")
@@ -227,7 +227,7 @@ func TestBookAccess(t *testing.T) {
 		// Paid through the period, then renewal grace: open-ended while NMI
 		// runs its renewals.
 		for _, at := range []time.Time{s.PeriodEnd.Add(-time.Minute), s.PeriodEnd.Add(16 * time.Hour), s.PeriodEnd.Add(3 * claimDay)} {
-			got, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: dee.customer, Entitlements: []string{"nmi:member"}, At: at})
+			got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: dee.customer, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled at %s", at)
 		}
@@ -238,7 +238,7 @@ func TestBookAccess(t *testing.T) {
 	t.Run("OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		_, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-19", option: "0000000601", amount: 19_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
 		// Eve signed up at 19.00 a month and canceled at CCBill, keeping her
@@ -257,7 +257,7 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, bookEnd.Equal(endedAt(t, w, sub)), "the book ends the subscription")
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1
@@ -276,7 +276,7 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, paid.Equal(churnAt(t, w, customer)), "her churn is dated at the expiry, not the book's end")
 
 		// The same book again moves neither her end nor her access back.
-		res, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
+		res, err := w.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
 			Customers: []billing.DeclaredCustomer{{Customer: customer}}, Subscriptions: []billing.DeclaredSubscription{row}})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)

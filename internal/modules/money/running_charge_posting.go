@@ -10,10 +10,10 @@ import (
 )
 
 // A running charge reaches the balance in the usage postings
-// (usage_posting.go): the daily one through the accounting zone's last
-// midnight, and the ones before a usage invoice bills, a credit lot it draws
-// is expired, revoked or refunded, or a merchant is purged, through their
-// instant. Each is a charge line of the posting's receipt, from its last
+// (usage_posting.go): the one at its period's end through that end, and the
+// ones before a usage invoice is issued early, a credit lot it draws is
+// expired, revoked or refunded, or a merchant is purged, through their
+// instant. Each adds to its line on the period's usage invoice, from its last
 // posting to that instant or its stop. A stop posts nothing; until a posting
 // takes it, a balance read adds the accrual from the charge's row.
 
@@ -22,17 +22,18 @@ import (
 const runningChargeOwedSource = "running_charge"
 
 // ledgerPosting is what a posting's balance write runs under: accrual is held
-// as of accruedAsOf, and the lots live just before liveAt are drawn.
+// as of accruedAsOf, the lots live just before liveAt are drawn, and every
+// leg names the usage invoice.
 type ledgerPosting struct {
 	accruedAsOf, liveAt time.Time
+	invoice             uuid.UUID
 	// owed splits what the posting leaves owed, each share dated.
 	owed []owedShare
 }
 
 // owedShare is one part of what a posting leaves owed, one owed accrual: its
-// usage invoice line (metered:<meter>, running_charge), its weight, when its
-// charges began (where the usage invoice that bills it starts) and when it
-// is dated.
+// usage invoice line kind (metered:<meter>, running_charge), its weight, when
+// its charges began (its key's) and when it is dated.
 type owedShare struct {
 	source   string
 	weight   int64

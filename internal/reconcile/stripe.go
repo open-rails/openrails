@@ -474,6 +474,7 @@ func normalizeStripeSubscription(obj json.RawMessage) (RemoteSubscription, *Remo
 		sub.CancelKind = stripeCancelKind(s.CancellationDetails.Reason)
 	}
 	periodStart, periodEnd := s.CurrentPeriodStart, s.CurrentPeriodEnd
+	sub.Items = len(s.Items.Data)
 	if len(s.Items.Data) > 0 {
 		item := s.Items.Data[0]
 		sub.PlanID = item.Price.ID

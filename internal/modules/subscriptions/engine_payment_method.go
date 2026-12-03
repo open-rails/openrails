@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/attempts"
@@ -30,6 +31,19 @@ import (
 // transaction id.
 type RecurringVerifier func(ctx context.Context, psp uuid.UUID, method gen.BillingPaymentMethod, invoice string) (string, error)
 
+// PreferredPSPs is the merchant's routing preference for renewals of price on
+// rail: the PSPs of the rail that could sell it as a subscription now, most
+// preferred first.
+type PreferredPSPs func(ctx context.Context, price uuid.UUID, rail models.Rail) ([]uuid.UUID, error)
+
+// renewalRoute is what a renewal routes by: its price and rail.
+type renewalRoute struct {
+	price uuid.UUID
+	rail  models.Rail
+}
+
+func routeOf(sub *models.Subscription) renewalRoute { return renewalRoute{sub.PriceID, sub.Rail} }
+
 // ErrCardUnusable: the saved card can no longer be charged.
 var ErrCardUnusable = apperr.New(http.StatusPaymentRequired, billing.CodePaymentMethodStale, "the card can no longer be charged; add it again")
 
@@ -42,6 +56,9 @@ var ErrRecurringAgreementRequired = apperr.Conflictf("the card requires a qualif
 // currency. Its recurring mandate moves to the card it then charges, citing
 // the card's recurring lineage on the subscription's account, or a recurring
 // verification run now when the card has none (NMI cards held by the PSP or platform).
+// The customer being present, the subscription first moves to the merchant's
+// preferred PSP for the card (preferPSP), where that verification then runs;
+// one the preferred PSP refuses leaves it where it is.
 // It never changes schedule ownership or issues a provider schedule mutation.
 // Accepted uncertain payments keep their frozen instrument until resolved.
 func (s *SubscriptionLifecycleService) UpdateEnginePaymentMethod(ctx context.Context, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verify RecurringVerifier) error {
@@ -49,37 +66,53 @@ func (s *SubscriptionLifecycleService) UpdateEnginePaymentMethod(ctx context.Con
 }
 
 // UpdateEnginePaymentMethodForStaff selects the card without resuming stopped
-// dunning or bringing a scheduled retry forward. Only the customer-owned
-// payment-method operation may request that recovery behavior.
+// dunning, bringing a scheduled retry forward or moving the subscription to
+// another PSP: only the customer-owned payment-method operation may.
 func (s *SubscriptionLifecycleService) UpdateEnginePaymentMethodForStaff(ctx context.Context, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verify RecurringVerifier) error {
 	return s.updateEnginePaymentMethod(ctx, subscriptionID, customer, methodID, verify, false)
 }
 
-func (s *SubscriptionLifecycleService) updateEnginePaymentMethod(ctx context.Context, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verify RecurringVerifier, resumeDunning bool) error {
+func (s *SubscriptionLifecycleService) updateEnginePaymentMethod(ctx context.Context, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verify RecurringVerifier, present bool) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	var verified *charge.Mandate
+	var preferred map[renewalRoute][]uuid.UUID
+	if present {
+		if observed, err := NewSubscriptionRepo(s.DB).GetByID(ctx, subscriptionID); err == nil && observed.CollectionPolicy == models.CollectionPolicyEngine {
+			preferred = s.preference(ctx, routeOf(observed))
+		}
+	}
+	verified := map[uuid.UUID]*charge.Mandate{}
 	for {
 		var needs *verification
 		err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			needs, err = s.moveEngineMethod(ctx, s.DB.NewWithPgxTx(tx), mid.UUID(), subscriptionID, customer, methodID, verified, resumeDunning)
+			needs, err = s.moveEngineMethod(ctx, s.DB.NewWithPgxTx(tx), mid.UUID(), subscriptionID, customer, methodID, verified, preferred, present)
 			return err
 		})
 		if err != nil || needs == nil {
 			return err
 		}
-		if verified, err = s.verifyRecurring(ctx, verify, *needs); err != nil {
+		mandate, err := s.verifyRecurring(ctx, verify, *needs)
+		if err != nil && needs.move {
+			s.Log.WarnContext(ctx, "preferred PSP refused the verification: the subscription stays on its PSP", logx.Err(err), "subscription_id", subscriptionID, "psp_id", needs.psp)
+			preferred = nil
+			continue
+		}
+		if err != nil {
 			return err
 		}
+		verified[needs.psp] = mandate
 	}
 }
 
 // moveEngineMethod returns the verification the move needs first when the
-// card has no recurring lineage and verified is nil.
-func (s *SubscriptionLifecycleService) moveEngineMethod(ctx context.Context, d *db.DB, merchantID, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verified *charge.Mandate, resumeDunning bool) (*verification, error) {
+// card has no recurring lineage on the subscription's account and verified
+// has none run there; that pass writes nothing. preferred is the routing
+// preference read before it (preference), nil to move nothing; present: the
+// customer is, and may resume dunning.
+func (s *SubscriptionLifecycleService) moveEngineMethod(ctx context.Context, d *db.DB, merchantID, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verified map[uuid.UUID]*charge.Mandate, preferred map[renewalRoute][]uuid.UUID, present bool) (*verification, error) {
 	q := d.Gen(ctx)
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil {
 		return nil, err
@@ -110,20 +143,81 @@ func (s *SubscriptionLifecycleService) moveEngineMethod(ctx context.Context, d *
 	if target == nil {
 		return nil, ErrDefaultPaymentMethodRequired
 	}
-	if before == nil || *before != *target {
-		if err := ForgetAdvice(ctx, d, sub); err != nil {
-			return nil, err
-		}
+	from := sub.PspID
+	if err := s.preferPSP(ctx, q, sub, *target, preferred[routeOf(sub)]); err != nil {
+		return nil, err
 	}
 	method, err := s.engineCard(ctx, d, sub, *target)
 	if err != nil {
 		return nil, err
 	}
-	lineage, needs, err := recurringLineage(ctx, q, sub, method, verified)
-	if err != nil || needs != nil {
-		return needs, err
+	lineage, needs, err := recurringLineage(ctx, q, sub, method, verified[sub.PspID])
+	if err != nil {
+		return nil, err
 	}
-	return nil, s.moveRecurring(ctx, d, sub, method.ID, lineage, s.now(), resumeDunning)
+	if needs != nil {
+		needs.move = sub.PspID != from
+		return needs, nil
+	}
+	if before == nil || *before != *target {
+		if err := ForgetAdvice(ctx, d, sub); err != nil {
+			return nil, err
+		}
+	}
+	return nil, s.moveRecurring(ctx, d, sub, method.ID, lineage, s.now(), present)
+}
+
+// preference reads the merchant's routing preference for each route,
+// before the transaction that may move a subscription: a renewal routes like
+// its price's purchase. An unread preference is none, and the subscription
+// stays where it is.
+func (s *SubscriptionLifecycleService) preference(ctx context.Context, routes ...renewalRoute) map[renewalRoute][]uuid.UUID {
+	out := map[renewalRoute][]uuid.UUID{}
+	if s.preferredPSPs == nil {
+		return out
+	}
+	for _, r := range routes {
+		if _, read := out[r]; read {
+			continue
+		}
+		psps, err := s.preferredPSPs(ctx, r.price, r.rail)
+		if err != nil {
+			s.Log.WarnContext(ctx, "routing preference unread: subscriptions stay on their PSP", logx.Err(err), "price_id", r.price)
+		}
+		out[r] = psps
+	}
+	return out
+}
+
+// preferPSP moves sub, in memory, to the first of preferred that may charge
+// card when that is not its own, so the agreement its customer is present to
+// store lands there: a renewal cites only its own account's references. Only
+// a card a neutral vault presents through Basis Theory's proxy moves, which
+// any NMI account it reaches can verify; a PSP's own vault binds its card,
+// and a provider-run subscription never moves. Writing sub moves its open
+// renewal invoices too (renewals.Repoint).
+func (s *SubscriptionLifecycleService) preferPSP(ctx context.Context, q *gen.Queries, sub *models.Subscription, card uuid.UUID, preferred []uuid.UUID) error {
+	if len(preferred) == 0 || sub.CollectionPolicy != models.CollectionPolicyEngine {
+		return nil
+	}
+	method, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: sub.MerchantID, ID: card})
+	if err != nil || method.CustomerID != sub.CustomerID || custodians.ProtocolOf(method.Custodian) != custodians.ProtocolBasisTheory {
+		return err
+	}
+	for _, psp := range preferred {
+		if psp == sub.PspID {
+			return nil
+		}
+		err := charge.MayCharge(ctx, q, method, psp)
+		if err == nil {
+			sub.PspID = psp
+			return nil
+		}
+		if !errors.Is(err, charge.ErrPSPCannotCharge) {
+			return err
+		}
+	}
+	return nil
 }
 
 // engineCard reads, under its shared row lock, a saved card of sub's customer
@@ -204,6 +298,8 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 type verification struct {
 	method gen.BillingPaymentMethod
 	psp    uuid.UUID
+	// move: psp is the preferred PSP the subscription would move to.
+	move bool
 }
 
 // recurringLineage is the lineage moving sub's recurring agreement onto

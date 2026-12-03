@@ -27,7 +27,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- operations name (origin_reason); created_at only bounds the index range.
 SELECT count(*)::int AS attempts FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'system'
-  AND created_at >= clock_timestamp() - interval '2 days'
+  AND created_at >= clock_timestamp() - interval '48 hours'
   AND intent_type = 'manual_rebill' AND origin_reason = sqlc.arg(origin_reason)::text;
 
 -- name: ListResumedBacklog :many

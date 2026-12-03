@@ -84,13 +84,6 @@ type Price struct {
 	// prices use BillingIntervalMonths instead; both nil means one-time.
 	BillingIntervalHours *int `json:"billing_interval_hours"`
 
-	// Trial pricing: an optional FIRST phase that differs from the recurring
-	// terms above. TrialUnitAmount = first-phase price (0 = free trial),
-	// TrialDurationHours = first-phase length in hours. Both nil = a flat price.
-	// Only valid with a recurring billing interval.
-	TrialUnitAmount    *int64 `json:"trial_unit_amount,omitempty"`
-	TrialDurationHours *int   `json:"trial_duration_hours,omitempty"`
-
 	// ProviderOwned: a provider owns and runs the price; its one PSPLinks
 	// entry is the provider object whose terms the row caches. Ours otherwise.
 	ProviderOwned         bool              `json:"provider_owned"`
@@ -315,18 +308,6 @@ func (p *Price) GetSolanaConfig() (ok bool) {
 	return p.HasRail(RailSolana)
 }
 
-// HasTrial reports whether this price has a trial first phase.
-func (p *Price) HasTrial() bool { return p.TrialUnitAmount != nil && p.TrialDurationHours != nil }
-
-// GetTrial returns the trial first phase (unit amount + length in HOURS) and
-// whether one is set. A unit amount of 0 is a free trial.
-func (p *Price) GetTrial() (trialUnitAmount int64, trialDurationHours int, ok bool) {
-	if !p.HasTrial() {
-		return 0, 0, false
-	}
-	return *p.TrialUnitAmount, *p.TrialDurationHours, true
-}
-
 // GetStripeConfig returns Stripe price ID
 func (p *Price) GetStripeConfig() (priceID string, ok bool) {
 	config := p.PSPLinkForRail(RailStripe)
@@ -435,8 +416,7 @@ func (p *Price) View() billing.Price {
 		return out
 	}
 	out.FixedPriceTerms = &billing.FixedPriceTerms{UnitAmount: p.Amount, AccessDurationHours: p.AccessDurationHours, BillingIntervalHours: p.BillingIntervalHours,
-		BillingIntervalMonths: p.BillingIntervalMonths, TrialUnitAmount: p.TrialUnitAmount, TrialDurationHours: p.TrialDurationHours,
-		CustomerAmount: p.CustomerAmount, Quantity: p.Quantity, SellVia: slices.Clone(p.SellVia)}
+		BillingIntervalMonths: p.BillingIntervalMonths, CustomerAmount: p.CustomerAmount, Quantity: p.Quantity, SellVia: slices.Clone(p.SellVia)}
 	// Earlier versions keep their original provider object when the binding moves.
 	if p.ProviderOwned {
 		provider := &billing.PriceProvider{AccessDurationDefault: p.ProviderAccessDefault, IDs: map[string]string{}, Retired: p.ProviderRetired, SyncStatus: billing.SyncStatusUnknown, Drift: []billing.DriftField{}}

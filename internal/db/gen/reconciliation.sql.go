@@ -868,17 +868,26 @@ func (q *Queries) ListOpenFindingsOfType(ctx context.Context, arg ListOpenFindin
 }
 
 const listOverdueRenewalMerchants = `-- name: ListOverdueRenewalMerchants :many
-SELECT DISTINCT s.merchant_id
-FROM billing.subscriptions s
-WHERE s.status = 'active'
-  AND ((s.rail = 'nmi' AND s.current_period_ends_at < $1::timestamptz)
-       OR (s.rail <> 'nmi' AND s.current_period_ends_at < $2::timestamptz))
-  AND s.collection_policy <> 'engine'
-  AND s.deleted_at IS NULL
-  AND s.merchant_id > $3::uuid
+SELECT DISTINCT d.merchant_id
+FROM (
+    SELECT s.merchant_id, s.psp_id
+      FROM billing.subscriptions s
+     WHERE s.status = 'active'
+       AND ((s.rail = 'nmi' AND s.current_period_ends_at < $1::timestamptz)
+            OR (s.rail <> 'nmi' AND s.current_period_ends_at < $2::timestamptz))
+       AND s.collection_policy <> 'engine'
+       AND s.deleted_at IS NULL
+    UNION ALL
+    SELECT s.merchant_id, s.psp_id
+      FROM billing.subscriptions s
+     WHERE s.status = 'past_due' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
+       AND s.current_period_ends_at < $2::timestamptz
+       AND (s.provider_read_at IS NULL OR s.provider_read_at < $2::timestamptz)
+) d
+WHERE d.merchant_id > $3::uuid
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
-                  WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
-ORDER BY s.merchant_id
+                  WHERE f.merchant_id = d.merchant_id AND f.psp_id = d.psp_id AND f.stale_since IS NOT NULL)
+ORDER BY d.merchant_id
 LIMIT $4::int
 `
 
@@ -889,9 +898,10 @@ type ListOverdueRenewalMerchantsParams struct {
 	MerchantLimit    int32
 }
 
-// CROSS-MERCHANT: merchants holding an active provider-billed subscription
-// whose paid period ended before its rail's deadline (see
-// ListOverdueRenewals), ids in order after a cursor.
+// CROSS-MERCHANT: merchants holding a provider-billed renewal to ask about
+// (ListOverdueRenewals's rows: an active one past its rail's deadline, a
+// provider-run past_due one unread since its provider's grace), ids in order
+// after a cursor. Each branch on its own partial index.
 func (q *Queries) ListOverdueRenewalMerchants(ctx context.Context, arg ListOverdueRenewalMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listOverdueRenewalMerchants,
 		arg.NmiOverdueBefore,

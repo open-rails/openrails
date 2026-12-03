@@ -125,7 +125,7 @@ func TestHostDeps(t *testing.T) {
 		t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
 		serverURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 		client := &http.Client{Timeout: 5 * time.Second}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			response, err := client.Get(serverURL + "/health/live")
 			if err != nil {
 				return false
@@ -149,9 +149,9 @@ func TestHostDeps(t *testing.T) {
 				Error billing.ErrorDetails `json:"error"`
 			}
 			require.NoError(t, json.Unmarshal(body, &envelope))
-			require.Equal(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
+			same(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return strings.Contains(log.String(), "redis: connection pool: failed to dial after")
 		}, 15*time.Second, 100*time.Millisecond, "unreachable Redis emits an internal pool log: %s", log)
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
@@ -234,20 +234,20 @@ func TestHostDeps(t *testing.T) {
 			status, _ := get(serverURL + "/health/ready")
 			return status == http.StatusOK
 		}
-		require.Eventually(t, ready, 90*time.Second, 200*time.Millisecond, "the server becomes ready: %s", log)
+		eventually(t, ready, 90*time.Second, 200*time.Millisecond, "the server becomes ready: %s", log)
 		metric := func(value int) bool {
 			status, body := get(fmt.Sprintf("http://127.0.0.1:%d/metrics", metricsPort))
 			return status == http.StatusOK && strings.Contains(body, fmt.Sprintf("openrails_dependency_up{dependency=\"clickhouse\",class=\"optional\"} %d\n", value))
 		}
-		require.Eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
+		eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
 		proxy.cut()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			assert.True(t, ready(), "an event store outage never fails readiness: %s", log)
 			return metric(0)
 		}, 30*time.Second, 200*time.Millisecond, "the event store is reported down: %s", log)
 		require.True(t, ready(), "the server stays ready while the event store is down: %s", log)
 		newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"), address)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			assert.True(t, ready(), "the server stays ready during recovery: %s", log)
 			return metric(1)
 		}, 45*time.Second, 200*time.Millisecond, "the event store is reported up again: %s", log)
@@ -367,9 +367,9 @@ func TestHostDeps(t *testing.T) {
 			require.Empty(t, pool.Config().ConnString())
 			w.deps.Postgres = pool
 		})
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "settings-pool", DisplayName: "Settings pool"})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "settings-pool", DisplayName: "Settings pool"})
 		require.NoError(t, err)
-		got, err := w.alpha.GetProduct(t.Context(), product.ID)
+		got, err := invoke[*billing.Product](t.Context(), w.alpha, "GetProduct", product.ID)
 		require.NoError(t, err)
 		require.Equal(t, "Settings pool", got.DisplayName)
 		require.NoError(t, configurationState(t, w.engine))
@@ -422,7 +422,7 @@ func TestHostDeps(t *testing.T) {
 		state := configurationState(t, w.engine)
 		require.ErrorContains(t, state, "vault: Config names a Vault mount but Deps.Vault is nil")
 		require.ErrorContains(t, state, "vault.merchant_configuration")
-		_, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		_, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused, "Vault holds the configuration, and no file stands in for it")
 		require.Equal(t, http.StatusServiceUnavailable, refused.Status)
@@ -503,7 +503,7 @@ func TestHostDeps(t *testing.T) {
 			declared.DisplayName = merchant.DisplayName
 			setCfgMerchant(&w.cfg, "alpha", declared)
 		})
-		state, err := a.alpha.GetMerchantConfiguration(t.Context())
+		state, err := a.alpha.Merchant().Get(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, "Alpha Embedded", state.DisplayName)
 		// A typo of a PSP key refuses the document.
@@ -528,10 +528,10 @@ func TestHostDeps(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
-		require.Eventually(t, func() bool {
-			page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
+		eventually(t, func() bool {
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
 			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
 		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
-		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
+		eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
 	})
 }

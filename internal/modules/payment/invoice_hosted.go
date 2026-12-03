@@ -173,12 +173,12 @@ func (s *CollectionService) payHosted(ctx context.Context, in InvoicePayInput, t
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	_, err = s.db.Gen(ctx).MergeCollectionRailState(ctx, gen.MergeCollectionRailStateParams{MerchantID: mid.UUID(), ID: attemptID, RailState: state, Now: s.now().UTC()})
+	_, err = s.db.Gen(ctx).MergeCollectionRailState(ctx, gen.MergeCollectionRailStateParams{MerchantID: mid.UUID(), ID: attemptID, RailState: state, Now: s.now()})
 	return InvoiceCharge{}, err
 }
 
 func (s *CollectionService) startHostedAttempt(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, id uuid.UUID, kind string, option InvoiceOption, state []byte, ttl time.Duration) error {
-	now := s.now().UTC().Truncate(time.Microsecond)
+	now := s.now()
 	p, err := s.lockPayable(ctx, d, merchantID, target, now)
 	if err != nil {
 		return err
@@ -396,7 +396,7 @@ func (s *CollectionService) SettleInvoiceHosted(ctx context.Context, attemptID u
 	payment := uuidutil.DerivedV7(uuidutil.TimeOf(attemptID), uuid.NameSpaceURL, "openrails:order-payment:"+attemptID.String()+":"+transaction)
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := s.settleCollection(db.WithPSPID(ctx, pspOf(attempt)), s.db.NewWithPgxTx(tx), attempt, invoices.Charge{PaymentID: payment, OperationID: attemptID, PSPID: pspOf(attempt),
-			Rail: string(models.RailStripe), TransactionID: transaction, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: s.now().UTC(),
+			Rail: string(models.RailStripe), TransactionID: transaction, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: s.now(),
 			Metadata: map[string]any{"stripe_payment_intent_id": paymentIntent}})
 		return err
 	})
@@ -424,7 +424,7 @@ func (s *CollectionService) CloseInvoiceHosted(ctx context.Context, attemptID uu
 		d := s.db.NewWithPgxTx(tx)
 		// An expired page closes expired, as the expiry pass closes it.
 		if !failed {
-			if err := closeLapsed(ctx, d.Gen(ctx), attempt, s.now().UTC()); err != nil {
+			if err := closeLapsed(ctx, d.Gen(ctx), attempt, s.now()); err != nil {
 				return err
 			}
 		}

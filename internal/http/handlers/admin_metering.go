@@ -95,7 +95,7 @@ func loadMeter(r *httprequest.Request) (*billing.Meter, bool) {
 }
 
 func writeMeteringValidationError(r *httprequest.Request, code billing.ErrorCode, err error) {
-	r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, code, err.Error()))
+	r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, code, err.Error()))
 }
 
 func writeMeteringError(r *httprequest.Request, err error) {
@@ -112,5 +112,5 @@ func writeMeteringError(r *httprequest.Request, err error) {
 		writeRefusal(r, err, "metering operation failed")
 		return
 	}
-	r.APIError(api.NewAPIError(status, api.ErrorTypeInvalidRequest, code, err.Error()))
+	r.APIError(api.NewAPIError(status, billing.ErrorTypeInvalidRequest, code, err.Error()))
 }

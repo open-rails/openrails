@@ -33,7 +33,7 @@ func TestConsoleRefresh(t *testing.T) {
 	t.Run("OR-J42-S50/the-dashboard-reads-each-figure-once-in-the-currency-it-shows", func(t *testing.T) {
 		// Alice pays by card in USD and holds alpha's CREDITS: the page has
 		// currencies to settle on.
-		s, _ := unitPaymentWorld(t, 0)
+		s, _ := unitPaymentWorld(t)
 		credits := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
 		s.buy(t, credits["usd"], 20_000_000, "console-figures-credits")
 		staff := consoleStaff(t, s.a, "console-figures", billing.MerchantMetricsRead, billing.MerchantConfigRead)
@@ -77,7 +77,7 @@ func TestConsoleRefresh(t *testing.T) {
 			}))
 		}
 		needing := func() []billing.Finding {
-			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Status: "requires_review"})
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Status: "requires_review"})
 			require.NoError(t, err)
 			return page.Items
 		}

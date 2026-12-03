@@ -1,7 +1,5 @@
 package merchantarchive
 
-import delivery "github.com/open-rails/user-intelligence/delivery/postgres"
-
 // ownedTables is the reviewed inventory of OpenRails tables. A schema may be
 // shared with the host, so the archive judges only these; each needs a decision.
 var ownedTables = []string{
@@ -11,7 +9,6 @@ var ownedTables = []string{
 	"carts",
 	"checkout_sessions",
 	"checkout_session_lines",
-	"catalog_applications",
 	"catalog_meters",
 	"catalog_limits",
 	"catalog_grants",
@@ -20,7 +17,6 @@ var ownedTables = []string{
 	"credit_lots",
 	"balance_transactions",
 	"custodians",
-	delivery.Table,
 	"customers",
 	"dashboard_configs",
 	"destructive_actions",
@@ -60,8 +56,6 @@ var ownedTables = []string{
 	"subscription_changes",
 	"stored_card_checks",
 	"subscriptions",
-	"usage_card_prints",
-	"usage_receipts",
 	"usage_totals",
 	"webhook_events",
 	"webhook_health_daily",

@@ -434,15 +434,19 @@ func RegisterPaymentPageRoutes(rr *router.Router, rt *app.Runtime, opts Options)
 	env.mount(rr, "", func(r Route) bool { return r.PayURL != "" })
 }
 
-// payURLLimit bounds the reads and the pays under one pay URL.
+// payURLLimit bounds the reads and the pays under one pay URL: its
+// merchant's invoice or checkout session, which no other pay URL counts on.
 func (e *Env) payURLLimit(route Route) router.Middleware {
 	bucket, perMinute := "pay-url-read", middleware.PayURLReadsPerMinute
 	if route.Method != GET {
 		bucket, perMinute = "pay-url-pay", middleware.PayURLPaysPerMinute
 	}
 	return middleware.PayURLRateLimit(e.Runtime, bucket, perMinute, func(r *httprequest.Request) string {
-		c, _ := paymentpage.FromContext(r.Request.Context())
-		return c.InvoiceID.UUID().String()
+		c, ok := paymentpage.FromContext(r.Request.Context())
+		if !ok {
+			return ""
+		}
+		return c.MerchantID.String() + ":" + c.DocumentID()
 	})
 }
 

@@ -53,45 +53,42 @@ LIMIT sqlc.arg(row_limit)::int;
 -- The merchant's usage terms changed: each of its accounts in a configured
 -- currency whose arrears reach the resulting collection threshold with enough
 -- unbilled to bill, or with unbilled charges and no bill date, is checked on
--- the next pass. accounts holds each account's effective threshold, bound by
+-- the next pass. Its arrears are what it owes and its pending usage beyond
+-- its balance; what is unbilled, its draft usage invoice's due and that
+-- pending usage. accounts holds each account's effective threshold, bound by
 -- money.MarkUsageAccountsDue.
 WITH s AS (
-    SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold,
-        (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-            WHERE i.merchant_id = m.merchant_id AND i.customer_id = m.customer_id AND i.currency = m.currency AND i.origin = 'usage') AS owed_through_at
+    SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold, m.owed,
+        GREATEST((SELECT COALESCE(sum(t.amount), 0) FROM billing.usage_totals t
+            WHERE t.merchant_id = m.merchant_id AND t.customer_id = m.customer_id AND t.currency = m.currency
+              AND t.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid) - GREATEST(m.balance, 0), 0) AS pending,
+        (SELECT COALESCE(sum(i.total - i.amount_paid), 0) FROM billing.invoices i
+            WHERE i.merchant_id = m.merchant_id AND i.customer_id = m.customer_id AND i.currency = m.currency
+              AND i.origin = 'usage' AND i.status = 'draft') AS drafted
     FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint)
     JOIN billing.money_accounts m ON m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.customer_id = a.customer_id AND m.currency = a.currency
 )
 UPDATE billing.money_accounts m SET usage_due_at = LEAST(m.usage_due_at, sqlc.arg(now)::timestamptz)
 FROM s
 WHERE m.merchant_id = s.merchant_id AND m.customer_id = s.customer_id AND m.currency = s.currency AND (
-    (m.owed >= s.effective_threshold
-        AND m.owed > 0
-        AND m.owed >= COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0)
-        AND (SELECT COALESCE(SUM(x.owed),0) FROM billing.balance_transactions x
-            WHERE x.merchant_id=s.merchant_id AND x.customer_id=s.customer_id AND x.currency=s.currency
-            AND x.type IN ('owed_accrual','owed_reopened') AND x.owed > 0 AND x.created_at > s.owed_through_at)
-            >= GREATEST(1,COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0))) OR
-    (s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.balance_transactions x
-        WHERE x.merchant_id=s.merchant_id AND x.customer_id=s.customer_id AND x.currency=s.currency
-        AND x.type IN ('owed_accrual','owed_reopened') AND x.owed > 0 AND x.created_at > s.owed_through_at)));
+    (s.owed + s.pending >= s.effective_threshold
+        AND s.owed + s.pending > 0
+        AND s.owed + s.pending >= COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0)
+        AND s.drafted + s.pending >= GREATEST(1,COALESCE(s.usage_minimum_invoice_amount,(sqlc.arg(minimums)::jsonb->>s.currency)::bigint,0))) OR
+    (s.usage_next_bill_at IS NULL AND s.drafted + s.pending > 0));
 
 -- name: RebuildUsageDue :exec
 -- A restored merchant's usage accounts are due again: at the due date they
--- were exported with, their bill date if sooner, or at once with unbilled
--- charges and no bill date.
+-- were exported with, their bill date if sooner, or at once with a draft
+-- that has something due and no bill date.
 UPDATE billing.money_accounts s SET usage_due_at = LEAST(s.usage_due_at, s.usage_next_bill_at,
-    CASE WHEN s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.balance_transactions x
-        WHERE x.merchant_id = s.merchant_id AND x.customer_id = s.customer_id AND x.currency = s.currency
-          AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
-          AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-              WHERE i.merchant_id = s.merchant_id AND i.customer_id = s.customer_id AND i.currency = s.currency AND i.origin = 'usage')) THEN sqlc.arg(now)::timestamptz END)
+    CASE WHEN s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.invoices i
+        WHERE i.merchant_id = s.merchant_id AND i.customer_id = s.customer_id AND i.currency = s.currency
+          AND i.origin = 'usage' AND i.status = 'draft' AND i.amount_paid < i.total) THEN sqlc.arg(now)::timestamptz END)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (s.usage_due_at IS NOT NULL OR s.usage_next_bill_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.balance_transactions x
-      WHERE x.merchant_id = s.merchant_id AND x.customer_id = s.customer_id AND x.currency = s.currency
-        AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
-        AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-            WHERE i.merchant_id = s.merchant_id AND i.customer_id = s.customer_id AND i.currency = s.currency AND i.origin = 'usage')));
+  AND (s.usage_due_at IS NOT NULL OR s.usage_next_bill_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.invoices i
+      WHERE i.merchant_id = s.merchant_id AND i.customer_id = s.customer_id AND i.currency = s.currency
+        AND i.origin = 'usage' AND i.status = 'draft' AND i.amount_paid < i.total));
 
 -- name: CompleteUsageBillingCheck :exec
 -- A check done: the account is next due at its bill date, null with nothing
@@ -109,12 +106,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(c
     AND (usage_period_starts_at IS NOT NULL OR usage_billing_anchor IS NOT NULL OR usage_minimum_invoice_amount IS NOT NULL)
 ORDER BY customer_id, currency;
 
--- name: LatestUsageInvoiceEndInCurrency :one
--- Where the customer's usage invoices in the currency end: owed dated before
--- it would fall in a period an invoice already billed.
-SELECT COALESCE(MAX(period_ends_at),'0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS period_end FROM billing.invoices
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-    AND currency=sqlc.arg(currency)::text AND origin='usage';
 -- name: LockUsagePolicy :exec
 SELECT pg_advisory_lock(hashtext(current_database()),hashtext(sqlc.arg(policy_key)::text));
 

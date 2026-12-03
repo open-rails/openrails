@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
@@ -18,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -40,7 +40,6 @@ var excludedTables = map[string]string{
 	"payment_attempts":         "decline analytics, kept 25 months; money is payments and provider_intents",
 	"idempotency_keys":         "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":        "presentation",
-	delivery.Table:             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
 	"carts":                    "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
 	"operator_findings":        "operator observations",
 	"operator_finding_records": "operator observations: the records a finding affects",
@@ -71,7 +70,6 @@ var excludedColumns = map[string]string{
 	"idempotency_keys":         "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                    "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":        "merchant_id layout updated_at updated_by",
-	delivery.Table:             "scope_id id subject_id source_id category channel status attempts last_error_code address sent_at created_at updated_at",
 	"stored_card_checks":       "merchant_id payment_method_id due_at",
 	"psp_reads":                "merchant_id subscription_id psp_id reasons due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":                  "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
@@ -247,6 +245,19 @@ func checkColumns(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// refuseFuturePayments refuses a restored payment dated more than
+// payments.FutureSkew after now, as a payment's write does.
+func refuseFuturePayments(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.Time) error {
+	var count int64
+	if err := tx.QueryRow(ctx, refuseQuery("payments", "occurred_at > $2::timestamptz"), id.UUID(), now.Add(payments.FutureSkew)).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return &Error{Code: "integrity", Table: "payments", Count: count}
+	}
+	return nil
+}
+
 func refuseQuery(table, predicate string) string {
 	return "SELECT count(*) FROM billing." + table + " WHERE merchant_id=$1 AND (" + predicate + ")"
 }
@@ -415,8 +426,7 @@ var referenceChecks = []rowCheck{
 	 AND (status IN ('active','pending','past_due','unknown') OR COALESCE(current_period_ends_at,ended_at)>now())
 	 AND EXISTS(SELECT 1 FROM billing.products p WHERE p.merchant_id=$1 AND p.id=subscriptions.product_id AND p.tier_group IS DISTINCT FROM subscriptions.tier_group)`},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
-	 OR NOT EXISTS(SELECT 1 FROM billing.usage_card_prints p WHERE p.merchant_id=$1 AND p.print=usage_totals.print)`},
-	{"usage_receipts", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_receipts.customer_id)`},
+	 OR NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')`},
 	{"balance_transactions", `source_id LIKE 'invoice_collection:%' AND
 	 (source<>'invoice_charge' OR operation<>'invoice_payment' OR type<>'owed_payment' OR
 	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1

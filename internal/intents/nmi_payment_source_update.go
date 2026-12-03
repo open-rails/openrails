@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TypeNMIPaymentSourceUpdate is the durable NMI payment-source swap:
@@ -109,12 +110,7 @@ func (h *NMIPaymentSourceUpdateHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *NMIPaymentSourceUpdateHandler) now() time.Time {
-	if h.Clock != nil {
-		return h.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (h *NMIPaymentSourceUpdateHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 func decodeNMIPaymentSourceUpdatePayload(intent gen.BillingProviderIntent) (NMIPaymentSourceUpdatePayload, error) {
 	var p NMIPaymentSourceUpdatePayload
@@ -552,13 +548,12 @@ func swapInProgress(err error) error {
 }
 
 // EnqueueSwap records the swap of sub's schedule onto target, a card the
-// caller holds locked, in the caller's transaction (subscriptions.
+// caller holds locked, in the caller's transaction d (subscriptions.
 // PaymentSourceSwapper); ExecuteSwap runs it once that commits.
-func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, tx pgx.Tx, sub *models.Subscription, target gen.BillingPaymentMethod, swap subscriptions.PaymentSourceSwap) (uuid.UUID, error) {
-	if t == nil || t.Runner == nil || t.DB == nil {
+func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, d *db.DB, sub *models.Subscription, target gen.BillingPaymentMethod, swap subscriptions.PaymentSourceSwap) (uuid.UUID, error) {
+	if t == nil || t.Runner == nil || d == nil {
 		return uuid.Nil, errors.New("payment-source update intent runner not wired")
 	}
-	d := t.DB.NewWithPgxTx(tx)
 	params, err := t.swapParams(ctx, d, sub, target, swap, OriginUser, "default payment method change")
 	if err != nil {
 		return uuid.Nil, err
@@ -679,7 +674,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 			VerifiedTransactionID: swap.Verified,
 		},
 		IdempotencyKey: NMIPaymentSourceUpdateIdempotencyKey(sub.ID, newRailCustomerRef, priorSwaps),
-		NextAttemptAt:  time.Now().UTC(),
+		NextAttemptAt:  time.Now().UTC(), //openrails:clock queue eligibility is physical time
 		Origin:         origin,
 		OriginReason:   originReason,
 	}, nil

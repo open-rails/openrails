@@ -52,7 +52,11 @@ func PreviewPriceMigration(r *httprequest.Request) {
 	if !r.BindJSON(&body) || !priceMigrationsReady(r) {
 		return
 	}
-	out, err := r.State.PriceMigrationService.Preview(r.Request.Context(), body)
+	svc, ok := newAdminBillingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.PreviewPriceMigration(r.Request.Context(), body)
 	if err != nil {
 		writeRefusal(r, err, "price migration preview failed")
 		return

@@ -39,7 +39,7 @@ func merchantRef(id billing.MerchantID) string { return "id:" + id.String() }
 // controlsHistory is the merchant's controls entries, oldest first.
 func controlsHistory(t *testing.T, client *openrails.Client) []billing.LogEntry {
 	t.Helper()
-	page, err := client.ListChanges(t.Context(), billing.LogListParams{ObjectType: billing.LogObjectControls})
+	page, err := invoke[*billing.ListPage[billing.LogEntry]](t.Context(), client, "ListChanges", billing.LogListParams{ObjectType: billing.LogObjectControls})
 	require.NoError(t, err)
 	entries := page.Items
 	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
@@ -109,7 +109,7 @@ func canceledNMIMemberships(t *testing.T, a *authorityWorld, p *nmiJournal) (tim
 	sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, func(book *billing.DeclaredBilling) {
 		nmiMember(t, p, book, book.Subscriptions[0].Price, bob, "bob-nmi-membership")
 	})
-	bobs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: bob})
+	bobs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: bob})
 	require.NoError(t, err)
 	require.Len(t, bobs.Items, 1)
 	for _, cancel := range []struct {
@@ -154,21 +154,21 @@ func schedulesDeleted(p *nmiJournal, schedules []string) bool {
 
 func TestMerchantControls(t *testing.T) {
 	t.Run("OR-J06-S74/a-signup-under-a-rebill-hold-charges-and-its-first-renewal-waits-for-the-release", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t)
 		operator(t, a.world, "rebills", "hold", "alpha", "incident: duplicate charges suspected")
 		sub := buyMembership(t, a, a.alpha, p, 24)
 		require.Equal(t, billing.SubscriptionStatus("active"), sub.Status, "the signup creates its subscription")
 		require.Len(t, p.effects(t), 1, "the signup's first charge is the customer's own: it never waits")
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		held, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("active"), held.Status)
-		require.Equal(t, due, *held.CurrentPeriodEndsAt, "the held renewal waits")
+		sameInstant(t, due, *held.CurrentPeriodEndsAt, "the held renewal waits")
 		require.Len(t, p.effects(t), 1, "nothing reaches the provider while rebills are held")
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["membership:paid"], "access is kept while the renewal waits")
 		operator(t, a.world, "rebills", "release", "alpha", "incident resolved")
@@ -179,18 +179,18 @@ func TestMerchantControls(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		declined := subscriptionState(t, a, sub.ID, "past_due")
-		require.Equal(t, due.Add(24*time.Hour), *declined.Dunning.NextRetryAt)
-		attempts, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
+		sameInstant(t, due.Add(24*time.Hour), *declined.Dunning.NextRetryAt)
+		attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		operator(t, a.world, "rebills", "hold", "alpha", "incident")
 		p.core.SetDecline("4242", "")
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		waiting, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
+		waiting, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, waiting.Items, len(attempts.Items), "the due retry waits while rebills are held")
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -206,15 +206,15 @@ func TestMerchantControls(t *testing.T) {
 		a.clock.Advance(time.Second)
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
-		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, invoices.Items, 1, "the usage is billed")
 		require.NotEqual(t, billing.InvoicePaid, invoices.Items[0].Status, "and its collection waits")
 		p.money(t, 0, 0)
 		operator(t, a.world, "rebills", "release", "alpha", "incident resolved")
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool {
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		eventually(t, func() bool {
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		p.money(t, 1, 3000)
@@ -231,13 +231,13 @@ func TestMerchantControls(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &changed))
 		require.Equal(t, "succeeded", changed.Status, "a customer's immediate upgrade charges now: %s", raw)
 		require.Len(t, p.effects(t), 2)
-		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.NotEmpty(t, payments.Items)
-		refund, err := a.alpha.RefundPayment(t.Context(), "held-staff-refund", payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under a rebill hold"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), "held-staff-refund", payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under a rebill hold"})
 		require.NoError(t, err, "a staff refund runs under a rebill hold")
 		require.Negative(t, refund.Amount)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "refund" {
 					return true
@@ -298,14 +298,14 @@ func TestMerchantControls(t *testing.T) {
 		require.False(t, gate.CheckMerchant(t.Context(), a.alpha.MerchantID().UUID()).Allowed, "arming beta arms nothing of alpha's")
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-		a.clock.Advance(waiting.Dunning.FinalRetryAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*waiting.Dunning.FinalRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		operator(t, a.world, "destructive", "arm", "alpha", "alpha reviewed")
@@ -322,20 +322,20 @@ func TestMerchantControls(t *testing.T) {
 	t.Run("OR-J06-S80/export-and-restore-set-writes-readonly-and-an-armed-destination-is-refused", func(t *testing.T) {
 		source := newWorld(t, fullWrites)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "controls-archive"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "controls-archive"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		require.Regexp(t, `alpha\s+readonly\s+released\s+disarmed`, hostCLI(t, source, "merchant", "controls", "--merchant", "alpha"), "export leaves its source readonly")
 		target, client := archiveTarget(t, source)
 		ref := merchantRef(client.MerchantID())
 		operator(t, target, "destructive", "arm", ref, "armed too early")
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.Error(t, err, "an armed destination is refused")
-		grants, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+		grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, grants.Items)
 		operator(t, target, "destructive", "disarm", ref, "disarmed for the restore")
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.Regexp(t, `restored-source\s+readonly\s+held\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref), "a restore lands readonly, rebills held and disarmed")
 		operator(t, target, "writes", "full", ref, "the source is stopped")
@@ -385,9 +385,9 @@ func TestMerchantControls(t *testing.T) {
 					operator(t, a.world, "writes", "readonly", "alpha", "processor review")
 				}
 				fleet := quietFleet(t, a.world)
-				advanceTo(a.world, deleteAt.Add(time.Minute))
+				a.clock.advanceTo(deleteAt.Add(time.Minute))
 				heldAt := a.clock.Now()
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					wakeJobs(t, fleet, "openrails.provider_operation")
 					return heldByWrites(t, a.world, 2, c.held)
 				}, 20*time.Second, 100*time.Millisecond, "each held delete waits on the writes, with no next attempt")
@@ -396,12 +396,12 @@ func TestMerchantControls(t *testing.T) {
 
 				// Hours on, its wakes and the overdue scan leave it as it is.
 				held := nmiDeletes(t, a.world)
-				advanceTo(a.world, heldAt.Add(2*time.Hour))
+				a.clock.advanceTo(heldAt.Add(2 * time.Hour))
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				settleOperations(t, fleet)
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				settleOperations(t, fleet)
-				require.Equal(t, held, nmiDeletes(t, a.world), "nothing retries a held delete before the writes change")
+				same(t, held, nmiDeletes(t, a.world), "nothing retries a held delete before the writes change")
 				schedulesLive(t, p, schedules)
 				waits := logged(t, logs, waiting)
 				require.Len(t, waits, 1, "the merchant's held operations log once: %s", logs.text())
@@ -414,13 +414,13 @@ func TestMerchantControls(t *testing.T) {
 
 				// The change of writes wakes them; nothing else does.
 				operator(t, a.world, "writes", raise, "alpha", "processor review done")
-				require.Eventually(t, func() bool { return schedulesDeleted(p, schedules) }, 20*time.Second, 100*time.Millisecond,
+				eventually(t, func() bool { return schedulesDeleted(p, schedules) }, 20*time.Second, 100*time.Millisecond,
 					"raising the writes to %s runs the customers' deletes", raise)
 				for _, schedule := range schedules {
 					require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 				}
 				// NMI answers before the ledger records it.
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					for _, done := range nmiDeletes(t, a.world) {
 						if done.Status != "succeeded" {
 							return false
@@ -509,15 +509,15 @@ func TestMerchantControls(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" SET schema_oid = 0")
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
-		advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin+time.Minute))
-		require.Eventually(t, func() bool {
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin + time.Minute))
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return heldByWrites(t, a.world, 1, "copy of the billing book")
 		}, 20*time.Second, 100*time.Millisecond, "the copy holds the delete on its writes")
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
 		hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
-		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
+		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 	})
 	t.Run("OR-J06-S99/a-system-delete-a-disarmed-merchant-holds-waits-on-the-arming-and-arming-runs-it", func(t *testing.T) {
@@ -529,7 +529,7 @@ func TestMerchantControls(t *testing.T) {
 		operator(t, n.a.world, "destructive", "disarm", "alpha", "review the deletes")
 		n.a.clock.Advance(8 * 24 * time.Hour)
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return allBlocked(t, n.a.world, "nmi_delete_subscription", 1, "merchant.destructive")
 		}, 20*time.Second, 50*time.Millisecond,
 			"the delete waits on the arming, not a retry")
@@ -540,7 +540,7 @@ func TestMerchantControls(t *testing.T) {
 
 		// Arming runs it; nothing else is asked to.
 		operator(t, n.a.world, "destructive", "arm", "alpha", "deletes reviewed")
-		require.Eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "arming sends the held delete")
-		require.Eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
+		eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "arming sends the held delete")
+		eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
 	})
 }

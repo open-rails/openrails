@@ -76,7 +76,7 @@ func (r *PGDestructiveRunRecorder) Finish(ctx context.Context, runID uuid.UUID, 
 	}
 	payload, _ := json.Marshal(affected)
 	if _, err := r.DB.Gen(ctx).FinishDestructiveRun(ctx, gen.FinishDestructiveRunParams{
-		MerchantID: mid, ID: runID, Status: status, Now: time.Now().UTC(), Affected: payload,
+		MerchantID: mid, ID: runID, Status: status, Now: time.Now().UTC(), Affected: payload, //openrails:clock audit timestamp
 	}); err != nil {
 		return fmt.Errorf("close destructive run %s: %w", runID, err)
 	}

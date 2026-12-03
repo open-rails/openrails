@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,13 +39,13 @@ func operationJobs(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivertyp
 // failure it shows what each operation's job was doing.
 func settleOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	if assert.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond) {
+	if await(func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond) {
 		return
 	}
 	for _, job := range operationJobs(t, fleet) {
 		t.Logf("provider operation job %d: %s, attempt %d, scheduled %s from now, %s", job.ID, job.State, job.Attempt, time.Until(job.ScheduledAt).Round(time.Millisecond), job.EncodedArgs)
 	}
-	t.FailNow()
+	t.Fatal("provider operations still at work after 20s")
 }
 
 // runHeldWakes does at the worst moment what River's leader scheduler does on
@@ -76,7 +75,7 @@ func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release 
 		require.NoError(t, err)
 	}
 	// A wake's first write is PrepareDispatch's recovery of a lost lease.
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var waiting int
 		err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND query LIKE '%executor lease expired; verify before retry%'", w.schema+".provider_intents").Scan(&waiting)
 		return err == nil && waiting >= len(held)
@@ -93,7 +92,7 @@ func TestSolanaPulls(t *testing.T) {
 		require.NotEmpty(t, operationJobs(t, fleet), "enrollment schedules the next period's pull with its own wake")
 		settleOperations(t, fleet)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Sub(s.clock.Now()))
+		s.clock.advanceTo(due)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
 		require.Equal(t, sends, s.wire.sends(), "at the period end the chain's clock may not have reached it: the pull waits its margin")
@@ -113,15 +112,15 @@ func TestSolanaPulls(t *testing.T) {
 		s.node.SetClock(func() time.Time { return s.clock.Now().Add(-90 * time.Second) })
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		sends := s.wire.sends()
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the pull is sent on time and the chain refuses it")
+		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the pull is sent on time and the chain refuses it")
 		settleOperations(t, fleet)
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a pull refused before the chain's period end is no evidence the period was paid")
-		unbooked, err := s.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		unbooked, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 		require.NoError(t, err)
 		require.Empty(t, unbooked.Items)
 		s.clock.Advance(2 * time.Minute)
@@ -139,31 +138,31 @@ func TestSolanaPulls(t *testing.T) {
 		sends := s.wire.sends()
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.count("getLatestBlockhash") > 0 }, 20*time.Second, 20*time.Millisecond, "the due pull must actually be attempted")
+		eventually(t, func() bool { return s.wire.count("getLatestBlockhash") > 0 }, 20*time.Second, 20*time.Millisecond, "the due pull must actually be attempted")
 		settleOperations(t, fleet)
 		attempted := s.wire.count("getLatestBlockhash")
 		require.Equal(t, sends, s.wire.sends(), "nothing was signed or sent")
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
 		require.Equal(t, attempted, s.wire.count("getLatestBlockhash"), "another wake does not retry the pull ahead of its backoff")
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 
 		s.wire.refuse("")
 		s.clock.Advance(3 * time.Minute)
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
-			current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the retried pull renews the period")
 		settleOperations(t, fleet)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
-		payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 2, "the subscribe payment and exactly one renewal")
 		require.Equal(t, sends+1, s.wire.sends())
@@ -179,17 +178,17 @@ func TestSolanaPulls(t *testing.T) {
 		// never lands.
 		s.node.Drop(1)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
+		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
 		// The cluster moves past the last block height that could include it.
 		s.node.AdvanceBlocks(200)
 		settleOperations(t, fleet)
 		require.Equal(t, sends+1, s.wire.sends(), "an unseen pull is not re-sent before its expiry is proven")
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a dropped pull is no subscriber decline")
-		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 
 		// The verifier proves it never landed: finalized past its last valid
 		// height, unknown to a history search. That proof sends nothing.
@@ -219,10 +218,10 @@ func TestSolanaPulls(t *testing.T) {
 		settleOperations(t, fleet)
 		s.node.WithholdFinality(1)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		landedAt := s.clock.Now()
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
+		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
 		pull := s.wire.lastSignature()
 		// The pull is confirmed: the run ends with its settlement pending.
 		settleOperations(t, fleet)
@@ -251,9 +250,9 @@ func TestSolanaPulls(t *testing.T) {
 		settleOperations(t, fleet)
 		s.node.WithholdFinality(1)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
+		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
 		pull := s.wire.lastSignature()
 		settleOperations(t, fleet)
 		s.pending(t, fleet, sub, due, pull, sends+1)
@@ -272,17 +271,17 @@ func TestSolanaPulls(t *testing.T) {
 		s.clock.Advance(time.Hour)
 		landedAt := s.clock.Now()
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.sends() == sends+2 }, 20*time.Second, 20*time.Millisecond, "the proven-unlanded pull is signed again")
-		require.Eventually(t, func() bool {
-			current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool { return s.wire.sends() == sends+2 }, 20*time.Second, 20*time.Millisecond, "the proven-unlanded pull is signed again")
+		eventually(t, func() bool {
+			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the second pull renews the period")
 		settleOperations(t, fleet)
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.False(t, current.CurrentPeriodEndsAt.Before(landedAt.Add(168*time.Hour)))
 		require.Equal(t, sends+2, s.wire.sends())
-		payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 2, "the subscribe payment and exactly one renewal")
 		require.EqualValues(t, 20_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
@@ -292,7 +291,7 @@ func TestSolanaPulls(t *testing.T) {
 		_, sub := s.subscribe(t)
 		cranker := s.cranker.PublicKey().String()
 		lowGas := func() []billing.Finding {
-			page, err := s.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.solana.cranker_low_gas"})
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.solana.cranker_low_gas"})
 			require.NoError(t, err)
 			var open []billing.Finding
 			for _, f := range page.Items {
@@ -306,13 +305,13 @@ func TestSolanaPulls(t *testing.T) {
 		renew := func() {
 			t.Helper()
 			settleOperations(t, fleet)
-			current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			due := *current.CurrentPeriodEndsAt
-			s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+			s.clock.advanceTo(due.Add(pullMargin))
 			wakeOperations(t, fleet)
-			require.Eventually(t, func() bool {
-				renewed, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+			eventually(t, func() bool {
+				renewed, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && renewed.CurrentPeriodEndsAt.After(due)
 			}, 20*time.Second, 20*time.Millisecond, "the scheduled pull signs and lands")
 			settleOperations(t, fleet)
@@ -344,7 +343,7 @@ func TestSolanaPulls(t *testing.T) {
 		require.Equal(t, derived.String(), pda)
 
 		due := *sub.CurrentPeriodEndsAt
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		sends := s.wire.sends()
 		fleet := startFleet(t, s.world)
 		// Two wakes of the period's pull run at once.
@@ -379,10 +378,10 @@ func TestSolanaPulls(t *testing.T) {
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
 		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var blocked bool
 			err := s.pool.QueryRow(t.Context(), "SELECT blocked_by = $1 FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending'", "solana.plan_owner:"+rotated).Scan(&blocked)
 			return err == nil && blocked
@@ -393,10 +392,10 @@ func TestSolanaPulls(t *testing.T) {
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT severity FROM "+pgx.Identifier{s.schema, "operator_findings"}.Sanitize()+
 			" WHERE finding_type = 'life.block.solana_plan_owner' AND cause_key = $1 AND resolved_at IS NULL", "solana.plan_owner:"+rotated).Scan(&severity))
 		require.Equal(t, "high", severity)
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a renewal no cranker can pull is no cancellation")
-		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:paid"))
 	})
 }
@@ -413,14 +412,14 @@ func (s *solanaWorld) pending(t *testing.T, fleet *river.Client[pgx.Tx], sub *bi
 		s.clock.Advance(time.Hour)
 		wakeOperations(t, fleet)
 		release()
-		require.Eventually(t, func() bool { return s.wire.readCount(pull) > reads }, 20*time.Second, 20*time.Millisecond, "the verifier reads the pull again")
+		eventually(t, func() bool { return s.wire.readCount(pull) > reads }, 20*time.Second, 20*time.Millisecond, "the verifier reads the pull again")
 		settleOperations(t, fleet)
 		require.Equal(t, sends, s.wire.sends(), "a pull not proven unlanded is never signed again")
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
-		require.Equal(t, due, *current.CurrentPeriodEndsAt, "a pull not finalized extends nothing")
-		payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		sameInstant(t, due, *current.CurrentPeriodEndsAt, "a pull not finalized extends nothing")
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "a pull not finalized books nothing")
 	}

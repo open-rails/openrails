@@ -60,7 +60,7 @@ type Forecaster struct {
 	Log   *slog.Logger
 }
 
-func (f *Forecaster) now() time.Time { return f.Clock.Now().UTC() }
+func (f *Forecaster) now() time.Time { return f.Clock.Now() }
 
 // assumed are the controls a forecast assumes.
 var assumed = controls.Controls{Writes: controls.Full, DestructiveArmed: true, BookArmed: true}
@@ -351,15 +351,12 @@ func (r *run) messages(ctx context.Context, sub *models.Subscription, notices []
 		item := r.item(billing.ForecastMessage, string(n.EventType), "a message to the customer", r.at, sub)
 		item.Blockers = blockers
 		if r.f.Messages != nil {
-			status, code, err := r.f.Messages.Fate(ctx, r.mid, n.CustomerID, string(n.EventType), n.Data)
+			skip, err := r.f.Messages.Fate(ctx, r.mid, n.CustomerID, string(n.EventType), n.Data)
 			if err != nil {
 				return err
 			}
-			if status != "" {
-				why := "not sent: " + string(status)
-				if code != "" {
-					why += " (" + code + ")"
-				}
+			if skip != "" {
+				why := "not sent: " + skip
 				item.Held = &why
 			}
 		}
@@ -387,8 +384,8 @@ func (r *run) overdue(ctx context.Context) error {
 	})
 }
 
-// usage is the usage pass's due collections: open usage invoices it would
-// charge.
+// usage is the usage pass's due collections: open usage invoices, and
+// merchant invoices charged automatically, it would charge.
 func (r *run) usage(ctx context.Context) error {
 	if r.f.Money == nil {
 		return nil
@@ -411,7 +408,11 @@ func (r *run) usage(ctx context.Context) error {
 				}
 				customer := billing.CustomerID(row.CustomerID)
 				currency, amount := catalog.Currency(quote.Currency), quote.Amount
-				item := billing.ForecastItem{Category: billing.ForecastCharge, Kind: "usage_collection", Reason: "scheduled collection of usage invoice " + billing.InvoiceID(row.ID).String(),
+				kind, reason := "usage_collection", "scheduled collection of usage invoice "
+				if row.Origin == string(billing.InvoiceOriginMerchant) {
+					kind, reason = "invoice_collection", "scheduled collection of invoice "
+				}
+				item := billing.ForecastItem{Category: billing.ForecastCharge, Kind: kind, Reason: reason + billing.InvoiceID(row.ID).String(),
 					At: row.NextCollectionAttemptAt.UTC(), CustomerID: &customer, Amount: &amount, Currency: &currency, Blockers: r.usageBlockers()}
 				if quote.Waits != "" {
 					item.Held = &quote.Waits

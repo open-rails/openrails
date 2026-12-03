@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // StripeConvergeService fetch-and-converges one Stripe subscription: it GETs
@@ -47,7 +48,7 @@ type StripeConvergeService struct {
 	Prober                       *subscriptions.HTTPStripeLivenessProber
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
@@ -56,12 +57,7 @@ type StripeConvergeService struct {
 	Log                          *slog.Logger
 }
 
-func (s *StripeConvergeService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *StripeConvergeService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 // Converge fetches provider truth for one Stripe subscription and converges
 // the local row to it. Idempotent; any error is retryable (the job backs off
@@ -75,7 +71,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 	if s.Prober == nil {
 		return uuid.Nil, fmt.Errorf("stripe converge: prober not configured")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	reader := s.Prober
 
 	// Only Stripe's resource_missing is Found=false; any other refusal (a
@@ -85,7 +81,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		return uuid.Nil, fmt.Errorf("stripe converge: fetch %s: %w", railSubID, err)
 	}
 
-	sub, err := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
+	sub, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
 	if err != nil {
 		if !db.IsNotFound(err) {
 			return uuid.Nil, fmt.Errorf("stripe converge: load local subscription: %w", err)
@@ -110,7 +106,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 			return sub.CustomerID, err
 		}
 		// Reload: the mirror facts may have moved price/cancel marks.
-		if reloaded, rerr := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
+		if reloaded, rerr := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
 			sub = reloaded
 		}
 		// A charge Stripe made after a final cancel is a refund proposal,
@@ -135,9 +131,10 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 // from the FETCHED record (metadata stamped by purchase, latest invoice). A
 // live subscription it cannot land is kept as an orphan of its cause: price
 // first (one mapping places many), then the customer, never guessed and never
-// by email. One canceled after its first invoice was paid lands too when it
-// can, its bills recorded, then ends as Stripe says; one that cannot is
-// forgotten, as an ended subscription raises nothing.
+// by email. One billing several prices is unattributed: no mapping places it.
+// One canceled after its first invoice was paid lands too when it can, its
+// bills recorded, then ends as Stripe says; one that cannot is forgotten, as
+// an ended subscription raises nothing.
 func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, railSubID string, rec subscriptions.StripeLivenessRecord, reader *subscriptions.HTTPStripeLivenessProber, now time.Time) (uuid.UUID, error) {
 	status := strings.ToLower(strings.TrimSpace(rec.Status))
 	if !rec.LatestInvoicePaid || (status != "active" && status != "trialing" && status != "canceled") {
@@ -155,6 +152,14 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	}
 	u := unplaced{psp: pspID, rail: string(models.RailStripe), ref: railSubID, price: rec.PriceID, customer: rec.CustomerID, unheld: true,
 		facts: map[string]any{"status": rec.Status, "latest_invoice": rec.LatestInvoiceID}}
+	// A subscription is held on one price: one billing several lands on none.
+	if rec.Items > 1 {
+		if status == "canceled" {
+			return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
+		}
+		u.facts["prices"] = rec.Items
+		return uuid.Nil, u.unattributed(ctx, s.DB, "several_prices")
+	}
 
 	priceID, _, unmapped, err := s.resolveFetchedPrice(ctx, rec)
 	if err != nil {
@@ -245,7 +250,7 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		return sub.CustomerID, s.keepDeferred(ctx, sub, rec, price, deferred[price], now)
 	}
 	if ended {
-		landed, err := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
+		landed, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
 		if err != nil {
 			return sub.CustomerID, fmt.Errorf("stripe converge: reload %s: %w", railSubID, err)
 		}

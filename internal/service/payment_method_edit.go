@@ -61,7 +61,7 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 			return err
 		}
 	}
-	now := s.now().UTC()
+	now := s.now()
 
 	err = rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := rt.DB.NewWithPgxTx(tx)
@@ -199,7 +199,7 @@ func (s *Service) reconsentCard(ctx context.Context, customerID, methodID uuid.U
 	if err != nil {
 		return err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	return rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := rt.DB.NewWithPgxTx(tx)
 		q := d.Gen(ctx)

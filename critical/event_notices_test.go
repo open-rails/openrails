@@ -171,15 +171,15 @@ func eventNoticeJobs(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivert
 }
 
 // noticesSettle runs each waiting notice job now (River schedules a
-// follow-up or retry on its wall clock) until every one has completed and
-// the endpoint accepted want positions.
+// follow-up or retry after a backoff) until every one has completed and the
+// endpoint accepted want positions.
 func noticesSettle(t *testing.T, fleet *river.Client[pgx.Tx], ep *noticeEndpoint, want []int64) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		done := true
 		for _, job := range eventNoticeJobs(t, fleet) {
 			require.NotContains(t, []rivertype.JobState{rivertype.JobStateCancelled, rivertype.JobStateDiscarded}, job.State, "notice job %d: %v", job.ID, job.Errors)
-			if jobWaits(job) {
+			if jobWaits(fleet, job) {
 				_, _ = fleet.JobRetry(t.Context(), job.ID)
 			}
 			done = done && job.State == rivertype.JobStateCompleted
@@ -204,7 +204,7 @@ func TestEventNotices(t *testing.T) {
 		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
 		database := configuredDB(t, w)
 		mid := w.alpha.MerchantID()
-		start, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{})
+		start, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{})
 		require.NoError(t, err)
 		hostFact(t, database, mid, "told-1")
 		require.Equal(t, int64(1), streamHead(t, database, mid))
@@ -218,7 +218,7 @@ func TestEventNotices(t *testing.T) {
 		require.Equal(t, eventnotice.MessageID(mid, 1), n.id)
 		require.ElementsMatch(t, []string{"type", "data"}, fieldNames(n.raw), "a notice carries no event")
 		require.ElementsMatch(t, []string{"merchant_id", "position"}, fieldNames(n.raw["data"].(map[string]any)))
-		page, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{After: start.NextCursor})
+		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{After: start.NextCursor})
 		require.NoError(t, err)
 		require.Len(t, page.Events, 1, "the host reads what it was told of from its cursor")
 		require.Equal(t, hostevents.ID("told-1"), page.Events[0].ID)
@@ -308,7 +308,7 @@ func TestEventNotices(t *testing.T) {
 		hostFact(t, database, mid, "held-2")
 		fleet := manualFleet(t, w)
 		// River gives a snooze back its attempt and counts it in metadata.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs := eventNoticeJobs(t, fleet)
 			var held struct {
 				Snoozes int `json:"snoozes"`
@@ -324,10 +324,10 @@ func TestEventNotices(t *testing.T) {
 
 		setWritePosture(t, w, "full", mid)
 		// Raising writes wakes the held job at once: no retry is forced here.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return slices.Equal(ep.accepted(), []int64{3})
 		}, 20*time.Second, 20*time.Millisecond, "one notice of the latest position once writes return")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs := eventNoticeJobs(t, fleet)
 			return len(jobs) == 1 && jobs[0].State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond)

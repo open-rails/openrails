@@ -1,9 +1,9 @@
 package contract
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net/url"
 	"strconv"
 	"strings"
@@ -55,44 +55,6 @@ func ValidateValues(p Profile, values []*string) error {
 		parsed, err := billing.ParsePriceID(*publicID)
 		if err != nil || parsed.IsZero() {
 			return fmt.Errorf("price has an invalid public ID")
-		}
-	}
-	if p.Name == "catalog_applications" {
-		var receipt struct {
-			ApplicationID   *string `json:"application_id"`
-			BaseRevision    *int64  `json:"base_revision"`
-			AppliedRevision *int64  `json:"applied_revision"`
-			Replayed        bool    `json:"replayed"`
-			ProductsChanged int     `json:"products_changed"`
-			PricesChanged   int     `json:"prices_changed"`
-		}
-		raw := value(p, values, "result")
-		id := value(p, values, "application_id")
-		base := value(p, values, "base_revision")
-		applied := value(p, values, "applied_revision")
-		digest := value(p, values, "request_sha256")
-		if raw == nil || id == nil || base == nil || applied == nil || digest == nil {
-			return fmt.Errorf("invalid catalog application receipt")
-		}
-		baseRevision, err := strconv.ParseInt(*base, 10, 64)
-		if err != nil {
-			return fmt.Errorf("invalid catalog application receipt")
-		}
-		appliedRevision, err := strconv.ParseInt(*applied, 10, 64)
-		if err != nil || json.Unmarshal([]byte(*raw), &receipt) != nil {
-			return fmt.Errorf("invalid catalog application receipt")
-		}
-		if receipt.ApplicationID != nil && *receipt.ApplicationID != *id || receipt.BaseRevision != nil && *receipt.BaseRevision != baseRevision || receipt.AppliedRevision != nil && *receipt.AppliedRevision != appliedRevision {
-			return fmt.Errorf("contradictory catalog application receipt")
-		}
-		if strconv.FormatInt(baseRevision, 10) != *base || strconv.FormatInt(appliedRevision, 10) != *applied || baseRevision < 0 || appliedRevision != baseRevision+1 || receipt.Replayed || receipt.ProductsChanged < 0 || receipt.PricesChanged < 0 {
-			return fmt.Errorf("contradictory catalog application receipt")
-		}
-		if len(*digest) != 66 || !strings.HasPrefix(*digest, `\x`) {
-			return fmt.Errorf("invalid catalog application digest")
-		}
-		if _, err := hex.DecodeString((*digest)[2:]); err != nil {
-			return fmt.Errorf("invalid catalog application digest")
 		}
 	}
 	if p.Name == "subscriptions" {
@@ -171,7 +133,7 @@ func ValidateValues(p Profile, values []*string) error {
 				return bad()
 			}
 			switch p.Name + "." + c.Name {
-			case "prices.access_duration_hours", "prices.billing_interval_hours", "prices.trial_duration_hours", "subscriptions.access_duration_hours_snapshot":
+			case "prices.access_duration_hours", "prices.billing_interval_hours", "subscriptions.access_duration_hours_snapshot":
 				if x <= 0 || x > int64(syntax.MaxDurationHours) {
 					return bad()
 				}
@@ -183,6 +145,10 @@ func ValidateValues(p Profile, values []*string) error {
 				if x < 1 {
 					return bad()
 				}
+			}
+		case "numeric":
+			if x, ok := new(big.Int).SetString(v, 10); !ok || x.String() != v {
+				return bad()
 			}
 		case "boolean":
 			if v != "true" && v != "false" {
@@ -205,7 +171,7 @@ func ValidateValues(p Profile, values []*string) error {
 				}
 			}
 			if err := validateJSON(field, v); err != nil {
-				return bad()
+				return fmt.Errorf("%w: %w", bad(), err)
 			}
 		}
 		switch p.Name + "." + c.Name {

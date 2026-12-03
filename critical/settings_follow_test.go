@@ -39,7 +39,7 @@ func queuedFollows(t *testing.T, w *world) int {
 // followed waits until every settings follow-up queued has completed.
 func followed(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return settingsFollows(t, fleet, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled, rivertype.JobStatePending) == 0 &&
 			settingsFollows(t, fleet, rivertype.JobStateCompleted) > 0
 	}, 20*time.Second, 20*time.Millisecond, "the settings follow-ups ran")
@@ -48,7 +48,7 @@ func followed(t *testing.T, fleet *river.Client[pgx.Tx]) {
 // setVault rewrites the merchant's vault with settings, as an operator does.
 func setVault(t *testing.T, v *vaultCards, settings map[string]any) {
 	t.Helper()
-	vaults, err := v.alphaRemote.ListCustodians(t.Context())
+	vaults, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), v.alphaRemote, "ListCustodians")
 	require.NoError(t, err)
 	var revision int64
 	for _, item := range vaults.Items {
@@ -60,7 +60,7 @@ func setVault(t *testing.T, v *vaultCards, settings map[string]any) {
 	for key, value := range settings {
 		all[key] = value
 	}
-	_, err = v.alphaRemote.SetCustodian(t.Context(), "owned", billing.SetCustodianParams{ExpectedRevision: revision, Kind: "basis_theory", Environment: "test",
+	_, err = invoke[*billing.Custodian](t.Context(), v.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: revision, Kind: "basis_theory", Environment: "test",
 		AccountID: merchantBTTenant, Settings: all, Credentials: map[string]string{"api_key": "private-merchant"}})
 	require.NoError(t, err)
 }
@@ -69,7 +69,7 @@ func setVault(t *testing.T, v *vaultCards, settings map[string]any) {
 // period at $10, each later one at $1.
 func graduatedMeter(t *testing.T, client *openrails.Client) {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
 	one := int64(1)
 	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
@@ -105,14 +105,14 @@ func TestSettingsFollow(t *testing.T) {
 		meterForCapture(t, a.world)
 		setLines := func(amount int64) {
 			t.Helper()
-			_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
 				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: amount}}}}})
 			require.NoError(t, err)
 		}
 		setLines(600)
 		inherits, _ := fundForBalance(t, a.world, 1000, nil)
 		own, _ := fundForBalance(t, a.world, 1000, nil)
-		_, err := a.alpha.UpdateCustomer(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(500))}}})
+		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(500))}}})
 		require.NoError(t, err)
 		spend(t, a.alpha, inherits, "above-600", 300)
 		spend(t, a.alpha, own, "above-500", 300)
@@ -210,13 +210,13 @@ func TestSettingsFollow(t *testing.T) {
 		a, _, customer := usageBillingAccount(t, false)
 		graduatedMeter(t, a.alpha)
 		oneUsage(t, a.alpha, usageInput(customer, "before-the-change", 1))
-		september := time.Date(2026, time.September, 25, 0, 0, 0, 0, time.UTC)
-		require.Equal(t, september, nextUsageBill(t, a.alpha, customer).UTC())
-		c, err := a.alpha.GetCustomer(t.Context(), customer)
+		bill := billDate(a.clock.Now())
+		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC())
+		c, err := a.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err)
 		require.Nil(t, c.Settings.UsageBilling[0].BillingAnchor, "the customer bills on the merchant's day, no anchor of its own")
 
-		// The 20th falls inside the period [Aug 25, Sep 25): it ends on its
+		// The 20th falls inside the period that ends on the 25th: it ends on its
 		// scheduled date, and usage in it keeps its place in the bands.
 		a.restartWith(t, func(cfg *openrails.Config) {
 			m := cfgMerchant(*cfg, "alpha")
@@ -225,33 +225,33 @@ func TestSettingsFollow(t *testing.T) {
 			m.UsageBilling = &terms
 			setCfgMerchant(cfg, "alpha", m)
 		})
-		require.Equal(t, september, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
+		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-change", 1))
-		a.clock.Advance(september.Add(time.Second).Sub(a.clock.Now()))
+		a.clock.advanceTo(bill.Add(time.Second))
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
 		var invoices []billing.Invoice
-		require.Eventually(t, func() bool { invoices = usageInvoices(t, a.alpha, customer); return len(invoices) == 1 }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { invoices = usageInvoices(t, a.alpha, customer); return len(invoices) == 1 }, 20*time.Second, 50*time.Millisecond)
 		require.EqualValues(t, 11_000_000, invoices[0].Total, "one period: the second unit is priced past the first band")
 
 		// A unit dated before the bill, arriving after it, is priced in the
 		// period it belongs to: its third unit.
 		available := func() int64 {
 			t.Helper()
-			b, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+			b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 			require.NoError(t, err)
 			return b.AvailableAmount
 		}
 		before := available()
 		late := usageInput(customer, "late-before-the-bill", 1)
-		dated := september.Add(-10 * time.Minute)
+		dated := bill.Add(-10 * time.Minute)
 		late.OccurredAt, late.AdmittedAt = dated, ptr(dated)
 		a.clock.Advance(10 * time.Minute)
 		settleUsage(t, a.alpha, streamMintedAt(dated), numbered(1, late)...)
-		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in [Aug 25, Sep 25), past the first band")
+		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in the period the bill ended, past the first band")
 
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-bill", 1))
-		require.Equal(t, time.Date(2026, time.October, 20, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
+		sameInstant(t, dayOfMonth(bill, 20), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
 	})
 
 	t.Run("OR-J23-S74/a-sessions-length-changes-while-it-counts-usage", func(t *testing.T) {
@@ -260,15 +260,15 @@ func TestSettingsFollow(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		use := func(key string) {
 			t.Helper()
-			out, err := a.alpha.Consume(t.Context(), key, billing.ConsumeParams{CustomerID: customer, Meter: "session-uses"})
+			out, err := invoke[*billing.Consumption](t.Context(), a.alpha, "Consume", key, strict(customer, key, "session-use"))
 			require.NoError(t, err)
 			require.Nil(t, out.Refusal)
 		}
 		resize := func(seconds int) error {
 			t.Helper()
-			current, err := a.alpha.GetLimit(t.Context(), "sessions")
+			current, err := invoke[*billing.Limit](t.Context(), a.alpha, "GetLimit", "sessions")
 			require.NoError(t, err)
-			_, err = a.alpha.SetLimit(t.Context(), "sessions", billing.SetLimitParams{Meter: current.Meter, Unit: current.Unit, Capacity: current.Capacity,
+			_, err = invoke[*billing.Limit](t.Context(), a.alpha, "SetLimit", "sessions", billing.SetLimitParams{Meter: current.Meter, Unit: current.Unit, Capacity: current.Capacity,
 				Reset: catalog.LimitReset{Kind: catalog.ResetSession, WindowSeconds: seconds}, Overrun: current.Overrun, ExpectedRevision: &current.Revision})
 			return err
 		}
@@ -279,13 +279,13 @@ func TestSettingsFollow(t *testing.T) {
 		// Lengthened: the open session keeps its end, the next takes the length.
 		require.NoError(t, resize(2*24*3600), "a session's length changes while it counts usage")
 		line := sessionLine(t, a.alpha, customer)
-		require.Equal(t, opened, line.WindowStartsAt)
-		require.Equal(t, opened.Add(time.Hour), *line.ResetsAt, "the open session keeps its hour")
+		same(t, opened, line.WindowStartsAt)
+		sameInstant(t, opened.Add(time.Hour), *line.ResetsAt, "the open session keeps its hour")
 		a.clock.Advance(61 * time.Minute)
 		use("second")
 		line = sessionLine(t, a.alpha, customer)
 		require.EqualValues(t, 1, line.Used, "the next use opens a new session")
-		require.Equal(t, line.WindowStartsAt.Add(48*time.Hour), *line.ResetsAt, "of the new length")
+		sameInstant(t, line.WindowStartsAt.Add(48*time.Hour), *line.ResetsAt, "of the new length")
 
 		// Shortened past now: the open session ends at once.
 		a.clock.Advance(40 * time.Minute)
@@ -294,7 +294,7 @@ func TestSettingsFollow(t *testing.T) {
 		use("third")
 		line = sessionLine(t, a.alpha, customer)
 		require.EqualValues(t, 1, line.Used)
-		require.Equal(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
-		require.Equal(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
+		sameInstant(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
+		sameInstant(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
 	})
 }

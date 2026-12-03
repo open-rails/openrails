@@ -61,7 +61,7 @@ type Handler struct {
 	Log       *slog.Logger
 }
 
-func (h *Handler) now() time.Time { return timeutil.FirstClock(h.Clock).Now().UTC() }
+func (h *Handler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 func (h *Handler) Type() string { return solanasubs.ChangeType }
 

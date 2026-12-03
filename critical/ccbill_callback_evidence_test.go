@@ -135,14 +135,14 @@ func (c *callbackEvidence) later(d time.Duration) {
 
 func (c *callbackEvidence) unconfirmed(t *testing.T) []billing.Finding {
 	t.Helper()
-	page, err := c.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.unconfirmed"})
+	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.unconfirmed"})
 	require.NoError(t, err)
 	return page.Items
 }
 
 func (c *callbackEvidence) mismatches(t *testing.T) []billing.Finding {
 	t.Helper()
-	page, err := c.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.subscription.mismatch"})
+	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.alpha, "ListFindings", billing.FindingListParams{Type: "pull.subscription.mismatch"})
 	require.NoError(t, err)
 	return page.Items
 }
@@ -203,7 +203,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Len(t, paid, 2, "the sale and the rebill, each once: %v", paid)
 		require.EqualValues(t, 10_000_000, paid[genuine[1:]])
 		require.Empty(t, c.unconfirmed(t), "the listing confirms the callback")
-		findings, err := c.alpha.ListFindings(t.Context(), billing.FindingListParams{})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.alpha, "ListFindings", billing.FindingListParams{})
 		require.NoError(t, err)
 		for _, f := range findings.Items {
 			require.NotEqual(t, "consistency.duplicate.provider_charge", f.Type, "no second charge: %+v", f)
@@ -230,7 +230,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		c.feed.addRebill(forged, c.clock.Now().UTC().Add(30*time.Minute))
 		c.later(time.Hour)
 		require.Empty(t, c.unconfirmed(t))
-		resolved, err := c.alpha.GetFinding(t.Context(), found[0].ID)
+		resolved, err := invoke[*billing.Finding](t.Context(), c.alpha, "GetFinding", found[0].ID)
 		require.NoError(t, err)
 		require.NotNil(t, resolved.ResolvedAt)
 	})

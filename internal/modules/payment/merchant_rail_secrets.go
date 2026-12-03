@@ -350,8 +350,8 @@ func (s *PurchaseService) nmiFactory() *railresolve.NMIFactory {
 		return s.NMIClients
 	}
 	var d *db.DB
-	if s.SubscriptionService != nil {
-		d = s.SubscriptionService.Database()
+	if s.SubscriptionRepo != nil {
+		d = s.SubscriptionRepo.Database()
 	}
 	return &railresolve.NMIFactory{Postures: controls.View{DB: d}, Log: s.Log}
 }

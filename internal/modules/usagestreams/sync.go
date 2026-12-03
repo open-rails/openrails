@@ -32,7 +32,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -99,7 +98,7 @@ type Syncer struct {
 	FX       *fx.Rates
 	// FailedWindows are the windows a failed report counts toward; read
 	// before the sync's transaction.
-	FailedWindows func(ctx context.Context, customer identity.CustomerID, invokerType billing.InvokerType, currency string) ([]money.FailedUsageWindow, error)
+	FailedWindows func(ctx context.Context, customer billing.CustomerID, invokerType billing.InvokerType, currency string) ([]money.FailedUsageWindow, error)
 	// Allows is the credential's customer scope.
 	Allows func(billing.CustomerID) bool
 	Now    func() time.Time
@@ -219,13 +218,13 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		if _, ok := failed[k]; ok || s.FailedWindows == nil {
 			continue
 		}
-		if failed[k], err = s.FailedWindows(ctx, identity.CustomerID(u.CustomerID), k.invokerType, k.currency); err != nil {
+		if failed[k], err = s.FailedWindows(ctx, billing.CustomerID(u.CustomerID), k.invokerType, k.currency); err != nil {
 			return nil, err
 		}
 	}
 	var out *billing.SyncUsageResult
 	var run *syncRun
-	began := time.Now()
+	began := time.Now() //openrails:clock a sync's lock budget is elapsed real time, never the business clock
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(limits.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
@@ -234,7 +233,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		if err := setLockTimeout(ctx, q, lockBudget); err != nil {
 			return err
 		}
-		now := s.Now().UTC().Truncate(time.Microsecond)
+		now := s.Now()
 		d := s.DB.NewWithPgxTx(tx)
 		run = &syncRun{Syncer: s, ctx: ctx, q: q, merchant: mid.UUID(), now: now, p: p, began: began, settled: money.NewUsageSettlement(s.DB.EventStore()),
 			money: s.Money.WithDatabase(d), failed: func(u billing.UsageItem) []money.FailedUsageWindow {
@@ -742,7 +741,7 @@ func (r *syncRun) usageItem(u billing.UsageItem) (money.UsageItem, error) {
 	if err := r.checkItem(u); err != nil {
 		return money.UsageItem{}, err
 	}
-	item := money.UsageItem{Customer: identity.CustomerID(u.CustomerID), Invoker: u.Invoker, Delegated: u.InvokerType == billing.InvokerTypeDelegated,
+	item := money.UsageItem{Customer: billing.CustomerID(u.CustomerID), Invoker: u.Invoker, Delegated: u.InvokerType == billing.InvokerTypeDelegated,
 		Currency: string(u.Currency), EventType: u.EventType, Dimensions: u.Dimensions, Metadata: u.Metadata, Amount: u.Amount,
 		Failed: u.Outcome == billing.UsageFailed, OccurredAt: u.OccurredAt, AdmittedAt: u.AdmittedAt, Source: u.Source, SourceID: u.SourceID}
 	if item.Failed {

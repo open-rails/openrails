@@ -41,6 +41,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -48,7 +49,7 @@ type StripeWebhookService struct {
 	DB                           *db.DB
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
@@ -71,12 +72,7 @@ type StripeWebhookService struct {
 	Log      *slog.Logger
 }
 
-func (s *StripeWebhookService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *StripeWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 type stripeEvent struct {
 	ID         string          `json:"id"`
@@ -1336,10 +1332,10 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 }
 
 func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx context.Context, subscriptionID uuid.UUID, original *models.Payment, disputeID string) error {
-	if s.SubscriptionService == nil || s.SubscriptionLifecycleService == nil || original == nil {
+	if s.SubscriptionRepo == nil || s.SubscriptionLifecycleService == nil || original == nil {
 		return nil
 	}
-	sub, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		return fmt.Errorf("load stripe subscription for won dispute recovery: %w", err)
 	}
@@ -1364,7 +1360,7 @@ func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx c
 		s.Log.InfoContext(ctx, "Stripe dispute won; subscription was not canceled by this dispute and stays canceled", "subscription_id", sub.ID, "dispute_id", disputeID)
 		return nil
 	}
-	now := s.now().UTC()
+	now := s.now()
 	var paidThrough time.Time
 	if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 		paidThrough = sub.CurrentPeriodEndsAt.UTC()

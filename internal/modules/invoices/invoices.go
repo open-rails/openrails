@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -102,7 +103,7 @@ func New(database *db.DB, memberships *subscriptions.SubscriptionLifecycleServic
 }
 
 func (s *Service) now() time.Time {
-	return s.Clock.Now().UTC().Truncate(time.Microsecond)
+	return s.Clock.Now()
 }
 
 // Invoice is one stored invoice with its lines.
@@ -159,8 +160,8 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 	out := billing.Invoice{
 		ID: billing.InvoiceID(o.ID), CustomerID: billing.CustomerID(o.CustomerID), Origin: billing.InvoiceOrigin(o.Origin),
 		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency), Total: o.Total,
-		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner),
-		Lines:           make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
+		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner), CollectionMethod: billing.InvoiceCollectionMethod(o.CollectionMethod),
+		Lines: make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
 		Payment:     billing.PaymentState{Status: billing.PaymentIntentStatus(o.PaymentStatus)},
 		CompletedAt: o.CompletedAt, VoidedAt: o.VoidedAt, UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
 	}
@@ -226,6 +227,11 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 			id := billing.ProductAccessID(*l.ProductAccessID)
 			line.ProductAccessID = &id
 		}
+		line.Usage = usageLine(l)
+		if line.Usage != nil && l.PriceID != nil {
+			price := o.PriceReferences[*l.PriceID]
+			line.PriceID = &price
+		}
 		out.Lines = append(out.Lines, line)
 	}
 	return out
@@ -246,6 +252,27 @@ func usageView(o gen.BillingInvoice) *billing.InvoiceUsage {
 	}
 	if len(o.BillingContacts) > 0 {
 		_ = json.Unmarshal(o.BillingContacts, &out.BillingContacts)
+	}
+	return out
+}
+
+// usageLine is what a usage line bills; nil on any other.
+func usageLine(l gen.BillingInvoiceLine) *billing.InvoiceLineUsage {
+	if l.PeriodStartsAt == nil || l.PeriodEndsAt == nil {
+		return nil
+	}
+	out := &billing.InvoiceLineUsage{Cell: l.Cell, Quantity: l.MeteredQuantity, PeriodStartsAt: l.PeriodStartsAt.UTC(), PeriodEndsAt: l.PeriodEndsAt.UTC()}
+	if l.Source != nil {
+		if meter, ok := strings.CutPrefix(*l.Source, "metered:"); ok {
+			out.MeterKey = &meter
+		}
+	}
+	if l.Forgiven != nil {
+		out.Forgiven = *l.Forgiven
+	}
+	if l.RunningChargeID != nil {
+		id := billing.RunningChargeID(*l.RunningChargeID)
+		out.RunningChargeID = &id
 	}
 	return out
 }

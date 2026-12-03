@@ -91,6 +91,8 @@ type BalanceHostEvent struct {
 // PaymentID is set when a payment pays or voids the invoice, except for
 // observed provider bills. Reason is set on invoice.payment_failed.
 // SettlementSource is set on invoice.paid for an observed provider bill.
+// Amount is the invoice's total, negative only on a usage invoice whose
+// period credited more than it charged.
 type InvoiceHostEvent struct {
 	InvoiceID        InvoiceID           `json:"invoice_id"`
 	CustomerID       CustomerID          `json:"customer_id"`

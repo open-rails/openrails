@@ -11,6 +11,41 @@ import (
 	"github.com/google/uuid"
 )
 
+const customerMessageCard = `-- name: CustomerMessageCard :one
+SELECT COALESCE(CASE WHEN $1::uuid IS NOT NULL THEN
+    (SELECT p.card_last4 FROM billing.payments p WHERE p.merchant_id = $2::uuid AND p.id = $1::uuid)
+ELSE COALESCE(
+    (SELECT m.card_last4 FROM billing.subscriptions s
+     JOIN billing.payment_methods m ON m.merchant_id = s.merchant_id AND m.id = s.payment_method_id
+     WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid),
+    (SELECT m.card_last4 FROM billing.customers c
+     JOIN billing.payment_methods m ON m.merchant_id = c.merchant_id AND m.id = c.default_payment_method_id
+     WHERE c.merchant_id = $2::uuid AND c.id = $4::uuid))
+END, '')::text AS card_last4
+`
+
+type CustomerMessageCardParams struct {
+	PaymentID      *uuid.UUID
+	MerchantID     uuid.UUID
+	SubscriptionID *uuid.UUID
+	CustomerID     uuid.UUID
+}
+
+// The last four digits of the card a customer message is about: its
+// payment's when it names one, else its subscription's own card, else the
+// customer's default card. ” for none.
+func (q *Queries) CustomerMessageCard(ctx context.Context, arg CustomerMessageCardParams) (string, error) {
+	row := q.db.QueryRow(ctx, customerMessageCard,
+		arg.PaymentID,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.CustomerID,
+	)
+	var card_last4 string
+	err := row.Scan(&card_last4)
+	return card_last4, err
+}
+
 const customerMessageOnTestPSP = `-- name: CustomerMessageOnTestPSP :one
 SELECT EXISTS (
     SELECT 1 FROM billing.psps p

@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/shared/httpx"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -44,10 +45,7 @@ type Service struct {
 
 // NewService builds the alerting service.
 func NewService(deps Deps) *Service {
-	clock := deps.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock()
-	}
+	clock := timeutil.FirstClock(deps.Clock)
 	st := newStore(deps.DB)
 	return &Service{
 		db:        deps.DB,
@@ -69,7 +67,7 @@ func (s *Service) SetMerchantConfig(config *merchantdocs.Cache) {
 	s.store.config = config
 }
 
-func (s *Service) now() time.Time { return s.clock.Now().UTC() }
+func (s *Service) now() time.Time { return s.clock.Now() }
 
 // --- webhook CRUD ------------------------------------------------------------
 

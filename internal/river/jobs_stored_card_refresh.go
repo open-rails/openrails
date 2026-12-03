@@ -264,9 +264,9 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	}
 	// The vault holds the request's key 24 hours from its first send, which
 	// is no earlier than the request (its expiry is the request plus that
-	// window): past it the key is a new, billed request. An attempt held past
-	// it (a hold keeps the attempt, so expiry does not end it) ends unsent;
-	// the card's next request asks again.
+	// window): past it the key is a new, billed request, so dispatch expires
+	// the operation unsent. This keeps a send out of the window's last
+	// minutes; the card's next request asks again.
 	if in.ExpiresAt != nil && !workerNow(h.Clock).Before(in.ExpiresAt.Add(-accountUpdaterSendMargin)) {
 		return intents.Terminal("the vault's idempotency window for this request has closed; nothing was sent")
 	}

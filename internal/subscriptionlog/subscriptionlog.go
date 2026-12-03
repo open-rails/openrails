@@ -3,7 +3,8 @@
 // changes), the pending import end a decided cancel supersedes, its
 // verification, the stored-card check it needs, the park it closes, its MRR
 // facts and cancel decisions (mrrhistory), its revenue schedules' end (books)
-// and its ended renewals (renewals). Every writer of billing.subscriptions
+// and its open renewals, voided when it ends and moved with its PSP
+// (renewals). Every writer of billing.subscriptions
 // goes through Write but those of its terms and pending change, which record
 // their own; a merchant archive restore writes rows as archived and calls
 // none of it.
@@ -151,7 +152,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 			return err
 		}
 	}
-	return nil
+	return renewals.Repoint(ctx, q, *old, *s)
 }
 
 // statusTransition records a status or paid-period change, and an insert.

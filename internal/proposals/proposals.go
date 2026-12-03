@@ -61,7 +61,7 @@ type Request struct {
 	Authorize func(billing.ChangeKind) error
 }
 
-func (e *Executor) now() time.Time { return timeutil.FirstClock(e.Clock).Now().UTC() }
+func (e *Executor) now() time.Time { return timeutil.FirstClock(e.Clock).Now() }
 
 // Approve applies each listed proposal whose basis still holds and that
 // nothing holds. An unknown id or one that is not a pull.* finding refuses the

@@ -35,8 +35,8 @@ export interface BillingProviderProps {
   client?: BillingClient
   /**
    * The deployment's configuration as `GET /config` answers it, from the
-   * host's own page response (Go: `Engine.PublicConfig`, or a remote
-   * `Client.GetPublicConfig`). Supplied, billing-ui does not request it.
+   * host's own page response (Go: `Engine.PublicConfig`, or the server's
+   * `GET /v1/config`). Supplied, billing-ui does not request it.
    */
   config?: PublicConfig
   /**

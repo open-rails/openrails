@@ -70,10 +70,10 @@ func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, 
 	if err != nil || customer == uuid.Nil {
 		return nil, errors.New("Stripe card save needs its customer")
 	}
-	if s == nil || s.SubscriptionService == nil || s.Config == nil || resolver == nil {
+	if s == nil || s.SubscriptionRepo == nil || s.Config == nil || resolver == nil {
 		return nil, errors.New("Stripe card save unavailable")
 	}
-	account, err := s.SubscriptionService.Database().Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: mid.UUID(), ID: psp})
+	account, err := s.SubscriptionRepo.Database().Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: mid.UUID(), ID: psp})
 	if err != nil || account.Rail != string(models.RailStripe) {
 		return nil, ErrCollectionValidation
 	}
@@ -102,7 +102,7 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 	if err != nil {
 		return SavedCard{}, err
 	}
-	d := s.SubscriptionService.Database()
+	d := s.SubscriptionRepo.Database()
 	id := StripeCardID(account.params.MerchantID, account.customer, token)
 	if existing, err := d.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: account.params.MerchantID, ID: id}); err == nil {
 		return s.ConfirmStripeCard(ctx, existing.ID, user, resolver)
@@ -135,7 +135,7 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 	if err != nil {
 		return SavedCard{}, err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	method := &models.PaymentMethod{ID: id, CustomerID: account.customer, PspID: &account.psp, Rail: models.RailStripe,
 		RailCustomerRef: account.params.CustomerRef, RailMethodRef: token, Card: *read.Card, Fingerprint: read.Fingerprint, CreatedAt: now, UpdatedAt: now}
 	switch setup.Status {
@@ -176,7 +176,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	if err != nil {
 		return SavedCard{}, err
 	}
-	d := s.SubscriptionService.Database()
+	d := s.SubscriptionRepo.Database()
 	row, err := d.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: methodID})
 	if db.IsNotFound(err) || err == nil && row.CustomerID.String() != user.ID {
 		return SavedCard{}, paymentmethods.ErrPaymentMethodNotFound
@@ -191,7 +191,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	if row.Status != paymentmethods.StatusRequiresAction || row.Rail != string(models.RailStripe) || row.PspID == nil {
 		return SavedCard{Method: method}, nil
 	}
-	if now := s.now().UTC(); setupLapsed(row, now) {
+	if now := s.now(); setupLapsed(row, now) {
 		// Waited past its cutoff: removed, as the expiry pass removes it.
 		if _, err := d.Gen(ctx).AbandonPaymentMethodSetup(ctx, gen.AbandonPaymentMethodSetupParams{MerchantID: mid.UUID(), ID: row.ID, Now: now}); err != nil {
 			return SavedCard{}, err
@@ -214,7 +214,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	if err != nil {
 		return SavedCard{}, err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	switch {
 	case found && setup.Status == "requires_action":
 		return SavedCard{Method: method, NextAction: stripeSetupAction(account.psp, setup)}, nil

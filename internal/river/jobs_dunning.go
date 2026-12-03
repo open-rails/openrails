@@ -35,6 +35,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/cadence"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
@@ -107,17 +108,12 @@ func (w *DunningWorker) storeArmsNMI(ctx context.Context, sub *models.Subscripti
 }
 
 // now returns the current time from the worker's clock
-func (w *DunningWorker) now() time.Time {
-	if w.Clock != nil {
-		return w.Clock.Now()
-	}
-	return time.Now()
-}
+func (w *DunningWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
 // Pass runs the due work, queues the catch-up of each stale PSP, then asks
 // the provider about overdue renewals of the PSPs that are not stale.
 func (w *DunningWorker) Pass(ctx context.Context) error {
-	now := w.now().UTC()
+	now := w.now()
 	return errors.Join(w.due(ctx), queueCatchUps(ctx, w.DB, now), w.overdueRenewals(ctx, now))
 }
 
@@ -316,9 +312,11 @@ func (w *DunningWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 // overdueRenewals moves each provider-billed subscription whose paid period
 // ended before its rail's deadline to unverified, access kept:
 // reconcile.NMIRebillDeadline for an NMI schedule, reconcile.PeriodGrace for
-// Stripe and CCBill. Only a renewal advances the period; a payment recorded
-// since is none. A clock reading is not evidence, so it only asks the
-// provider: the verifier reads the row at once. The row leaves the due set.
+// Stripe and CCBill; and a provider-run past_due row unread a PeriodGrace past
+// its period's end or its last read. Only a renewal advances the period; a
+// payment recorded since is none. A clock reading is not evidence, so it only
+// asks the provider: the verifier reads the row at once. The row leaves the
+// due set.
 // A stale PSP's renewals are not overdue; a PSP found unreadable here goes
 // stale and its rows wait.
 func (w *DunningWorker) overdueRenewals(ctx context.Context, now time.Time) error {
@@ -440,7 +438,7 @@ func (w *DunningWorker) pspReadable(ctx context.Context, mid, psp uuid.UUID) boo
 	case reconcile.PSPArmed:
 		return true
 	case reconcile.PSPUnarmed:
-		if err := reconcile.RecordPSPRead(ctx, w.DB, mid, psp, w.now().UTC(), reconcile.ErrPSPNotArmed); err != nil {
+		if err := reconcile.RecordPSPRead(ctx, w.DB, mid, psp, w.now(), reconcile.ErrPSPNotArmed); err != nil {
 			w.Log.WarnContext(ctx, "overdue renewals: could not record the unreadable PSP", logx.Err(err), "psp_id", psp)
 		}
 	}

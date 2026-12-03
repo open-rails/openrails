@@ -35,7 +35,7 @@ const eventNoticeWait = time.Hour
 func (EventNoticeWorker) NextRetry(job *river.Job[eventnotice.Args]) time.Time {
 	attempt := min(job.Attempt, 8)
 	delay := min(time.Duration(attempt*attempt*attempt*attempt)*time.Second, eventNoticeWait)
-	return time.Now().Add(delay)
+	return time.Now().Add(delay) //openrails:clock River schedules on its own wall clock
 }
 
 func (w *EventNoticeWorker) Work(ctx context.Context, job *river.Job[eventnotice.Args]) error {

@@ -218,7 +218,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 	var next *time.Time
 	var backoff *time.Time
 	err := v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		now := v.Clock.Now().UTC()
+		now := v.Clock.Now()
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
 		if arming == PSPArmingUnavailable {
 			return fmt.Errorf("psp reads %s: %w", psp, ErrPSPConfigUnavailable)

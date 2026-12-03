@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // resolvedTierChange holds the server-resolved facts both tier-change endpoints
@@ -66,7 +67,7 @@ type solanaResolvedPlanTerms struct {
 }
 
 func authorizeSolanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID) (*models.Subscription, error) {
-	if r.State.SubscriptionService == nil || r.State.PriceService == nil || r.State.ProductService == nil {
+	if r.State.SubscriptionRepo == nil || r.State.PriceService == nil || r.State.ProductService == nil {
 		return nil, api.Coded(billing.CodeServiceUnavailable, "subscriptions are not configured")
 	}
 	scope, ok := r.CustomerScope()
@@ -75,7 +76,7 @@ func authorizeSolanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID)
 	}
 
 	// Authorize: the acting user must own the OLD lifecycle subscription.
-	oldSub, err := r.State.SubscriptionService.GetByID(r.Request.Context(), subscriptionID)
+	oldSub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return nil, api.Coded(billing.CodeSubscriptionNotFound, "")
@@ -216,11 +217,9 @@ func parseResolvedPlanTerms(cfg map[string]string) (solanaResolvedPlanTerms, boo
 // pin time), falling back to wall-clock.
 func nowOrDefault(r *httprequest.Request) time.Time {
 	if r.State != nil && r.State.CollectionService != nil {
-		if c := r.State.CollectionService.Clock(); c != nil {
-			return c.Now()
-		}
+		return timeutil.FirstClock(r.State.CollectionService.Clock()).Now()
 	}
-	return time.Now()
+	return r.Clock.Now()
 }
 
 // solanaTierChange is change on the Solana rail: one atomic on-chain

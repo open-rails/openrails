@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -59,7 +58,7 @@ type UsageCollection struct {
 }
 
 // DefaultPaymentMethod is the customer's default card, nil without one.
-func (s *MoneyService) DefaultPaymentMethod(ctx context.Context, customer identity.CustomerID) (*uuid.UUID, error) {
+func (s *MoneyService) DefaultPaymentMethod(ctx context.Context, customer billing.CustomerID) (*uuid.UUID, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -105,7 +104,7 @@ func cardCurrency(currency string) bool {
 // charges. An invoice whose customer has no card that can pay it waits until a
 // card is designated; one of a merchant whose rebills are held waits for
 // their release.
-func (s *MoneyService) CollectDueUsageInvoice(ctx context.Context, customer identity.CustomerID, invoiceID uuid.UUID) error {
+func (s *MoneyService) CollectDueUsageInvoice(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("money service not initialized")
 	}
@@ -135,7 +134,7 @@ func (s *MoneyService) PayUsageNow(ctx context.Context, runner *intents.Runner, 
 	return s.collectUsage(ctx, runner, customer, request)
 }
 
-func (s *MoneyService) collectUsage(ctx context.Context, runner *intents.Runner, customer identity.CustomerID, request UsageCollectionRequest) (*UsageCollection, error) {
+func (s *MoneyService) collectUsage(ctx context.Context, runner *intents.Runner, customer billing.CustomerID, request UsageCollectionRequest) (*UsageCollection, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -174,9 +173,18 @@ func scheduledUsageCollectionKey(invoiceID uuid.UUID, ordinal int64) string {
 	return fmt.Sprintf("%s:%s:attempt:%d", TypeInvoiceCollection, invoiceID, ordinal)
 }
 
+// collectible is what a scheduled collection of a usage or merchant invoice
+// charges: a usage invoice's unpaid part, a merchant invoice's total.
+func collectible(invoice gen.BillingInvoice) int64 {
+	if invoice.Origin == string(billing.InvoiceOriginUsage) {
+		return usage.Due(invoice)
+	}
+	return invoice.Total
+}
+
 func scheduledUsageCollectionEligible(invoice gen.BillingInvoice, now time.Time) bool {
 	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CollectionMethod != CollectionChargeAutomatically ||
-		usage.Due(invoice) <= 0 {
+		collectible(invoice) <= 0 {
 		return false
 	}
 	return invoice.NextCollectionAttemptAt != nil && !invoice.NextCollectionAttemptAt.After(now)
@@ -200,7 +208,7 @@ type usageCollectionEnqueue struct {
 // on the row and the second replays the first's operation (replayed=true).
 // intentID == Nil means the invoice was not eligible (scheduled path); the
 // manual path reports why.
-func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer identity.CustomerID, invoiceID uuid.UUID, opts usageCollectionEnqueue) (intentID uuid.UUID, replayed bool, err error) {
+func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID, opts usageCollectionEnqueue) (intentID uuid.UUID, replayed bool, err error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return uuid.Nil, false, err
@@ -214,14 +222,15 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: tid.UUID(), ID: customer.UUID()}); err != nil {
 			return fmt.Errorf("lock usage customer: %w", err)
 		}
-		invoice, err := q.LockUsageInvoice(ctx, gen.LockUsageInvoiceParams{MerchantID: tid.UUID(), CustomerID: customer.UUID(), ID: invoiceID})
+		invoice, err := q.LockCollectedInvoice(ctx, gen.LockCollectedInvoiceParams{MerchantID: tid.UUID(), CustomerID: customer.UUID(), ID: invoiceID})
 		if errors.Is(err, pgx.ErrNoRows) && !opts.manual {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("lock usage invoice: %w", err)
+			return fmt.Errorf("lock invoice: %w", err)
 		}
-		if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) {
+		// A customer pays a merchant invoice on its pay URL, not here.
+		if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || opts.manual && invoice.Origin != string(billing.InvoiceOriginUsage) {
 			if opts.manual {
 				return ErrUsageActionNotAllowed
 			}
@@ -409,12 +418,14 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 	if err != nil {
 		return usageCharge{}, fmt.Errorf("route invoice %s collection: %w", invoice.ID, err)
 	}
-	receipt, found, err := s.findObservedUsagePayment(ctx, q, merchantID, invoice.ID, psp)
-	if err != nil {
-		return usageCharge{}, err
-	}
-	if found {
-		return usageCharge{kind: usageChargeObserved, method: method, psp: psp, receipt: receipt}, nil
+	if invoice.Origin == string(billing.InvoiceOriginUsage) {
+		receipt, found, err := s.findObservedUsagePayment(ctx, q, merchantID, invoice.ID, psp)
+		if err != nil {
+			return usageCharge{}, err
+		}
+		if found {
+			return usageCharge{kind: usageChargeObserved, method: method, psp: psp, receipt: receipt}, nil
+		}
 	}
 	var custody *charge.HyperSwitchBinding
 	if method.Custodian == models.CustodianHyperSwitch {
@@ -428,8 +439,13 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 	if err != nil {
 		return usageCharge{}, err
 	}
-	due := usage.Due(invoice)
-	amountMinor, err := moneyutil.NativeToRailMinor(invoice.Currency, due)
+	due := collectible(invoice)
+	toMinor := moneyutil.NativeToRailMinor
+	if invoice.Origin != string(billing.InvoiceOriginUsage) {
+		// A merchant invoice is charged its total exactly; no rounding credit.
+		toMinor = moneyutil.NativeToRailMinorExact
+	}
+	amountMinor, err := toMinor(invoice.Currency, due)
 	if err != nil {
 		return usageCharge{}, fmt.Errorf("invoice %s amount is not representable on rail %s: %w", invoice.ID, method.Rail, err)
 	}
@@ -470,7 +486,7 @@ func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, cu
 		return nil, err
 	}
 	q := d.Gen(ctx)
-	invoice, err := q.LockUsageInvoice(ctx, gen.LockUsageInvoiceParams{MerchantID: mid.UUID(), CustomerID: customer, ID: invoiceID})
+	invoice, err := q.LockCollectedInvoice(ctx, gen.LockCollectedInvoiceParams{MerchantID: mid.UUID(), CustomerID: customer, ID: invoiceID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -484,7 +500,7 @@ func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, cu
 	if err != nil {
 		return nil, err
 	}
-	out := &UsageCollectionQuote{Amount: usage.Due(invoice), Currency: invoice.Currency}
+	out := &UsageCollectionQuote{Amount: collectible(invoice), Currency: invoice.Currency}
 	switch c.kind {
 	case usageChargeNone:
 		return nil, nil
@@ -590,15 +606,24 @@ func stopCollectionForAgreement(ctx context.Context, d *db.DB, invoice gen.Billi
 	return queueCollectionOutcome(ctx, d, uuidutil.NewV7(), invoice, action, charge.AgreementRequiredCode, now)
 }
 
-// endSpentCollection ends a usage case the merchant's lowered policy spends,
-// at its due retry: the invoice is uncollectible and the customer told
-// collection stopped, as a spent schedule after a decline is.
+// endSpentCollection ends a case the merchant's lowered policy spends, at its
+// due retry, and tells the customer collection stopped, as a spent schedule
+// after a decline is: a usage invoice is uncollectible, a merchant invoice
+// stays open, charged no more.
 func endSpentCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now time.Time) error {
-	ended, err := usage.MarkUncollectible(ctx, d, invoice, now)
-	if err != nil || !ended {
-		return err
-	}
 	c, _ := collection.CaseOf(invoice)
+	if invoice.Origin == string(billing.InvoiceOriginUsage) {
+		ended, err := usage.MarkUncollectible(ctx, d, invoice, now)
+		if err != nil || !ended {
+			return err
+		}
+	} else {
+		spent := c
+		spent.Close()
+		if _, err := d.Gen(ctx).SaveDunningCase(ctx, spent.Save(invoice.MerchantID, now)); err != nil {
+			return err
+		}
+	}
 	spent := collection.Decision{Outcome: collection.Exhausted, Action: decline.Retry, Case: c}
 	return queueCollectionOutcome(ctx, d, uuidutil.ChildV7(invoice.ID, fmt.Sprintf("policy_spent:%d", c.Declines)), invoice, spent, "schedule_exhausted", now)
 }

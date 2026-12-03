@@ -63,7 +63,7 @@ func trail(iw *importWorld) *trailWorld {
 func settle(t *testing.T, fleet *river.Client[pgx.Tx], kinds ...string) []*rivertype.JobRow {
 	t.Helper()
 	var jobs []*rivertype.JobRow
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		res, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kinds...).First(200))
 		if err != nil {
 			return false
@@ -71,7 +71,7 @@ func settle(t *testing.T, fleet *river.Client[pgx.Tx], kinds ...string) []*river
 		jobs = res.Jobs
 		for _, j := range jobs {
 			switch {
-			case jobWaits(j):
+			case jobWaits(fleet, j):
 				_, _ = fleet.JobRetry(t.Context(), j.ID)
 				return false
 			case j.State == rivertype.JobStateAvailable || j.State == rivertype.JobStateRunning || j.State == rivertype.JobStatePending:
@@ -112,7 +112,7 @@ func lastJob(t *testing.T, fleet *river.Client[pgx.Tx], kinds ...string) int64 {
 func failing(t *testing.T, fleet *river.Client[pgx.Tx], after int64, kinds ...string) *rivertype.JobRow {
 	t.Helper()
 	var ran *rivertype.JobRow
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		res, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kinds...).First(200))
 		if err != nil {
 			return false
@@ -182,7 +182,7 @@ func (tw *trailWorld) findings(t *testing.T, kind string) map[string]billing.Fin
 	t.Helper()
 	out := map[string]billing.Finding{}
 	for _, status := range []billing.FindingStatus{"fixed", ""} {
-		page, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), tw.alpha, "ListFindings", billing.FindingListParams{Type: kind, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
 		for _, f := range page.Items {
 			if f.CauseKey != "" {
@@ -216,14 +216,14 @@ func (tw *trailWorld) pulled(t *testing.T, key string) *billing.PSPImport {
 
 func (tw *trailWorld) stripeProduct(t *testing.T, key, entitlement string) billing.ProductID {
 	t.Helper()
-	product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: new("membership"), Entitlements: []string{entitlement}})
+	product, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: new("membership"), Entitlements: []string{entitlement}})
 	require.NoError(t, err)
 	return product.ID
 }
 
 func (tw *trailWorld) mapStripe(t *testing.T, product billing.ProductID, key, ref string) *billing.Price {
 	t.Helper()
-	price, err := tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product, Key: key, PSP: "stripe", PriceID: ref})
+	price, err := invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product, Key: key, PSP: "stripe", PriceID: ref})
 	require.NoError(t, err)
 	return price
 }
@@ -252,7 +252,7 @@ func nmiNotice(t *testing.T, server string, id, kind string, body map[string]any
 // ownVault makes customer the owner of an NMI vault's card in OpenRails.
 func (tw *trailWorld) ownVault(t *testing.T, customer billing.CustomerID, vault string) {
 	t.Helper()
-	_, err := tw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: tw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
+	_, err := tw.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: tw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
 		Customers:      []billing.DeclaredCustomer{{Customer: customer}},
 		PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + vault, Customer: customer, Rail: "nmi", PSP: billing.PSPRef{Key: "nmi"}, RailCustomerRef: vault, RailMethodRef: tw.nmi.Vault(vault).BillingID}}})
 	require.NoError(t, err)
@@ -270,7 +270,7 @@ func (tw *trailWorld) nmiSchedule(t *testing.T, vault, plan, amount string) stri
 // paidAmounts are the customer's payment amounts in micros, ascending.
 func paidAmounts(t *testing.T, tw *trailWorld, customer billing.CustomerID) []int64 {
 	t.Helper()
-	page, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+	page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), tw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 	require.NoError(t, err)
 	out := make([]int64, 0, len(page.Items))
 	for _, p := range page.Items {
@@ -288,7 +288,7 @@ func awaitActive(t *testing.T, tw *trailWorld, customer billing.CustomerID) {
 	t.Helper()
 	queued := "SELECT count(*) FROM " + pgx.Identifier{tw.schema, "psp_reads"}.Sanitize() + " r JOIN " + pgx.Identifier{tw.schema, "subscriptions"}.Sanitize() +
 		" s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id WHERE s.customer_id = $1"
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var reads int
 		if err := tw.pool.QueryRow(t.Context(), queued, customer.UUID()).Scan(&reads); err != nil || reads > 0 {
 			return false
@@ -380,7 +380,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, price.ID, *subs[0].PriceID)
 		require.Equal(t, billing.SubscriptionActive, subs[0].Status)
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
-		payments, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), tw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "its bill is recorded once")
 		require.Empty(t, tw.orphans(t), "it landed: its record cleared")
@@ -390,7 +390,7 @@ func TestProviderTrailing(t *testing.T) {
 		tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1)
-		payments, err = tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
+		payments, err = invoke[*billing.ListPage[billing.Payment]](t.Context(), tw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
 		require.Empty(t, tw.orphans(t))
@@ -462,7 +462,7 @@ func TestProviderTrailing(t *testing.T) {
 		tw.stripe.PortalPriceChangePaid(sub, "price_pro", 1900, 1000)
 		tw.send(t, "customer.subscription.updated", tw.stripe.Subscription(sub))
 		completedOnce(t, tw.fleet, kindConverge)
-		kept, err := tw.alpha.GetSubscription(t.Context(), held[0].ID)
+		kept, err := tw.alpha.Subscriptions().Get(t.Context(), held[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, basic.ID, *kept.PriceID, "the paid tier stays")
 		require.Equal(t, billing.SubscriptionActive, kept.Status)
@@ -475,7 +475,7 @@ func TestProviderTrailing(t *testing.T) {
 
 		pro := tw.mapStripe(t, tw.stripeProduct(t, "pro", "member:pro"), "stripe-pro", "price_pro")
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
-		moved, err := tw.alpha.GetSubscription(t.Context(), held[0].ID)
+		moved, err := tw.alpha.Subscriptions().Get(t.Context(), held[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, pro.ID, *moved.PriceID, "one tier move")
 		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1)
@@ -499,7 +499,7 @@ func TestProviderTrailing(t *testing.T) {
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Equal(t, []int64{5_000_000, 9_000_000, 10_000_000}, paidAmounts(t, tw, customerOf(tw.alice)))
 		require.Empty(t, tw.orphans(t))
-		moved, err = tw.alpha.GetSubscription(t.Context(), held[0].ID)
+		moved, err = tw.alpha.Subscriptions().Get(t.Context(), held[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, pro.ID, *moved.PriceID, "an add-on never moves the tier")
 	})
@@ -567,9 +567,9 @@ func TestProviderTrailing(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		tw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
-		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		product, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
-		gold, err := tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
+		gold, err := invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 
 		// (d) With no import yet, an unmapped plan's subscription waits on it
@@ -609,7 +609,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, adopted, *subs[0].RailSubscriptionID)
 		require.Equal(t, billing.SubscriptionActive, subs[0].Status)
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
-		payments, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), tw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "the provider's sale lands once")
 		require.Equal(t, reads, tw.nmi.Reads()["v5:plans/{id}"], "a plan the pull observed is not read again")
@@ -650,9 +650,9 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, "bronze", o.Evidence["price"])
 		require.Equal(t, "5.00", o.Evidence["terms"].(map[string]any)["amount"], "its record keeps the schedule's copy of the plan")
 		require.Equal(t, "high", tw.findings(t, "catalog.price.unmapped")["bronze"].Severity)
-		bronzeProduct, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "bronze", DisplayName: "Bronze", Entitlements: []string{"member:bronze"}})
+		bronzeProduct, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "bronze", DisplayName: "Bronze", Entitlements: []string{"member:bronze"}})
 		require.NoError(t, err)
-		_, err = tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: bronzeProduct.ID, Key: "nmi-bronze", PSP: "nmi", PlanID: "bronze"})
+		_, err = invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: bronzeProduct.ID, Key: "nmi-bronze", PSP: "nmi", PlanID: "bronze"})
 		require.NoError(t, err)
 		require.Equal(t, reads+1, tw.nmi.Reads()["v5:plans/{id}"], "mapping reads the plan once")
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
@@ -671,9 +671,9 @@ func TestProviderTrailing(t *testing.T) {
 	t.Run("OR-J15-S14/an-orphan-an-import-lands-clears", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		product, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
-		_, err = tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
+		_, err = invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 		vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
 		sub := tw.nmiSchedule(t, vault, "gold", "20.00")
@@ -720,15 +720,15 @@ func TestProviderTrailing(t *testing.T) {
 		completedOnce(t, tw.fleet, kindConverge)
 		require.Len(t, tw.orphans(t), 1, "one orphan")
 
-		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		product, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
-		_, err = tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
+		_, err = invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 		nmiNotice(t, second.URL, "evt_shared_update", "recurring.subscription.update", map[string]any{"subscription_id": sub})
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.alice)), 1, "one subscription")
 		awaitActive(t, tw, customerOf(tw.alice))
-		payments, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), tw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "one payment")
 		require.Empty(t, tw.orphans(t))
@@ -783,7 +783,7 @@ func TestProviderTrailing(t *testing.T) {
 		tw.send(t, "customer.subscription.updated", tw.stripe.Subscription(sub))
 		job := failing(t, tw.fleet, after, kindConverge)
 		require.Contains(t, job.Errors[len(job.Errors)-1].Error, "404")
-		current, err := tw.alpha.GetSubscription(t.Context(), held.ID)
+		current, err := tw.alpha.Subscriptions().Get(t.Context(), held.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a 404 that is not resource_missing ends nothing")
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
@@ -794,7 +794,7 @@ func TestProviderTrailing(t *testing.T) {
 		})
 		jobs := settle(t, tw.fleet, kindConverge)
 		require.Equal(t, rivertype.JobStateCompleted, jobs[len(jobs)-1].State, "%v", jobs[len(jobs)-1].Errors)
-		current, err = tw.alpha.GetSubscription(t.Context(), held.ID)
+		current, err = tw.alpha.Subscriptions().Get(t.Context(), held.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, current.Status, "resource_missing is Stripe's word that it is gone")
 	})
@@ -802,9 +802,9 @@ func TestProviderTrailing(t *testing.T) {
 	t.Run("OR-J15-S19/held-nmi-subscription-ends-only-on-its-tombstone", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		product, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
-		_, err = tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
+		_, err = invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 		vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
 		tw.ownVault(t, customerOf(tw.alice), vault)
@@ -825,7 +825,7 @@ func TestProviderTrailing(t *testing.T) {
 		nmiNotice(t, tw.server.URL, "evt_misrouted", "recurring.subscription.update", map[string]any{"subscription_id": sub})
 		job := failing(t, tw.fleet, after, kindConverge)
 		require.Contains(t, job.Errors[len(job.Errors)-1].Error, "404")
-		current, err := tw.alpha.GetSubscription(t.Context(), held.ID)
+		current, err := tw.alpha.Subscriptions().Get(t.Context(), held.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "E_ROUTE_NOT_FOUND ends nothing")
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
@@ -838,7 +838,7 @@ func TestProviderTrailing(t *testing.T) {
 		})
 		jobs := settle(t, tw.fleet, kindConverge)
 		require.Equal(t, rivertype.JobStateCompleted, jobs[len(jobs)-1].State, "%v", jobs[len(jobs)-1].Errors)
-		current, err = tw.alpha.GetSubscription(t.Context(), held.ID)
+		current, err = tw.alpha.Subscriptions().Get(t.Context(), held.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "E_NOT_FOUND ends nothing")
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
@@ -847,8 +847,8 @@ func TestProviderTrailing(t *testing.T) {
 		tw.nmi.ClearIntercepts()
 		tw.nmi.DeleteSchedule(sub)
 		nmiNotice(t, tw.server.URL, "evt_deleted", "recurring.subscription.delete", map[string]any{"subscription_id": sub})
-		require.Eventually(t, func() bool {
-			current, err := tw.alpha.GetSubscription(t.Context(), held.ID)
+		eventually(t, func() bool {
+			current, err := tw.alpha.Subscriptions().Get(t.Context(), held.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
 		}, 20*time.Second, 20*time.Millisecond, "its tombstone ends it")
 	})
@@ -890,9 +890,9 @@ func TestProviderTrailing(t *testing.T) {
 	t.Run("OR-J15-S21/an-import-holds-what-it-stages-until-it-is-applied-fails-or-is-deleted", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		product, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
-		_, err = tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
+		_, err = invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 		refuseNMI(tw.nmi, "critical-import-key")
 		tw.await(t, tw.started(t, "nmi").ID, billing.PSPImportFailed)
@@ -946,7 +946,7 @@ func TestProviderTrailing(t *testing.T) {
 		// Deleting the import hands what it staged to its orphans, from what
 		// it staged, with no provider read.
 		reads := len(tw.nmi.Calls())
-		require.NoError(t, tw.api.DeletePSPImport(t.Context(), imp.ID))
+		require.NoError(t, invokeErr(t.Context(), tw.api, "DeletePSPImport", imp.ID))
 		o := tw.orphan(t, sub)
 		require.Equal(t, "life.customer.unlinked", o.Type, "the deleted import's staged subscription is an orphan again")
 		require.Equal(t, imp.ID.UUID().String(), o.Evidence["import"])
@@ -961,7 +961,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.False(t, gold.Provider.Retired)
 		retired := func() bool {
 			t.Helper()
-			got, err := tw.alpha.GetPrice(t.Context(), gold.ID)
+			got, err := invoke[*billing.Price](t.Context(), tw.alpha, "GetPrice", gold.ID)
 			require.NoError(t, err)
 			return got.Provider.Retired
 		}
@@ -1022,9 +1022,9 @@ func TestProviderTrailing(t *testing.T) {
 		// NMI deletes the plan, which no import staged: mapping it takes the
 		// terms the schedule stated, kept on its record, and lands it.
 		tw.nmi.RemovePlan("bronze")
-		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "bronze", DisplayName: "Bronze", Entitlements: []string{"member:bronze"}})
+		product, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "bronze", DisplayName: "Bronze", Entitlements: []string{"member:bronze"}})
 		require.NoError(t, err)
-		price, err := tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-bronze", PSP: "nmi", PlanID: "bronze", Archived: true})
+		price, err := invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-bronze", PSP: "nmi", PlanID: "bronze", Archived: true})
 		require.NoError(t, err, "a plan gone from the gateway maps on what its orphan's schedule stated")
 		require.EqualValues(t, 5_000_000, price.UnitAmount)
 		require.Equal(t, 720, *price.BillingIntervalHours)

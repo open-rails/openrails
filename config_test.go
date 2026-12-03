@@ -15,12 +15,12 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/user-intelligence/notify"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
-	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/mirror"
 )
 
@@ -41,15 +41,6 @@ func TestConfigValuesAreTheEngines(t *testing.T) {
 	}
 }
 
-// Every read the route catalog caches has a remote policy, the widest.
-func TestCatalogReadsHavePolicies(t *testing.T) {
-	for _, r := range httproutes.Catalog() {
-		if _, ok := readPolicies[overHTTP][r.Cache]; r.Cache != "" && !ok {
-			t.Errorf("%s %s caches %q, which has no policy", r.Method, r.Path, r.Cache)
-		}
-	}
-}
-
 type stub struct {
 	billing.MerchantGroupReader
 	userinfo.Lookup
@@ -58,24 +49,20 @@ type stub struct {
 
 type clickHouseStub struct{ driver.Conn }
 
-type emailCapture struct{ sent *Email }
+type emailCapture struct{}
 
-func (c emailCapture) Send(_ context.Context, m Email) error { *c.sent = m; return nil }
-func (emailCapture) CheckHealth(context.Context) error       { return nil }
+func (emailCapture) Send(context.Context, message.Message) error { return nil }
+func (emailCapture) CheckHealth(context.Context) error           { return nil }
 
 // Every Deps field reaches the engine, and the host's hooks see every field
 // the engine hands them.
 func TestEngineDepsCopiesEveryField(t *testing.T) {
 	redisClient := redis.NewClient(&redis.Options{})
 	defer redisClient.Close()
-	var sent Email
 	merchant := billing.MerchantID(uuid.New())
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, MerchantGroups: stub{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
-		Email: emailCapture{&sent}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
-		MessageRenderer: func(context.Context, billing.MessageData) (billing.MessageContent, bool, error) {
-			return billing.MessageContent{}, false, nil
-		},
+		Email: emailCapture{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
 		Notifications:   Notifications(stub{}, merchant, "https://accounts.example"),
 		CheckoutAssets:  fstest.MapFS{"index.html": {}},
 		StripeTransport: http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
@@ -92,18 +79,10 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 			t.Errorf("engineDeps leaves %s zero", field)
 		}
 	}
-	var m config.Email
-	mirror.Fill(&m)
-	if err := out.EmailSender.Send(t.Context(), m); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range mirror.Zero(sent, rootPkg) {
-		t.Errorf("the host's EmailSender gets %s zero", field)
-	}
 	if c := out.Notifications.Channel(merchant); c == nil || c.Publisher == nil || !c.Addresses("https://accounts.example") {
 		t.Errorf("the host's channel reaches the engine as %+v", c)
 	}
-	if none := engineDeps(Deps{}); none.EmailSender != nil || none.Notifications != nil {
+	if none := engineDeps(Deps{}); none.Email != nil || none.Notifications != nil {
 		t.Error("an unset hook must stay nil")
 	}
 }

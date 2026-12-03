@@ -67,7 +67,7 @@ func usdTier(name string, netPaid int64, days int) billing.TrustTier {
 // from and the net amount paid the rules read.
 func requireTrust(t *testing.T, s *sales, customer billing.CustomerID, level string, source billing.TrustLevelSource, netPaid int64) billing.EffectiveTrustLevel {
 	t.Helper()
-	c, err := s.a.alpha.GetCustomer(t.Context(), customer)
+	c, err := s.a.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
 	for _, l := range c.TrustLevels {
 		if l.Currency == "USD" {
@@ -141,12 +141,12 @@ func TestTrustTiers(t *testing.T) {
 		s := tieredSales(t, usdTier("patient", 0, 7))
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 0)
 		s.buy(t, "days-1")
-		// Payments come first: none is dated ahead of the database's clock.
+		// Payments come first.
 		first := *requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000).FirstPaidAt
-		advanceTo(s.a.world, first.Add(7*24*time.Hour-time.Minute))
+		s.a.clock.advanceTo(first.Add(7*24*time.Hour - time.Minute))
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		requireTierView(t, trustViews(t, s, alice(s)), 0, alice(s), freeTier, billing.TrustLevelDefault, 5_000_000)
-		advanceTo(s.a.world, first.Add(7*24*time.Hour))
+		s.a.clock.advanceTo(first.Add(7 * 24 * time.Hour))
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		runRegistered(t, startFleet(t, s.a.world), "openrails.billing_pass", 1)
 		requireTrust(t, s, alice(s), "patient", billing.TrustLevelRule, 10_000_000)
@@ -163,7 +163,7 @@ func TestTrustTiers(t *testing.T) {
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		first := *requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 20_000_000).FirstPaidAt
 		requireGraduated(t, s, bob(s), "paid-not-long", false)
-		advanceTo(s.a.world, first.Add(7*24*time.Hour))
+		s.a.clock.advanceTo(first.Add(7 * 24 * time.Hour))
 		runRegistered(t, startFleet(t, s.a.world), "openrails.billing_pass", 1)
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		requireTrust(t, s, bob(s), "veteran", billing.TrustLevelRule, 20_000_000)
@@ -187,7 +187,7 @@ func TestTrustTiers(t *testing.T) {
 		require.NotNil(t, paid.FirstPaidAt, "the first payment was made, whatever became of it")
 		requireGraduated(t, s, alice(s), "after-chargeback", false)
 
-		_, err := s.a.alpha.RefundPayment(t.Context(), "trust-refund", refunded.ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundRequestedByCustomer})
+		_, err := s.a.alpha.Payments().Refund(t.Context(), "trust-refund", refunded.ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundRequestedByCustomer})
 		require.NoError(t, err)
 		requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 	})
@@ -196,7 +196,7 @@ func TestTrustTiers(t *testing.T) {
 		s := tieredSales(t, usdTier("builder", 15_000_000, 0), usdTier("pro", 25_000_000, 0), usdTier("elite", 35_000_000, 0))
 		assign := func(tier string) {
 			t.Helper()
-			_, err := s.a.alpha.UpdateCustomer(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: tier}}})
+			_, err := s.a.alpha.Customers().Update(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: tier}}})
 			require.NoError(t, err)
 		}
 		s.buy(t, "floor-1")
@@ -226,7 +226,7 @@ func TestTrustTiers(t *testing.T) {
 		// Clearing the assignment leaves the earned tier, evaluated all along.
 		assign("")
 		requireTrust(t, s, alice(s), "elite", billing.TrustLevelRule, 40_000_000)
-		c, err := s.a.alpha.GetCustomer(t.Context(), alice(s))
+		c, err := s.a.alpha.Customers().Get(t.Context(), alice(s))
 		require.NoError(t, err)
 		require.Empty(t, c.Settings.TrustLevels)
 	})
@@ -261,13 +261,13 @@ func TestTrustTiers(t *testing.T) {
 		require.Equal(t, freeTier, set.TrustLevel)
 		require.EqualValues(t, 10_000_000, set.CreditLine, "the default tier's cap")
 
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "starter-pack", DisplayName: "Starter pack"})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "starter-pack", DisplayName: "Starter pack"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "starter-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "starter-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "graduating-sale", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), "graduating-sale", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
-		_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 5_000_000, TransactionID: "bank-receipt-graduates"})
+		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 5_000_000, TransactionID: "bank-receipt-graduates"})
 		require.NoError(t, err)
 		set = view()
 		require.Equal(t, "builder", set.TrustLevel, "money the merchant recorded counts as paid")
@@ -276,7 +276,7 @@ func TestTrustTiers(t *testing.T) {
 
 		usage := func() billing.Invoice {
 			t.Helper()
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			require.NoError(t, err)
 			for _, row := range rows.Items {
 				if row.Usage != nil {
@@ -291,10 +291,10 @@ func TestTrustTiers(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		runUsageDue(t, fleet)
 		due := usage().Usage.DueAt
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		require.False(t, runPass(t, fleet))
 		require.False(t, usage().Usage.Delinquent, "the graduated tier's 30 days' grace, not the merchant's none")
-		advanceTo(a.world, nextHour(due.Add(30*24*time.Hour)))
+		a.clock.advanceTo(nextHour(due.Add(30 * 24 * time.Hour)))
 		require.False(t, runPass(t, fleet))
 		require.True(t, usage().Usage.Delinquent, "delinquent once the tier's grace ends")
 	})
@@ -430,37 +430,37 @@ func TestTrustTiers(t *testing.T) {
 			require.ErrorContains(t, state, "merchants."+slug+".merchant: settings: "+c.want, slug)
 		}
 		require.NotContains(t, state.Error(), "merchants.alpha.", "tiers asking more of days alone serve")
-		served, err := w.alpha.GetMerchantConfiguration(t.Context())
+		served, err := w.alpha.Merchant().Get(t.Context())
 		require.NoError(t, err)
 		require.Len(t, served.TrustTiers, 2)
 
 		a, _ := newPSPWorld(t)
 		valid := bound(usdTier("builder", 5_000_000, 0)).MerchantSettings
-		edited, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &valid})
+		edited, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &valid})
 		require.NoError(t, err)
 		require.Equal(t, []billing.TrustTier{usdTier("builder", 5_000_000, 0)}, edited.TrustTiers)
 		for slug, c := range refused {
-			_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &c.m.MerchantSettings})
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &c.m.MerchantSettings})
 			refusal := requireCode(t, err, billing.CodeInvalidParam)
 			require.Contains(t, refusal.Message, c.want, slug)
 		}
-		after, err := a.alphaRemote.GetMerchantConfiguration(t.Context())
+		after, err := a.alphaRemote.Merchant().Get(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, edited.Revision, after.Revision, "a refused edit writes nothing")
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tier-receipt", DisplayName: "Tier receipt"})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "tier-receipt", DisplayName: "Tier receipt"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "tier-receipt", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "tier-receipt", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "tier-policy-sale", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), "tier-policy-sale", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
-		_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 5_000_000, TransactionID: "tier-policy-receipt"})
+		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 5_000_000, TransactionID: "tier-policy-receipt"})
 		require.NoError(t, err)
 		s := &sales{a: a}
 		requireTrust(t, s, customer, "builder", billing.TrustLevelRule, 5_000_000)
 		startFleet(t, a.world)
 		stricter := bound(usdTier("builder", 6_000_000, 0)).MerchantSettings
-		_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &stricter})
+		_, err = a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &stricter})
 		require.NoError(t, err)
 		awaitTrust(t, s, customer, freeTier)
 		requireTrust(t, s, customer, freeTier, billing.TrustLevelDefault, 5_000_000)
@@ -507,8 +507,8 @@ func tierRefreshesQueued(t *testing.T, w *world) int {
 // awaitTrust waits for a refresh to bring the customer's USD tier to level.
 func awaitTrust(t *testing.T, s *sales, customer billing.CustomerID, level string) {
 	t.Helper()
-	require.Eventually(t, func() bool {
-		c, err := s.a.alpha.GetCustomer(t.Context(), customer)
+	eventually(t, func() bool {
+		c, err := s.a.alpha.Customers().Get(t.Context(), customer)
 		if err != nil {
 			return false
 		}

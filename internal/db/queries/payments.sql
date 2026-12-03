@@ -1,6 +1,5 @@
 -- billing.payments: money that moved. A charge is written once it settled
--- (status NULL); a reversal names its status. A zero occurred_at or created_at
--- means now.
+-- (status NULL); a reversal names its status. A zero created_at means now.
 
 -- name: CreatePayment :execrows
 INSERT INTO billing.payments (
@@ -13,7 +12,7 @@ INSERT INTO billing.payments (
     sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency),
     sqlc.narg(status)::text, sqlc.narg(subscription_id), sqlc.narg(refunded_payment_id),
     sqlc.narg(metadata),
-    COALESCE(NULLIF(sqlc.arg(occurred_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    sqlc.arg(occurred_at)::timestamptz,
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     sqlc.narg(card_brand), sqlc.narg(card_last4), sqlc.arg(customer_id),
     sqlc.narg(psp_id)::uuid, sqlc.narg(reversal_kind), sqlc.narg(token_type),
@@ -31,7 +30,7 @@ INSERT INTO billing.payments (
     sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency),
     sqlc.narg(status)::text, sqlc.narg(subscription_id), sqlc.narg(refunded_payment_id),
     sqlc.narg(metadata),
-    COALESCE(NULLIF(sqlc.arg(occurred_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    sqlc.arg(occurred_at)::timestamptz,
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     sqlc.narg(card_brand), sqlc.narg(card_last4), sqlc.arg(customer_id),
     sqlc.narg(psp_id)::uuid, sqlc.narg(reversal_kind), sqlc.narg(token_type),

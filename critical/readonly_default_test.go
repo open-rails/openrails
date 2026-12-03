@@ -18,8 +18,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/controls"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -55,11 +57,9 @@ func (l *writeLog) writes() []string {
 
 // requireNewMerchantControls: the merchant has the controls OpenRails gives a
 // new one, and no change recorded.
-func requireNewMerchantControls(t *testing.T, client interface {
-	GetMerchantControls(context.Context) (*billing.MerchantControls, error)
-}) {
+func requireNewMerchantControls(t *testing.T, client *openrails.Client) {
 	t.Helper()
-	c, err := client.GetMerchantControls(t.Context())
+	c, err := invoke[*billing.MerchantControls](t.Context(), client, "GetMerchantControls")
 	require.NoError(t, err)
 	require.Equal(t, billing.ProviderWritesReadOnly, c.Writes, "a new merchant writes nothing")
 	require.True(t, c.RebillsHeld, "its renewals wait")
@@ -71,8 +71,8 @@ func requireNewMerchantControls(t *testing.T, client interface {
 func pspArmed(t *testing.T, a *authorityWorld) billing.PSP {
 	t.Helper()
 	var armed billing.PSP
-	require.Eventually(t, func() bool {
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	eventually(t, func() bool {
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		if err != nil || len(psps.Items) != 1 || !psps.Items[0].Armed {
 			return false
 		}
@@ -135,7 +135,7 @@ func TestReadonlyDefault(t *testing.T) {
 		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "before-writes")
 
 		// An embedded host turns writes on in its own setup.
-		after, err := a.alpha.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "host setup: the PSP is reviewed"})
+		after, err := invoke[*billing.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "host setup: the PSP is reviewed"})
 		require.NoError(t, err)
 		require.Equal(t, billing.ProviderWritesFull, after.Writes)
 		require.True(t, after.RebillsHeld, "a control not named keeps its value")
@@ -149,7 +149,7 @@ func TestReadonlyDefault(t *testing.T) {
 		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "after-cli-readonly")
 
 		// The console's route: a person, with a reason.
-		_, err = a.alphaRemote.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "an API key"})
+		_, err = invoke[*billing.MerchantControls](t.Context(), a.alphaRemote, "UpdateMerchantControls", billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "an API key"})
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, billing.CodePersonRequired, refused.Code, "an API key does not turn writes on")
@@ -162,9 +162,9 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Equal(t, billing.ProviderWritesFull, console.Writes)
 		require.False(t, console.RebillsHeld)
 		require.Equal(t, a.alice.ID, *console.ChangedBy)
-		read, err := a.alphaRemote.GetMerchantControls(t.Context())
+		read, err := invoke[*billing.MerchantControls](t.Context(), a.alphaRemote, "GetMerchantControls")
 		require.NoError(t, err)
-		require.Equal(t, console, *read, "configuration readers see the controls")
+		same(t, console, *read, "configuration readers see the controls")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput2(t, a, p), map[string]string{"Idempotency-Key": "after-console-writes"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.effects(t), 2)
@@ -209,7 +209,7 @@ func TestReadonlyDefault(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = log, log
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "misplaced keys never stop the boot: %s", log)
+		eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "misplaced keys never stop the boot: %s", log)
 		for _, want := range []string{"ignoring a field OpenRails does not read", "push-auth-bootstrap", "openrails catalog apply", "is its slug"} {
 			require.Contains(t, log.String(), want, "the warning names where each key belongs")
 		}
@@ -232,13 +232,13 @@ func TestReadonlyDefault(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = log, log
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
+		eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
 		require.Regexp(t, `manifest-shop\s+readonly\s+held\s+disarmed`, hostCLI(t, w, "merchant", "controls", "--merchant", "manifest-shop"),
 			"the merchant the boot created writes nothing until an operator turns writes on")
 	})
 	t.Run("OR-J06-S92/a-stripe-write-that-names-no-merchant-is-refused-before-the-wire", func(t *testing.T) {
 		w := newWorld(t, fullWrites)
-		stripe := stripemock.NewUnstarted(stripemock.Options{})
+		stripe := stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now})
 		factory := stripeapi.NewWiredFactory(stripe, controls.View{DB: worldDB(t, w)})
 		name := strings.ReplaceAll(uuid.NewString(), "-", "")
 		key := "sk_test_acct_" + name
@@ -264,9 +264,9 @@ func TestReadonlyDefault(t *testing.T) {
 // saleInput2 is another sale for the same customer and price as saleInput's.
 func saleInput2(t *testing.T, a *authorityWorld, p *providerLedger) billing.CreateMyCheckoutSessionParams {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sale-again", DisplayName: "Sale again", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:again"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "sale-again", DisplayName: "Sale again", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:again"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale-again", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sale-again", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 	require.NoError(t, err)
 	return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 }
@@ -334,14 +334,14 @@ func TestReadonlyGates(t *testing.T) {
 	})
 	t.Run("OR-J18-S11/a-readonly-merchant-signs-no-ccbill-upgrade-link", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
-		member, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-tier-member", DisplayName: "Member", TierGroup: ptr("ccbill-tiers"), TierRank: 1, Entitlements: []string{"ccbill:member"}})
+		member, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-tier-member", DisplayName: "Member", TierGroup: ptr("ccbill-tiers"), TierRank: 1, Entitlements: []string{"ccbill:member"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: member.ID, Key: "ccbill-tier-member", PSP: "ccbill", FlexID: "critical-flex",
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: member.ID, Key: "ccbill-tier-member", PSP: "ccbill", FlexID: "critical-flex",
 			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
-		plus, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-tier-plus", DisplayName: "Plus", TierGroup: ptr("ccbill-tiers"), TierRank: 2, Entitlements: []string{"ccbill:plus"}})
+		plus, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-tier-plus", DisplayName: "Plus", TierGroup: ptr("ccbill-tiers"), TierRank: 2, Entitlements: []string{"ccbill:plus"}})
 		require.NoError(t, err)
-		upper, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: plus.ID, Key: "ccbill-tier-plus", PSP: "ccbill", FlexID: "critical-plus-flex",
+		upper, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: plus.ID, Key: "ccbill-tier-plus", PSP: "ccbill", FlexID: "critical-plus-flex",
 			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		now := a.clock.Now().UTC().Truncate(time.Second)
@@ -367,7 +367,7 @@ func TestReadonlyGates(t *testing.T) {
 }
 
 func TestReadonlyMessages(t *testing.T) {
-	t.Run("OR-J39-S28/a-readonly-merchants-customer-messages-end-readonly-and-are-never-sent", func(t *testing.T) {
+	t.Run("OR-J39-S28/a-readonly-merchant-sends-its-customers-nothing", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := customerOf(a.alice)
@@ -375,41 +375,37 @@ func TestReadonlyMessages(t *testing.T) {
 		// Readonly takes no new bill, so each is opened while the merchant writes.
 		bills := map[string]billing.InvoiceID{}
 		for _, key := range []string{"queued-then-readonly", "recorded-readonly", "after-writes"} {
-			invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: alice, Lines: lines})
+			invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: alice, Lines: lines})
 			require.NoError(t, err)
 			bills[key] = invoice.ID
 		}
 		paid := func(key string) {
 			t.Helper()
-			_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: bills[key], Amount: 10_000_000, TransactionID: "bank-" + key})
+			_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: bills[key], Amount: 10_000_000, TransactionID: "bank-" + key})
 			require.NoError(t, err)
 		}
 		fleet, held := heldFleet(t, a.world)
 
-		// Queued while the merchant wrote, sent after it turned readonly.
+		// Queued while the merchant wrote, its job runs after it turned
+		// readonly and sends nothing.
 		paid("queued-then-readonly")
 		operator(t, a.world, "writes", "readonly", "alpha", "legacy system still emails")
 		held.send(t, fleet)
-		// Recorded while readonly: it ends at once, with no job.
+		// Recorded while readonly: no job.
 		paid("recorded-readonly")
 		messagesSettled(t, fleet)
-		log := settledMessages(t, a.world, alice, 2)
-		for _, m := range log {
-			require.Equal(t, billing.MessageReadOnly, m.Status, "%s", m.ID)
-		}
+		require.Len(t, messageArgs(t, a.world), 1, "a fact recorded while readonly queues no message")
 		require.Empty(t, mail.all())
 
-		// Turning writes on sends none of them later.
+		// Turning writes on sends neither of them later.
 		operator(t, a.world, "writes", "full", "alpha", "cut over")
 		held.send(t, fleet)
 		paid("after-writes")
 		held.send(t, fleet)
-		log = settledMessages(t, a.world, alice, 3)
-		statuses := map[billing.MessageStatus]int{}
-		for _, m := range log {
-			statuses[m.Status]++
-		}
-		require.Equal(t, map[billing.MessageStatus]int{billing.MessageReadOnly: 2, billing.MessageSent: 1}, statuses)
-		require.Len(t, mail.to(a.alice.Email), 1, "only the message recorded once writes were on is sent")
+		jobs := messageArgs(t, a.world)
+		require.Len(t, jobs, 2)
+		sent := mail.to(a.alice.Email)
+		require.Len(t, sent, 1, "only the message recorded once writes were on is sent")
+		require.Equal(t, billingfact.EventID(jobs[1].FactID), sent[0].ID)
 	})
 }

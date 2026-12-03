@@ -107,20 +107,6 @@ LIMIT 1;
 -- instances for one merchant, PSP, and provider customer.
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(lock_key)::text, 0));
 
--- name: UpdatePaymentMethod :execrows
-UPDATE billing.payment_methods SET
-    customer_id = $2,
-    rail = $3,
-    rail_customer_ref = NULLIF(sqlc.arg(rail_customer_ref)::text, ''),
-    rail_method_ref = NULLIF(sqlc.arg(rail_method_ref)::text, ''),
-    card_brand = sqlc.narg(card_brand)::text,
-    card_last4 = sqlc.narg(card_last4)::text,
-    card_exp_month = sqlc.narg(card_exp_month)::smallint,
-    card_exp_year = sqlc.narg(card_exp_year)::smallint,
-    billing_details = sqlc.narg(billing_details)::jsonb,
-    updated_at = sqlc.arg(updated_at)
-WHERE payment_methods.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1;
-
 -- Verified Stripe setup/provider readback can complete a historical mirror
 -- missing its customer reference. It cannot rename an existing binding.
 -- name: BindMissingStripeCustomerReference :execrows
@@ -207,17 +193,6 @@ SELECT EXISTS (
     SELECT 1 FROM billing.payment_methods
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'active'
 );
-
--- name: GetPaymentMethodByCustodianRef :one
--- A customer's card in a neutral vault by its token there.
-SELECT * FROM billing.payment_methods pm
-WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND pm.customer_id = sqlc.arg(customer_id)::uuid
-  AND pm.psp_id IS NULL
-  AND pm.custodian_id = sqlc.arg(custodian_id)::uuid
-  AND pm.rail_method_ref = sqlc.arg(rail_method_ref)::text
-ORDER BY pm.created_at, pm.id
-LIMIT 1;
 
 -- name: SetPaymentMethodBillingDetails :execrows
 -- The billing details the customer edited on a live card.

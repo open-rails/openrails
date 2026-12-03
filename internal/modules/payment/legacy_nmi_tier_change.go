@@ -115,7 +115,7 @@ func (s *PurchaseService) nmiCalendarAnchor(ctx context.Context, sub *models.Sub
 	if target.BillingIntervalMonths == nil {
 		return nil, nil
 	}
-	versions, err := s.SubscriptionService.Database().Gen(ctx).ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
+	versions, err := s.SubscriptionRepo.Database().Gen(ctx).ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +132,7 @@ func (s *PurchaseService) nmiCalendarAnchor(ctx context.Context, sub *models.Sub
 }
 
 func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp *TierChangePreviewResponse, sub *models.Subscription, current, target *models.Price, product *models.Product, downgrade bool) (*TierChangePreviewResponse, error) {
-	now := s.now().UTC()
+	now := s.now()
 	if err := providerNMITierAdmissible(sub, current, target, now); err != nil {
 		return nil, err
 	}
@@ -152,7 +152,7 @@ func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp
 		resp.Message = fmt.Sprintf("No charge now. The plan changes to %s on %s, then renews at %s.", product.DisplayName, end.UTC().Format("January 2, 2006"), formatMinorAmount(target.Amount, target.Currency))
 		return resp, nil
 	}
-	paid, err := periodKept(ctx, s.SubscriptionService.Database(), sub, current.Currency)
+	paid, err := periodKept(ctx, s.SubscriptionRepo.Database(), sub, current.Currency)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	if s.Intents == nil || s.Lifecycle == nil || s.SubscriptionService == nil {
+	if s.Intents == nil || s.Lifecycle == nil || s.SubscriptionRepo == nil {
 		return nil, errors.New("durable tier change service unavailable")
 	}
 	if strings.TrimSpace(req.IdempotencyKey) == "" {
@@ -186,7 +186,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	}
 	ctx = db.WithPSPID(ctx, sub.PspID)
 	key := tierChangeIdempotencyKey(tierChangeCustomer(user), req.IdempotencyKey)
-	database := s.SubscriptionService.Database()
+	database := s.SubscriptionRepo.Database()
 	if prior, err := intents.NewStore(database).GetByIdempotencyKey(ctx, key); err == nil {
 		return s.replayTierChangeOperation(ctx, prior, &SubscriptionChangeRequest{SubscriptionID: sub.ID, PriceID: newPrice.PublicID.String()}, user)
 	} else if !db.IsNotFound(err) {
@@ -205,7 +205,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if sub.CustomerID != customerID {
 		return nil, errors.New("tier change subscription belongs to another customer")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	downgrade := action == "downgrade"
 	if err := providerNMITierAdmissible(sub, current, newPrice, now); err != nil {
 		return nil, err
@@ -223,7 +223,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	}
 	amount := int64(0)
 	if !downgrade {
-		paid, err := periodKept(ctx, s.SubscriptionService.Database(), sub, current.Currency)
+		paid, err := periodKept(ctx, s.SubscriptionRepo.Database(), sub, current.Currency)
 		if err != nil {
 			return nil, err
 		}

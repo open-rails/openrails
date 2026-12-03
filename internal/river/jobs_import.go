@@ -32,7 +32,7 @@ func (PSPImportWorker) Kind() string { return KindImport }
 
 // NextRetry waits pspimport.RetryDelay after a failed attempt.
 func (PSPImportWorker) NextRetry(job *river.Job[pspimport.JobArgs]) time.Time {
-	return time.Now().Add(pspimport.RetryDelay(job.Attempt))
+	return time.Now().Add(pspimport.RetryDelay(job.Attempt)) //openrails:clock River schedules on its own wall clock
 }
 
 func (w *PSPImportWorker) Work(ctx context.Context, job *river.Job[pspimport.JobArgs]) error {

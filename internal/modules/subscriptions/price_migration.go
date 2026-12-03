@@ -109,7 +109,7 @@ type MigrationPushes interface {
 type PriceMigrationService struct {
 	db            *db.DB
 	prices        *catalog.PriceService
-	subscriptions *SubscriptionService
+	subscriptions *SubscriptionRepo
 	config        *merchantconfig.Store
 	stripe        *StripeService
 	nmi           *NMIPlanPusher
@@ -118,7 +118,7 @@ type PriceMigrationService struct {
 	Log           *slog.Logger
 }
 
-func NewPriceMigrationService(d *db.DB, prices *catalog.PriceService, subscriptions *SubscriptionService, config *merchantconfig.Store, stripe *StripeService, nmi *NMIPlanPusher, clock clockwork.Clock) *PriceMigrationService {
+func NewPriceMigrationService(d *db.DB, prices *catalog.PriceService, subscriptions *SubscriptionRepo, config *merchantconfig.Store, stripe *StripeService, nmi *NMIPlanPusher, clock clockwork.Clock) *PriceMigrationService {
 	return &PriceMigrationService{db: d, prices: prices, subscriptions: subscriptions, config: config, stripe: stripe, nmi: nmi, clock: timeutil.FirstClock(clock), Log: d.Log}
 }
 
@@ -156,7 +156,7 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 	plan := &migrationPlan{sources: map[uuid.UUID]*models.Price{}, effectiveAt: p.EffectiveAt.UTC(), effectiveGiven: !p.EffectiveAt.IsZero(),
 		acknowledge: p.AcknowledgeShortNotice, archive: p.ArchiveSource == nil || *p.ArchiveSource}
 	if !plan.effectiveGiven {
-		plan.effectiveAt = s.now().UTC()
+		plan.effectiveAt = s.now()
 	}
 	if p.ToPriceID.IsZero() {
 		if !preview || !byKey {
@@ -608,7 +608,7 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 			return err
 		}
 		params := gen.CreatePriceMigrationParams{MerchantID: mid.UUID(), ToPriceID: plan.target.ID, UnitMrr: unit, EffectiveAt: plan.effectiveAt,
-			NoticeEndsAt: plan.noticeEnds(s.now().UTC(), days), AcknowledgedShortNotice: plan.acknowledge}
+			NoticeEndsAt: plan.noticeEnds(s.now(), days), AcknowledgedShortNotice: plan.acknowledge}
 		if plan.fromPrice != nil {
 			params.FromPriceID = &plan.fromPrice.ID
 		} else {
@@ -622,7 +622,7 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		// No push or renewal ever reaches a CCBill or Solana subscriber: its
 		// outcome is known now.
 		by := history.FromContext(ctx)
-		if _, err := q.RecordRailBlockedMigrationMoves(ctx, gen.RecordRailBlockedMigrationMovesParams{MerchantID: mid.UUID(), ID: row.ID, OccurredAt: s.now().UTC(),
+		if _, err := q.RecordRailBlockedMigrationMoves(ctx, gen.RecordRailBlockedMigrationMovesParams{MerchantID: mid.UUID(), ID: row.ID, OccurredAt: s.now(),
 			Origin: optional(by.Origin), Actor: optional(by.Actor), Executor: optional(by.Executor)}); err != nil {
 			return fmt.Errorf("price migration: record its rail-blocked moves: %w", err)
 		}
@@ -848,8 +848,8 @@ func (s *PriceMigrationService) List(ctx context.Context, p billing.PriceMigrati
 func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigration, fromID *string, toID string, productKey *string) (billing.PriceMigration, error) {
 	out := billing.PriceMigration{
 		ID: billing.PriceMigrationID(m.ID), FromPriceID: (*billing.PriceID)(fromID), PriceKey: m.FromPriceKey, ToPriceID: billing.PriceID(toID),
-		EffectiveAt: m.EffectiveAt.UTC(), NoticeEndsAt: utc(m.NoticeEndsAt), AcknowledgedShortNotice: m.AcknowledgedShortNotice,
-		CreatedAt: m.CreatedAt.UTC(), CanceledAt: utc(m.CanceledAt), Warnings: []string{},
+		EffectiveAt: m.EffectiveAt, NoticeEndsAt: m.NoticeEndsAt, AcknowledgedShortNotice: m.AcknowledgedShortNotice,
+		CreatedAt: m.CreatedAt, CanceledAt: m.CanceledAt, Warnings: []string{},
 	}
 	if m.FromPriceKey != nil {
 		out.ProductKey = productKey
@@ -892,14 +892,6 @@ func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigr
 	return out, nil
 }
 
-func utc(t *time.Time) *time.Time {
-	if t == nil {
-		return nil
-	}
-	v := t.UTC()
-	return &v
-}
-
 // Cancel stops the migration: moves not yet applied or pushed never happen,
 // and its pushes still waiting find it canceled. A renewal already accepted
 // at the target, and an NMI schedule already pushed, stay moved. A Stripe
@@ -914,7 +906,7 @@ func (s *PriceMigrationService) Cancel(ctx context.Context, id billing.PriceMigr
 	if _, err := s.Get(ctx, id); err != nil {
 		return nil, err
 	}
-	_, err = s.db.Gen(ctx).CancelPriceMigration(ctx, gen.CancelPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID(), Now: s.now().UTC()})
+	_, err = s.db.Gen(ctx).CancelPriceMigration(ctx, gen.CancelPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID(), Now: s.now()})
 	stopped := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err

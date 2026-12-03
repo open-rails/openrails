@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -23,7 +23,7 @@ func NewBillingPolicyStore(database *db.DB) *BillingPolicyStore {
 	return &BillingPolicyStore{db: database}
 }
 
-func (s *BillingPolicyStore) Resolve(ctx context.Context, customer identity.CustomerID, tier string) (models.BillingPolicy, error) {
+func (s *BillingPolicyStore) Resolve(ctx context.Context, customer billing.CustomerID, tier string) (models.BillingPolicy, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return models.BillingPolicy{}, err

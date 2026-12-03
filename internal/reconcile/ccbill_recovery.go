@@ -25,9 +25,10 @@ import (
 )
 
 // What an import did not know of a CCBill subscription, CCBill's own records
-// state, and nothing else does. A charge or a signup states the terms it
-// billed: the one provider price of the subscription's product on its PSP
-// billing them is its price. DataLink's rows state its signup, and its
+// state, and nothing else does. A charge or a signup states the recurring
+// terms it bills: the one provider price of the subscription's product on its
+// PSP billing them is its price. A signup's first charge is not one of its
+// terms, and may differ from them. DataLink's rows state its signup, and its
 // cancel where CCBill's record says whose it was. Every fact fills only what
 // is unknown, never a recorded one; none ends a subscription or its access.
 // What no record states stays unknown.
@@ -52,9 +53,6 @@ type CCBillTerms struct {
 	// whatever the member was billed in.
 	Accounting bool `json:"accounting,omitempty"`
 	CycleDays  int  `json:"cycle_days,omitempty"`
-	// InitialAmount and InitialDays are a signup's first billing.
-	InitialAmount string `json:"initial_amount,omitempty"`
-	InitialDays   int    `json:"initial_days,omitempty"`
 	// RenewedOn and NextOn are a renewal's billing day and the next one.
 	RenewedOn time.Time `json:"renewed_on,omitzero"`
 	NextOn    time.Time `json:"next_on,omitzero"`
@@ -78,14 +76,11 @@ func (t CCBillTerms) String() string {
 	if t.CycleDays > 0 {
 		s += fmt.Sprintf(" every %d days", t.CycleDays)
 	}
-	if t.InitialAmount != "" {
-		s += fmt.Sprintf(" after %s for %d days", t.InitialAmount, t.InitialDays)
-	}
 	return s
 }
 
 // billsTerms reports whether price bills what t states: its recurring
-// amount, and its currency, cycle and first billing where t names them.
+// amount, and its currency and cycle where t names them.
 func (t CCBillTerms) billsTerms(price *models.Price) bool {
 	if price.BillingIntervalHours == nil || price.BillingIntervalMonths != nil || price.Quantity != nil {
 		return false // CCBill bills one seat every so many days
@@ -96,17 +91,8 @@ func (t CCBillTerms) billsTerms(price *models.Price) bool {
 	if !decimalIs(price.Currency, t.Amount, price.Amount) {
 		return false
 	}
-	if off := *price.BillingIntervalHours - t.CycleDays*24; t.CycleDays > 0 && off != 0 && !(t.DayInferred && (off == 24 || off == -24)) {
-		return false
-	}
-	if t.InitialAmount == "" {
-		return true
-	}
-	first, hours := price.Amount, *price.BillingIntervalHours
-	if price.TrialUnitAmount != nil && price.TrialDurationHours != nil {
-		first, hours = *price.TrialUnitAmount, *price.TrialDurationHours
-	}
-	return decimalIs(price.Currency, t.InitialAmount, first) && t.InitialDays*24 == hours
+	off := *price.BillingIntervalHours - t.CycleDays*24
+	return t.CycleDays <= 0 || off == 0 || t.DayInferred && (off == 24 || off == -24)
 }
 
 // decimalIs reports a decimal that is exactly native in currency.
@@ -431,8 +417,7 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 			if signup.RecurringAmount == "" || signup.RecurringDays <= 0 {
 				continue
 			}
-			terms := CCBillTerms{Source: CCBillSignup, At: at, Amount: signup.RecurringAmount, Accounting: true, CycleDays: signup.RecurringDays,
-				InitialAmount: signup.InitialAmount, InitialDays: signup.InitialDays}
+			terms := CCBillTerms{Source: CCBillSignup, At: at, Amount: signup.RecurringAmount, Accounting: true, CycleDays: signup.RecurringDays}
 			if _, err := BindCCBillPrice(ctx, d, sub, terms, now); err != nil {
 				return err
 			}

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/catalog"
@@ -23,73 +24,77 @@ func perUnit(amount int64) catalog.RatePrice {
 	return catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}
 }
 
-func prints(cards ...catalog.RatePrice) usagePrints {
-	out := usagePrints{}
+// version is the i-th price version of the tests: a, b, ... in order.
+func version(i int) uuid.UUID { return uuid.NewSHA1(uuid.Nil, []byte{byte('a' + i)}) }
+
+func versions(cards ...catalog.RatePrice) priceVersions {
+	out := priceVersions{}
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for i, price := range cards {
-		out[string(rune('a'+i))] = printCard{card: ratingCard{MeterKey: "work", Aggregation: catalog.AggregationSum, Price: price}, order: base.Add(time.Duration(i) * time.Hour)}
+		out[version(i)] = versionCard{card: ratingCard{Version: version(i), MeterKey: "work", Aggregation: catalog.AggregationSum, Price: price}, order: base.Add(time.Duration(i) * time.Hour)}
 	}
 	return out
 }
 
 // A period's price is of its total, however its usage arrived: a graduated
-// card prices the same total the same, a later print prices its own
+// price prices the same total the same, a later version prices its own
 // quantity on top of the earlier ones', and a volume tier reprices the
 // period when its total reaches a cheaper band.
 func TestCellPriceIsThePriceOfTheTotal(t *testing.T) {
-	p := prints(graduated(10, 5, 100))
-	one, err := p.cellPrice("", []printQuantity{{print: "a", quantity: 150}})
+	p := versions(graduated(10, 5, 100))
+	one, err := p.cellPrice("", []versionQuantity{{version: version(0), quantity: 150}})
 	require.NoError(t, err)
 	require.Equal(t, []int64{100*10 + 50*5}, one)
 
-	// A card revision mid-period: the second print starts where the first
-	// left the period, segment by segment.
-	revised := prints(graduated(10, 5, 100), perUnit(2))
-	amounts, err := revised.cellPrice("", []printQuantity{{print: "b", quantity: 30}, {print: "a", quantity: 120}})
+	// A new version mid-period: the second starts where the first left the
+	// period, segment by segment.
+	revised := versions(graduated(10, 5, 100), perUnit(2))
+	amounts, err := revised.cellPrice("", []versionQuantity{{version: version(1), quantity: 30}, {version: version(0), quantity: 120}})
 	require.NoError(t, err)
-	require.Equal(t, []int64{100*10 + 20*5, 30 * 2}, amounts, "print order, not the order given")
+	require.Equal(t, []int64{100*10 + 20*5, 30 * 2}, amounts, "version order, not the order given")
 
 	// A volume crossing: 90 units cost 90 each; at 110 the whole period
 	// costs the cheaper band.
-	v := prints(volume(10, 5, 100))
-	before, err := v.cellPrice("", []printQuantity{{print: "a", quantity: 90}})
+	v := versions(volume(10, 5, 100))
+	before, err := v.cellPrice("", []versionQuantity{{version: version(0), quantity: 90}})
 	require.NoError(t, err)
-	after, err := v.cellPrice("", []printQuantity{{print: "a", quantity: 110}})
+	after, err := v.cellPrice("", []versionQuantity{{version: version(0), quantity: 110}})
 	require.NoError(t, err)
 	require.EqualValues(t, 900, before[0])
 	require.EqualValues(t, 550, after[0])
 
-	// A dynamic card charges what was stated.
-	d := prints(catalog.RatePrice{Model: catalog.ModelDynamic})
-	stated, err := d.cellPrice("", []printQuantity{{print: "a", quantity: 7, stated: 450}})
+	// A dynamic price charges what was stated.
+	d := versions(catalog.RatePrice{Model: catalog.ModelDynamic})
+	stated, err := d.cellPrice("", []versionQuantity{{version: version(0), quantity: 7, stated: 450}})
 	require.NoError(t, err)
 	require.Equal(t, []int64{450}, stated)
 
-	_, err = p.cellPrice("", []printQuantity{{print: "unknown", quantity: 1}})
-	require.Error(t, err, "a print with no card is not priced")
+	_, err = p.cellPrice("", []versionQuantity{{version: uuid.New(), quantity: 1}})
+	require.Error(t, err, "a version not loaded is not priced")
 }
 
 // A posting takes the price less the price of what posted before, line by
 // line; a volume crossing leaves a negative remainder.
 func TestPostingDeltaTakesWhatIsLeft(t *testing.T) {
 	period := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	p := prints(volume(10, 5, 100))
-	target, err := p.priceQuantities([]periodQuantity{{period: period, meter: "work", print: "a", quantity: 90, requests: 3}})
+	p := versions(volume(10, 5, 100))
+	key := lineKey{"work", "", version(0)}
+	target, err := p.priceQuantities([]periodQuantity{{period: period, key: key, quantity: 90}})
 	require.NoError(t, err)
 	lines, amount := postingDelta(target[period], nil)
 	require.EqualValues(t, 900, amount)
 	require.Len(t, lines, 1)
-	posted := map[lineKey]*PostingLine{{"work", "", "a"}: &lines[0]}
-	again, err := p.priceQuantities([]periodQuantity{{period: period, meter: "work", print: "a", quantity: 90, requests: 3}})
+	posted := map[lineKey]*postingLine{key: &lines[0]}
+	again, err := p.priceQuantities([]periodQuantity{{period: period, key: key, quantity: 90}})
 	require.NoError(t, err)
 	none, amount := postingDelta(again[period], posted)
 	require.Empty(t, none)
 	require.Zero(t, amount, "a repeated read posts nothing")
-	crossed, err := p.priceQuantities([]periodQuantity{{period: period, meter: "work", print: "a", quantity: 110, requests: 4}})
+	crossed, err := p.priceQuantities([]periodQuantity{{period: period, key: key, quantity: 110}})
 	require.NoError(t, err)
 	reversal, amount := postingDelta(crossed[period], posted)
 	require.EqualValues(t, 550-900, amount)
-	require.Equal(t, []PostingLine{{MeterKey: "work", Print: "a", Requests: 1, Quantity: 20, Amount: -350}}, reversal)
+	require.Equal(t, []postingLine{{key: key, Quantity: 20, Amount: -350}}, reversal)
 }
 
 // A zone's days are bounded by its own midnights: Kolkata's fall on the
@@ -99,6 +104,6 @@ func TestLocalDaysAreTheZonesMidnights(t *testing.T) {
 	kolkata, err := time.LoadLocation("Asia/Kolkata")
 	require.NoError(t, err)
 	from, to := LocalDays(kolkata, at(1, 20, 0), at(1, 20, 1))
-	require.Equal(t, at(1, 18, 30), from, "the Kolkata day 20:00 UTC falls in starts at 18:30 UTC")
-	require.Equal(t, at(2, 18, 30), to)
+	require.WithinDuration(t, at(1, 18, 30), from, 0, "the Kolkata day 20:00 UTC falls in starts at 18:30 UTC")
+	require.WithinDuration(t, at(2, 18, 30), to, 0)
 }

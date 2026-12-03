@@ -23,7 +23,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 		a, provider := newPaymentWorldWithAuth(t, personalAccessTokens)
 		input := saleInput(t, a, provider)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "pat-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), "pat-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
 		require.NoError(t, err)
 		session, _ := authenticateCustomerProof(t, a.auth, a.auth.Authenticator(), a.aliceToken, nil)
 		pat, err := a.auth.CreatePersonalAccessToken(t.Context(), session.Identity(), iam.NewPersonalAccessToken{
@@ -44,7 +44,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"customer_action_required"`)
 		require.Empty(t, provider.effects(t), "a refused token charges nothing")
-		unpaid, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		unpaid, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, unpaid.Status)
 		status, raw = a.request(t, http.MethodPost, path+"/pay", a.aliceToken, pay(), map[string]string{"Idempotency-Key": "session-pay"})

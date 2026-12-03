@@ -133,7 +133,7 @@ type ConvergeEngine struct {
 // when one is given.
 func NewConvergeEngine(database *db.DB, clocks ...clockwork.Clock) *ConvergeEngine {
 	clock := timeutil.FirstClock(clocks...)
-	e := &ConvergeEngine{DB: database, Now: func() time.Time { return clock.Now().UTC() }, Log: database.Log}
+	e := &ConvergeEngine{DB: database, Now: func() time.Time { return clock.Now() }, Log: database.Log}
 	e.passes = []Pass{&derivePass{e: e}, &conPass{e: e}}
 	e.notify = &notifyPass{e: e, lookback: accessEndedLookback}
 	e.health = &healthPass{e: e}

@@ -14,7 +14,6 @@ func pspWriteErrors(own ...billing.ErrorCode) []billing.ErrorCode {
 // armed on, and the callbacks providers send.
 var pspsRoutes = []Route{
 	{Method: PUT, Path: "/v1/merchant/custodians/{key}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "SetCustodian", When: FeatureMerchantConfigManages,
-		Args:    []any{""},
 		Doc:     "SetCustodian configures one merchant vault at its explicit revision.",
 		Request: billing.SetCustodianParams{}, Responses: []Reply{{200, billing.Custodian{}}}, Errors: codes("invalid_param", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.SetCustodian)},
 	{Method: GET, Path: "/v1/merchant/custodians", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListCustodians",
@@ -45,13 +44,11 @@ var pspsRoutes = []Route{
 			"is stored. It needs merchant configuration held in Vault.",
 		Request: billing.CreatePSPParams{}, Responses: []Reply{{201, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_claim_requires_proof", "psp_environment_refused", "psp_exists", "psp_key_taken"), Handler: h(handlers.CreatePSP)},
 	{Method: GET, Path: "/v1/merchant/psps/{id}", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetPSP",
-		Args:      []any{billing.PSPID{}},
 		Doc:       "GetPSP reads one PSP.",
 		Responses: []Reply{{200, billing.PSP{}}}, Errors: codes("invalid_param", "psp_not_found", "service_unavailable"), Handler: h(handlers.GetPSP)},
 	// Settings change, credentials rotate and the PSP archives here. Archiving
 	// never calls the provider: a terminated account archives too.
 	{Method: PATCH, Path: "/v1/merchant/psps/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdatePSP", When: FeatureMerchantConfigManages,
-		Args: []any{billing.PSPID{}},
 		Doc: "UpdatePSP changes a PSP's settings, rotates its credentials (checked with the provider first) or " +
 			"archives it. It needs merchant configuration held in Vault.",
 		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_last_active", "psp_not_found"), Handler: h(handlers.UpdatePSP)},

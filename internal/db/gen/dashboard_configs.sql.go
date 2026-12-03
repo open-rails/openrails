@@ -38,7 +38,7 @@ const getDashboardProfile = `-- name: GetDashboardProfile :one
 SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_id = $1::uuid)::boolean AS has_subscriptions,
     EXISTS (SELECT 1 FROM billing.payments WHERE payments.merchant_id = $1::uuid AND payments.rail IN ('nmi', 'ccbill', 'stripe'))::boolean AS has_card_payments,
     (EXISTS (SELECT 1 FROM billing.money_accounts WHERE money_accounts.merchant_id = $1::uuid AND money_accounts.usage_post_due_at IS NOT NULL)
-     OR EXISTS (SELECT 1 FROM billing.usage_receipts WHERE usage_receipts.merchant_id = $1::uuid))::boolean AS has_usage,
+     OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND invoices.origin = 'usage'))::boolean AS has_usage,
     EXISTS (SELECT 1 FROM billing.credit_lots WHERE credit_lots.merchant_id = $1::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
     EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE checkout_sessions.merchant_id = $1::uuid)::boolean AS has_checkouts,
     ((SELECT count(DISTINCT (p.product_id, r.key)) FROM billing.prices p
@@ -47,8 +47,6 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
             AND (o.id = p.id OR p.provider_owned AND o.currency = p.currency AND o.amount = p.amount
               AND o.billing_interval_hours IS NOT DISTINCT FROM p.billing_interval_hours
               AND o.billing_interval_months IS NOT DISTINCT FROM p.billing_interval_months
-              AND o.trial_unit_amount IS NOT DISTINCT FROM p.trial_unit_amount
-              AND o.trial_duration_hours IS NOT DISTINCT FROM p.trial_duration_hours
               AND o.quantity IS NOT DISTINCT FROM p.quantity)
           ORDER BY o.provider_owned, o.key, o.revision LIMIT 1) r
       WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL

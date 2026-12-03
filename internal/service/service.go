@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // Service is the exported, in-process billing API.
@@ -56,12 +57,7 @@ func New(logger *slog.Logger, rt *app.Runtime) (*Service, error) {
 	return &Service{rt: rt, Log: logger}, nil
 }
 
-func (s *Service) now() time.Time {
-	if s != nil && s.rt != nil && s.rt.Clock != nil {
-		return s.rt.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *Service) now() time.Time { return timeutil.FirstClock(s.rt.Clock).Now() }
 
 var ErrInsufficientCredits = money.ErrInsufficientCredits
 

@@ -30,8 +30,9 @@
 #                  simplifications, no correctness content
 #
 # Runtime authority and money invariants are exercised by the critical suite.
-# scripts/check.sh guards also enforces formatting, migration identities,
-# injected-code restrictions and the business-clock boundary.
+# tools/lint enforces the repository's own rules (the business clock, borrowed
+# connections, session state, logging, the AuthKit boundary); `task check:guards`
+# enforces formatting and the generated contracts.
 version: "2"
 
 run:

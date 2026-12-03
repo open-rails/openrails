@@ -225,6 +225,9 @@ func (r *Request) writeAPIError(err *api.APIError) {
 	if violation := err.Violation(); violation != "" {
 		r.Log.ErrorContext(r.Request.Context(), violation, "request_id", r.RequestID())
 	}
+	if err.RetryAfter > 0 {
+		r.SetHeader("Retry-After", strconv.FormatInt(int64((err.RetryAfter+time.Second-1)/time.Second), 10))
+	}
 	r.writeJSON(err.HTTPStatus, err.ToResponse())
 }
 

@@ -113,8 +113,6 @@ const fixedPriceTermsSchema = z.object({
       max: z.number().int().positive(),
     })
     .nullish(),
-  trial_unit_amount: amount.nullable(),
-  trial_duration_hours: z.number().nullable(),
   sell_via: z.array(z.string()).nullish(),
 })
 
@@ -405,8 +403,9 @@ export type InvoiceLine = z.infer<typeof invoiceLineSchema>
  * A bill: a completed checkout's (`origin: checkout`), the merchant's
  * (`origin: merchant`), a subscription's renewal (`origin: subscription`) or
  * usage billed in arrears (`origin: usage`), with frozen lines and total, read
- * and paid by its own customer. `status` is the invoice's (`open | paid | void
- * | uncollectible`); `payment.status`
+ * and paid by its own customer. `status` is the invoice's (`draft | open |
+ * paid | void | uncollectible`; a usage invoice is a draft while its period
+ * runs); `payment.status`
  * its payment's (`requires_payment_method | requires_action | processing |
  * succeeded`).
  */
@@ -417,6 +416,8 @@ export const invoiceSchema = z.object({
   origin: z.string(),
   /** Only `engine` invoices accept generic payment commands. */
   collection_owner: z.string().nullish(),
+  /** `charge_automatically` (charged when due, then retried) or `send_invoice`. */
+  collection_method: z.string(),
   collection_psp_id: z.string().nullish(),
   /** The provider bill a provider-run invoice records; null otherwise. */
   source: z.object({ kind: z.string(), key: z.string() }).nullish(),

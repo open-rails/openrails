@@ -31,9 +31,9 @@ import (
 
 func publicSale(t *testing.T, a *authorityWorld, key string, amount int64, hours *int) (*billing.Product, *billing.Price) {
 	t.Helper()
-	product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: "Public contract " + key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{"library:read"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Public contract " + key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{"library:read"}})
 	require.NoError(t, err)
-	price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
+	price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return product, price
 }
@@ -58,7 +58,7 @@ func paidCheckoutInvoiceOf(t *testing.T, client *openrails.Client, raw []byte) b
 	session := readCheckout(t, raw)
 	require.Equal(t, billing.CheckoutSessionComplete, session.Status, string(raw))
 	require.NotNil(t, session.InvoiceID)
-	invoice, err := client.GetInvoice(t.Context(), *session.InvoiceID)
+	invoice, err := client.Invoices().Get(t.Context(), *session.InvoiceID)
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.Equal(t, &session.ID, invoice.CheckoutSessionID)
@@ -115,37 +115,37 @@ products:
 		// Unquoted, the YAML parser reads [member:builder] inside {…} as a mapping.
 		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\ntier_entitlements: {builder: [member:builder]}\n"))
 		require.ErrorContains(t, err, `quote "member:builder"`)
-		first, err := api.ApplyCatalog(ctx, document)
+		first, err := api.Catalog().Apply(ctx, document)
 		require.NoError(t, err)
 		require.Empty(t, first.Conflicts)
 		require.Empty(t, first.Warnings)
 
-		oldProviderDocument, err := api.GetCatalogDocument(ctx)
+		oldProviderDocument, err := invoke[*catalog.Application](ctx, api, "GetCatalogDocument")
 		require.NoError(t, err)
 
 		// Edits after the document: Bronze archived, Gold described, Weekly at a
 		// new amount, Launch moved to a second version and archived, the pass
 		// archived.
-		products, err := api.ListProducts(ctx, billing.ProductListParams{Keys: []string{"gold", "bronze"}})
+		products, err := invoke[*billing.ListPage[billing.Product]](ctx, api, "ListProducts", billing.ProductListParams{Keys: []string{"gold", "bronze"}})
 		require.NoError(t, err)
 		ids := map[string]billing.ProductID{}
 		for _, p := range products.Items {
 			ids[p.Key] = p.ID
 		}
-		_, err = api.UpdateProduct(ctx, ids["bronze"], billing.UpdateProductParams{Archived: catalog.Value(true)})
+		_, err = invoke[*billing.Product](ctx, api, "UpdateProduct", ids["bronze"], billing.UpdateProductParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
-		_, err = api.UpdateProduct(ctx, ids["gold"], billing.UpdateProductParams{Description: catalog.Value("The gold plan")})
+		_, err = invoke[*billing.Product](ctx, api, "UpdateProduct", ids["gold"], billing.UpdateProductParams{Description: catalog.Value("The gold plan")})
 		require.NoError(t, err)
-		_, err = api.CreatePrice(ctx, billing.CreatePriceParams{ProductID: ids["gold"], Key: "weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(192)}})
+		_, err = invoke[*billing.Price](ctx, api, "CreatePrice", billing.CreatePriceParams{ProductID: ids["gold"], Key: "weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(192)}})
 		require.NoError(t, err)
-		launch, err := api.CreatePrice(ctx, billing.CreatePriceParams{ProductID: ids["gold"], Key: "launch", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalMonths: ptr(1)}})
+		launch, err := invoke[*billing.Price](ctx, api, "CreatePrice", billing.CreatePriceParams{ProductID: ids["gold"], Key: "launch", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
-		_, err = api.UpdatePrice(ctx, launch.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+		_, err = invoke[*billing.Price](ctx, api, "UpdatePrice", launch.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
-		passes, err := api.ListPrices(ctx, billing.PriceListParams{ProductKey: "gold", Key: "ccbill-pass"})
+		passes, err := invoke[*billing.ListPage[billing.Price]](ctx, api, "ListPrices", billing.PriceListParams{ProductKey: "gold", Key: "ccbill-pass"})
 		require.NoError(t, err)
 		require.Len(t, passes.Items, 1)
-		_, err = api.UpdatePrice(ctx, passes.Items[0].ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+		_, err = invoke[*billing.Price](ctx, api, "UpdatePrice", passes.Items[0].ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
 		oldProduct := oldProviderDocument.Products["gold"]
 		oldPass := oldProduct.ProviderPrices["ccbill-pass"]
@@ -157,14 +157,14 @@ products:
 		// Canonically equal stale terms are a local no-op, so omitted Archived
 		// preserves the new archive state. Different terms need the new revision
 		// before even attempting provider preparation.
-		noOp, err := api.ApplyCatalog(ctx, staleProvider)
+		noOp, err := api.Catalog().Apply(ctx, staleProvider)
 		require.NoError(t, err)
 		require.Empty(t, noOp.Conflicts)
 		require.Empty(t, noOp.Warnings)
 		require.Empty(t, noOp.Changes)
 		oldPass.PSP = "missing-psp"
 		staleProvider.Products["gold"].ProviderPrices["ccbill-pass"] = oldPass
-		rejected, err := api.ApplyCatalog(ctx, staleProvider)
+		rejected, err := api.Catalog().Apply(ctx, staleProvider)
 		require.NoError(t, err)
 		require.Len(t, rejected.Conflicts, 1)
 		require.Empty(t, rejected.Warnings)
@@ -172,7 +172,7 @@ products:
 
 		prices := func() map[billing.PriceID]bool {
 			t.Helper()
-			page, err := api.ListPrices(ctx, billing.PriceListParams{PageRequest: billing.PageRequest{Limit: 100}})
+			page, err := invoke[*billing.ListPage[billing.Price]](ctx, api, "ListPrices", billing.PriceListParams{PageRequest: billing.PageRequest{Limit: 100}})
 			require.NoError(t, err)
 			require.Empty(t, page.Next)
 			out := map[billing.PriceID]bool{}
@@ -183,7 +183,7 @@ products:
 		}
 		before := prices()
 
-		exported, err := api.GetCatalogDocument(ctx)
+		exported, err := invoke[*catalog.Application](ctx, api, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, catalog.ApplicationSchemaVersion, exported.SchemaVersion)
 		gold := exported.Products["gold"]
@@ -218,18 +218,17 @@ products:
 		day := exported.Products["pass"].Prices["day"]
 		require.Equal(t, catalog.Value(24), day.AccessDurationHours)
 		require.False(t, day.BillingIntervalHours.Set)
-		local, err := iw.alpha.GetCatalogDocument(ctx)
+		local, err := invoke[*catalog.Application](ctx, iw.alpha, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, exported, local, "in process and over HTTP it is one document")
 
-		again, err := api.ApplyCatalog(ctx, exported)
+		again, err := api.Catalog().Apply(ctx, exported)
 		require.NoError(t, err)
-		require.False(t, again.Replayed)
 		require.Empty(t, again.Changes, "applying the document changes nothing")
 		require.Empty(t, again.Conflicts, "it agrees with every edit")
 		require.Empty(t, again.Warnings)
 		require.Equal(t, before, prices(), "no price is created, archived or restored")
-		after, err := api.GetCatalogDocument(ctx)
+		after, err := invoke[*catalog.Application](ctx, api, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, exported, after)
 	})
@@ -250,7 +249,7 @@ products:
 		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","entitlements":["cap"],"prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"meter":"events","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}},"default_entitlements":["cap"]}`))
 		require.NoError(t, err)
 		apply := func() *billing.CatalogApplicationReceipt {
-			receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document)
+			receipt, err := a.alphaRemote.Catalog().Apply(t.Context(), document)
 			require.NoError(t, err)
 			return receipt
 		}
@@ -258,7 +257,7 @@ products:
 		a.clock.Advance(time.Second)
 		decl := document.Products["measured"]
 		decl.DisplayName = catalog.Value("Changed")
-		current, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		current, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		decl.ExpectedRevision = current.Products["measured"].ExpectedRevision
 		document.Products["measured"] = decl
@@ -266,7 +265,7 @@ products:
 		require.Equal(t, first.AppliedRevision+1, changed.AppliedRevision)
 		require.Len(t, changed.Changes, 1)
 		require.Equal(t, []string{"display_name"}, changed.Changes[0].Fields)
-		beforeRevision, receipts := revision(), snapshot("catalog_applications")
+		beforeRevision := revision()
 		decl.Archived = catalog.Value(false)
 		document.Products["measured"] = decl
 		equal := apply()
@@ -277,49 +276,47 @@ products:
 		require.Zero(t, equal.ProductsChanged)
 		require.Zero(t, equal.PricesChanged)
 		require.Equal(t, beforeRevision, revision())
-		require.Equal(t, receipts, snapshot("catalog_applications"))
-		require.False(t, apply().Replayed)
 
-		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"measured"}})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"measured"}})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
 		product := products.Items[0]
-		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: product.ID})
+		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductID: product.ID})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
 		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_limits", "catalog_grants"} {
 			before := snapshot(name)
 			switch name {
 			case "products":
-				got, err := a.alphaRemote.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{DisplayName: catalog.Value(product.DisplayName), ExpectedRevision: &product.Revision})
+				got, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{DisplayName: catalog.Value(product.DisplayName), ExpectedRevision: &product.Revision})
 				require.NoError(t, err)
-				require.Equal(t, product, *got)
-				_, err = a.alphaRemote.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{DisplayName: catalog.Value(product.DisplayName), ExpectedRevision: ptr(product.Revision - 1)})
+				same(t, product, *got)
+				_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{DisplayName: catalog.Value(product.DisplayName), ExpectedRevision: ptr(product.Revision - 1)})
 				requireCode(t, err, billing.CodeRevisionMismatch)
 			case "prices":
 				price := prices.Items[0]
-				got, err := a.alphaRemote.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{Archived: catalog.Value(price.Archived), SellVia: catalog.Null[[]catalog.SellVia](), ExpectedRevision: &price.Revision})
+				got, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Value(price.Archived), SellVia: catalog.Null[[]catalog.SellVia](), ExpectedRevision: &price.Revision})
 				require.NoError(t, err)
-				require.Equal(t, price, *got)
+				same(t, price, *got)
 			case "catalog_meters":
-				_, err := a.alphaRemote.SetMeter(t.Context(), "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
+				_, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
 				require.NoError(t, err)
 			case "catalog_limits":
-				_, err := a.alphaRemote.SetLimit(t.Context(), "cap", billing.SetLimitParams{Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
+				_, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "cap", billing.SetLimitParams{Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
 				require.NoError(t, err)
 			case "catalog_grants":
-				repeat, err := a.alphaRemote.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{"cap"})})
+				repeat, err := a.alphaRemote.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{"cap"})})
 				require.NoError(t, err)
 				require.Empty(t, repeat.Changes)
 			}
 			require.Equal(t, before, snapshot(name), name)
 			require.Equal(t, beforeRevision, revision(), name)
 		}
-		_, err = a.alphaRemote.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{DisplayName: catalog.Value("Manual")})
+		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{DisplayName: catalog.Value("Manual")})
 		require.NoError(t, err)
 		require.Equal(t, beforeRevision+1, revision())
 		beforeRevision = revision()
-		_, err = a.alphaRemote.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{Entitlements: catalog.Value([]string{"measured:read"})})
+		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Entitlements: catalog.Value([]string{"measured:read"})})
 		require.NoError(t, err)
 		require.Equal(t, beforeRevision+1, revision(), "one field touches entitlement and product rows")
 		beforeRevision = revision()
@@ -334,7 +331,7 @@ products:
 		require.Equal(t, beforeRevision, revision())
 		require.NotEqual(t, finding, snapshot("operator_findings"), "unchanged conflicts still refresh the sighting")
 
-		other, err := a.betaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "measured", DisplayName: "Other"})
+		other, err := invoke[*billing.Product](t.Context(), a.betaRemote, "CreateProduct", billing.CreateProductParams{Key: "measured", DisplayName: "Other"})
 		require.NoError(t, err)
 		var otherRevision int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT catalog_revision FROM "+table("merchants")+" WHERE id=$1", a.beta.MerchantID().UUID()).Scan(&otherRevision))
@@ -366,7 +363,7 @@ products:
 
 	t.Run("OR-J05-S16/quantity-only-price-versions-and-document-apply", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team"})
+		product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team"})
 		require.NoError(t, err)
 		input := billing.CreatePriceParams{ProductID: product.ID, Key: "seats", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 10}}}
 		status, raw := a.request(t, http.MethodPost, "/v1/catalog/prices", a.alphaKey.Secret, input)
@@ -386,7 +383,7 @@ products:
 		require.EqualValues(t, 2, second.Version)
 		require.False(t, second.Archived)
 		require.Equal(t, input.Quantity, second.Quantity)
-		archived, err := a.alphaRemote.GetPrice(t.Context(), first.ID)
+		archived, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", first.ID)
 		require.NoError(t, err)
 		require.True(t, archived.Archived)
 		require.Equal(t, first.Quantity, archived.Quantity)
@@ -394,17 +391,17 @@ products:
 		// Price versions and an independent product edit can commit in one document.
 		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"file-team":{"display_name":"File team","prices":{"seats":{"kind":"fixed","fixed":{"amount":"10.00 USD","billing_interval":"30 days","quantity":{"min":1,"max":10}}}}},"other":{"display_name":"Original name"}}}`))
 		require.NoError(t, err)
-		receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document)
+		receipt, err := a.alphaRemote.Catalog().Apply(t.Context(), document)
 		require.NoError(t, err)
 		require.Empty(t, receipt.Conflicts)
 		require.Empty(t, receipt.Warnings)
-		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "file-team", Key: "seats"})
+		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductKey: "file-team", Key: "seats"})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
 		original := prices.Items[0]
 		require.EqualValues(t, 1, original.Version)
 		require.Equal(t, &catalog.Quantity{Min: 1, Max: 10}, original.Quantity)
-		document, err = a.alphaRemote.GetCatalogDocument(t.Context())
+		document, err = invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		team := document.Products["file-team"]
 		seats := team.Prices["seats"]
@@ -414,24 +411,24 @@ products:
 		other := document.Products["other"]
 		other.DisplayName = catalog.Value("Renamed product")
 		document.Products["other"] = other
-		receipt, err = a.alphaRemote.ApplyCatalog(t.Context(), document)
+		receipt, err = a.alphaRemote.Catalog().Apply(t.Context(), document)
 		require.NoError(t, err)
 		require.Empty(t, receipt.Conflicts)
 		require.Empty(t, receipt.Warnings)
 		require.Equal(t, 1, receipt.PricesChanged)
 		require.Equal(t, 1, receipt.ProductsChanged)
-		prices, err = a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "file-team", Key: "seats", Archived: ptr(false)})
+		prices, err = invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductKey: "file-team", Key: "seats", Archived: ptr(false)})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
 		current := prices.Items[0]
 		require.NotEqual(t, original.ID, current.ID)
 		require.EqualValues(t, 2, current.Version)
 		require.Equal(t, &catalog.Quantity{Min: 1, Max: 50}, current.Quantity)
-		archived, err = a.alphaRemote.GetPrice(t.Context(), original.ID)
+		archived, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", original.ID)
 		require.NoError(t, err)
 		require.True(t, archived.Archived)
 		require.Equal(t, original.Quantity, archived.Quantity)
-		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"other"}})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"other"}})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
 		require.Equal(t, "Renamed product", products.Items[0].DisplayName)
@@ -454,7 +451,7 @@ products:
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var replay billing.Product
 			require.NoError(t, json.Unmarshal(raw, &replay))
-			require.Equal(t, first, replay)
+			same(t, first, replay)
 		}
 		input.DisplayName = "Different"
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, input)
@@ -481,7 +478,7 @@ products:
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var normalized billing.Product
 		require.NoError(t, json.Unmarshal(raw, &normalized))
-		require.Equal(t, stored, normalized)
+		same(t, stored, normalized)
 		for _, change := range []func(*billing.CreateProductParams){
 			func(p *billing.CreateProductParams) { p.DisplayName = "Different" },
 			func(p *billing.CreateProductParams) { p.Description = "Different" },
@@ -524,7 +521,7 @@ products:
 			require.NoError(t, json.Unmarshal(r.raw, &concurrent[i]))
 			require.False(t, concurrent[i].ID.IsZero())
 		}
-		require.Equal(t, concurrent[0], concurrent[1])
+		same(t, concurrent[0], concurrent[1])
 	})
 	t.Run("OR-J05-S14/meter-edits-preserve-document-keys-and-aggregations", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
@@ -533,7 +530,7 @@ products:
 		})
 		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"meters":{"Mixed Case":{"event_type":"x","aggregation":"count"},"maximum":{"event_type":"x","value_property":"units","aggregation":"max"}}}`))
 		require.NoError(t, err)
-		receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document)
+		receipt, err := a.alphaRemote.Catalog().Apply(t.Context(), document)
 		require.NoError(t, err)
 		require.Len(t, receipt.Changes, 2)
 		require.Empty(t, receipt.Conflicts)
@@ -553,30 +550,30 @@ products:
 		require.Equal(t, "Mixed Case", meter.Key)
 		require.Equal(t, "edited", meter.EventType)
 		require.Greater(t, meter.Revision, originalRevision)
-		read, err := a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		read, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, meter, *read)
-		_, err = a.alphaRemote.GetMeter(t.Context(), "mixed-case")
+		same(t, meter, *read)
+		_, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "mixed-case")
 		require.ErrorIs(t, err, billing.ErrNotFound, "editing must not create a normalized alias")
 
 		// Metered prices version independently of the exact meter key.
-		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "metered", DisplayName: "Metered"})
+		product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "metered", DisplayName: "Metered"})
 		require.NoError(t, err)
 		price := billing.CreatePriceParams{ProductID: product.ID, Key: "requests", Kind: catalog.PriceMetered, Currency: "USD",
 			Metered: &catalog.MeteredPrice{Meter: "Mixed Case", MeteredTerms: catalog.MeteredTerms{
 				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1, DivideBy: 1}},
 			}},
 		}
-		first, err := a.alphaRemote.CreatePrice(t.Context(), price)
+		first, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", price)
 		require.NoError(t, err)
-		created, err := a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		created, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
 		require.Equal(t, first.ID, *created.PriceID)
 		price.Metered.Pricing.PerUnit.UnitAmount = 2
-		second, err := a.alphaRemote.CreatePrice(t.Context(), price)
+		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", price)
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, second.ID)
-		old, err := a.alphaRemote.GetPrice(t.Context(), first.ID)
+		old, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", first.ID)
 		require.NoError(t, err)
 		require.True(t, old.Archived)
 		require.EqualValues(t, 1, old.Metered.Pricing.PerUnit.UnitAmount)
@@ -591,20 +588,20 @@ products:
 		priceDeclaration.ExpectedRevision = &second.Revision
 		productDeclaration.Prices["requests"] = priceDeclaration
 		declared.Products["metered"] = productDeclaration
-		updated, err := a.alphaRemote.ApplyCatalog(t.Context(), declared)
+		updated, err := a.alphaRemote.Catalog().Apply(t.Context(), declared)
 		require.NoError(t, err)
 		require.Empty(t, updated.Conflicts)
 		require.NoError(t, err)
-		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, created.CreatedAt, read.CreatedAt)
+		sameInstant(t, created.CreatedAt, read.CreatedAt)
 		require.Equal(t, created.Revision, read.Revision)
-		currentPrice, err := a.alphaRemote.GetPrice(t.Context(), *read.PriceID)
+		currentPrice, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", *read.PriceID)
 		require.NoError(t, err)
 		require.EqualValues(t, 3, currentPrice.Metered.Pricing.PerUnit.UnitAmount)
-		_, err = a.alphaRemote.UpdatePrice(t.Context(), currentPrice.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", currentPrice.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
-		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
 		require.Nil(t, read.PriceID)
 
@@ -618,70 +615,71 @@ products:
 			"products":{"document-metered":{"display_name":"Document metered","entitlements":["jobs","mixed"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
 		}`))
 		require.NoError(t, err)
-		receipt, err = a.alphaRemote.ApplyCatalog(t.Context(), references)
+		receipt, err = a.alphaRemote.Catalog().Apply(t.Context(), references)
 		require.NoError(t, err)
 		require.Empty(t, receipt.Conflicts)
 		for key, meterKey := range map[string]string{"mixed": "Mixed Case", "jobs": "Jobs"} {
-			limit, err := a.alphaRemote.GetLimit(t.Context(), key)
+			limit, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", key)
 			require.NoError(t, err)
 			require.Equal(t, meterKey, limit.Meter)
 		}
-		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
 		require.NotNil(t, read.PriceID)
-		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"document-metered"}})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"document-metered"}})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
-		meteredPrice, err := a.alphaRemote.GetPrice(t.Context(), *read.PriceID)
+		meteredPrice, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", *read.PriceID)
 		require.NoError(t, err)
 		require.Equal(t, products.Items[0].ID, meteredPrice.ProductID)
 		require.Len(t, products.Items[0].Prices, 2, "a product exposes both variants through one Price catalog")
 		buyable := billing.BuyerPrices(products.Items[0].Prices)
 		require.Len(t, buyable, 1)
 		require.Equal(t, catalog.PriceFixed, buyable[0].Kind)
-		_, err = a.alphaRemote.CreateInvoice(t.Context(), "metered-is-not-a-checkout-price", billing.CreateInvoiceParams{
+		_, err = a.alphaRemote.Invoices().Create(t.Context(), "metered-is-not-a-checkout-price", billing.CreateInvoiceParams{
 			CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: meteredPrice.ID}},
 		})
 		require.Error(t, err)
 		duplicate := price
 		duplicate.Key = "another-active-price"
-		_, err = a.alphaRemote.CreatePrice(t.Context(), duplicate)
+		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", duplicate)
 		require.ErrorIs(t, err, billing.ErrConflict, "there is one active price per meter")
-		equal, err := a.alphaRemote.ApplyCatalog(t.Context(), references)
+		equal, err := a.alphaRemote.Catalog().Apply(t.Context(), references)
 		require.NoError(t, err)
-		require.True(t, equal.Replayed)
+		require.Empty(t, equal.Changes, "an unchanged document changes nothing")
+		require.Empty(t, equal.Conflicts)
 
 		for _, key := range []string{"jobs", "Jobs"} {
-			read, err := a.alphaRemote.GetMeter(t.Context(), key)
+			read, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", key)
 			require.NoError(t, err)
 			require.Equal(t, key, read.Key)
 		}
 
 		// Archive the price so only the limit prevents the aggregation change.
-		_, err = a.alphaRemote.UpdatePrice(t.Context(), meteredPrice.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", meteredPrice.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
-		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
 		require.Nil(t, read.PriceID)
 		before := *read
 		status, raw = a.request(t, http.MethodPut, path, a.alphaKey.Secret, billing.SetMeterParams{EventType: "refused", ValueProperty: "units", Aggregation: catalog.AggregationMax})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"meter_in_use"`)
-		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, before, *read)
+		same(t, before, *read)
 
 		changed, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"meters":{"Mixed Case":{"value_property":"units","aggregation":"max"}}}`))
 		require.NoError(t, err)
 		meterChange := changed.Meters["Mixed Case"]
 		meterChange.ExpectedRevision = &before.Revision
 		changed.Meters["Mixed Case"] = meterChange
-		_, err = a.alphaRemote.ApplyCatalog(t.Context(), changed)
+		_, err = a.alphaRemote.Catalog().Apply(t.Context(), changed)
 		failure := requireCode(t, err, billing.CodeMeterInUse)
 		require.Equal(t, http.StatusConflict, failure.Status)
-		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, before, *read)
+		same(t, before, *read)
 
 		for _, key := range []string{strings.Repeat("m", 300), strings.Repeat("é", 128), " padded "} {
 			_, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"meters":{%q:{"event_type":"x","aggregation":"count"}}}`, key)))
@@ -697,38 +695,38 @@ products:
 				require.Equal(t, ptr("key"), failure.Error.Param)
 			}
 		}
-		read, err = a.alphaRemote.SetMeter(t.Context(), "has space", billing.SetMeterParams{EventType: "x", Aggregation: catalog.AggregationCount})
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "has space", billing.SetMeterParams{EventType: "x", Aggregation: catalog.AggregationCount})
 		require.NoError(t, err)
 		require.Equal(t, "has space", read.Key)
-		read, err = a.alphaRemote.SetMeter(t.Context(), "has space", billing.SetMeterParams{EventType: "x", ValueProperty: "units", Aggregation: catalog.AggregationMax})
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "has space", billing.SetMeterParams{EventType: "x", ValueProperty: "units", Aggregation: catalog.AggregationMax})
 		require.NoError(t, err)
 		require.Equal(t, catalog.AggregationMax, read.Aggregation)
 		require.False(t, read.BillingSupported)
 
-		read, err = a.alphaRemote.GetMeter(t.Context(), "maximum")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "maximum")
 		require.NoError(t, err)
 		require.False(t, read.BillingSupported)
-		read, err = a.alphaRemote.SetMeter(t.Context(), "maximum", billing.SetMeterParams{EventType: "edited", ValueProperty: "units", Aggregation: catalog.AggregationMax})
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "maximum", billing.SetMeterParams{EventType: "edited", ValueProperty: "units", Aggregation: catalog.AggregationMax})
 		require.NoError(t, err)
 		require.Equal(t, catalog.AggregationMax, read.Aggregation)
 		require.False(t, read.BillingSupported)
-		read, err = a.alphaRemote.GetMeter(t.Context(), "maximum")
+		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "maximum")
 		require.NoError(t, err)
 		require.Equal(t, "edited", read.EventType)
 		require.False(t, read.BillingSupported)
-		meters, err := a.alphaRemote.ListMeters(t.Context(), billing.PageRequest{})
+		meters, err := invoke[*billing.ListPage[billing.Meter]](t.Context(), a.alphaRemote, "ListMeters", billing.PageRequest{})
 		require.NoError(t, err)
 		require.Len(t, meters.Items, 5, "invalid keys and aliases must leave no extra meters")
 	})
 	t.Run("OR-J05-S01/exact-price-quantity-and-provider-settlement", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
 		product, price := publicSale(t, a, "exact-usd", 9_990_000, nil)
-		read, err := a.alphaRemote.GetPrice(t.Context(), price.ID)
+		read, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.Equal(t, product.ID, read.ProductID)
 		require.EqualValues(t, 9_990_000, read.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), read.Currency)
-		preview, err := a.alphaRemote.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
+		preview, err := invoke[*billing.Preview](t.Context(), a.alphaRemote, "PreviewInvoice", billing.PreviewParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
 		require.NoError(t, err)
 		require.EqualValues(t, 29_970_000, preview.Total)
 		require.Len(t, preview.Lines, 1)
@@ -741,7 +739,7 @@ products:
 		require.Equal(t, "usd", effects[0].Currency)
 		require.EqualValues(t, 2997, effects[0].Amount, "USD native units are micros; the external charge settles exact cents")
 	})
-	t.Run("OR-J05-S02/invalid-money-quantity-and-trial-cannot-create-a-price", func(t *testing.T) {
+	t.Run("OR-J05-S02/invalid-money-and-quantity-cannot-create-a-price", func(t *testing.T) {
 		t.Run("public-value-boundaries", func(t *testing.T) {
 			for _, sample := range []struct {
 				input    string
@@ -809,20 +807,19 @@ products:
 		for _, invalid := range []billing.CreatePriceParams{
 			{ProductID: product.ID, Key: "wrong-currency", Currency: "UNKNOWN", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1}},
 			{ProductID: product.ID, Key: "negative", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: -1}},
-			{ProductID: product.ID, Key: "unsupported-trial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1_000_000, TrialUnitAmount: ptr(int64(0)), TrialDurationHours: ptr(24)}},
 		} {
-			_, err := a.alphaRemote.CreatePrice(t.Context(), invalid)
+			_, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", invalid)
 			require.ErrorIs(t, err, billing.ErrInvalid)
 		}
 		for _, quantity := range []int{-1, 0} {
-			_, err := a.alphaRemote.CreateInvoice(t.Context(), fmt.Sprint("invalid-quantity-", quantity), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(quantity)}}})
+			_, err := a.alphaRemote.Invoices().Create(t.Context(), fmt.Sprint("invalid-quantity-", quantity), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(quantity)}}})
 			require.Error(t, err)
 		}
-		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: product.ID})
+		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductID: product.ID})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
 		require.Equal(t, price.ID, prices.Items[0].ID)
-		invoices, err := a.alphaRemote.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alphaRemote, "ListInvoices", billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Empty(t, invoices.Items)
 		require.Empty(t, provider.effects(t))
@@ -837,13 +834,13 @@ products:
 			"limits": {"cap": {"meter":"calls","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}}
 		}`))
 		require.NoError(t, err)
-		first, err := a.alphaRemote.ApplyCatalog(ctx, document)
+		first, err := a.alphaRemote.Catalog().Apply(ctx, document)
 		require.NoError(t, err)
 		require.Len(t, first.Changes, 5)
 
-		newer, err := a.alphaRemote.GetCatalogDocument(ctx)
+		newer, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
-		stale, err := a.alphaRemote.GetCatalogDocument(ctx)
+		stale, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, newer, stale)
 		require.Equal(t, first.AppliedRevision, *stale.ExpectedCatalogRevision)
@@ -863,13 +860,13 @@ products:
 			app.Limits["cap"] = limit
 		}
 		replace(newer, "Current", "current-calls", 11_000_000, 86400)
-		latest, err := a.alphaRemote.ApplyCatalog(ctx, newer)
+		latest, err := a.alphaRemote.Catalog().Apply(ctx, newer)
 		require.NoError(t, err)
 		require.Empty(t, latest.Conflicts)
 		require.Len(t, latest.Changes, 4)
-		live, err := a.alphaRemote.GetCatalogDocument(ctx)
+		live, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
-		price, err := a.alphaRemote.ListPrices(ctx, billing.PriceListParams{ProductKey: "declared", Key: "standard", Archived: ptr(false)})
+		price, err := invoke[*billing.ListPage[billing.Price]](ctx, a.alphaRemote, "ListPrices", billing.PriceListParams{ProductKey: "declared", Key: "standard", Archived: ptr(false)})
 		require.NoError(t, err)
 		require.Len(t, price.Items, 1)
 		require.Equal(t, price.Items[0].Revision, *live.Products["declared"].Prices["standard"].ExpectedRevision)
@@ -879,7 +876,7 @@ products:
 		peer := stale.Products["peer"]
 		peer.DisplayName = catalog.Value("Also applied")
 		stale.Products["peer"] = peer
-		conflict, err := a.alphaRemote.ApplyCatalog(ctx, stale)
+		conflict, err := a.alphaRemote.Catalog().Apply(ctx, stale)
 		require.NoError(t, err)
 		require.Len(t, conflict.Conflicts, 4)
 		require.Equal(t, 2, conflict.ProductsChanged)
@@ -888,15 +885,14 @@ products:
 			require.NotNil(t, rejected.CurrentRevision)
 			require.Greater(t, *rejected.CurrentRevision, *rejected.ExpectedRevision)
 		}
-		kept, err := a.alphaRemote.GetCatalogDocument(ctx)
+		kept, err := invoke[*catalog.Application](ctx, a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, live.Products["declared"], kept.Products["declared"])
 		require.Equal(t, live.Meters, kept.Meters)
 		require.Equal(t, live.Limits, kept.Limits)
 
-		exactRetry, err := a.alphaRemote.ApplyCatalog(ctx, stale)
+		exactRetry, err := a.alphaRemote.Catalog().Apply(ctx, stale)
 		require.NoError(t, err)
-		require.False(t, exactRetry.Replayed)
 		require.Equal(t, conflict.Conflicts, exactRetry.Conflicts)
 		require.Empty(t, exactRetry.Changes)
 		require.Equal(t, conflict.AppliedRevision, exactRetry.AppliedRevision)
@@ -905,18 +901,20 @@ products:
 		alreadyDone := stale.Products["declared"]
 		alreadyDone.DisplayName = live.Products["declared"].DisplayName
 		stale.Products["declared"] = alreadyDone
-		partialRetry, err := a.alphaRemote.ApplyCatalog(ctx, stale)
+		partialRetry, err := a.alphaRemote.Catalog().Apply(ctx, stale)
 		require.NoError(t, err)
-		require.False(t, partialRetry.Replayed)
 		require.Empty(t, partialRetry.Changes)
 		require.Len(t, partialRetry.Conflicts, 3)
 		require.Equal(t, partialRetry.BaseRevision, partialRetry.AppliedRevision)
 
-		replay, err := a.alphaRemote.ApplyCatalog(ctx, document)
+		// The first document again reconciles with today's catalog: each object
+		// it names has moved on, so each is a conflict and nothing changes.
+		again, err := a.alphaRemote.Catalog().Apply(ctx, document)
 		require.NoError(t, err)
-		require.True(t, replay.Replayed)
-		require.Equal(t, first.ApplicationID, replay.ApplicationID)
-		require.Equal(t, first.AppliedRevision, replay.AppliedRevision)
+		require.Equal(t, first.ApplicationID, again.ApplicationID)
+		require.Empty(t, again.Changes)
+		require.Len(t, again.Conflicts, 5)
+		require.Equal(t, again.BaseRevision, again.AppliedRevision)
 
 		// Clients can address a price key without editing its product. If the
 		// product disappeared, the stale price still leaves its peers eligible.
@@ -926,7 +924,7 @@ products:
 			}},
 			"peer-of-missing": {DisplayName: catalog.Value("Still created")},
 		}}
-		absent, err := a.alphaRemote.ApplyCatalog(ctx, missing)
+		absent, err := a.alphaRemote.Catalog().Apply(ctx, missing)
 		require.NoError(t, err)
 		require.Len(t, absent.Conflicts, 1)
 		require.Equal(t, billing.CatalogObjectPrice, absent.Conflicts[0].Object)
@@ -937,33 +935,33 @@ products:
 		a, p := newPaymentWorld(t)
 		product, price := publicSale(t, a, "archive", 9_990_000, nil)
 		invoice := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "before-archive")
-		archived, err := a.alphaRemote.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
+		archived, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
 		require.True(t, archived.Archived)
-		kept, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
+		kept, err := a.alphaRemote.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, kept.Status)
 		require.EqualValues(t, 9_990_000, kept.Total)
 		require.Equal(t, product.ID, *kept.Lines[0].ProductID)
-		payment, err := a.alphaRemote.GetPayment(t.Context(), *invoice.Payment.PaymentID)
+		payment, err := a.alphaRemote.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 9_990_000, payment.Amount)
-		access, err := a.alphaRemote.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"library:read"}})
+		access, err := a.alphaRemote.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"library:read"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["library:read"])
-		_, err = a.alphaRemote.CreateInvoice(t.Context(), "after-archive", billing.CreateInvoiceParams{CustomerID: invoice.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		_, err = a.alphaRemote.Invoices().Create(t.Context(), "after-archive", billing.CreateInvoiceParams{CustomerID: invoice.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.Error(t, err)
 		require.Len(t, p.effects(t), 1)
 	})
 	t.Run("OR-J05-S05/accepted-invoice-terms-survive-price-and-PSP-edits", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		product, price := publicSale(t, a, "immutable", 9_990_000, ptr(24))
-		invoice, err := a.alphaRemote.CreateInvoice(t.Context(), "accepted-terms", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
+		invoice, err := a.alphaRemote.Invoices().Create(t.Context(), "accepted-terms", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
 		require.NoError(t, err)
-		next, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, Currency: "USD", ExpectedRevision: &price.Revision, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 14_990_000, AccessDurationHours: ptr(48)}})
+		next, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, Currency: "USD", ExpectedRevision: &price.Revision, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 14_990_000, AccessDurationHours: ptr(48)}})
 		require.NoError(t, err)
 		require.NotEqual(t, price.ID, next.ID)
-		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		// This host owns a declared-file profile. PSP mutation through the
@@ -984,10 +982,10 @@ products:
 		a.server = httptest.NewServer(mux)
 		t.Cleanup(a.server.Close)
 		a.alphaRemote = a.remote(t, a.alpha.MerchantID(), a.alphaKey.Secret)
-		updatedPSP, err := a.alphaRemote.GetPSP(t.Context(), psps.Items[0].ID)
+		updatedPSP, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "GetPSP", psps.Items[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, "pk_test_rotated", updatedPSP.PublishableKey)
-		kept, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
+		kept, err := a.alphaRemote.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 29_970_000, kept.Total)
 		require.Equal(t, price.ID, *kept.Lines[0].PriceID)
@@ -1008,16 +1006,16 @@ products:
 		a, _ := newPaymentWorld(t)
 		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"pro":{"display_name":"Pro","prices":{"monthly":{"kind":"fixed","fixed":{"amount":"10.00 USD","billing_interval":"30 days"}},"omitted":{"kind":"fixed","fixed":{"amount":"2.00 USD"}}}}}}`))
 		require.NoError(t, err)
-		first, err := a.alphaRemote.ApplyCatalog(t.Context(), document)
+		first, err := a.alphaRemote.Catalog().Apply(t.Context(), document)
 		require.NoError(t, err)
 		require.Empty(t, first.Warnings)
-		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "pro", Key: "monthly"})
+		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductKey: "pro", Key: "monthly"})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
 		price := prices.Items[0]
 		require.EqualValues(t, 1, price.Version)
 		require.False(t, price.Archived)
-		omitted, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "pro", Key: "omitted"})
+		omitted, err := invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductKey: "pro", Key: "omitted"})
 		require.NoError(t, err)
 		require.Len(t, omitted.Items, 1)
 		refused, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"pro":{"prices":{"monthly":{"kind":"fixed","fixed":{"sell_via":["solana"]}}}}}}`))
@@ -1027,7 +1025,7 @@ products:
 		priceDecl.ExpectedRevision = &price.Revision
 		decl.Prices["monthly"] = priceDecl
 		refused.Products["pro"] = decl
-		receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), refused)
+		receipt, err := a.alphaRemote.Catalog().Apply(t.Context(), refused)
 		require.NoError(t, err)
 		require.Empty(t, receipt.Changes)
 		require.Empty(t, receipt.Conflicts)
@@ -1036,14 +1034,113 @@ products:
 		require.Equal(t, "pro", receipt.Warnings[0].ProductKey)
 		require.Equal(t, "monthly", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "Solana")
-		kept, err := a.alphaRemote.GetPrice(t.Context(), price.ID)
+		kept, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", price.ID)
 		require.NoError(t, err)
-		require.Equal(t, price, *kept)
-		other, err := a.alphaRemote.GetPrice(t.Context(), omitted.Items[0].ID)
+		same(t, price, *kept)
+		other, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", omitted.Items[0].ID)
 		require.NoError(t, err)
-		require.Equal(t, omitted.Items[0], *other)
-		var recorded bool
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{a.schema, "catalog_applications"}.Sanitize()+" WHERE merchant_id = $1 AND application_id = $2)", a.alpha.MerchantID().UUID(), receipt.ApplicationID).Scan(&recorded))
-		require.False(t, recorded)
+		same(t, omitted.Items[0], *other)
+	})
+
+	t.Run("OR-J05-S22/a-reapplied-document-reconciles-with-the-catalog", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx := t.Context()
+		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+products:
+  starter:
+    display_name: Starter
+    entitlements: [starter]
+    prices:
+      once: {kind: fixed, fixed: {amount: 5 USD}}
+  extra:
+    display_name: Extra
+`))
+		require.NoError(t, err)
+		first, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		require.Len(t, first.Changes, 3)
+
+		// Unchanged, the catalog takes nothing from the document again.
+		again, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		require.Equal(t, first.ApplicationID, again.ApplicationID, "one document, one id")
+		require.Equal(t, first.AppliedRevision, again.BaseRevision)
+		require.Equal(t, again.BaseRevision, again.AppliedRevision)
+		require.Empty(t, again.Changes)
+		require.Empty(t, again.Conflicts)
+		require.Zero(t, again.ProductsChanged)
+		require.Zero(t, again.PricesChanged)
+
+		// The console deletes one of its products: applying the same file
+		// again creates it, under its key's id, and the receipt says so.
+		starter := collect(t, a.alphaRemote.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"starter"}}))
+		require.Len(t, starter, 1)
+		deleted := starter[0]
+		require.NoError(t, invokeErr(ctx, a.alphaRemote, "DeleteProduct", deleted.ID, billing.DeleteProductParams{ExpectedRevision: &deleted.Revision}))
+		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", deleted.ID)
+		require.ErrorIs(t, err, billing.ErrNotFound)
+		restored, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		require.Empty(t, restored.Conflicts)
+		require.Greater(t, restored.AppliedRevision, restored.BaseRevision)
+		changed := make([]string, len(restored.Changes))
+		for i, c := range restored.Changes {
+			changed[i] = string(c.Object) + " " + c.Key
+		}
+		require.ElementsMatch(t, []string{"product starter", "price once"}, changed)
+		require.Equal(t, 1, restored.ProductsChanged)
+		require.Equal(t, 1, restored.PricesChanged)
+		back, err := invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", deleted.ID)
+		require.NoError(t, err)
+		require.Equal(t, "Starter", back.DisplayName)
+		require.Equal(t, []string{"starter"}, back.Entitlements)
+		require.False(t, back.Archived)
+		require.Greater(t, back.Revision, deleted.Revision)
+		require.Len(t, back.Prices, 1)
+		require.EqualValues(t, 5_000_000, back.Prices[0].UnitAmount)
+		require.False(t, back.Prices[0].Archived)
+	})
+
+	t.Run("OR-J05-S23/a-retried-http-apply-answers-its-first-receipt", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx := t.Context()
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"keyed":{"display_name":"Keyed","prices":{"once":{"kind":"fixed","fixed":{"amount":"2 USD"}}}}}}`))
+		require.NoError(t, err)
+		key := map[string]string{"Idempotency-Key": "catalog-" + uuid.NewString()}
+		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, key)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var first billing.CatalogApplicationReceipt
+		require.NoError(t, json.Unmarshal(raw, &first))
+		require.Len(t, first.Changes, 2)
+
+		// The console deletes the product. A retry under the key answers the
+		// first receipt and applies nothing: the product stays deleted.
+		products := collect(t, a.alphaRemote.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"keyed"}}))
+		require.Len(t, products, 1)
+		keyed := products[0].ID
+		require.NoError(t, invokeErr(ctx, a.alphaRemote, "DeleteProduct", keyed, billing.DeleteProductParams{}))
+		recorded := historyOf(t, a.alphaRemote, billing.LogListParams{})
+		status, retried := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, key)
+		require.Equal(t, http.StatusOK, status, string(retried))
+		require.JSONEq(t, string(raw), string(retried))
+		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", keyed)
+		require.ErrorIs(t, err, billing.ErrNotFound)
+		require.Len(t, historyOf(t, a.alphaRemote, billing.LogListParams{}), len(recorded), "the retry records nothing")
+
+		// The key names that document only.
+		other := *document
+		other.Products = map[string]catalog.ApplyProduct{"other": {DisplayName: catalog.Value("Other")}}
+		status, raw = a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, &other, key)
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
+
+		// Without a key the document applies again: the product is back.
+		status, raw = a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var reapplied billing.CatalogApplicationReceipt
+		require.NoError(t, json.Unmarshal(raw, &reapplied))
+		require.Len(t, reapplied.Changes, 2)
+		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", keyed)
+		require.NoError(t, err)
 	})
 }

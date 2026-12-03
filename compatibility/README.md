@@ -41,8 +41,8 @@ metric values, and billing-ui's and the console's components, hooks and styles
 
 ```sh
 # Rewrite the snapshots; the schema is read from a disposable PostgreSQL 18.
-OPENRAILS_E2E_DSN=postgres://…/postgres go run ./scripts/contracts -write
-go run ./scripts/contracts -dsn postgres://…/postgres   # check, as CI does
+OPENRAILS_E2E_DSN=postgres://…/postgres go -C tools run ./contracts -write
+go -C tools run ./contracts -dsn postgres://…/postgres   # check, as CI does
 ```
 
 Without a server `-write` still rewrites the Go and HTTP snapshots and fails

@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingfact"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -222,7 +221,7 @@ func (s *Service) RevokeAgreement(ctx context.Context, customer billing.Customer
 // revokeRecurring cancels the agreement's subscription at the period's end,
 // as the customer's own cancel does, then revokes the agreement.
 func (s *Service) revokeRecurring(ctx context.Context, customer billing.CustomerID, m gen.BillingMandate) (*billing.Subscription, error) {
-	sub, err := s.rt.SubscriptionService.GetByID(ctx, *m.SubscriptionID)
+	sub, err := s.rt.SubscriptionRepo.GetByID(ctx, *m.SubscriptionID)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +254,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 	if err != nil {
 		return nil, err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	currencies, err := s.rt.DB.Gen(ctx).ListMoneyAccountCurrencies(ctx, gen.ListMoneyAccountCurrenciesParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
 	if err != nil {
 		return nil, err
@@ -266,20 +265,8 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 		if money.IsMerchantUnit(currency) {
 			continue
 		}
-		// What the customer's usage cost is owed before the agreement ends.
-		if _, err := s.rt.MoneyService.PostUsageNow(ctx, customer.UUID(), currency, now); err != nil {
-			return nil, err
-		}
-		from, err := s.rt.DB.Gen(ctx).EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
-		switch {
-		case db.IsNotFound(err):
-			continue
-		case err != nil:
-			return nil, err
-		}
-		// The window closes just past now: usage accrued this instant is in it
-		// (timestamps are microseconds).
-		invoice, err := s.rt.MoneyService.FinalizeUsage(ctx, identity.CustomerID(customer), currency, from, now.Add(time.Microsecond), now)
+		// What the customer's usage cost is billed before the agreement ends.
+		invoice, err := s.rt.MoneyService.BillUsageNow(ctx, customer.UUID(), currency, now)
 		if err != nil {
 			return nil, err
 		}
@@ -380,7 +367,7 @@ func (s *Service) recordAgreementRevoked(ctx context.Context, q *gen.Queries, m 
 // before the mandate, in the order a settlement recording an agreement takes
 // them (mandates.RecordStored).
 func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, currency *catalog.Currency, also func(context.Context, *gen.Queries) error) error {
-	now := s.now().UTC()
+	now := s.now()
 	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if also != nil {
@@ -421,10 +408,10 @@ func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer bi
 	if err != nil {
 		return err
 	}
-	if rt.SubscriptionService == nil {
+	if rt.SubscriptionRepo == nil {
 		return fmt.Errorf("subscription service unavailable")
 	}
-	current, err := rt.SubscriptionService.GetByID(ctx, sub.ID)
+	current, err := rt.SubscriptionRepo.GetByID(ctx, sub.ID)
 	if err != nil {
 		return err
 	}

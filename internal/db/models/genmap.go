@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -42,15 +41,6 @@ func PointerToJSONB[T any](value *T) ([]byte, error) {
 		return nil, nil
 	}
 	return json.Marshal(value)
-}
-
-// UpdateTimestamp keeps a zero UpdatedAt from clobbering the column with
-// 0001-01-01 on full-row updates.
-func UpdateTimestamp(t time.Time) time.Time {
-	if t.IsZero() {
-		return time.Now()
-	}
-	return t
 }
 
 func DerefStr(s *string) string {
@@ -164,8 +154,6 @@ func PriceFromGen(p gen.BillingPrice) (*Price, error) {
 		Currency:             DerefStr(p.Currency),
 		AccessDurationHours:  DerefIntPtr(p.AccessDurationHours),
 		BillingIntervalHours: DerefIntPtr(p.BillingIntervalHours),
-		TrialUnitAmount:      p.TrialUnitAmount,
-		TrialDurationHours:   DerefIntPtr(p.TrialDurationHours),
 		Key:                  p.Key,
 		ProviderOwned:        p.ProviderOwned,
 		ProviderPSPID:        p.ProviderPspID, BillingIntervalMonths: DerefIntPtr(p.BillingIntervalMonths), ProviderAccessDefault: p.ProviderAccessDefault,
@@ -268,10 +256,9 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 			Hours: int(*s.TermsCadenceHours), Months: int(*s.TermsCadenceMonths)}
 	}
 	if s.PendingPriceID != nil {
-		// Its CHECK sets every pending column or none, but the seats. UTC, as
-		// accepted renewal terms decoded from JSON hold its CreatedAt.
+		// Its CHECK sets every pending column or none, but the seats.
 		m.Pending = &ScheduledChange{FromPriceID: *s.PendingFromPriceID, PriceID: *s.PendingPriceID, Quantity: DerefIntPtr(s.PendingQuantity),
-			EffectiveAt: s.PendingEffectiveAt.UTC(), Source: billing.ScheduledChangeChange, CreatedAt: s.PendingAt.UTC()}
+			EffectiveAt: *s.PendingEffectiveAt, Source: billing.ScheduledChangeChange, CreatedAt: *s.PendingAt}
 	}
 	m.RememberLifecycle()
 	return m, nil

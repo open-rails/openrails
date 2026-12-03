@@ -136,7 +136,7 @@ func NewConfirmTierChangeService(logger *slog.Logger, chain solanaint.ChainReade
 		memberships: memberships,
 		transactor:  transactor,
 		tokens:      tokens,
-		now:         time.Now,
+		now:         time.Now, //openrails:clock default when no clock is supplied
 		Log:         logger,
 	}
 }
@@ -213,7 +213,7 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 	// Mirror in one DB transaction: a failure leaves no partial state for the
 	// idempotency guard to mistake for a completed switch.
 
-	now := s.now().UTC()
+	now := s.now()
 	if landedAt := payment.landedAt(); landedAt != nil {
 		now = *landedAt
 	}

@@ -147,7 +147,8 @@ const (
 	// buckets than it answers; param is interval.
 	CodeTooManyBuckets ErrorCode = "too_many_buckets"
 	// CodeUsageEventsExpired: a read by invoker reaches before the raw
-	// usage events kept (90 days); param is the window's start.
+	// usage events kept (Config.ClickHouse.EventsKeptDays); param is the
+	// window's start.
 	CodeUsageEventsExpired ErrorCode = "usage_events_expired"
 	// CodeInvalidCursor: the list cursor is not one this list issued.
 	CodeInvalidCursor        ErrorCode = "invalid_cursor"
@@ -253,7 +254,6 @@ const (
 	CodePriceKeyCadenceConflict  ErrorCode = "price_key_cadence_conflict"
 	CodePriceNotSellable         ErrorCode = "price_not_sellable"
 	CodeProviderPriceUnreadable  ErrorCode = "provider_price_unreadable"
-	CodeTrialUnsupportedOnRail   ErrorCode = "trial_unsupported_on_rail"
 	CodeProductTierGroupConflict ErrorCode = "product_tier_group_conflict"
 	CodeProductTierGroupInUse    ErrorCode = "product_tier_group_in_use"
 	CodeCatalogRevisionConflict  ErrorCode = "catalog_revision_conflict"
@@ -283,9 +283,6 @@ const (
 	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
 	CodeMetricsQueryInvalid      ErrorCode = "metrics_query_invalid"
 	CodeDashboardInvalid         ErrorCode = "dashboard_invalid"
-	CodeMessageTemplateInvalid   ErrorCode = "message_template_invalid"
-	CodeAlertEmailRequired       ErrorCode = "alert_email_required"
-	CodeMessageSendFailed        ErrorCode = "message_send_failed"
 )
 
 // Billing import and archive codes.
@@ -333,7 +330,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeUnknownField, 400, invalid, "The JSON body names a field the route does not accept; param is the field."},
 	{CodeInvalidQuery, 400, invalid, "A query parameter is malformed or out of range; param is the parameter."},
 	{CodeTooManyBuckets, 400, invalid, "The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval."},
-	{CodeUsageEventsExpired, 400, invalid, "Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start."},
+	{CodeUsageEventsExpired, 400, invalid, "Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start."},
 	{CodeInvalidCursor, 400, invalid, "The cursor is not one this list issued."},
 	{CodeEventCursorExpired, 410, invalid, "The event cursor is no longer retained; resynchronize current state."},
 	{CodeInvalidRequestBody, 400, invalid, "The request body could not be read or is not one JSON value."},
@@ -478,7 +475,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePriceKeyCadenceConflict, 409, invalid, "The product's default price key is held by a price on another cadence."},
 	{CodePriceNotSellable, 400, invalid, "None of the price's methods can sell it."},
 	{CodeProviderPriceUnreadable, 502, fault, "The provider did not answer for its prices or a price's terms; retry."},
-	{CodeTrialUnsupportedOnRail, 400, invalid, "This rail cannot run a trial first phase."},
 	{CodeProductTierGroupConflict, 409, invalid, "A customer holds live subscriptions to more than one product of the tier group."},
 	{CodeProductTierGroupInUse, 409, invalid, "The tier group cannot change while a subscription has a plan change in flight."},
 	{CodeRevisionMismatch, 409, invalid, "The object changed since the revision the edit expected; metadata.revision is the current one."},
@@ -523,9 +519,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},
 	{CodeMetricsQueryInvalid, 400, invalid, "The metrics query is invalid; metadata.errors lists why."},
 	{CodeDashboardInvalid, 400, invalid, "The dashboard is invalid; metadata.errors lists why."},
-	{CodeMessageTemplateInvalid, 400, invalid, "The message template does not render against its event type's sample data; the message says why."},
-	{CodeAlertEmailRequired, 409, invalid, "The merchant has no alert_email to send a test message to."},
-	{CodeMessageSendFailed, 502, fault, "The email sender did not accept the message."},
 
 	// Billing import and archive.
 	{CodeAsOfRequired, 400, invalid, "The import needs as_of, its RFC 3339 evidence horizon."},

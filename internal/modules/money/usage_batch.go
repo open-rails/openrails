@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -34,7 +34,7 @@ func (s *MoneyService) ViewCapacities(ctx context.Context, q *gen.Queries, custo
 	}
 	out, failed = make(map[uuid.UUID]AdmissionCapacity, len(balances)), map[uuid.UUID]error{}
 	for c, capacity := range balances {
-		if capacity, err = s.usageAdmissionCapacity(ctx, q, identity.CustomerID(c), cur, capacity); err != nil {
+		if capacity, err = s.usageAdmissionCapacity(ctx, q, billing.CustomerID(c), cur, capacity); err != nil {
 			failed[c] = err
 			continue
 		}

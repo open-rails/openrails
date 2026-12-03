@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // addBillingWorkersToRegistry adds billing workers to an existing worker registry.
@@ -42,10 +43,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		return fmt.Errorf("arm merchants service: %w", err)
 	}
 
-	clock := r.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock()
-	}
+	clock := timeutil.FirstClock(r.Clock)
 	// One registry feeds every worker that runs intents; IntentRunner builds
 	// the same set, so per-type semantics never diverge.
 	if err := addWorker(workers, &riverjobs.OperatorAlertWorker{DB: r.DB, Alerts: r.AlertService}); err != nil {
@@ -160,7 +158,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		NMIResolver:                  r.CollectionResolver,
 		PriceService:                 r.PriceService,
 		ProductService:               r.ProductService,
-		SubscriptionService:          r.SubscriptionService,
+		SubscriptionRepo:             r.SubscriptionRepo,
 		SubscriptionLifecycleService: r.SubscriptionLifecycleService,
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
@@ -278,7 +276,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
 		{Kind: riverjobs.KindEarnedTierRefresh, Run: func(ctx context.Context) error {
-			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now().UTC())
+			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now())
 		}},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass},
 		{Kind: riverjobs.KindCheckoutExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
@@ -356,7 +354,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		rebill,
 		// Invoice collection rides the intent ledger like every other money
 		// mover.
-		money.NewInvoiceCollectionHandler(r.DB, r.MoneyCharger, r.CollectionResolver, r.Posture(), clock),
+		money.NewInvoiceCollectionHandler(r.DB, r.MoneyCharger, r.CollectionResolver, r.Invoices, r.Posture(), clock),
 		money.NewSubscriptionCollectionHandler(r.DB, r.CollectionResolver, r.Config, clock),
 		// Write-through kinds live with their domain services, which every
 		// worker runtime has (validateBillingWorkerRuntime): an accepted
@@ -442,10 +440,7 @@ func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker 
 // IntentRunner returns a Runner for synchronous enqueue+execute from request
 // paths, over a fresh registry built like the workers'.
 func (r *Runtime) IntentRunner() *intents.Runner {
-	clock := r.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock()
-	}
+	clock := timeutil.FirstClock(r.Clock)
 	return r.intentRunner(r.buildIntentRegistry(clock), clock)
 }
 
@@ -459,7 +454,7 @@ func (r *Runtime) validateBillingWorkerRuntime() error {
 	if r.Config == nil {
 		return fmt.Errorf("billing worker runtime config is required")
 	}
-	if r.SubscriptionService == nil {
+	if r.SubscriptionRepo == nil {
 		return fmt.Errorf("billing worker runtime subscription service is required")
 	}
 	if r.CustomerSubscriptionService == nil {

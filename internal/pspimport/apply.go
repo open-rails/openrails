@@ -324,12 +324,16 @@ func (l *lander) declarePSPCustomer(book *billing.DeclaredBilling, customer bill
 }
 
 // subscription declares one staged subscription on the provider price its
-// plan maps to; reason says why it cannot. An ended one ends as the provider
-// states it ended, its reason when the provider states one.
+// plan maps to; reason says why it cannot, as for one the provider bills as
+// several prices. An ended one ends as the provider states it ended, its
+// reason when the provider states one.
 func (l *lander) subscription(customer billing.CustomerID, r gen.BillingImportRecord, rebill rebills) (billing.DeclaredSubscription, string, error) {
 	var data subscriptionData
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		return billing.DeclaredSubscription{}, "", err
+	}
+	if data.Items > 1 {
+		return billing.DeclaredSubscription{}, fmt.Sprintf("the provider bills it as %d prices, and a subscription lands on one: give it one at the provider", data.Items), nil
 	}
 	price, reason := l.priceOf(r, data.Plan, data.Stated, rebill, rebill.cadence(data.NextBillingAt))
 	if reason != "" {

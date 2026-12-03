@@ -99,7 +99,7 @@ func balanceMoves(t *testing.T, client *openrails.Client, customer billing.Custo
 	out := map[billing.BalanceTransactionType]int64{}
 	params := billing.BalanceTransactionListParams{Currency: currency, PageRequest: billing.PageRequest{Limit: 100}}
 	for {
-		page, err := client.ListBalanceTransactions(t.Context(), customer, params)
+		page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, params)
 		require.NoError(t, err)
 		for _, tx := range page.Items {
 			out[tx.Type] += tx.Amount

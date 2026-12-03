@@ -88,7 +88,7 @@ func (s *Store) LimitUsage(ctx context.Context, customers []billing.CustomerID, 
 	}
 	slices.Sort(who)
 	who = slices.Compact(who)
-	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, `+unitsSum+` FROM {database}.limit_usage FINAL
+	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, sum(units) FROM {database}.limit_usage
 WHERE merchant_id = %s AND customer_id IN (%s) AND (window_ends_at IS NULL OR window_ends_at > %s)
 GROUP BY customer_id, limit_key, window_starts_at`, mid, strings.Join(who, ", "), timeLiteral(since))
 	return s.limitRows(ctx, sql)
@@ -101,17 +101,16 @@ func (s *Store) LimitUnits(ctx context.Context, customer billing.CustomerID, key
 	if err != nil {
 		return nil, err
 	}
-	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, `+unitsSum+` FROM {database}.limit_usage FINAL
+	sql := fmt.Sprintf(`SELECT customer_id, limit_key, window_starts_at, sum(units) FROM {database}.limit_usage
 WHERE merchant_id = %s AND customer_id = %s AND limit_key = %s AND window_starts_at BETWEEN %s AND %s
 GROUP BY customer_id, limit_key, window_starts_at`, mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(key), timeLiteral(from), timeLiteral(to))
 	return s.limitRows(ctx, sql)
 }
 
-// unitsSum is a window's units summed exactly; limitRows saturates it to
-// int64. An Int64 sum wraps silently and would read as room under the limit;
-// the clamp is in Go because ClickHouse's compiled expressions (any run after
-// the third) order Int128 in least/greatest as unsigned.
-const unitsSum = "sum(toInt128(units))"
+// Rollups sum quantities and units as Int128, exactly: an Int64 sum wraps
+// silently, and a limit would read room under it. Reads saturate them to
+// int64 in Go, because ClickHouse's compiled expressions (any run after the
+// third) order Int128 in least/greatest as unsigned.
 
 // saturate is n clamped to int64.
 func saturate(n *big.Int) int64 {
@@ -150,10 +149,6 @@ func (s *Store) limitRows(ctx context.Context, sql string) ([]LimitRow, error) {
 // hour. Every zone's offset is a whole number of quarter hours, so its hours
 // and days are whole buckets.
 const HistoryBucket = 15 * time.Minute
-
-// EventsKept is how long raw usage events are kept (usage_events' TTL):
-// what reads by invoker reach back to.
-const EventsKept = 90 * 24 * time.Hour
 
 // UsageBucket is one row of usage history: a bucket's events of one type
 // (Meter "": Requests, the failed ones' FailedRequests, FailedAmount and
@@ -230,17 +225,19 @@ func (s *Store) UsageHistory(ctx context.Context, f HistoryFilter) ([]UsageBucke
 	}
 	sql := `SELECT customer_id, ` + f.bucket("bucket_at") + ` AS b, currency, event_type, meter, cell, sum(requests), sum(quantity), sum(stated),
        sum(amount), sum(discount), sum(failed_requests), sum(failed_amount), sum(forgiven)
-FROM {database}.usage_history FINAL WHERE ` + f.where(mid, "bucket_at") + `
+FROM {database}.usage_history WHERE ` + f.where(mid, "bucket_at") + `
 GROUP BY customer_id, b, currency, event_type, meter, cell`
 	var out []UsageBucket
 	err = s.query(ctx, "read usage history", sql, func(rows interface{ Scan(...any) error }) error {
 		var b UsageBucket
 		var customer uuid.UUID
-		if err := rows.Scan(&customer, &b.BucketAt, &b.Currency, &b.EventType, &b.Meter, &b.Cell, &b.Requests, &b.Quantity, &b.Stated,
+		var quantity, stated big.Int
+		if err := rows.Scan(&customer, &b.BucketAt, &b.Currency, &b.EventType, &b.Meter, &b.Cell, &b.Requests, &quantity, &stated,
 			&b.Amount, &b.Discount, &b.FailedRequests, &b.FailedAmount, &b.Forgiven); err != nil {
 			return err
 		}
 		b.CustomerID, b.BucketAt = billing.CustomerID(customer), f.dayStart(b.BucketAt)
+		b.Quantity, b.Stated = saturate(&quantity), saturate(&stated)
 		out = append(out, b)
 		return nil
 	})
@@ -249,7 +246,8 @@ GROUP BY customer_id, b, currency, event_type, meter, cell`
 
 // UsageEvents are the raw usage events a filter selects (by occurred_at),
 // deduplicated, summed by invoker and event type in history's buckets or the
-// zone's days: what reads by invoker use, back EventsKept.
+// zone's days: what reads by invoker use, back EventsKept
+// (RequireEventsKept).
 func (s *Store) UsageEvents(ctx context.Context, f HistoryFilter) ([]UsageBucket, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
