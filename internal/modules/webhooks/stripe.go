@@ -536,7 +536,7 @@ func (s *StripeWebhookService) handlePaymentMethodDetached(ctx context.Context, 
 			}
 			return MarkWebhookProcessedInTx(ctx, tx)
 		}
-		method, err := payments.RemoveDetachedStripePaymentMethod(ctx, txdb, pm.ID)
+		method, err := payments.RemoveDetachedStripePaymentMethod(ctx, txdb, pm.ID, s.now())
 		if err != nil {
 			return err
 		}

@@ -313,6 +313,32 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Len(t, p.effects(t), 2, "a migration charges nothing")
 	})
 
+	t.Run("OR-J19-S27/a-migration-made-while-the-business-clock-leads-the-database-moves-everyone-subscribed-before-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		a := c.a
+		source := c.price
+		target := weeklyTarget(t, c, source, "nmi-weekly-ahead")
+		early := nmiScheduleMembers(t, c, 1, false)
+		// The business clock now leads PostgreSQL's: a member lands, and the
+		// rule is made, hours past the database's now.
+		a.clock.Advance(6 * time.Hour)
+		late := nmiScheduleMembers(t, c, 1, false)
+		made := a.clock.Now().Truncate(time.Microsecond)
+		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: source, ToPriceID: target, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
+		require.NoError(t, err)
+		sameInstant(t, made, migration.CreatedAt, "the rule is dated by the business clock its cohort is")
+		require.Equal(t, 2, migration.Matched, "both members landed before the rule")
+		fleet := manualFleet(t, a.world)
+		eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
+			return err == nil && result.Applied == 2
+		}, 30*time.Second, 50*time.Millisecond)
+		for _, m := range append(early, late...) {
+			require.Equal(t, "12.00", c.p.core.Schedule(m.schedule).Amount, "each member's schedule is pushed")
+		}
+	})
+
 	t.Run("OR-J19-S25/notices-are-a-job-committed-with-the-migration-not-the-request", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "told-bob")

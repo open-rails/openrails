@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -101,7 +100,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, productLookup(err)
 	}
-	now := time.Now().UTC() //openrails:clock audit timestamp
+	now := s.now()
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err

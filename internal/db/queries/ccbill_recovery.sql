@@ -15,7 +15,7 @@ ORDER BY price.created_at, price.id;
 UPDATE billing.subscriptions
 SET cancel_type = sqlc.arg(cancel_type)::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN sqlc.narg(canceled_at)::timestamptz IS NOT NULL THEN LEAST(sqlc.narg(canceled_at)::timestamptz, ended_at) END),
-    row_version = row_version + 1, updated_at = now()
+    row_version = row_version + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND cancel_type = 'unknown'
 RETURNING *;
 
