@@ -413,7 +413,7 @@ func (h *NMIRefundHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
 	}
-	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID, h.Clock.Now()); err != nil {
+	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID); err != nil {
 		return Ambiguous("nothing sent: " + err.Error())
 	}
 	result, err := client.Refund(ctx, nmi.RefundParams{TransactionID: p.ProviderTarget, Amount: p.AmountCents, Currency: p.Currency})
@@ -590,7 +590,7 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 	}
 	// Two executors sending one key overlap at Stripe: only the claim holder
 	// sends, with its lease to spare for the call.
-	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID, h.Clock.Now()); err != nil {
+	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID); err != nil {
 		return Ambiguous("nothing sent: " + err.Error())
 	}
 	result, err := h.Stripe.CreateRefund(ctx, subscriptions.RefundParams{

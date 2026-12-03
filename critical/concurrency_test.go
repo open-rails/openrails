@@ -17,9 +17,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/blocks"
@@ -45,6 +45,15 @@ func operationOf(t *testing.T, w *world, kind string, payment billing.PaymentID)
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = $2 AND payment_id = $3", w.alpha.MerchantID().UUID(), kind, payment.UUID()).Scan(&id))
 	return id
+}
+
+// lapseLease ends operation id's lease on the database's clock, as an
+// executor that stopped renewing its claim leaves it.
+func lapseLease(t *testing.T, w *world, id uuid.UUID) {
+	t.Helper()
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+		" SET lease_expires_at = now() - interval '1 second' WHERE id = $1 AND lease_expires_at IS NOT NULL", id)
+	require.NoError(t, err)
 }
 
 // fencedOutcomes are the answers of lapsed claims kept on operation id.
@@ -87,6 +96,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J12-S202/a-second-card-change-waits-for-the-first-to-reach-nmi", cardSwapsOneAtATime)
 	t.Run("OR-J16-S201/a-resume-after-a-new-card-waits-for-the-pause-still-being-written", resumeWaitsForPause)
 	t.Run("OR-J14-S201/a-lapsed-claims-nonexecution-proof-never-closes-a-renewal", lapsedProofNeverCloses)
+	t.Run("OR-J16-S202/two-due-runs-of-a-merchant-at-once-share-its-resumed-attempt-budget", resumedBudgetAcrossRuns)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -106,11 +116,11 @@ func staleClaimFenced(t *testing.T) {
 	paid := s.buy(t, "s201-sale")
 	reservation, id := heldStripeRefund(t, s, paid.ID, "s201-refund")
 	now := w.clock.Now()
-	stale, ok, err := store.ClaimNowByID(ctx, id, now, now.Add(intents.DefaultLease))
+	stale, ok, err := store.ClaimNowByID(ctx, id, now, intents.DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	w.clock.Advance(3 * time.Minute)
+	lapseLease(t, w, id)
 	_, err = store.PrepareDispatch(ctx, id, w.clock.Now())
 	require.NoError(t, err)
 	verified, err := runner.VerifyByID(ctx, id)
@@ -141,7 +151,7 @@ func staleClaimFenced(t *testing.T) {
 	require.ErrorIs(t, store.Block(ctx, stale, blocks.MerchantReadonly, "stale: block", nil, false, at), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkSuperseded(ctx, stale, "stale: supersede"), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkSucceeded(ctx, stale, at, map[string]any{"provider_refund_id": "re_stale_answer"}), intents.ErrClaimFenced)
-	renewed, err := store.RenewClaim(ctx, id, stale.Status, stale.ClaimToken, at, at.Add(time.Minute))
+	renewed, err := store.RenewClaim(ctx, id, stale.Status, stale.ClaimToken, time.Minute)
 	require.NoError(t, err)
 	require.False(t, renewed, "a lapsed claim renews nothing")
 
@@ -174,10 +184,10 @@ func staleClaimFenced(t *testing.T) {
 	second := s.buy(t, "s201-second-sale")
 	_, id2 := heldStripeRefund(t, s, second.ID, "s201-second-refund")
 	now = w.clock.Now()
-	stale2, ok, err := store.ClaimNowByID(ctx, id2, now, now.Add(intents.DefaultLease))
+	stale2, ok, err := store.ClaimNowByID(ctx, id2, now, intents.DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
-	w.clock.Advance(3 * time.Minute)
+	lapseLease(t, w, id2)
 	_, err = store.PrepareDispatch(ctx, id2, w.clock.Now())
 	require.NoError(t, err)
 	_, err = runner.VerifyByID(ctx, id2)
@@ -211,16 +221,16 @@ func lapsedClaimReadBack(t *testing.T) {
 	paid := s.buy(t, "s202-sale")
 	_, id := heldStripeRefund(t, s, paid.ID, "s202-refund")
 	now := w.clock.Now()
-	_, ok, err := store.ClaimNowByID(ctx, id, now, now.Add(intents.DefaultLease))
+	_, ok, err := store.ClaimNowByID(ctx, id, now, intents.DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	w.clock.Advance(3 * time.Minute)
+	lapseLease(t, w, id)
 	now = w.clock.Now()
-	for name, claim := range map[string]func(context.Context, uuid.UUID, time.Time, time.Time) (gen.BillingProviderIntent, bool, error){
+	for name, claim := range map[string]func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingProviderIntent, bool, error){
 		"due": store.ClaimDueByID, "now": store.ClaimNowByID, "first": store.ClaimFirstByID,
 	} {
-		_, ok, err := claim(ctx, id, now, now.Add(intents.DefaultLease))
+		_, ok, err := claim(ctx, id, now, intents.DefaultLease)
 		require.NoError(t, err)
 		require.False(t, ok, "a %s claim of a lapsed in_flight row", name)
 	}
@@ -262,7 +272,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	}
 	id := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
 
-	w.clock.Advance(3 * time.Minute)
+	lapseLease(t, w, id)
 	_, err := store.PrepareDispatch(ctx, id, w.clock.Now())
 	require.NoError(t, err)
 	verified, err := runner.VerifyByID(ctx, id)
@@ -333,10 +343,7 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 // and the completion books it once, on the checkout's invoice.
 func nmiReadDefersInFlightSale(t *testing.T) {
 	nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
-	fleet := hostFleet(t, nmi.world)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-	require.NoError(t, fleet.Start(t.Context()))
+	fleet := quietFleet(t, nmi.world)
 	_, book := soleProduct(t, nmi, "x1-book", 5_000_000, nil, nil)
 	_, film := soleProduct(t, nmi, "x1-film", 3_000_000, nil, nil)
 	runRegistered(t, fleet, "openrails.psp_transactions", 1)
@@ -479,7 +486,7 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 
 	second := migrationOf(higher, "migrated-higher", 25_000_000)
 	now := a.clock.Now()
-	_, claimed, err := runner.Store.ClaimNowByID(ctx, second, now, now.Add(intents.DefaultLease))
+	_, claimed, err := runner.Store.ClaimNowByID(ctx, second, now, intents.DefaultLease)
 	require.NoError(t, err)
 	require.True(t, claimed)
 	sales := len(p.core.Sales())
@@ -693,13 +700,13 @@ func lapsedProofNeverCloses(t *testing.T) {
 	}, 20*time.Second, 50*time.Millisecond, "the renewal waits on held rebills")
 
 	now := a.clock.Now()
-	stale, ok, err := store.ClaimNowByID(ctx, collection, now, now.Add(intents.DefaultLease))
+	stale, ok, err := store.ClaimNowByID(ctx, collection, now, intents.DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
 	proof, fenced, err := store.BeginCollectedPayment(ctx, stale, now)
 	require.NoError(t, err)
 	require.True(t, fenced)
-	a.clock.Advance(3 * time.Minute)
+	lapseLease(t, a.world, collection)
 	recovered, err := store.PrepareDispatch(ctx, collection, a.clock.Now())
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusUnknownNeedsVerify, recovered.Status)
@@ -709,4 +716,47 @@ func lapsedProofNeverCloses(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusUnknownNeedsVerify, after.Status)
 	require.NotContains(t, string(after.ResultEvidence), "qualified_collection_nonexecution")
+}
+
+// Two resumed cases, alice's and bob's, are due their first attempt and the
+// merchant's budget is one resumed attempt a day. Two runs of the merchant's
+// due work start at once on two workers: one runs while the other waits for
+// it (one run per merchant across every replica), so the day's budget, read
+// and counted by the running one, admits one attempt.
+func resumedBudgetAcrossRuns(t *testing.T) {
+	n := newResumedEnds(t, resumedBudget(1))
+	start := n.a.clock.Now() // UTC midnight
+	n.a.clock.Advance(5 * 24 * time.Hour)
+	bob, bobVault := n.importBob(t)
+	n.card("202")
+	n.p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
+	n.a.clock.Advance(start.Add(36*24*time.Hour + time.Hour).Sub(n.a.clock.Now()))
+	require.Len(t, n.p.core.RunDue(), 9, "NMI declines both schedules through the pause")
+	require.NoError(t, n.p.persist(t.Context()))
+	fleet := startFleet(t, n.a.world)
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	subscriptionState(t, n.a, n.sub.ID, "past_due")
+	subscriptionState(t, n.a, bob.ID, "past_due")
+	settleOperations(t, fleet)
+
+	n.a.clock.Advance(start.Add(36*24*time.Hour + 2*time.Hour).Sub(n.a.clock.Now()))
+	merchantID := n.a.alpha.MerchantID().UUID()
+	var runs []int64
+	for _, args := range []blocks.DueArgs{{MerchantID: merchantID}, {MerchantID: merchantID, After: 1}} {
+		job, err := fleet.Insert(t.Context(), args, nil)
+		require.NoError(t, err)
+		runs = append(runs, job.Job.ID)
+	}
+	require.Eventually(t, func() bool {
+		for _, id := range runs {
+			job, err := fleet.JobGet(t.Context(), id)
+			if err != nil || job.State != rivertype.JobStateCompleted {
+				return false
+			}
+		}
+		return true
+	}, 60*time.Second, 100*time.Millisecond, "both due runs finish, one after the other")
+	wakeOperations(t, fleet)
+	settleOperations(t, fleet)
+	require.Equal(t, 1, n.rebills(t, n.sub.ID)+n.rebills(t, bob.ID), "the day's budget admits one resumed attempt")
 }

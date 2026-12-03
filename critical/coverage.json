@@ -7001,6 +7001,11 @@
       "id": "OR-J14-S201",
       "journey": "J14",
       "name": "A renewal collection's proof that its submission never left seals only while the claim that made it holds: a stalled executor's proof, offered after its claim was recovered, is refused and closes nothing"
+    },
+    {
+      "id": "OR-J16-S202",
+      "journey": "J16",
+      "name": "Two runs of a merchant's due work started at once on two workers run one after the other, so the day's budget of resumed attempts admits one attempt across both"
     }
   ]
 }
