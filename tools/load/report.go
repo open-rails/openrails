@@ -252,12 +252,12 @@ func loadTables(p func(string, ...any), steps []Step) {
 	p("")
 	p("### ClickHouse and Redis at each step")
 	p("")
-	p("| hot events/s | insert queries | insert p50 / p99 ms | failed inserts | new parts (by table) | merges | most active parts in a partition | flushes | rows flushed | flush wait p50 / p99 / max ms | failed flushes | rows read by views | Redis commands |")
-	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	p("| hot events/s | usage inserts | usage insert p50 / p99 ms | failed usage inserts | new parts (by table) | merges | most active parts in a partition | flushes | rows flushed | flush wait p50 / p99 / max ms | failed flushes | Redis commands |")
+	p("|---|---|---|---|---|---|---|---|---|---|---|---|")
 	for _, s := range metered {
 		l := s.Load
-		p("| %d | %.1f | %.0f / %.0f | %d | %s | %.1f | %d | %.1f | %.0f | %.0f / %.0f / %.0f | %d | %s | %.0f |", s.Rate, l.CHInserts, l.CHInsertP50MS, l.CHInsertP99MS, l.CHInsertErrors,
-			rates(l.CHNewParts), l.CHMerges, l.CHMaxParts, l.CHFlushes, l.CHFlushRows, l.CHFlushP50MS, l.CHFlushP99MS, l.CHFlushMaxMS, l.CHFlushErrors, rates(l.CHViewRows), l.RedisCommands)
+		p("| %d | %.1f | %.0f / %.0f | %d | %s | %.1f | %d | %.1f | %.0f | %.0f / %.0f / %.0f | %d | %.0f |", s.Rate, l.CHInserts, l.CHInsertP50MS, l.CHInsertP99MS, l.CHInsertErrors,
+			rates(l.CHNewParts), l.CHMerges, l.CHMaxParts, l.CHFlushes, l.CHFlushRows, l.CHFlushP50MS, l.CHFlushP99MS, l.CHFlushMaxMS, l.CHFlushErrors, l.RedisCommands)
 	}
 	p("")
 	for _, s := range metered {

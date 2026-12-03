@@ -56,9 +56,6 @@ type StepLoad struct {
 	CHFlushP50MS  float64 `json:"ch_flush_p50_ms"`
 	CHFlushP99MS  float64 `json:"ch_flush_p99_ms"`
 	CHFlushMaxMS  float64 `json:"ch_flush_max_ms"`
-	// CHViewRows are rows each materialized view read.
-	CHViewRows map[string]float64 `json:"ch_view_read_rows"`
-
 	// RedisCommands are the commands Redis processed, every client's.
 	RedisCommands float64 `json:"redis_commands"`
 
@@ -211,7 +208,8 @@ func (e *env) chStepLogs(ctx context.Context, st *Step, database string) {
 	var inserts, insertErrors uint64
 	if err := e.ch.QueryRow(ctx, `SELECT countIf(type = 'QueryFinish'), countIf(type != 'QueryFinish'),
   ifNotFinite(quantileIf(0.5)(query_duration_ms, type = 'QueryFinish'), 0), ifNotFinite(quantileIf(0.99)(query_duration_ms, type = 'QueryFinish'), 0)
-FROM system.query_log WHERE type != 'QueryStart' AND query_kind = 'Insert' AND has(databases, ?) AND event_time_microseconds`+window, database).Scan(
+FROM system.query_log WHERE type != 'QueryStart' AND query_kind = 'Insert' AND match(query, '(?i)^\\s*INSERT INTO \\S*usage_events') AND has(databases, ?)
+  AND event_time_microseconds`+window, database).Scan(
 		&inserts, &insertErrors, &l.CHInsertP50MS, &l.CHInsertP99MS); err != nil {
 		l.note("query_log: %v", err)
 	}
@@ -241,21 +239,6 @@ FROM (SELECT *, (toUnixTimestamp64Micro(flush_time_microseconds) - toUnixTimesta
 		l.note("asynchronous_insert_log: %v", err)
 	}
 	l.CHFlushes, l.CHFlushRows, l.CHFlushErrors = float64(flushes)/el, float64(flushRows)/el, int64(flushErrors)
-	l.CHViewRows = map[string]float64{}
-	rows, err = e.ch.Query(ctx, `SELECT view_name, sum(read_rows) FROM system.query_views_log
-WHERE startsWith(view_name, ?) AND event_time_microseconds`+window+` GROUP BY view_name`, database+".")
-	if err != nil {
-		l.note("query_views_log: %v", err)
-		return
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var view string
-		var read uint64
-		if rows.Scan(&view, &read) == nil {
-			l.CHViewRows[strings.TrimPrefix(view, database+".")] = float64(read) / el
-		}
-	}
 }
 
 // lockWaitLog is a wait log_lock_waits reports once it passes
