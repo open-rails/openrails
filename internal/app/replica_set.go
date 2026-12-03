@@ -27,7 +27,7 @@ func (r *Runtime) JoinReplicaSet(ctx context.Context, declarations []billing.Mer
 	if r.EventStore != nil {
 		store = r.EventStore.ID().String()
 	}
-	m := replicaset.NewMember(replicaset.Config{Declarations: declarations, VaultSource: vault, Redis: r.RedisClient, EventStore: store, Log: r.Log})
+	m := replicaset.NewMember(replicaset.Config{Declarations: declarations, VaultSource: vault, Redis: r.RedisClient, EventStore: store, PublicURL: r.Config.PublicURL, Log: r.Log})
 	r.replica = m
 	q := r.DB.GenDirectory()
 	if err := m.Beat(ctx, q); err != nil {
@@ -61,11 +61,12 @@ func (r *Runtime) ReplicaSetCheck(ctx context.Context) error {
 		return fmt.Errorf("replica set: runtime not initialized")
 	}
 	q := r.DB.GenDirectory()
-	what, err := q.ReplicaSetDisagreement(ctx)
+	set, err := q.ReplicaSetDisagreement(ctx)
 	if err != nil {
 		return fmt.Errorf("replica set: %w", err)
 	}
-	parts := []string{what}
+	what := set.Disagreement
+	parts := []string{what, replicaset.Versions(set.Versions)}
 	for _, id := range r.DeclaredMerchants() {
 		mid := id.UUID()
 		row, err := q.GetMerchantControls(ctx, &mid)
@@ -77,7 +78,7 @@ func (r *Runtime) ReplicaSetCheck(ctx context.Context) error {
 		}
 	}
 	if joined := replicaset.Joined(parts...); joined != "" {
-		return fmt.Errorf("the processes running OpenRails on this database disagree (%s): the provider writes that depend on it wait", joined)
+		return fmt.Errorf("the processes running OpenRails on this database disagree (%s): the provider writes that depend on their Redis, event store or merchant configuration wait; differing versions hold nothing", joined)
 	}
 	return nil
 }

@@ -1402,7 +1402,9 @@ type BillingReplica struct {
 	MerchantConfigs []byte
 	// Where the configuration of a merchant the process does not declare comes from: vault:<mount>/<scope prefix>, or undeclared.
 	MerchantConfigDefault string
-	StartedAt             time.Time
+	// The process's Config.PublicURL; null without one. A provider callback registered at any live replica's is kept.
+	PublicUrl *string
+	StartedAt time.Time
 	// The process's last heartbeat.
 	SeenAt time.Time
 }

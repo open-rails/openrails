@@ -13,10 +13,10 @@ import (
 
 const beatReplica = `-- name: BeatReplica :exec
 
-INSERT INTO billing.replicas (id, version, redis, redis_since, event_store, merchant_configs, merchant_config_default, seen_at)
+INSERT INTO billing.replicas (id, version, redis, redis_since, event_store, merchant_configs, merchant_config_default, public_url, seen_at)
 VALUES ($1::uuid, $2::text, $3::text,
     CASE WHEN $3::text IS NULL THEN NULL ELSE now() END,
-    $4::text, $5::jsonb, $6::text, now())
+    $4::text, $5::jsonb, $6::text, $7::text, now())
 ON CONFLICT (id) DO UPDATE SET
     redis = EXCLUDED.redis,
     redis_since = CASE WHEN billing.replicas.redis IS NOT DISTINCT FROM EXCLUDED.redis THEN billing.replicas.redis_since ELSE EXCLUDED.redis_since END,
@@ -31,6 +31,7 @@ type BeatReplicaParams struct {
 	EventStore            string
 	MerchantConfigs       []byte
 	MerchantConfigDefault string
+	PublicUrl             *string
 }
 
 // billing.replicas: deployment-global, no merchant scope.
@@ -44,6 +45,7 @@ func (q *Queries) BeatReplica(ctx context.Context, arg BeatReplicaParams) error 
 		arg.EventStore,
 		arg.MerchantConfigs,
 		arg.MerchantConfigDefault,
+		arg.PublicUrl,
 	)
 	return err
 }
@@ -71,8 +73,36 @@ func (q *Queries) ForgetReplica(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const listLivePublicURLs = `-- name: ListLivePublicURLs :many
+SELECT DISTINCT public_url::text FROM billing.replicas
+WHERE seen_at > now() - interval '1 minute' AND public_url IS NOT NULL
+ORDER BY 1
+`
+
+// The live replicas' public URLs: a provider callback registered at any of
+// them is kept.
+func (q *Queries) ListLivePublicURLs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listLivePublicURLs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var public_url string
+		if err := rows.Scan(&public_url); err != nil {
+			return nil, err
+		}
+		items = append(items, public_url)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveReplicas = `-- name: ListLiveReplicas :many
-SELECT id, version, redis, redis_since, event_store, merchant_configs, merchant_config_default, started_at, seen_at FROM billing.replicas WHERE seen_at > now() - interval '1 minute' ORDER BY started_at, id
+SELECT id, version, redis, redis_since, event_store, merchant_configs, merchant_config_default, public_url, started_at, seen_at FROM billing.replicas WHERE seen_at > now() - interval '1 minute' ORDER BY started_at, id
 `
 
 // The replicas seen within a minute, oldest first.
@@ -93,6 +123,7 @@ func (q *Queries) ListLiveReplicas(ctx context.Context) ([]BillingReplica, error
 			&i.EventStore,
 			&i.MerchantConfigs,
 			&i.MerchantConfigDefault,
+			&i.PublicUrl,
 			&i.StartedAt,
 			&i.SeenAt,
 		); err != nil {
@@ -144,17 +175,25 @@ func (q *Queries) ListReplicaSetMerchants(ctx context.Context, findingType strin
 
 const replicaSetDisagreement = `-- name: ReplicaSetDisagreement :one
 SELECT concat_ws(', ',
-    CASE WHEN count(DISTINCT r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'OpenRails version' END,
     CASE WHEN count(DISTINCT r.redis) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') > 1 THEN 'Redis' END,
-    CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END)::text AS disagreement
+    CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END)::text AS disagreement,
+    CASE WHEN count(DISTINCT r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1
+        THEN string_agg(DISTINCT r.version, ', ' ORDER BY r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') ELSE '' END::text AS versions
 FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute'
 `
 
+type ReplicaSetDisagreementRow struct {
+	Disagreement string
+	Versions     string
+}
+
 // What the live replicas disagree on that every merchant's provider writes
 // depend on (” when they agree): GetMerchantControls' deployment-wide part.
-func (q *Queries) ReplicaSetDisagreement(ctx context.Context) (string, error) {
+// versions lists their OpenRails versions when they differ, which holds
+// nothing.
+func (q *Queries) ReplicaSetDisagreement(ctx context.Context) (ReplicaSetDisagreementRow, error) {
 	row := q.db.QueryRow(ctx, replicaSetDisagreement)
-	var disagreement string
-	err := row.Scan(&disagreement)
-	return disagreement, err
+	var i ReplicaSetDisagreementRow
+	err := row.Scan(&i.Disagreement, &i.Versions)
+	return i, err
 }

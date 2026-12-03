@@ -75,7 +75,6 @@ SELECT m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
           AND d.datname = current_database() AND b.database_oid = d.oid
           AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass))::boolean AS book_armed,
     (SELECT concat_ws(', ',
-        CASE WHEN count(DISTINCT r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'OpenRails version' END,
         CASE WHEN count(DISTINCT r.redis) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') > 1 THEN 'Redis' END,
         CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END,
         CASE WHEN count(DISTINCT coalesce(r.merchant_configs ->> m.slug, r.merchant_config_default)) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'merchant configuration' END)
@@ -103,7 +102,9 @@ type GetMerchantControlsRow struct {
 // A merchant's controls, its last recorded change of them, whether this
 // database is the one the billing book was armed in, and what the live
 // replicas disagree on that the merchant's provider writes depend on (” when
-// they agree). The last change is the one written last: a merchant's control
+// they agree): its configuration, Redis, the event store. Their versions may
+// differ (replicaset.Check reports it): a kind one does not know waits for
+// one that does. The last change is the one written last: a merchant's control
 // changes serialize and their ids are the database's time-ordered uuidv7,
 // while occurred_at is each writer's own clock (a CLI's wall clock, an
 // engine's). A replica is live seen within a minute; a value counts once

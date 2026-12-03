@@ -3,10 +3,10 @@
 -- name: BeatReplica :exec
 -- Registers the process or renews its heartbeat; redis_since moves only when
 -- the Redis it reports changes.
-INSERT INTO billing.replicas (id, version, redis, redis_since, event_store, merchant_configs, merchant_config_default, seen_at)
+INSERT INTO billing.replicas (id, version, redis, redis_since, event_store, merchant_configs, merchant_config_default, public_url, seen_at)
 VALUES (sqlc.arg(id)::uuid, sqlc.arg(version)::text, sqlc.narg(redis)::text,
     CASE WHEN sqlc.narg(redis)::text IS NULL THEN NULL ELSE now() END,
-    sqlc.arg(event_store)::text, sqlc.arg(merchant_configs)::jsonb, sqlc.arg(merchant_config_default)::text, now())
+    sqlc.arg(event_store)::text, sqlc.arg(merchant_configs)::jsonb, sqlc.arg(merchant_config_default)::text, sqlc.narg(public_url)::text, now())
 ON CONFLICT (id) DO UPDATE SET
     redis = EXCLUDED.redis,
     redis_since = CASE WHEN billing.replicas.redis IS NOT DISTINCT FROM EXCLUDED.redis THEN billing.replicas.redis_since ELSE EXCLUDED.redis_since END,
@@ -28,11 +28,21 @@ SELECT * FROM billing.replicas WHERE seen_at > now() - interval '1 minute' ORDER
 -- name: ReplicaSetDisagreement :one
 -- What the live replicas disagree on that every merchant's provider writes
 -- depend on ('' when they agree): GetMerchantControls' deployment-wide part.
+-- versions lists their OpenRails versions when they differ, which holds
+-- nothing.
 SELECT concat_ws(', ',
-    CASE WHEN count(DISTINCT r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'OpenRails version' END,
     CASE WHEN count(DISTINCT r.redis) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') > 1 THEN 'Redis' END,
-    CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END)::text AS disagreement
+    CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END)::text AS disagreement,
+    CASE WHEN count(DISTINCT r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1
+        THEN string_agg(DISTINCT r.version, ', ' ORDER BY r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') ELSE '' END::text AS versions
 FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute';
+
+-- name: ListLivePublicURLs :many
+-- The live replicas' public URLs: a provider callback registered at any of
+-- them is kept.
+SELECT DISTINCT public_url::text FROM billing.replicas
+WHERE seen_at > now() - interval '1 minute' AND public_url IS NOT NULL
+ORDER BY 1;
 
 -- name: ListReplicaSetMerchants :many
 -- The merchants the live replicas declare, and the ones a replica-set finding

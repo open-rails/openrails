@@ -248,6 +248,7 @@ CREATE TABLE billing.replicas (
     event_store text NOT NULL CHECK (event_store <> ''),
     merchant_configs jsonb NOT NULL CHECK (jsonb_typeof(merchant_configs) = 'object'),
     merchant_config_default text NOT NULL CHECK (merchant_config_default <> ''),
+    public_url text CHECK (public_url <> ''),
     started_at timestamptz NOT NULL DEFAULT now(),
     seen_at timestamptz NOT NULL,
     PRIMARY KEY (id),
@@ -260,6 +261,7 @@ COMMENT ON COLUMN billing.replicas.redis_since IS 'Since when the process has re
 COMMENT ON COLUMN billing.replicas.event_store IS 'The ClickHouse event store''s id, or none without one.';
 COMMENT ON COLUMN billing.replicas.merchant_configs IS 'Each merchant the process declares, by slug: a SHA-256 of its declared document (secrets included), or vault:<mount>/<scope prefix> when Vault serves it.';
 COMMENT ON COLUMN billing.replicas.merchant_config_default IS 'Where the configuration of a merchant the process does not declare comes from: vault:<mount>/<scope prefix>, or undeclared.';
+COMMENT ON COLUMN billing.replicas.public_url IS 'The process''s Config.PublicURL; null without one. A provider callback registered at any live replica''s is kept.';
 COMMENT ON COLUMN billing.replicas.seen_at IS 'The process''s last heartbeat.';
 
 -- ---------------------------------------------------------------------------

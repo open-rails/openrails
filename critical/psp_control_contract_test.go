@@ -667,6 +667,9 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.Never(t, func() bool { return len(stripeWebhookPasses(t, fleet)) > settled }, 2*time.Second, 50*time.Millisecond,
 			"a restart at the configuration the endpoint was settled at reads nothing from Stripe")
 
+		// Every replica at the old URL stops: the next one starts at the new.
+		require.NoError(t, restarted.Close(t.Context()))
+		require.NoError(t, a.engine.Close(t.Context()))
 		cfg := a.cfg
 		cfg.PublicURL = "https://billing-moved.example.test"
 		moved, err := openrails.New(t.Context(), cfg, a.deps)

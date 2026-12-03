@@ -24,6 +24,9 @@ func (r *Runtime) riverJobs() riverhelpers.Contribution {
 		}
 		claimed = true
 		r.riverCompositionMu.Unlock()
+		// Replicas of another version share the queue: a kind this one does
+		// not know waits, its attempts untouched, for one that does.
+		cfg.FetchOnlyKnownKinds = true
 		// River's rescuer returns a crashed job to work once it has run past
 		// its timeout and this window.
 		if cfg.RescueStuckJobsAfter == 0 {

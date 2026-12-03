@@ -5,6 +5,9 @@ package critical_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
 	"os"
 	"testing"
 	"time"
@@ -14,13 +17,19 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
@@ -306,6 +315,96 @@ func TestReplicaSet(t *testing.T) {
 		require.Equal(t, intents.StatusUnknownNeedsVerify, got.Status)
 	})
 
+	t.Run("OR-J04-S110/the-pass-and-a-merchants-due-run-on-every-replica-ask-nmi-once-and-retry-once", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		set := newReplicaSet(t, a.world, 2, nil)
+		set.start(t, true)
+		// Every replica queues the pass and the merchant's due run at once:
+		// the pass's overdue renewals and the due run proceed side by side.
+		fire := func() {
+			errs := make([]error, len(set.replicas))
+			set.atOnce(t, func(i int, r *replica) {
+				if _, errs[i] = r.river.Insert(context.Background(), billingPass{}, nil); errs[i] == nil {
+					_, errs[i] = r.river.Insert(context.Background(), blocks.DueArgs{MerchantID: a.alpha.MerchantID().UUID()}, nil)
+				}
+			})
+			require.NoError(t, errors.Join(errs...))
+			set.settle(t, "openrails.billing_pass", "openrails.merchant_due", "openrails.provider_operation")
+		}
+		missed := due.Add(24*time.Hour + 20*time.Minute)
+		advanceTo(a.world, missed)
+		advanceTo(a.world, nextHour(missed))
+		fire()
+		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
+			"NMI is asked about the overdue renewal once and its skip handed to collection")
+		advanceTo(a.world, nextHour(a.clock.Now()))
+		fire()
+		nmiRenewalReadback(t, a, p, sub)
+	})
+
+	t.Run("OR-J04-S111/replicas-of-different-versions-raise-the-finding-hold-nothing-and-leave-a-newer-kind-to-the-newer-build", func(t *testing.T) {
+		w := newWorld(t)
+		set := newReplicaSet(t, w, 2, nil)
+		set.start(t, true)
+		// The second replica reports another build, as a host deployed ahead
+		// of the other does.
+		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "replicas"}.Sanitize()+" SET version = 'v9.9.9-newer' WHERE id = (SELECT id FROM "+
+			pgx.Identifier{w.schema, "replicas"}.Sanitize()+" ORDER BY started_at DESC, id DESC LIMIT 1)")
+		require.NoError(t, err)
+		backdateReplicas(t, w, 10*time.Minute)
+		checkReplicaSet(t, set)
+		for _, m := range declaredMerchants(w) {
+			require.False(t, controls.View{DB: worldDB(t, w)}.Posture(t.Context(), m.UUID()).ReadOnly(), "differing versions hold no write")
+			severity, open := replicaFinding(t, w, m)
+			require.True(t, open)
+			require.Equal(t, "high", severity)
+		}
+		err = replicaProbe(t, set.replicas[0].engine)(t.Context())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "OpenRails version")
+
+		// A kind only the newer build knows is never taken by this one: it
+		// waits, its attempts untouched.
+		producer, err := river.NewClient(riverpgxv5.New(w.pool), &river.Config{Schema: w.schema + "_river", SkipUnknownJobCheck: true})
+		require.NoError(t, err)
+		job, err := producer.Insert(t.Context(), registeredJob{KindName: "openrails.from_a_newer_build"}, &river.InsertOpts{Queue: queueBilling})
+		require.NoError(t, err)
+		require.Never(t, func() bool {
+			row, err := set.replicas[0].river.JobGet(t.Context(), job.Job.ID)
+			require.NoError(t, err)
+			return row.State != rivertype.JobStateAvailable || row.Attempt > 0
+		}, 5*time.Second, 100*time.Millisecond)
+	})
+
+	t.Run("OR-J04-S112/replicas-with-different-public-urls-keep-one-stripe-endpoint", func(t *testing.T) {
+		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
+		const otherBase = "https://billing-other-host.example.test"
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) { cfg.PublicURL = otherBase })
+		set.start(t, true)
+		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		require.NoError(t, err)
+		set.settle(t, riverjobs.KindStripeWebhookReconcile)
+		endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
+		require.Len(t, endpoints, 1, "one endpoint for the account")
+		registered := endpoints[0]["url"]
+		require.Contains(t, []any{stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e", otherBase + "/v1/webhooks/stripe/acct_e2e"}, registered,
+			"at the callback of the replica that registered it")
+		writes := len(p.provider.core.Mutations(""))
+		// Each replica's registration runs again: neither moves it.
+		for _, r := range set.replicas {
+			rt := engine.Graph(r.engine).Runtime
+			worker := riverjobs.StripeWebhookReconcileWorker{StripeClients: rt.StripeClients, DB: rt.DB, Config: rt.Config, Merchants: rt.Merchants, Clock: rt.Clock, Log: slog.Default()}
+			require.NoError(t, worker.Work(t.Context(), &river.Job[riverjobs.StripeWebhookReconcileArgs]{JobRow: &rivertype.JobRow{},
+				Args: riverjobs.StripeWebhookReconcileArgs{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.ID.UUID()}}))
+		}
+		endpoints = p.provider.core.WebhookEndpoints("acct_e2e")
+		require.Len(t, endpoints, 1)
+		require.Equal(t, registered, endpoints[0]["url"])
+		require.Len(t, p.provider.core.Mutations(""), writes, "nothing is written to Stripe")
+	})
+
 	t.Run("OR-J04-S108/a-replica-running-openrails-alone-joins-the-set-and-agrees", func(t *testing.T) {
 		w := newWorld(t)
 		set := newReplicaSet(t, w, 2, nil)
@@ -331,5 +430,76 @@ func TestReplicaSet(t *testing.T) {
 		var leaders int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_leader"}.Sanitize()).Scan(&leaders))
 		require.Equal(t, 1, leaders)
+	})
+}
+
+// duringRead lands a local change while a prune's provider read runs, as a
+// pull or webhook landing a row then would.
+type duringRead struct {
+	reconcile.RailFetcher
+	land func()
+}
+
+func (d duringRead) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
+	snap, err := d.RailFetcher.Fetch(ctx, params)
+	d.land()
+	return snap, err
+}
+
+// TestWithoutLeases covers what run_leases guarded that River's uniqueness
+// cannot: the operator's prune beside pulls and webhooks, and a paced
+// refresh beside the merchant's.
+func TestWithoutLeases(t *testing.T) {
+	t.Run("OR-J15-S137/prune-never-removes-a-row-that-landed-while-it-read-the-provider", func(t *testing.T) {
+		a, p, _ := nmiMembership(t)
+		sales := p.core.Sales()
+		require.Len(t, sales, 1)
+		sale := sales[0]
+		receipts, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		require.NoError(t, err)
+		require.Len(t, receipts.Items, 1)
+		receipt := receipts.Items[0]
+		since, until := sale.At.Add(-time.Hour), sale.At.Add(time.Hour)
+		// NMI no longer lists the sale, and its receipt lands while the prune
+		// reads NMI.
+		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Hidden = true })
+		landed := func(f reconcile.RailFetcher) reconcile.RailFetcher {
+			return duringRead{RailFetcher: f, land: func() {
+				_, err := a.pool.Exec(context.Background(), "UPDATE "+pgx.Identifier{a.schema, "payments"}.Sanitize()+" SET created_at = clock_timestamp() WHERE id = $1", receipt.ID.UUID())
+				require.NoError(t, err)
+			}}
+		}
+		plan := nmiPrune(t, a, since, until, nil, landed)
+		require.Empty(t, plan.PaymentIDs, "a row younger than the read is not one NMI dropped")
+		// The next prune reads after it landed: unlisted, it is excess.
+		require.Equal(t, []uuid.UUID{receipt.ID.UUID()}, nmiPrune(t, a, since, until, nil).PaymentIDs)
+	})
+
+	t.Run("OR-J38-S135/a-paced-refresh-of-a-psp-no-longer-paced-reads-nothing-and-the-merchants-refresh-reads-it", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
+		dataLink.SetClock(w.clock.Now)
+		ccbillRebills(t, w, dataLink, []time.Time{w.clock.Now().Truncate(time.Second).Add(-3 * time.Hour)})
+		// A sandbox account's DataLink is not paced: a paced refresh queued
+		// while it was is left with nothing to read.
+		rt := engine.Graph(w.engine).Runtime
+		refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
+			StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Verifier: worldVerifier(w), Log: slog.Default()}
+		psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		mid, psp := w.alpha.MerchantID().UUID(), psps.Items[0].ID.UUID()
+		before := len(dataLink.Requests())
+		paced := &riverjobs.PacedProviderRefreshWorker{Refresh: refresh}
+		require.NoError(t, paced.Work(t.Context(), &river.Job[riverjobs.PacedProviderRefreshArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.PacedProviderRefreshArgs{MerchantID: mid, PSPID: psp}}))
+		require.Len(t, dataLink.Requests(), before, "it reads nothing")
+		err = refresh.Work(t.Context(), &river.Job[riverjobs.ProviderRefreshRequestArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid}})
+		if err != nil {
+			var snooze *rivertype.JobSnoozeError
+			require.ErrorAs(t, err, &snooze)
+		}
+		require.Greater(t, len(dataLink.Requests()), before, "the merchant's refresh reads the account")
 	})
 }

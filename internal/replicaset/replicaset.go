@@ -58,6 +58,7 @@ type Member struct {
 	EventStore            string
 	MerchantConfigs       map[string]string
 	MerchantConfigDefault string
+	PublicURL             string
 
 	rdb redis.UniversalClient
 	log *slog.Logger
@@ -74,13 +75,14 @@ type Config struct {
 	Redis        redis.UniversalClient
 	// EventStore is the event store's id; empty without one.
 	EventStore string
+	PublicURL  string
 	Log        *slog.Logger
 }
 
 // NewMember is this process's member.
 func NewMember(c Config) *Member {
 	m := &Member{ID: uuidutil.NewV7(), Version: Version(), EventStore: c.EventStore, MerchantConfigs: map[string]string{},
-		MerchantConfigDefault: "undeclared", rdb: c.Redis, log: logx.Or(c.Log)}
+		MerchantConfigDefault: "undeclared", PublicURL: strings.TrimSpace(c.PublicURL), rdb: c.Redis, log: logx.Or(c.Log)}
 	if m.EventStore == "" {
 		m.EventStore = none
 	}
@@ -152,8 +154,12 @@ func (m *Member) Beat(ctx context.Context, q *gen.Queries) error {
 	if err != nil {
 		return err
 	}
+	var publicURL *string
+	if m.PublicURL != "" {
+		publicURL = &m.PublicURL
+	}
 	if err := q.BeatReplica(ctx, gen.BeatReplicaParams{ID: m.ID, Version: m.Version, Redis: redisID, EventStore: m.EventStore,
-		MerchantConfigs: configs, MerchantConfigDefault: m.MerchantConfigDefault}); err != nil {
+		MerchantConfigs: configs, MerchantConfigDefault: m.MerchantConfigDefault, PublicUrl: publicURL}); err != nil {
 		return fmt.Errorf("replica heartbeat: %w", err)
 	}
 	if _, err := q.DeleteStaleReplicas(ctx); err != nil {
@@ -290,10 +296,15 @@ func Report(live []gen.BillingReplica, slug string) []map[string]any {
 	return out
 }
 
-// Action is the finding's recommended action.
-func Action(what string) string {
+// Action is the finding's recommended action; held says the merchant's
+// provider writes wait.
+func Action(what string, held bool) string {
+	if !held {
+		return "The processes running OpenRails on this billing database run different builds: " + what +
+			". Nothing waits, but a job only the newer build knows waits for a replica running it: deploy every replica to the same version."
+	}
 	return "The processes running OpenRails on this billing database disagree on its " + what +
-		": every provider write of the merchant waits. Give every replica the same OpenRails version, Redis, ClickHouse and merchant configuration " +
+		": every provider write of the merchant waits. Give every replica the same Redis, ClickHouse and merchant configuration " +
 		"(or stop the one that differs); writes resume once they agree."
 }
 
