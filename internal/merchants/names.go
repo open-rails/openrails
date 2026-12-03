@@ -172,6 +172,16 @@ func (s *Service) MerchantEventNotices(ctx context.Context, id billing.MerchantI
 	return s.config.MerchantEventNotices(ctx, id)
 }
 
+// LoadMerchantConfig loads the merchant's configuration unless it has loaded
+// (db.MerchantConfig).
+func (s *Service) LoadMerchantConfig(ctx context.Context, id billing.MerchantID) error {
+	if s == nil || s.config == nil {
+		return nil
+	}
+	_, err := s.config.Get(ctx, id)
+	return err
+}
+
 // Of is the merchants service bound to d as its merchant configuration; nil
 // when none is.
 func Of(d *db.DB) *Service {
