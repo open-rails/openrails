@@ -46,7 +46,7 @@ func (q *Queries) CancelPriceMigration(ctx context.Context, arg CancelPriceMigra
 
 const countAppliedMigrationMoves = `-- name: CountAppliedMigrationMoves :one
 SELECT count(DISTINCT subscription_id) FROM billing.subscription_changes
-WHERE merchant_id = $1::uuid AND price_migration_id = $2::uuid
+WHERE merchant_id = $1::uuid AND price_migration_id = $2::uuid AND kind = 'price'
 `
 
 type CountAppliedMigrationMovesParams struct {
@@ -866,4 +866,80 @@ func (q *Queries) LockMigrationProduct(ctx context.Context, arg LockMigrationPro
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const recordBlockedMigrationMove = `-- name: RecordBlockedMigrationMove :exec
+INSERT INTO billing.subscription_changes (merchant_id, subscription_id, kind, occurred_at, decision, from_price_id, price_migration_id, origin, actor, executor)
+VALUES ($1::uuid, $2::uuid, 'price_migration_blocked', $3::timestamptz,
+        $4::text, $5::uuid, $6::uuid,
+        $7::text, $8::text, $9::text)
+ON CONFLICT (merchant_id, price_migration_id, subscription_id) WHERE kind = 'price_migration_blocked' DO NOTHING
+`
+
+type RecordBlockedMigrationMoveParams struct {
+	MerchantID       uuid.UUID
+	SubscriptionID   uuid.UUID
+	OccurredAt       time.Time
+	Reason           string
+	FromPriceID      uuid.UUID
+	PriceMigrationID uuid.UUID
+	Origin           *string
+	Actor            *string
+	Executor         *string
+}
+
+// A move that fell due and cannot be made, once per migration and subscription.
+func (q *Queries) RecordBlockedMigrationMove(ctx context.Context, arg RecordBlockedMigrationMoveParams) error {
+	_, err := q.db.Exec(ctx, recordBlockedMigrationMove,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.OccurredAt,
+		arg.Reason,
+		arg.FromPriceID,
+		arg.PriceMigrationID,
+		arg.Origin,
+		arg.Actor,
+		arg.Executor,
+	)
+	return err
+}
+
+const recordRailBlockedMigrationMoves = `-- name: RecordRailBlockedMigrationMoves :execrows
+INSERT INTO billing.subscription_changes (merchant_id, subscription_id, kind, occurred_at, decision, from_price_id, price_migration_id, origin, actor, executor)
+SELECT m.merchant_id, s.id, 'price_migration_blocked', $1::timestamptz, 'rail_requires_user_action', s.price_id, m.id,
+       $2::text, $3::text, $4::text
+FROM billing.price_migrations m
+JOIN billing.prices p ON p.merchant_id = m.merchant_id
+  AND (p.id = m.from_price_id
+       OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
+JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
+WHERE m.merchant_id = $5::uuid AND m.id = $6::uuid
+ON CONFLICT (merchant_id, price_migration_id, subscription_id) WHERE kind = 'price_migration_blocked' DO NOTHING
+`
+
+type RecordRailBlockedMigrationMovesParams struct {
+	OccurredAt time.Time
+	Origin     *string
+	Actor      *string
+	Executor   *string
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A new rule's cohort on CCBill and Solana, whom only the customer's own
+// redirect or signature moves: each move recorded blocked with the rule.
+func (q *Queries) RecordRailBlockedMigrationMoves(ctx context.Context, arg RecordRailBlockedMigrationMovesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordRailBlockedMigrationMoves,
+		arg.OccurredAt,
+		arg.Origin,
+		arg.Actor,
+		arg.Executor,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

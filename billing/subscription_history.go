@@ -101,7 +101,9 @@ type SubscriptionHistoryAttribution struct {
 // SubscriptionHistoryChange records actual card or retry changes, and kind
 // access: a provider read ending access a book supplied at the paid-through
 // it dated (GraceEndsAt from the book's end, absent when open-ended, to the
-// read's). A null card selection means following the default; default_card
+// read's). Kind price_migration_blocked is a price migration's move that
+// cannot be made: PriceMigrationID names it, From.PriceID is the price kept
+// and Decision why. A null card selection means following the default; default_card
 // describes that default's change, not confirmation that an external schedule
 // has applied it.
 type SubscriptionHistoryChange struct {
@@ -109,7 +111,8 @@ type SubscriptionHistoryChange struct {
 	Decision string                          `json:"decision,omitempty"`
 	From     SubscriptionHistoryBillingState `json:"from"`
 	To       SubscriptionHistoryBillingState `json:"to"`
-	// PriceMigrationID is the price migration a price change was the move of.
+	// PriceMigrationID is the price migration a price change was the move
+	// of, or whose move was blocked.
 	PriceMigrationID *PriceMigrationID `json:"price_migration_id,omitempty"`
 }
 
