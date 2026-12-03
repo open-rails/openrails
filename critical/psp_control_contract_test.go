@@ -261,6 +261,77 @@ func TestPSPControls(t *testing.T) {
 			})
 		}
 	})
+	t.Run("OR-J06-S163/a-duplicate-psp-whose-credential-is-removed-clears-its-incident", func(t *testing.T) {
+		for _, configuration := range []string{"file", "vault"} {
+			t.Run(configuration, func(t *testing.T) {
+				for _, variant := range []string{"duplicate-key-removed", "first-holder-key-removed"} {
+					t.Run(variant, func(t *testing.T) {
+						var a *authorityWorld
+						keys := []string{"nmi", "second"}
+						if configuration == "file" {
+							a, _ = newNMIWorld(t, func(w *world) {
+								m := cfgMerchant(w.cfg, "alpha")
+								m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
+								setCfgMerchant(&w.cfg, "alpha", m)
+							})
+						} else {
+							a, _ = newPSPWorld(t)
+							keys[0] = "first"
+							for _, key := range keys {
+								writeVaultDoc(t, a, "psps/"+key, map[string]any{
+									"rail": "nmi", "environment": "test", "gateway_id": key + "-gateway",
+									"secrets": map[string]any{"security_key": "critical-shared-nmi-key"},
+								})
+							}
+							eventually(t, func() bool {
+								return len(incidentsOf(t, a.alpha, incidents.ConfigInvalid, merchants.DuplicateAccount, "")) == 1
+							}, 10*time.Second, 50*time.Millisecond)
+						}
+						incident := duplicateAccount(t, a.world)
+						id, err := uuid.Parse(incident.ItemKey)
+						require.NoError(t, err)
+						duplicate, err := invoke[*billing.PSP](t.Context(), a.alpha, "GetPSP", billing.PSPID(id))
+						require.NoError(t, err)
+						removed := duplicate.Key
+						if variant == "first-holder-key-removed" {
+							removed = keys[0]
+							if removed == duplicate.Key {
+								removed = keys[1]
+							}
+						}
+						if configuration == "file" {
+							m := cfgMerchant(a.cfg, "alpha")
+							delete(m.PSPs[removed].Secrets, "security_key")
+							setCfgMerchant(&a.cfg, "alpha", m)
+							a.restart(t)
+						} else {
+							editVaultDoc(t, a, "psps/"+removed, func(doc map[string]any) {
+								delete(doc["secrets"].(map[string]any), "security_key")
+							})
+							eventually(t, func() bool {
+								closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
+								return err == nil && closed.State == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
+							}, 10*time.Second, 50*time.Millisecond)
+						}
+						closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
+						require.NoError(t, err)
+						require.Equal(t, billing.IncidentResolved, closed.State)
+						require.Empty(t, incidentItems(t, a.alpha, incident.ID))
+						require.Empty(t, incidentsOf(t, a.alpha, incidents.ConfigInvalid, merchants.DuplicateAccount, ""))
+						for _, key := range keys {
+							var duplicateCleared, fingerprintCleared bool
+							err := a.pool.QueryRow(t.Context(), "SELECT credential_duplicate_at IS NULL, credential_fingerprint IS NULL FROM "+pgx.Identifier{a.schema, "psps"}.Sanitize()+" WHERE merchant_id = $1 AND key = $2", a.alpha.MerchantID().UUID(), key).Scan(&duplicateCleared, &fingerprintCleared)
+							require.NoError(t, err)
+							require.True(t, duplicateCleared, key)
+							if configuration == "vault" {
+								require.Equal(t, key == removed, fingerprintCleared, key)
+							}
+						}
+					})
+				}
+			})
+		}
+	})
 	t.Run("OR-J06-S01/routing-binds-the-verified-account-and-currency", func(t *testing.T) {
 		a, p := newPSPWorld(t)
 		psp := takingPSP(t, a.alphaRemote, pspInput())

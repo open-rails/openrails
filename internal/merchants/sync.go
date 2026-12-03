@@ -400,7 +400,7 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 }
 
 // fingerprint keeps the PSP's account-credential fingerprint current: none
-// while archived, recomputed when the credential changed.
+// while archived or without a credential, recomputed when the credential changed.
 func (s *Service) fingerprint(ctx context.Context, tx pgx.Tx, id billing.MerchantID, row gen.BillingPsp, p merchantdocs.PSP, previous merchantdocs.Set) error {
 	q := gen.New(tx)
 	accountKey := AccountCredentialKey(p.Rail)
@@ -419,7 +419,11 @@ func (s *Service) fingerprint(ctx context.Context, tx pgx.Tx, id billing.Merchan
 	}
 	credential := strings.TrimSpace(p.Secrets[accountKey])
 	if credential == "" {
-		return nil
+		if err := q.ClearPSPCredentialFingerprint(ctx, gen.ClearPSPCredentialFingerprintParams{MerchantID: id.UUID(), ID: row.ID}); err != nil {
+			return err
+		}
+		_, err := incidents.ClearSubject(ctx, q, id.UUID(), incidents.ConfigInvalid, DuplicateAccount, row.ID.String())
+		return err
 	}
 	before := ""
 	for _, doc := range previous.PSPs {
