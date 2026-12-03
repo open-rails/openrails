@@ -238,24 +238,36 @@ func TestCompareNamesWhatStoppedEachSide(t *testing.T) {
 	slow.AddUS(2_000_000)
 	old := &WorldResult{Name: "scale",
 		Decisions: map[string]*Hist{"ramp-4000|hot|local|allowed": h, "ramp-4000|hot|cold|unavailable": slow},
-		Steps:     []Step{{Rate: 4000, Customers: 2000, Achieved: 4000, Seconds: 30, HotStored: 500, Unavailable: 1200, Load: &StepLoad{PGWriteXacts: 92, PGLockWaits: 941, PGLockWaitMaxMS: 1990}}},
+		Steps:     []Step{{Rate: 4000, Customers: 2000, Achieved: 4000, Seconds: 30, HotStored: 500, Unavailable: 1300, BacklogStart: 38_069, BacklogEnd: 56_953, Load: &StepLoad{PGWriteXacts: 92, PGLockWaits: 941, PGLockWaitMaxMS: 1990}}},
 		Checks: []Check{{Name: "step-4000/settles", Detail: "backlog grew"}, {Name: "step-4000/warm-p99", OK: true}, {Name: "stored-once/hot", OK: true},
 			{Name: "ramp-complete", Detail: "steps 150000 did not run"}}}
 	nw := &WorldResult{Name: "scale", Decisions: map[string]*Hist{"ramp-4000|hot|local|allowed": h},
-		Steps:  []Step{{Rate: 4000, Achieved: 4000, Seconds: 30, HotStored: 3990, Load: &StepLoad{PGWriteXacts: 30, RedisCommands: 4100}}, {Rate: 150_000, HotStored: 149_000, Load: &StepLoad{}}},
+		Steps:  []Step{{Rate: 4000, Achieved: 4000, Seconds: 30, HotStored: 3990, Load: &StepLoad{PGWriteXacts: 30, RedisCommands: 4100}}, {Rate: 150_000, Achieved: 150_000, Seconds: 30, HotStored: 149_000, Load: &StepLoad{}}},
 		Checks: []Check{{Name: "step-4000/settles", OK: true}, {Name: "step-150000/settles", OK: true}, {Name: "stored-once/hot", OK: true}, {Name: "ramp-complete", OK: true}}}
 	var b strings.Builder
 	compare(&b, "b", []side{{"e38cf4275", old}, {"rc", nw}})
 	out := b.String()
 	for _, want := range []string{
-		"| 4000 | e38cf4275 | 2000 | 4000 | 500 | 1998.85 | 0.00 | 1.0% | 92.0 |", "| 941 (1990) |", "| settles |",
+		"| 4000 | e38cf4275 | 2000 | 4000 | 500 | 1998.85 | 0.00 | 1.1% | 92.0 |", "| 941 (1990) |", "| settles, available |",
 		"| 4000 | rc | 0 | 4000 | 3990 | 0.04 |", "| 4100 | 0% | none |", "| 150000 | e38cf4275 | did not run |",
-		"| stopped by: the first step failing a criterion | 4000 events/s: settles: backlog grew | none |",
+		"| stopped by: the first step failing a criterion | 4000 events/s: settles: hot backlog 38069 → 56953 events over 30 s (unmeasured false); available: 1300 unavailable and 0 failed of 120000 decisions (at most 1%) | none |",
 		"| sustained: hot stored at the highest step meeting every step criterion | no step | 150000 events/s step: 149000/s |",
 		"| every step ran | no: ramp-complete: steps 150000 did not run | yes |",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("comparison lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestABacklogBelowZeroSettles(t *testing.T) {
+	if !(Step{Rate: 400, BacklogStart: -227, BacklogEnd: 48}).settles() {
+		t.Error("a backlog below zero, captures stored before their process reported them, did not settle")
+	}
+	if (Step{Rate: 400, BacklogUnmeasured: true}).settles() {
+		t.Error("an unmeasured backlog settled")
+	}
+	if (Step{Rate: 400, BacklogStart: 100, BacklogEnd: 2000}).settles() {
+		t.Error("a backlog that grew past three seconds of traffic settled")
 	}
 }

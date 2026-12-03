@@ -59,7 +59,7 @@ func compare(out io.Writer, world string, sides []side) {
 	slices.Sort(rates)
 	p("### World %s: %s", world, strings.Join(labels, " against "))
 	p("")
-	p("Per step, over its measured window; rates a second. Decision p99 is every hot decision's, whatever its path; warm is a decision made without waiting. Postgres counts the whole database, ClickHouse the world's database, Redis every client.")
+	p("Per step, over its measured window; rates a second. Decided and unavailable count every merchant's decisions, hot stored the hot merchant's events. Decision p99 is every hot decision's, whatever its path; warm is one made without waiting. Postgres counts the whole database, ClickHouse the world's database, Redis every client. Settles and available are judged here from each step's counts, alike for both harnesses.")
 	p("")
 	p("| hot events/s | system | hot customers | decided | hot stored | decision p99 ms | warm p99 ms | unavailable | write xacts | commits | tuples written | WAL MB | lock waits > 100 ms (longest ms) | ClickHouse parts in a partition | flush p99 ms | Redis commands | machine CPU | failed criteria |")
 	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -120,14 +120,33 @@ func compare(out io.Writer, world string, sides []side) {
 	})
 }
 
-// failedAt is the step criteria w failed at rate.
+// failedAt is the step criteria w failed at rate. Two are judged here from
+// the step's counts, alike for both harnesses: whether the backlog settled
+// (the P0 harness read a backlog below zero, which a process's once-a-second
+// report of its captures makes, as unmeasured) and whether decisions were
+// served (it did not check that).
 func failedAt(w *WorldResult, rate int) []Check {
+	i := slices.IndexFunc(w.Steps, func(st Step) bool { return st.Rate == rate })
+	if i < 0 {
+		return nil
+	}
+	st := w.Steps[i]
+	if st.BacklogStart == -1 && st.BacklogEnd == -1 {
+		st.BacklogUnmeasured = true
+	}
 	prefix := fmt.Sprintf("step-%d/", rate)
 	var out []Check
 	for _, c := range w.Checks {
-		if name, ok := strings.CutPrefix(c.Name, prefix); ok && !c.OK {
+		name, ok := strings.CutPrefix(c.Name, prefix)
+		if ok && !c.OK && name != "settles" && name != "available" {
 			out = append(out, Check{Name: name, Detail: c.Detail})
 		}
+	}
+	if !st.settles() {
+		out = append(out, Check{Name: "settles", Detail: fmt.Sprintf("hot backlog %d → %d events over %.0f s (unmeasured %v)", st.BacklogStart, st.BacklogEnd, st.Seconds, st.BacklogUnmeasured)})
+	}
+	if ok, detail := st.served(); !ok {
+		out = append(out, Check{Name: "available", Detail: detail})
 	}
 	return out
 }
