@@ -107,7 +107,6 @@ export function createMutations(
     putUsageMeter,
     previewPriceMigration,
     previewSubscriptionChange,
-    applyCatalog,
     refundPayment,
     createPriceMigration,
     resolveIncident,
@@ -468,15 +467,6 @@ export function createMutations(
           reason: string
         }) => revokeProductAccess(grantId, reason),
         onSuccess: invalidateTreeOnSuccess(queryClient, customerKey),
-      })
-    },
-    applyCatalog: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      return mutationOptions({
-        mutationKey: [...keys.catalog(), "apply"],
-        mutationFn: (request: { document: string; idempotencyKey: string }) =>
-          applyCatalog(request.document, request.idempotencyKey),
-        onSuccess: invalidateTreeOnSuccess(queryClient, keys.catalog()),
       })
     },
     createProduct: (queryClient: QueryClient) => {

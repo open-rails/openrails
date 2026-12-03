@@ -93,10 +93,16 @@ export function useMerchantConfigEdits(): boolean {
   )
 }
 
-// useCatalogWrites reports whether the caller may edit the catalog: the
-// catalog area is theirs.
+// useCatalogWrites reports whether the caller may edit the catalog here: the
+// catalog area is theirs and the catalog is the dashboard's, not a file's.
 export function useCatalogWrites(): boolean {
-  return useAccess()?.catalog === "update"
+  const access = useAccess()
+  return access?.catalog === "update" && access.catalog_source === "dashboard"
+}
+
+// useCatalogFromFile reports a catalog that comes from a file: read-only here.
+export function useCatalogFromFile(): boolean {
+  return useAccess()?.catalog_source === "file"
 }
 
 // useMerchantConfig reports the merchant's own configuration: PSPs, settings

@@ -300,6 +300,8 @@ pkg openrails/billing, const CatalogObjectLimit CatalogObjectKind = "limit"
 pkg openrails/billing, const CatalogObjectMeter CatalogObjectKind = "meter"
 pkg openrails/billing, const CatalogObjectPrice CatalogObjectKind = "price"
 pkg openrails/billing, const CatalogObjectProduct CatalogObjectKind = "product"
+pkg openrails/billing, const CatalogSourceDashboard CatalogSource = "dashboard"
+pkg openrails/billing, const CatalogSourceFile CatalogSource = "file"
 pkg openrails/billing, const ChannelManual PaymentChannel = "manual"
 pkg openrails/billing, const ChannelRail PaymentChannel = "rail"
 pkg openrails/billing, const ChargeFailed ChargeOutcome = "failed"
@@ -332,7 +334,10 @@ pkg openrails/billing, const CodeCardAttemptsBlocked ErrorCode = "card_attempts_
 pkg openrails/billing, const CodeCardDeclined ErrorCode = "card_declined"
 pkg openrails/billing, const CodeCardNotSaved ErrorCode = "card_not_saved"
 pkg openrails/billing, const CodeCardRequiresHTTPS ErrorCode = "card_requires_https"
+pkg openrails/billing, const CodeCatalogApplyFailed ErrorCode = "catalog_apply_failed"
 pkg openrails/billing, const CodeCatalogBenefitOverlap ErrorCode = "catalog_benefit_overlap"
+pkg openrails/billing, const CodeCatalogManagedByDashboard ErrorCode = "catalog_managed_by_dashboard"
+pkg openrails/billing, const CodeCatalogManagedByFile ErrorCode = "catalog_managed_by_file"
 pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_revision_conflict"
 pkg openrails/billing, const CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
 pkg openrails/billing, const CodeCheckoutSessionNotPayable ErrorCode = "checkout_session_not_payable"
@@ -1104,7 +1109,7 @@ pkg openrails/billing, method (Card) MarshalBinary() ([]byte, error)
 pkg openrails/billing, method (Card) MarshalJSON() ([]byte, error)
 pkg openrails/billing, method (Card) MarshalText() ([]byte, error)
 pkg openrails/billing, method (Card) String() string
-pkg openrails/billing, method (CatalogConflict) String() string
+pkg openrails/billing, method (CatalogFailure) Name() string
 pkg openrails/billing, method (CheckoutSessionID) IsZero() bool
 pkg openrails/billing, method (CheckoutSessionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (CheckoutSessionID) String() string
@@ -1253,6 +1258,7 @@ pkg openrails/billing, type AdminAccess struct
 pkg openrails/billing, type AdminAccess struct, Admin AccessLevel `json:"admin"`
 pkg openrails/billing, type AdminAccess struct, ApplicationPermissions []Permission `json:"application_permissions"`
 pkg openrails/billing, type AdminAccess struct, Catalog AccessLevel `json:"catalog"`
+pkg openrails/billing, type AdminAccess struct, CatalogSource CatalogSource `json:"catalog_source"`
 pkg openrails/billing, type AdminAccess struct, MerchantConfig AccessLevel `json:"merchant_config"`
 pkg openrails/billing, type AdminAccess struct, Metrics bool `json:"metrics"`
 pkg openrails/billing, type AdminAccess struct, PendingActions AccessLevel `json:"pending_actions"`
@@ -1450,8 +1456,8 @@ pkg openrails/billing, type CatalogApplicationReceipt struct, ApplicationID stri
 pkg openrails/billing, type CatalogApplicationReceipt struct, AppliedRevision int64 `json:"applied_revision"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, BaseRevision int64 `json:"base_revision"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, Changes []CatalogChange `json:"changes"`
-pkg openrails/billing, type CatalogApplicationReceipt struct, Conflicts []CatalogConflict `json:"conflicts"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, EntitlementChanges []EntitlementChange `json:"entitlement_changes"`
+pkg openrails/billing, type CatalogApplicationReceipt struct, Failed []CatalogFailure `json:"failed"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, PricesChanged int `json:"prices_changed"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, ProductsChanged int `json:"products_changed"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, Warnings []CatalogWarning `json:"warnings"`
@@ -1461,18 +1467,17 @@ pkg openrails/billing, type CatalogChange struct, Key string `json:"key"`
 pkg openrails/billing, type CatalogChange struct, Object CatalogObjectKind `json:"object"`
 pkg openrails/billing, type CatalogChange struct, ProductKey *string `json:"product_key"`
 pkg openrails/billing, type CatalogChange struct, Revision int64 `json:"revision"`
-pkg openrails/billing, type CatalogConflict struct
-pkg openrails/billing, type CatalogConflict struct, CurrentRevision *int64 `json:"current_revision"`
-pkg openrails/billing, type CatalogConflict struct, ExpectedRevision *int64 `json:"expected_revision"`
-pkg openrails/billing, type CatalogConflict struct, Key string `json:"key"`
-pkg openrails/billing, type CatalogConflict struct, Object CatalogObjectKind `json:"object"`
-pkg openrails/billing, type CatalogConflict struct, ProductKey *string `json:"product_key"`
+pkg openrails/billing, type CatalogFailure struct
+pkg openrails/billing, type CatalogFailure struct, Key string `json:"key"`
+pkg openrails/billing, type CatalogFailure struct, Message string `json:"message"`
+pkg openrails/billing, type CatalogFailure struct, Object CatalogObjectKind `json:"object"`
+pkg openrails/billing, type CatalogFailure struct, ProductKey *string `json:"product_key"`
 pkg openrails/billing, type CatalogObjectKind string
+pkg openrails/billing, type CatalogSource string
 pkg openrails/billing, type CatalogWarning struct
 pkg openrails/billing, type CatalogWarning struct, Key string `json:"key"`
 pkg openrails/billing, type CatalogWarning struct, Message string `json:"message"`
 pkg openrails/billing, type CatalogWarning struct, ProductKey string `json:"product_key"`
-pkg openrails/billing, type CatalogWarning struct, Refused bool `json:"refused"`
 pkg openrails/billing, type ChangeSubscriptionParams struct
 pkg openrails/billing, type ChangeSubscriptionParams struct, PriceID *PriceID `json:"price_id,omitempty"`
 pkg openrails/billing, type ChangeSubscriptionParams struct, Quantity *int `json:"quantity,omitempty"`
@@ -2084,6 +2089,7 @@ pkg openrails/billing, type ErrorCodeInfo struct, Meaning string
 pkg openrails/billing, type ErrorCodeInfo struct, Status int
 pkg openrails/billing, type ErrorCodeInfo struct, Type ErrorType
 pkg openrails/billing, type ErrorDetails struct
+pkg openrails/billing, type ErrorDetails struct, CatalogReceipt *CatalogApplicationReceipt `json:"catalog_receipt,omitempty"`
 pkg openrails/billing, type ErrorDetails struct, CheckoutSession *CheckoutSession `json:"checkout_session,omitempty"`
 pkg openrails/billing, type ErrorDetails struct, Code ErrorCode `json:"code"`
 pkg openrails/billing, type ErrorDetails struct, Invoice *Invoice `json:"invoice,omitempty"`
@@ -2572,6 +2578,7 @@ pkg openrails/billing, type MerchantConfigurationState struct, Revision int64 `j
 pkg openrails/billing, type MerchantConfigurationState struct, embedded MerchantSettings
 pkg openrails/billing, type MerchantControls struct
 pkg openrails/billing, type MerchantControls struct, BookArmed bool `json:"book_armed"`
+pkg openrails/billing, type MerchantControls struct, CatalogSource CatalogSource `json:"catalog_source"`
 pkg openrails/billing, type MerchantControls struct, ChangedAt *time.Time `json:"changed_at"`
 pkg openrails/billing, type MerchantControls struct, ChangedBy *string `json:"changed_by"`
 pkg openrails/billing, type MerchantControls struct, DestructiveArmed bool `json:"destructive_armed"`
@@ -4002,6 +4009,7 @@ pkg openrails/billing, type UpdateMerchantConfigurationParams struct, DisplayNam
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct, ExpectedRevision *int64 `json:"expected_revision"`
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct, embedded *MerchantSettings
 pkg openrails/billing, type UpdateMerchantControlsParams struct
+pkg openrails/billing, type UpdateMerchantControlsParams struct, CatalogSource catalog.Field[CatalogSource] `json:"catalog_source,omitzero"`
 pkg openrails/billing, type UpdateMerchantControlsParams struct, DestructiveArmed catalog.Field[bool] `json:"destructive_armed,omitzero"`
 pkg openrails/billing, type UpdateMerchantControlsParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type UpdateMerchantControlsParams struct, RebillsHeld catalog.Field[bool] `json:"rebills_held,omitzero"`
@@ -4340,7 +4348,6 @@ pkg openrails/catalog, type Aggregation string
 pkg openrails/catalog, type Application struct
 pkg openrails/catalog, type Application struct, DefaultEntitlements Field[[]string] `json:"default_entitlements,omitzero"`
 pkg openrails/catalog, type Application struct, EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
-pkg openrails/catalog, type Application struct, ExpectedCatalogRevision *int64 `json:"expected_catalog_revision,omitempty"`
 pkg openrails/catalog, type Application struct, Limits map[string]ApplyLimit `json:"limits,omitempty"`
 pkg openrails/catalog, type Application struct, Meters map[string]ApplyMeter `json:"meters,omitempty"`
 pkg openrails/catalog, type Application struct, Products map[string]ApplyProduct `json:"products,omitempty"`
@@ -4356,7 +4363,6 @@ pkg openrails/catalog, type ApplyFixedPrice struct, SellVia Field[[]SellVia] `js
 pkg openrails/catalog, type ApplyFixedPrice struct, UnitAmount Field[int64] `json:"unit_amount,omitzero"`
 pkg openrails/catalog, type ApplyLimit struct
 pkg openrails/catalog, type ApplyLimit struct, Capacity Field[Capacity] `json:"capacity,omitzero"`
-pkg openrails/catalog, type ApplyLimit struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/catalog, type ApplyLimit struct, Meter Field[string] `json:"meter,omitzero"`
 pkg openrails/catalog, type ApplyLimit struct, Overrun Field[Overrun] `json:"overrun,omitzero"`
 pkg openrails/catalog, type ApplyLimit struct, Reset Field[LimitReset] `json:"reset,omitzero"`
@@ -4364,14 +4370,12 @@ pkg openrails/catalog, type ApplyLimit struct, Unit Field[string] `json:"unit,om
 pkg openrails/catalog, type ApplyMeter struct
 pkg openrails/catalog, type ApplyMeter struct, Aggregation Field[Aggregation] `json:"aggregation,omitzero"`
 pkg openrails/catalog, type ApplyMeter struct, EventType Field[string] `json:"event_type,omitzero"`
-pkg openrails/catalog, type ApplyMeter struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/catalog, type ApplyMeter struct, GroupBy Field[map[string]string] `json:"group_by,omitzero"`
 pkg openrails/catalog, type ApplyMeter struct, Unit Field[string] `json:"unit,omitzero"`
 pkg openrails/catalog, type ApplyMeter struct, ValueProperty Field[string] `json:"value_property,omitzero"`
 pkg openrails/catalog, type ApplyPrice struct
 pkg openrails/catalog, type ApplyPrice struct, Archived Field[bool] `json:"archived,omitzero"`
 pkg openrails/catalog, type ApplyPrice struct, Currency Field[Currency] `json:"currency,omitzero"`
-pkg openrails/catalog, type ApplyPrice struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/catalog, type ApplyPrice struct, ID string `json:"id,omitempty"`
 pkg openrails/catalog, type ApplyPrice struct, Kind PriceKind `json:"kind"`
 pkg openrails/catalog, type ApplyPrice struct, Metered *MeteredPrice `json:"metered,omitempty"`
@@ -4382,7 +4386,6 @@ pkg openrails/catalog, type ApplyProduct struct, CreditGrant Field[CreditGrantSp
 pkg openrails/catalog, type ApplyProduct struct, Description Field[string] `json:"description,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, DisplayName Field[string] `json:"display_name,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, Entitlements Field[[]string] `json:"entitlements,omitzero"`
-pkg openrails/catalog, type ApplyProduct struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/catalog, type ApplyProduct struct, Ownership Field[Ownership] `json:"ownership,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, Prices map[string]ApplyPrice `json:"prices,omitempty"`
 pkg openrails/catalog, type ApplyProduct struct, ProviderPrices map[string]ApplyProviderPrice `json:"provider_prices,omitempty"`
@@ -4394,7 +4397,6 @@ pkg openrails/catalog, type ApplyProviderPrice struct, AccessDurationHours Field
 pkg openrails/catalog, type ApplyProviderPrice struct, Archived Field[bool] `json:"archived,omitzero"`
 pkg openrails/catalog, type ApplyProviderPrice struct, BillingIntervalHours *int `json:"billing_interval_hours,omitempty"`
 pkg openrails/catalog, type ApplyProviderPrice struct, Currency Currency `json:"currency,omitempty"`
-pkg openrails/catalog, type ApplyProviderPrice struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/catalog, type ApplyProviderPrice struct, FlexID string `json:"flex_id,omitempty"`
 pkg openrails/catalog, type ApplyProviderPrice struct, OneOff bool `json:"one_off,omitempty"`
 pkg openrails/catalog, type ApplyProviderPrice struct, PSP string `json:"psp"`

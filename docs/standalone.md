@@ -741,6 +741,7 @@ Change them with the CLI, the console (Settings, PSPs: root or the merchant's ow
 | `openrails merchant writes full\|limited\|readonly` | how much OpenRails writes to the merchant's providers |
 | `openrails merchant rebills hold\|release` | whether the charges OpenRails initiates wait |
 | `openrails merchant destructive arm\|disarm` | whether destructive convergence runs |
+| `openrails merchant catalog file\|dashboard` | the catalog's one writer: a file `openrails catalog apply` applies (every merchant starts there), or the dashboard; switching keeps the catalog as it is |
 
 **Writes.** In a copy of the billing book every merchant is readonly whatever its writes say ([one billing database](#one-billing-database)). A billing export leaves its source readonly and an import lands readonly, rebills held and disarmed.
 
@@ -1038,7 +1039,7 @@ the merchant the token is bound to.
 | `openrails dump-merchant-config --slug NAME [--out]` | print a merchant's configuration as manifest YAML, without credentials |
 | `openrails get-merchant-config --merchant NAME` | read a merchant's configuration through the client (remote: `--server-url`, `--token-file`) |
 | `openrails apply-merchant-config --merchant NAME --file PATH` | apply configuration metadata by revision (Vault only) |
-| `openrails catalog apply FILE --merchant NAME` | apply a catalog document; startup never does |
+| `openrails catalog apply FILE --merchant NAME` | make the catalog the file: what it declares, whole, and what it drops archived; startup never does |
 | `openrails billing export`, `openrails billing import`, `openrails billing prepare-target` | move one merchant's billing ([backup and restore](#backup-and-restore)) |
 | `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a renamed merchant answers only at its new name |
 | `openrails merchant controls`, `merchant writes`, `merchant rebills`, `merchant destructive` | a merchant's controls ([merchant controls](#merchant-controls)) |

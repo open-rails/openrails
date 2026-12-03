@@ -120,7 +120,7 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 | `Migrate` | move the subscribers of one price, or every version of a price key, to another at their renewals |
 
 
-The database is the catalog. It changes by **documents** an operator applies (`Apply`, [the guide's example](guide.md#a-minimal-integration)) and by **edits** in the console and over HTTP, usable together. Starting OpenRails never applies one.
+The database is the catalog. Each merchant's catalog has one writer, its `catalog_source` control: `file` (the default), where an operator applies **documents** (`Apply`, [the guide's example](guide.md#a-minimal-integration)) and the catalog routes refuse writes (`409 catalog_managed_by_file`), or `dashboard`, where the console and HTTP **edit** it and applying a document is refused (`409 catalog_managed_by_dashboard`). `Merchant().UpdateControls` or `openrails merchant catalog file|dashboard` switches it; the catalog stays as it is. Starting OpenRails never applies one.
 
 
 Products, prices, meters and limits are maps keyed by stable keys you choose. `entitlements` are plain strings your app gives meaning to; `default_entitlements` grants keys to every customer and `tier_entitlements` to each trust tier's customers, product or not, and a key naming a limit grants it ([limits](#limits-and-the-gate)); `required_entitlements` must already be held to buy, to change a subscription into the product and to record a payment of an invoice for it, held when the customer paid (`403 entitlement_required`); `tier_group` and `tier_rank` make a plan family that upgrades and downgrades within itself; `credit_grant` makes a product top up a balance. A price's `amount` is `9.99 USD`; `billing_interval` (`30 days`, or `1 month` for a calendar month that keeps the billing day) makes it recurring; `access_duration` defaults to the interval, or `forever` for a one-off; `quantity: {min, max}` sells seats; `customer_amount` lets the buyer name the amount; `sell_via` restricts it to `card` or `solana`.
@@ -131,40 +131,35 @@ if err != nil {
 	return err
 }
 receipt, err := shop.Catalog().Apply(ctx, products)
-if err != nil {
-	return err
+if receipt != nil {
+	if _, werr := io.WriteString(out, receipt.String()); werr != nil {
+		return werr
+	}
 }
-if _, err := io.WriteString(out, receipt.String()); err != nil {
-	return err
-}
-if n := len(receipt.Conflicts); n > 0 {
-	return fmt.Errorf("%s skipped %d object(s) with stale revisions", path, n)
-}
-return nil
+return err
 ```
 
-Start an edit with `GET /v1/catalog/document`. Each product, price key, meter and limit carries its current `expected_revision`. With a matching revision, its requested changes apply together. Omit the revision or use zero to create an absent object. An equal declaration changes nothing, so a bootstrap file can safely repeat an unchanged entry.
+A document is the whole catalog. Applying it makes each product, price key, meter, limit and grant it declares match its declaration, whole: an omitted field is its default. A product or price key it does not declare is archived, never deleted; a meter or limit it does not declare is kept. Applying it again changes nothing. `GET /v1/catalog/document` reads the catalog as a document that applies back unchanged: the start of a file for a merchant moving from the dashboard. `DELETE /v1/catalog/products/{id}` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one; the `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
 
-A stale declaration appears in the receipt's `Conflicts` with the expected and current revisions. Other valid entries still apply. Read the current catalog and reapply the intended changes with its revisions. Applying a document again reconciles it with the catalog as it is then, so a retry never repeats a change. Over HTTP, a retry with the first request's `Idempotency-Key` answers its receipt.
+Objects apply independently. One that fails (a price no method can sell, a provider that does not answer for a new provider price, a write that refuses it) is named in the receipt's `Failed`, the others apply, and `Apply` answers the receipt with a `catalog_apply_failed` `*billing.StatusError` whose `CatalogReceipt` it is (`422` over HTTP). Fix the file and apply it again. Over HTTP, a retry with the first request's `Idempotency-Key` answers its receipt.
 
-Omitted objects and fields stay unchanged. To retire a product or price, set `archived: true` with its current revision. `DELETE /v1/catalog/products/{id}` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one. `expected_revision` refers to the price key's revision. The `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
+`default_entitlements` and `tier_entitlements` replace the list they name. `entitlement_replacements` renames or removes entitlement keys across products in one operation, before product declarations: a key's holders keep it under its new name.
 
-`default_entitlements` and `tier_entitlements` replace the list they name; changing a stored list takes `expected_catalog_revision`, else the receipt reports a `grant` conflict. `entitlement_replacements` renames or removes entitlement keys across products in one operation. It uses the exported `expected_catalog_revision` and runs before product declarations. A stale revision skips the entire replacement while independent declarations remain eligible.
-
-A product added from code is a one-product document:
+A catalog built from code is one document holding every product:
 
 ```go guide:create-price
-return shop.Catalog().Apply(ctx, &catalog.Application{
-	SchemaVersion: catalog.ApplicationSchemaVersion,
-	Products: map[string]catalog.ApplyProduct{"post-" + slug: { // documents merge: other products stay as they are
-		DisplayName: catalog.Value(title),
+products := map[string]catalog.ApplyProduct{}
+for _, post := range posts {
+	products["post-"+post.Slug] = catalog.ApplyProduct{
+		DisplayName: catalog.Value(post.Title),
 		Prices: map[string]catalog.ApplyPrice{"usd": { // the price key; the id becomes post-<slug>:usd:v1
 			Kind:            catalog.PriceFixed,
 			Currency:        catalog.Value(catalog.Currency("USD")),
 			ApplyFixedPrice: &catalog.ApplyFixedPrice{UnitAmount: catalog.Value(int64(4_990_000))}, // $4.99 in USD micros
 		}},
-	}},
-})
+	}
+}
+return shop.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: products})
 ```
 
 A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). No public route reads the catalog: your server reads it and puts products in its own pages with `billing.BuyerPrices`. A price migration moves each subscription at its first renewal on or after `EffectiveAt`, a renewal later for a rise inside the merchant's `reprice_notice_window_days` unless acknowledged, and blocks subscriptions a provider cannot move (CCBill, Solana). It archives its sources; a source it could not archive is in `Warnings`. Per-object edits (products, prices, meters, limits, provider prices), the editable snapshot, price history and verification are the console's and HTTP's ([HTTP-only](#http-only-operations)).

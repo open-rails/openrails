@@ -2558,7 +2558,7 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Applying a document again reconciles it with the catalog as it is then. Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
+        "description": "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole (an omitted field is its default), and each product and price key it does not declare is archived. Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, its error's catalog_receipt naming it in Failed beside what applied. A merchant whose catalog source is the dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2613,22 +2613,16 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
-          "catalog_benefit_overlap",
+          "catalog_apply_failed",
+          "catalog_managed_by_dashboard",
           "catalog_revision_conflict",
           "currency_unsupported",
           "event_store_required",
           "idempotency_key_in_use",
           "idempotency_key_reused",
-          "meter_in_use",
           "meter_price_conflict",
-          "price_not_sellable",
-          "product_not_found",
-          "product_tier_group_conflict",
-          "product_tier_group_in_use",
           "resource_conflict",
-          "revision_mismatch",
-          "service_unavailable",
-          "usage_meter_not_found"
+          "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -2642,7 +2636,7 @@
           "catalog"
         ],
         "operationId": "GetCatalogDocument",
-        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Each declaration carries its current expected_revision. Without the event store it leaves out meters, limits and metered prices.",
+        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields not at their default; a price key is its current version, and an archived key with earlier versions names that version by id. Without the event store it leaves out meters, limits and metered prices.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2819,6 +2813,7 @@
           "root": "root:catalog:read"
         },
         "x-openrails-errors": [
+          "catalog_managed_by_file",
           "invalid_param",
           "meter_in_use",
           "meter_price_conflict",
@@ -2891,6 +2886,7 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
+          "catalog_managed_by_file",
           "currency_unsupported",
           "invalid_param",
           "meter_in_use",
@@ -2960,6 +2956,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "currency_unsupported",
           "product_not_found",
           "product_tier_group_conflict",
@@ -3109,6 +3106,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
@@ -3174,6 +3172,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
@@ -3246,6 +3245,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "currency_unsupported",
           "product_not_found",
           "product_tier_group_conflict",
@@ -3310,6 +3310,7 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
+          "catalog_managed_by_file",
           "product_in_use",
           "product_not_found",
           "revision_mismatch"
@@ -3375,6 +3376,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "currency_unsupported",
           "event_store_required",
           "price_key_cadence_conflict",
@@ -3534,6 +3536,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3603,6 +3606,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3671,6 +3675,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3745,6 +3750,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3812,6 +3818,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3910,6 +3917,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -8651,6 +8659,7 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
+          "catalog_managed_by_file",
           "catalog_revision_conflict",
           "invalid_param",
           "limit_not_found",
@@ -14990,6 +14999,13 @@
           "scope_id": {
             "type": "string"
           },
+          "catalog_source": {
+            "type": "string",
+            "enum": [
+              "dashboard",
+              "file"
+            ]
+          },
           "application_permissions": {
             "type": "array",
             "items": {
@@ -15042,6 +15058,7 @@
           "pending_actions",
           "metrics",
           "scope_id",
+          "catalog_source",
           "application_permissions"
         ]
       },
@@ -15278,9 +15295,6 @@
           "schema_version": {
             "type": "integer"
           },
-          "expected_catalog_revision": {
-            "type": "integer"
-          },
           "entitlement_replacements": {
             "type": "array",
             "items": {
@@ -15417,9 +15431,6 @@
       "ApplyLimit": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "meter": {
             "oneOf": [
               {
@@ -15479,9 +15490,6 @@
       "ApplyMeter": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "event_type": {
             "oneOf": [
               {
@@ -15548,9 +15556,6 @@
       "ApplyPrice": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "id": {
             "type": "string"
           },
@@ -15705,9 +15710,6 @@
       "ApplyProduct": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "display_name": {
             "oneOf": [
               {
@@ -15812,9 +15814,6 @@
       "ApplyProviderPrice": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "psp": {
             "type": "string"
           },
@@ -16830,10 +16829,10 @@
               "$ref": "#/components/schemas/CatalogChange"
             }
           },
-          "conflicts": {
+          "failed": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/CatalogConflict"
+              "$ref": "#/components/schemas/CatalogFailure"
             }
           },
           "warnings": {
@@ -16851,7 +16850,7 @@
           "prices_changed",
           "entitlement_changes",
           "changes",
-          "conflicts",
+          "failed",
           "warnings"
         ]
       },
@@ -16900,7 +16899,7 @@
           "revision"
         ]
       },
-      "CatalogConflict": {
+      "CatalogFailure": {
         "type": "object",
         "properties": {
           "object": {
@@ -16927,33 +16926,15 @@
               }
             ]
           },
-          "expected_revision": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "current_revision": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "message": {
+            "type": "string"
           }
         },
         "required": [
           "object",
           "key",
           "product_key",
-          "expected_revision",
-          "current_revision"
+          "message"
         ]
       },
       "CatalogWarning": {
@@ -16965,9 +16946,6 @@
           "product_key": {
             "type": "string"
           },
-          "refused": {
-            "type": "boolean"
-          },
           "message": {
             "type": "string"
           }
@@ -16975,7 +16953,6 @@
         "required": [
           "key",
           "product_key",
-          "refused",
           "message"
         ]
       },
@@ -20036,7 +20013,10 @@
               "card_declined",
               "card_not_saved",
               "card_requires_https",
+              "catalog_apply_failed",
               "catalog_benefit_overlap",
+              "catalog_managed_by_dashboard",
+              "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
@@ -20223,6 +20203,9 @@
           },
           "checkout_session": {
             "$ref": "#/components/schemas/CheckoutSession"
+          },
+          "catalog_receipt": {
+            "$ref": "#/components/schemas/CatalogApplicationReceipt"
           }
         },
         "required": [
@@ -22598,6 +22581,13 @@
           "destructive_armed": {
             "type": "boolean"
           },
+          "catalog_source": {
+            "type": "string",
+            "enum": [
+              "dashboard",
+              "file"
+            ]
+          },
           "book_armed": {
             "type": "boolean"
           },
@@ -22648,6 +22638,7 @@
           "writes",
           "rebills_held",
           "destructive_armed",
+          "catalog_source",
           "book_armed",
           "first_pull_completed_at",
           "changed_by",
@@ -29657,6 +29648,20 @@
               }
             ]
           },
+          "catalog_source": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "dashboard",
+                  "file"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reason": {
             "type": "string"
           }
@@ -31090,10 +31095,25 @@
       "type": "invalid_request_error",
       "meaning": "Card data is accepted only over HTTPS."
     },
+    "catalog_apply_failed": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed."
+    },
     "catalog_benefit_overlap": {
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group."
+    },
+    "catalog_managed_by_dashboard": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file."
+    },
+    "catalog_managed_by_file": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard."
     },
     "catalog_revision_conflict": {
       "status": 409,

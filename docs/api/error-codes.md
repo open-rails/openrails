@@ -28,7 +28,10 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_declined` | 402 | `card_error` | The provider declined the card; metadata.decline_reason says why. |
 | `card_not_saved` | 409 | `api_error` | The card was not saved; enter it again. |
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
+| `catalog_apply_failed` | 422 | `invalid_request_error` | Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
+| `catalog_managed_by_dashboard` | 409 | `invalid_request_error` | The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file. |
+| `catalog_managed_by_file` | 409 | `invalid_request_error` | The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
 | `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or its payment is processing. |
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired. |

@@ -159,12 +159,9 @@ export const billingAdminMessages = {
   Applied: "Applied",
   Apply: "Apply",
   "Apply again": "Apply again",
-  "Apply catalog": "Apply catalog",
-  "Apply catalog changes": "Apply catalog changes",
   "Apply filters": "Apply filters",
   "Apply import": "Apply import",
   "Apply queued": "Apply queued",
-  "Apply reviewed batch": "Apply reviewed batch",
   "Approvals and dismissals need a signed-in person: an API key or service token cannot decide them.":
     "Approvals and dismissals need a signed-in person: an API key or service token cannot decide them.",
   Approve: "Approve",
@@ -178,7 +175,6 @@ export const billingAdminMessages = {
   Back: "Back",
   "Back to metering": "Back to metering",
   Balance: "Balance",
-  "Batch receipt": "Batch receipt",
   Billing: "Billing",
   "Below ": "Below ",
   "Billing contacts": "Billing contacts",
@@ -193,13 +189,15 @@ export const billingAdminMessages = {
   Card: "Card",
   "Card verifications": "Card verifications",
   Catalog: "Catalog",
-  "Catalog document": "Catalog document",
   "Catalog updates are disabled. Meter definitions and rates are visible here; changes require the host operator.":
     "Catalog updates are disabled. Meter definitions and rates are visible here; changes require the host operator.",
   "Catalog updates are disabled. The console is read-only.":
     "Catalog updates are disabled. The console is read-only.",
   "Catalog updates are unavailable. You can still browse products and prices.":
     "Catalog updates are unavailable. You can still browse products and prices.",
+  "The catalog comes from a file": "The catalog comes from a file",
+  "This catalog comes from a file: change the file and apply it. You can still browse products and prices.":
+    "This catalog comes from a file: change the file and apply it. You can still browse products and prices.",
   "Category / reason": "Category / reason",
   Change: "Change",
   "Choose a price": "Choose a price",
@@ -401,7 +399,6 @@ export const billingAdminMessages = {
     "Dunning recovery by retry (share of failed cycles)",
   "Dunning recovery rate": "Dunning recovery rate",
   Edit: "Edit",
-  "Edit batch": "Edit batch",
   "Edit definition": "Edit definition",
   "Edit widget": "Edit widget",
   Effective: "Effective",
@@ -519,7 +516,6 @@ export const billingAdminMessages = {
   "Never expires": "Never expires",
   New: "New",
   "New amount (major units)": "New amount (major units)",
-  "New batch": "New batch",
   "New cards by AVS result": "New cards by AVS result",
   "New cards by CVV result": "New cards by CVV result",
   "New purchase on this rail is refused until another PSP is armed. Existing subscriptions, refunds and webhooks keep using this one.":
@@ -608,8 +604,6 @@ export const billingAdminMessages = {
   Package: "Package",
   "Package price": "Package price",
   Paid: "Paid",
-  "Paste a JSON or YAML catalog batch; products, prices and meters are maps keyed by their key. Each product, price and meter applies whole, unless a field it names was set differently by an edit: it is skipped and listed, and the rest applies. A batch that applied whole is remembered; retries preserve later catalog edits. Omitted records stay unchanged unless prune is true, which archives the omitted ones only batches set.":
-    "Paste a JSON or YAML catalog batch; products, prices and meters are maps keyed by their key. Each product, price and meter applies whole, unless a field it names was set differently by an edit: it is skipped and listed, and the rest applies. A batch that applied whole is remembered; retries preserve later catalog edits. Omitted records stay unchanged unless prune is true, which archives the omitted ones only batches set.",
   Paying: "Paying",
   "Paying, no access": "Paying, no access",
   Payment: "Payment",
@@ -740,7 +734,6 @@ export const billingAdminMessages = {
   Retry: "Retry",
   Reverses: "Reverses",
   Review: "Review",
-  "Review batch": "Review batch",
   "Review complete. Applying sends this exact document; this is not a database diff.":
     "Review complete. Applying sends this exact document; this is not a database diff.",
   Revision: "Revision",

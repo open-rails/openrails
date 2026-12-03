@@ -5,7 +5,6 @@ import type {
   DunningPlan,
   AdminAccess,
   Application,
-  CatalogApplicationReceipt,
   Connection,
   CreatePSPParams,
   Custodian,
@@ -216,7 +215,6 @@ export interface UsageMeterRequest {
   expected_revision?: number
 }
 
-export type { CatalogApplicationReceipt } from "#orck/client/generated/wire"
 export function createEndpoints(client: AdminClient) {
   const { api } = client
 
@@ -604,20 +602,7 @@ export function createEndpoints(client: AdminClient) {
       method: "POST",
     })
 
-  // JSON is valid YAML too. Keep the reviewed document byte-for-byte unchanged
-  // instead of parsing/re-encoding money in the browser. A retry reuses the
-  // key: it answers the first apply's receipt.
-  const applyCatalog = (document: string, idempotencyKey: string) =>
-    api<CatalogApplicationReceipt>("/catalog/apply", {
-      method: "POST",
-      rawBody: document,
-      headers: {
-        "Content-Type": "application/yaml",
-        "Idempotency-Key": idempotencyKey,
-      },
-    })
-
-  // getCatalogDocument reads the catalog as the document applyCatalog
+  // getCatalogDocument reads the catalog as the document a catalog apply
   // takes: applying it changes nothing.
   const getCatalogDocument = (signal?: AbortSignal) =>
     api<Application>("/catalog/document", { signal })
@@ -828,7 +813,6 @@ export function createEndpoints(client: AdminClient) {
     createPriceMigration,
     listPriceMigrations,
     cancelPriceMigration,
-    applyCatalog,
     getCatalogDocument,
     listIncidents,
     listIncidentItems,

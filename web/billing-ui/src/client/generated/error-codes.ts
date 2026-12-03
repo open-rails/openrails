@@ -23,7 +23,10 @@ export type OpenRailsErrorCode =
   | "card_declined"
   | "card_not_saved"
   | "card_requires_https"
+  | "catalog_apply_failed"
   | "catalog_benefit_overlap"
+  | "catalog_managed_by_dashboard"
+  | "catalog_managed_by_file"
   | "catalog_revision_conflict"
   | "checkout_session_not_expirable"
   | "checkout_session_not_payable"
@@ -220,7 +223,10 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_declined: { status: 402, type: "card_error", meaning: "The provider declined the card; metadata.decline_reason says why." },
   card_not_saved: { status: 409, type: "api_error", meaning: "The card was not saved; enter it again." },
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
+  catalog_apply_failed: { status: 422, type: "invalid_request_error", meaning: "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
+  catalog_managed_by_dashboard: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file." },
+  catalog_managed_by_file: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
   checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or its payment is processing." },
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired." },

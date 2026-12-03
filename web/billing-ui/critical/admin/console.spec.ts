@@ -1658,8 +1658,7 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   await page.getByRole("tab", { name: "YAML" }).click()
   const yaml = page.getByTestId("catalog-yaml")
   await expect(yaml).toContainText("schema_version: 1")
-  await expect(yaml).toContainText("expected_revision:")
-  await expect(yaml).toContainText("expected_catalog_revision:")
+  await expect(yaml).not.toContainText("expected_revision")
   await expect(yaml).toContainText("display_name: Gold")
   await expect(yaml).toContainText(`flex_id: "${fx.flex}"`)
   await expect(yaml).toContainText('unit_amount: "20000000"')
@@ -1671,6 +1670,14 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
     text.indexOf("\n      launch:")
   )
   await expect(page).toHaveURL((url) => url.searchParams.get("view") === "yaml")
+
+  // A catalog that comes from a file is read-only here.
+  await act(page, "from-file")
+  await open(page, "/catalog")
+  await expect(page.getByTestId("catalog-read-only")).toContainText(
+    "comes from a file"
+  )
+  await expect(page.getByRole("button", { name: "Add price" })).toHaveCount(0)
 })
 
 test("console-duplicate-records-cancel-and-refund-or-dismiss", async ({

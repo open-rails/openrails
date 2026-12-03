@@ -142,7 +142,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 
 ## Catalog
 
-The catalog, with `RouteGroups.Catalog`: its reads and edits and price migrations. A catalog document reports a conflict when its intended change has a stale object revision. Direct edits can supply `expected_revision` and receive `revision_mismatch` when the object moves on.
+The catalog, with `RouteGroups.Catalog`: its reads and edits and price migrations. The merchant's catalog source names its one writer: documents applied whole (`file`, the edits refused with `catalog_managed_by_file`) or the edits (`dashboard`, documents refused with `catalog_managed_by_dashboard`). Edits can supply `expected_revision` and receive `revision_mismatch` when the object moves on.
 
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|

@@ -20,7 +20,7 @@ var groupTitles = []struct {
 	{routes.Payment, "Payment (public)", "An invoice's Solana Pay transaction requests."},
 	{routes.Customer, "Customer (`/v1/me`)", "A customer acting on its own account."},
 	{routes.Admin, "Admin: customer support", "Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go client alike."},
-	{routes.CatalogAdmin, "Catalog", "The catalog, with `RouteGroups.Catalog`: its reads and edits and price migrations. A catalog document reports a conflict when its intended change has a stale object revision. Direct edits can supply `expected_revision` and receive `revision_mismatch` when the object moves on."},
+	{routes.CatalogAdmin, "Catalog", "The catalog, with `RouteGroups.Catalog`: its reads and edits and price migrations. The merchant's catalog source names its one writer: documents applied whole (`file`, the edits refused with `catalog_managed_by_file`) or the edits (`dashboard`, documents refused with `catalog_managed_by_dashboard`). Edits can supply `expected_revision` and receive `revision_mismatch` when the object moves on."},
 	{routes.MerchantConfig, "Merchant configuration", "The merchant's own configuration, with `RouteGroups.MerchantConfig`."},
 	{routes.Metrics, "Business metrics", "Revenue, sales and the dashboard, read-only, with `RouteGroups.Metrics`."},
 	{routes.Access, "Access", "The caller's none/read/update access to staff areas and effective application permissions for mounted programmatic routes; any authenticated person or application, mounted with any staff or programmatic group."},

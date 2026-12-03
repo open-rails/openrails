@@ -181,13 +181,19 @@ through `host-four`; these are placeholders, not customer or repository names.
     Where an authoritative source exists, derive from it and delete the knob.
 
 ## Catalog
+- One writer per merchant catalog, its `catalog_source` control: `file` (the default:
+  documents apply, the catalog routes refuse writes with `catalog_managed_by_file`) or
+  `dashboard` (the routes edit it, each with its `expected_revision`; documents are
+  refused with `catalog_managed_by_dashboard`). Switching is an operator action and
+  keeps the catalog as it is.
 - One document model, `catalog.Application` (`catalog.ParseApplicationYAML`). Applying
-  one is an operator action: `Client.ApplyCatalog` (a host's own command),
+  one is an operator action: `Catalog().Apply` (a host's own command),
   `POST /v1/catalog/apply` or `openrails catalog apply FILE`. Startup never applies or
-  mutates a catalog; don't add a boot-time apply. Changing a declared object
-  requires its current `expected_revision`. The receipt reports stale changes
-  and equal declarations are no-ops. Entitlement replacements guard the whole
-  selection with `expected_catalog_revision`.
+  mutates a catalog; don't add a boot-time apply. A document is the whole catalog:
+  each declared object is made to match it whole, undeclared products and price keys
+  are archived, and applying it again changes nothing. Objects apply independently,
+  each in a savepoint; one that fails is in the receipt's `Failed` and the call
+  answers `catalog_apply_failed` carrying the receipt.
 - `prices` are OpenRails-owned terms; new card subscriptions always use its billing
   cycle. `provider_prices` mirror existing NMI/Stripe objects and declare CCBill
   FlexForms, read-only. NMI and Stripe catalog objects are never created or edited.

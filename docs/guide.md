@@ -176,7 +176,7 @@ products:
           billing_interval: 365 days
 ```
 
-Applying is an operator step, like a deploy: run your app's own command, which prints what changed. Reapplying a file reconciles it with the catalog as it is then: an equal declaration changes nothing, what the file declares and the catalog lacks is created again, and one that differs without naming the object's current `expected_revision` is reported as a conflict.
+Applying is an operator step, like a deploy: run your app's own command, which prints what changed. The file is the catalog: each object it declares is made to match it, a product or price it drops is archived, and applying it again changes nothing. An object that fails is named and the command fails; the rest applied.
 
 ```go guide:catalog-apply
 products, err := catalog.ReadFile(path)
@@ -184,16 +184,12 @@ if err != nil {
 	return err
 }
 receipt, err := shop.Catalog().Apply(ctx, products)
-if err != nil {
-	return err
+if receipt != nil {
+	if _, werr := io.WriteString(out, receipt.String()); werr != nil {
+		return werr
+	}
 }
-if _, err := io.WriteString(out, receipt.String()); err != nil {
-	return err
-}
-if n := len(receipt.Conflicts); n > 0 {
-	return fmt.Errorf("%s skipped %d object(s) with stale revisions", path, n)
-}
-return nil
+return err
 ```
 
 **5. Sell with billing-ui.** The browser never reads the catalog: your server
