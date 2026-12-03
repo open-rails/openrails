@@ -383,6 +383,9 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 6_000_000, read.AmountRefunded)
 	p.core.ClearIntercepts()
+	// A verify of the first refund may still be reading behind the intercept:
+	// it ends, and schedules its next read, before the clock moves past it.
+	settleOperations(t, fleet)
 	a.clock.Advance(20 * time.Minute)
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
