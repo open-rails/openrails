@@ -18,7 +18,7 @@ SELECT COALESCE(min(at), sqlc.arg(fallback)::timestamptz)::timestamptz AS oldest
       AND status IN ('active','past_due','awaiting_method','unverified') AND deleted_at IS NULL
   UNION ALL
   SELECT COALESCE(i.period_starts_at, NULLIF(pi.payload->>'accepted_at','')::timestamptz, NULLIF(pi.result_evidence->>'submitted_at','')::timestamptz, pi.created_at)
-    FROM billing.provider_intents pi LEFT JOIN billing.invoices i ON i.merchant_id=pi.merchant_id AND i.id::text=COALESCE(pi.payload->>'order_id', pi.payload->>'invoice_id')
+    FROM billing.provider_intents pi LEFT JOIN billing.invoices i ON i.merchant_id=pi.merchant_id AND i.id=pi.invoice_id
     WHERE pi.merchant_id=sqlc.arg(merchant_id)::uuid AND pi.psp_id=sqlc.arg(psp_id)::uuid
       AND pi.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable')
   UNION ALL

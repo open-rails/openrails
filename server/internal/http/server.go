@@ -168,8 +168,8 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	if deps.Runtime.PurchaseService == nil {
 		return nil, fmt.Errorf("server runtime purchase service is required")
 	}
-	if deps.Runtime.CollectionAttemptService == nil {
-		return nil, fmt.Errorf("server runtime collection attempt service is required")
+	if deps.Runtime.CollectionService == nil {
+		return nil, fmt.Errorf("server runtime collection service is required")
 	}
 	if deps.Runtime.SubscriptionService == nil {
 		return nil, fmt.Errorf("server runtime subscription service is required")

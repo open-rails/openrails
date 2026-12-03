@@ -47,9 +47,12 @@ func (s *Store) withTxDB(txdb *db.DB) *Store {
 type EnqueueParams struct {
 	// DestructiveActionID preserves the original staff command across provider effects.
 	DestructiveActionID *uuid.UUID
-	// operationID is set only after validating a new engine renewal admission.
-	// Existing operations always retain their stored identity.
-	operationID    uuid.UUID
+	// operationID is set only after validating a new engine renewal or sale
+	// admission. Existing operations always retain their stored identity.
+	operationID uuid.UUID
+	// OperationID is a sale's id, derived from its payable and request key so
+	// a replayed key finds its collection. Other types take none.
+	OperationID    uuid.UUID
 	MerchantID     uuid.UUID
 	Provider       string
 	IntentType     string
@@ -103,6 +106,9 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	}
 	if p.IntentType == "nmi_sale" {
 		return s.enqueueSale(ctx, p)
+	}
+	if p.OperationID != uuid.Nil {
+		return gen.BillingProviderIntent{}, errors.New("only a sale names its operation id")
 	}
 	if p.IntentType != "nmi_upgrade" && p.IntentType != subscriptions.TypeManualRebill && p.IntentType != subscriptions.TypeSubscriptionCollection {
 		return s.enqueue(ctx, p)

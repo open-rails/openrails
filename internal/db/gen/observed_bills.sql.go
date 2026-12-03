@@ -51,7 +51,7 @@ VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text,
     $14::timestamptz, $14::timestamptz, $15::text, $16::text,
     (SELECT s.checkout_session_id FROM billing.subscriptions s
      WHERE $4::text = 'subscription' AND s.merchant_id = $1::uuid AND s.id = $10::uuid))
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key
 `
 
 type CreateObservedInvoiceParams struct {
@@ -108,7 +108,7 @@ func (q *Queries) CreateObservedInvoice(ctx context.Context, arg CreateObservedI
 		&i.RequestDigest,
 		&i.PaymentMethodID,
 		&i.PspID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.LastPaymentError,
 		&i.CompletedAt,
@@ -204,7 +204,7 @@ func (q *Queries) CreateObservedInvoiceLine(ctx context.Context, arg CreateObser
 }
 
 const getInvoiceBySource = `-- name: GetInvoiceBySource :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
   AND source_kind = $3::text AND source_key = $4::text
 FOR NO KEY UPDATE
@@ -239,7 +239,7 @@ func (q *Queries) GetInvoiceBySource(ctx context.Context, arg GetInvoiceBySource
 		&i.RequestDigest,
 		&i.PaymentMethodID,
 		&i.PspID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.LastPaymentError,
 		&i.CompletedAt,

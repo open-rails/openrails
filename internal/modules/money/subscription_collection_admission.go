@@ -158,8 +158,8 @@ func (s *MoneyService) admitSubscriptionCollection(ctx context.Context, subscrip
 		if err != nil {
 			return err
 		}
-		if invoice.AttemptID == nil || *invoice.AttemptID != accepted.ID {
-			if err := invoices.StartRenewalAttempt(ctx, q, invoice, accepted.ID, instrument.PSPID, method.Rail, &method.ID, admittedAt); err != nil {
+		if invoice.OperationID == nil || *invoice.OperationID != accepted.ID {
+			if err := invoices.StartRenewalCollection(ctx, q, invoice, accepted.ID, instrument.PSPID, &method.ID, admittedAt); err != nil {
 				return err
 			}
 		}

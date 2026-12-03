@@ -9,7 +9,7 @@ import (
 )
 
 // PurchaseKind is the offer category used by processor routing policies.
-// Collection attempts themselves are owned by invoices and carry no mode.
+// Collections themselves pay invoices and checkout sessions and carry no mode.
 type PurchaseKind string
 
 const (
@@ -17,27 +17,36 @@ const (
 	PurchaseSubscription PurchaseKind = "subscription"
 )
 
-type CollectionAttemptStatus string
-
+// Collection statuses: a collection is a provider operation
+// (provider_intents.status). A payment page or wallet waits in
+// OperationRequiresAction; the runner owns the other unfinished statuses.
 const (
-	CollectionAttemptStatusCreated        CollectionAttemptStatus = "created"
-	CollectionAttemptStatusRequiresAction CollectionAttemptStatus = "requires_action"
-	CollectionAttemptStatusSucceeded      CollectionAttemptStatus = "succeeded"
-	CollectionAttemptStatusFailed         CollectionAttemptStatus = "failed"
-	CollectionAttemptStatusExpired        CollectionAttemptStatus = "expired"
-	CollectionAttemptStatusCanceled       CollectionAttemptStatus = "canceled"
+	OperationRequiresAction = "requires_action"
+	OperationSucceeded      = "succeeded"
+	OperationFailed         = "failed_terminal"
+	OperationExpired        = "expired"
 )
 
-type CollectionAttempt struct {
-	ID uuid.UUID `json:"id"`
-	// CustomerID is the host's subject UUID within MerchantID.
+// The collections no runner executes: the customer pays on a provider's page
+// or from a wallet, and the provider's answer settles them.
+const (
+	CollectionStripeCheckout = "stripe_checkout"
+	CollectionCCBillFlexForm = "ccbill_flexform"
+	CollectionSolanaPay      = "solana_pay"
+)
+
+// Collection is a provider operation that pays one invoice or checkout
+// session: its payable, terms, status and page or wallet state.
+type Collection struct {
+	ID         uuid.UUID `json:"id"`
 	CustomerID uuid.UUID `json:"customer_id,omitempty"`
 
 	InvoiceID         *uuid.UUID `json:"invoice_id,omitempty"`
 	CheckoutSessionID *uuid.UUID `json:"checkout_session_id,omitempty"`
 
-	Rail   Rail                    `json:"rail"`
-	Status CollectionAttemptStatus `json:"status"`
+	IntentType string `json:"intent_type"`
+	Rail       Rail   `json:"rail"`
+	Status     string `json:"status"`
 
 	Amount   *int64  `json:"amount"`
 	Currency *string `json:"currency"`
@@ -45,27 +54,16 @@ type CollectionAttempt struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Reference *string    `json:"reference,omitempty"`
 
-	TransactionID  *string    `json:"transaction_id,omitempty"`
-	PaymentID      *uuid.UUID `json:"payment_id,omitempty"`
-	SubscriptionID *uuid.UUID `json:"subscription_id,omitempty"`
+	TransactionID *string    `json:"transaction_id,omitempty"`
+	PaymentID     *uuid.UUID `json:"payment_id,omitempty"`
 
-	Metadata map[string]string `json:"metadata,omitempty"`
+	RailState map[string]any `json:"rail_state,omitempty"`
 
-	RailFields map[string]any `json:"rail_fields,omitempty"`
-	RailState  map[string]any `json:"rail_state,omitempty"`
-
-	// IdempotencyKey is request-scoped; the row has no such column.
-	IdempotencyKey *string `json:"idempotency_key,omitempty"`
-	// PspID is the PSP selected for this checkout, so provider sessions are
+	// PspID is the PSP the collection pays through, so provider pages are
 	// never confused across accounts.
 	PspID     uuid.UUID `json:"psp_id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
-
-	Price      *Price  `json:"price,omitempty"`
-	LastFour   *string `json:"last_four,omitempty"`
-	CardType   *string `json:"card_type,omitempty"`
-	ExpiryDate *string `json:"expiry_date,omitempty"`
 }
 
 // PSP routing policy sources: the trace names who decided.
@@ -123,14 +121,14 @@ const (
 	PSPRoutingSkipResolveFailed = "resolve_failed"
 )
 
-// ValidateTerms checks the invoice's frozen payment amount and currency.
-func (s *CollectionAttempt) ValidateTerms() error {
+// ValidateTerms checks the collection's payable and frozen terms.
+func (s *Collection) ValidateTerms() error {
 	if s == nil || (s.InvoiceID == nil) == (s.CheckoutSessionID == nil) ||
 		(s.InvoiceID != nil && *s.InvoiceID == uuid.Nil) || (s.CheckoutSessionID != nil && *s.CheckoutSessionID == uuid.Nil) {
-		return fmt.Errorf("collection attempt needs exactly one payable")
+		return fmt.Errorf("collection needs exactly one payable")
 	}
-	if s.Amount == nil || s.Currency == nil || strings.TrimSpace(*s.Currency) == "" {
-		return fmt.Errorf("payment attempt requires amount and currency")
+	if s.Amount == nil || s.Currency == nil || strings.TrimSpace(*s.Currency) == "" || s.PspID == uuid.Nil || s.CustomerID == uuid.Nil {
+		return fmt.Errorf("collection requires its customer, PSP, amount and currency")
 	}
 	return nil
 }

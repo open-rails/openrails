@@ -246,8 +246,8 @@ type Runtime struct {
 	WebhookDispatcher            *webhooks.WebhookDispatcher
 	DeduplicationService         *webhooks.DeduplicationService
 
-	PurchaseService          *payment.PurchaseService
-	CollectionAttemptService *payment.CollectionAttemptService
+	PurchaseService   *payment.PurchaseService
+	CollectionService *payment.CollectionService
 	// Invoices are purchases (#1168).
 	Invoices  *invoices.Service
 	Checkouts *checkout.Service

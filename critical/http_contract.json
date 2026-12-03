@@ -1161,25 +1161,25 @@
     },
     {
       "method": "GET",
-      "path": "/v1/app/invoices/{id}/collection-attempt",
+      "path": "/v1/app/invoices/{id}/collection",
       "auth": "application",
       "feature": ""
     },
     {
       "method": "GET",
-      "path": "/v1/me/invoices/{id}/collection-attempt",
+      "path": "/v1/me/invoices/{id}/collection",
       "auth": "customer",
       "feature": ""
     },
     {
       "method": "GET",
-      "path": "/v1/app/checkout-sessions/{id}/collection-attempt",
+      "path": "/v1/app/checkout-sessions/{id}/collection",
       "auth": "application",
       "feature": ""
     },
     {
       "method": "GET",
-      "path": "/v1/me/checkout-sessions/{id}/collection-attempt",
+      "path": "/v1/me/checkout-sessions/{id}/collection",
       "auth": "customer",
       "feature": ""
     }

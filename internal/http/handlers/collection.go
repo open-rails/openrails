@@ -7,17 +7,17 @@ import (
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
-func GetMyInvoiceCollectionAttempt(r *httprequest.Request) {
+func GetMyInvoiceCollection(r *httprequest.Request) {
 	actor := invoiceActor(r, false)
 	if actor == nil {
 		return
 	}
-	readInvoiceCollectionAttempt(r, actor)
+	readInvoiceCollection(r, actor)
 }
 
-func GetInvoiceCollectionAttempt(r *httprequest.Request) { readInvoiceCollectionAttempt(r, nil) }
+func GetInvoiceCollection(r *httprequest.Request) { readInvoiceCollection(r, nil) }
 
-func readInvoiceCollectionAttempt(r *httprequest.Request, actor *billingservice.InvoiceActor) {
+func readInvoiceCollection(r *httprequest.Request, actor *billingservice.InvoiceActor) {
 	id, ok := invoiceID(r)
 	if !ok {
 		return
@@ -30,7 +30,7 @@ func readInvoiceCollectionAttempt(r *httprequest.Request, actor *billingservice.
 	if svc == nil {
 		return
 	}
-	receipt, err := svc.GetInvoiceCollectionAttempt(r.Request.Context(), actor, id, key)
+	receipt, err := svc.GetInvoiceCollection(r.Request.Context(), actor, id, key)
 	if err != nil {
 		writeInvoiceError(r, err)
 		return
@@ -39,18 +39,18 @@ func readInvoiceCollectionAttempt(r *httprequest.Request, actor *billingservice.
 	r.JSON(http.StatusOK, receipt)
 }
 
-func GetMyCheckoutCollectionAttempt(r *httprequest.Request) {
+func GetMyCheckoutCollection(r *httprequest.Request) {
 	actor := invoiceActor(r, false)
 	if actor != nil {
-		readCheckoutCollectionAttempt(r, actor)
+		readCheckoutCollection(r, actor)
 	}
 }
 
-func GetCheckoutSessionCollectionAttempt(r *httprequest.Request) {
-	readCheckoutCollectionAttempt(r, nil)
+func GetCheckoutSessionCollection(r *httprequest.Request) {
+	readCheckoutCollection(r, nil)
 }
 
-func readCheckoutCollectionAttempt(r *httprequest.Request, actor *billingservice.InvoiceActor) {
+func readCheckoutCollection(r *httprequest.Request, actor *billingservice.InvoiceActor) {
 	id, ok := checkoutSessionID(r)
 	if !ok {
 		return
@@ -63,7 +63,7 @@ func readCheckoutCollectionAttempt(r *httprequest.Request, actor *billingservice
 	if svc == nil {
 		return
 	}
-	result, err := svc.GetCheckoutSessionCollectionAttempt(r.Request.Context(), actor, id, key)
+	result, err := svc.GetCheckoutSessionCollection(r.Request.Context(), actor, id, key)
 	if err != nil {
 		writeInvoiceError(r, err)
 		return

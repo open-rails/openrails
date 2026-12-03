@@ -19,7 +19,6 @@ import (
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/solana/settlement"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	submod "github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -37,10 +36,8 @@ type ConfirmTierChangeInput struct {
 	Signature string // the wallet's atomic tier-change tx signature
 
 	// Reference is the address the pending change was prepared with: the
-	// transaction must carry it. Required. CollectionAttemptID, when set, also
-	// claims the transaction for that purchase.
-	CollectionAttemptID uuid.UUID
-	Reference           string
+	// transaction must carry it. Required.
+	Reference string
 
 	// OldSubscriptionID is the lifecycle subscription being changed FROM (the
 	// caller has already authorized ownership).
@@ -314,12 +311,6 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		case locked.Status != models.StatusActive:
 			return fmt.Errorf("%w: it is %s", ErrTierChangeConflict, locked.Status)
 		}
-		if in.CollectionAttemptID != uuid.Nil {
-			if err := settlement.ClaimInvoice(ctx, txDB, in.CollectionAttemptID, in.Signature); err != nil {
-				return err
-			}
-		}
-
 		// Release the old row's live tier-group slot before inserting the new
 		// membership. Both operations share this transaction, so any later error
 		// restores the old membership and its access automatically.

@@ -53,7 +53,7 @@ type StripeWebhookService struct {
 	MoneyService                 *money.MoneyService
 	DeduplicationService         *DeduplicationService
 	RailCustomerService          *payments.RailCustomerService
-	CollectionAttemptService     *payment.CollectionAttemptService
+	CollectionService            *payment.CollectionService
 	Clock                        clockwork.Clock
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
@@ -734,7 +734,7 @@ func zeroTimePtr(t time.Time) *time.Time {
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context, obj json.RawMessage) error {
-	if s.CollectionAttemptService == nil {
+	if s.CollectionService == nil {
 		return nil
 	}
 
@@ -743,7 +743,7 @@ func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context,
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
 	if invoicePayment(sess) {
-		return s.CollectionAttemptService.CloseInvoiceHosted(ctx, parseCollectionAttemptID(sess.Metadata), false)
+		return s.CollectionService.CloseInvoiceHosted(ctx, parseOperationID(sess.Metadata), false)
 	}
 
 	return nil
@@ -779,13 +779,47 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 		s.Log.InfoContext(ctx, "Stripe checkout session not paid; waiting for async payment success", "checkout_session_id", sess.ID, "status", sess.Status, "payment_status", sess.PaymentStatus)
 		return nil
 	}
-	if invoicePayment(sess) {
-		if s.CollectionAttemptService == nil {
-			return errors.New("invoice purchase settlement unavailable")
-		}
-		return s.CollectionAttemptService.SettleInvoiceHosted(ctx, parseCollectionAttemptID(sess.Metadata), sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
+	if strings.TrimSpace(sess.Metadata["order_id"]) == "" {
+		return nil
 	}
-	return nil
+	if s.CollectionService == nil {
+		return errors.New("invoice purchase settlement unavailable")
+	}
+	// A page OpenRails opened names its collection, committed before the page
+	// was: one it cannot find is money nothing records.
+	operation := parseOperationID(sess.Metadata)
+	if operation != uuid.Nil {
+		err := s.CollectionService.SettleInvoiceHosted(ctx, operation, sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
+		if err == nil || !db.IsNotFound(err) {
+			return err
+		}
+	}
+	return s.refuseUnknownCheckout(ctx, sess)
+}
+
+// StripeCheckoutUnhonored is the refusal code for a paid Checkout Session
+// that names no collection of OpenRails'.
+const StripeCheckoutUnhonored = "stripe_checkout_unhonored"
+
+// refuseUnknownCheckout raises the repair a paid page with no collection
+// needs, as an unhonored CCBill sale does, and refuses the event for good.
+func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess stripeCheckoutSession) error {
+	named := strings.TrimSpace(sess.Metadata["order_attempt_id"])
+	refused := fmt.Errorf("stripe checkout session %s names no collection (order_attempt_id %q)", sess.ID, named)
+	transaction := strings.TrimSpace(sess.PaymentIntent)
+	if transaction == "" {
+		transaction = sess.ID
+	}
+	if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+		Provider: string(models.RailStripe), Operation: StripeCheckoutUnhonored, TransactionID: transaction,
+		IdempotencyKey: StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
+		Action:   fmt.Sprintf("Stripe Checkout Session %s was paid, but OpenRails has no collection for it, so nothing was granted. Refund payment %s in Stripe.", sess.ID, transaction),
+		Metadata: map[string]any{"checkout_session_id": sess.ID, "order_attempt_id": named, "payable_id": strings.TrimSpace(sess.Metadata["order_id"])},
+	}); err != nil {
+		return fmt.Errorf("record unhonored Stripe checkout repair alert: %w", err)
+	}
+	s.Log.ErrorContext(ctx, "Paid Stripe Checkout Session names no collection: refund it in Stripe", "checkout_session_id", sess.ID, "payment_intent", sess.PaymentIntent)
+	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: StripeCheckoutUnhonored, Err: refused})
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx context.Context, obj json.RawMessage) error {
@@ -793,29 +827,29 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 	if err := json.Unmarshal(obj, &sess); err != nil {
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
-	if s.CollectionAttemptService == nil {
+	if s.CollectionService == nil {
 		return nil
 	}
-	sessionID := parseCollectionAttemptID(sess.Metadata)
+	sessionID := parseOperationID(sess.Metadata)
 	if sessionID == uuid.Nil {
 		return nil
 	}
 	if invoicePayment(sess) {
-		return s.CollectionAttemptService.CloseInvoiceHosted(ctx, sessionID, true)
+		return s.CollectionService.CloseInvoiceHosted(ctx, sessionID, true)
 	}
 	return nil
 }
 
-// invoicePayment reports a Checkout Session that pays an invoice's attempt.
+// invoicePayment reports a Checkout Session that pays a collection.
 func invoicePayment(sess stripeCheckoutSession) bool {
-	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseCollectionAttemptID(sess.Metadata) != uuid.Nil
+	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseOperationID(sess.Metadata) != uuid.Nil
 }
 
-func parseCollectionAttemptID(metadata map[string]string) uuid.UUID {
+func parseOperationID(metadata map[string]string) uuid.UUID {
 	if metadata == nil {
 		return uuid.Nil
 	}
-	id, _ := providerAttemptID(metadata["order_attempt_id"])
+	id, _ := providerOperationID(metadata["order_attempt_id"])
 	return id
 }
 

@@ -75,7 +75,7 @@ SET status = 'pending',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = $5::uuid AND id = $6 AND status IN ('in_flight', 'unknown_needs_verify')
-  AND NOT (intent_type IN ('order_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
+  AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'))
 `
@@ -125,7 +125,7 @@ WHERE provider_intents.merchant_id = $4::uuid AND id = ANY($5::uuid[])
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY['initial_submitted', 'sale_submitted', 'submitted_at'])
   AND intent_type <> 'subscription_collection'
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state
 `
 
 type CancelProviderIntentsParams struct {
@@ -192,6 +192,14 @@ func (q *Queries) CancelProviderIntents(ctx context.Context, arg CancelProviderI
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -224,7 +232,7 @@ WHERE pi.merchant_id = $2::uuid AND pi.id = $3
         WHEN 'now' THEN true
         ELSE false
       END
-RETURNING pi.id, pi.merchant_id, pi.rail, pi.intent_type, pi.subscription_id, pi.payment_id, pi.price_id, pi.payload, pi.idempotency_key, pi.status, pi.attempts, pi.next_attempt_at, pi.lease_expires_at, pi.origin, pi.origin_reason, pi.actor, pi.last_failure_reason, pi.expires_at, pi.result_evidence, pi.created_at, pi.executed_at, pi.updated_at, pi.psp_id, pi.custodian_id, pi.subject, pi.credential, pi.destructive_action_id, pi.sent_attempt, pi.approved_at, pi.approved_by, pi.approval_reason, pi.canceled_at, pi.canceled_by, pi.cancel_reason, pi.admitted_at, pi.blocked_by
+RETURNING pi.id, pi.merchant_id, pi.rail, pi.intent_type, pi.subscription_id, pi.payment_id, pi.price_id, pi.payload, pi.idempotency_key, pi.status, pi.attempts, pi.next_attempt_at, pi.lease_expires_at, pi.origin, pi.origin_reason, pi.actor, pi.last_failure_reason, pi.expires_at, pi.result_evidence, pi.created_at, pi.executed_at, pi.updated_at, pi.psp_id, pi.custodian_id, pi.subject, pi.credential, pi.destructive_action_id, pi.sent_attempt, pi.approved_at, pi.approved_by, pi.approval_reason, pi.canceled_at, pi.canceled_by, pi.cancel_reason, pi.admitted_at, pi.blocked_by, pi.customer_id, pi.invoice_id, pi.checkout_session_id, pi.amount, pi.currency, pi.reference, pi.transaction_id, pi.rail_state
 `
 
 type ClaimProviderIntentByIDParams struct {
@@ -289,6 +297,14 @@ func (q *Queries) ClaimProviderIntentByID(ctx context.Context, arg ClaimProvider
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
@@ -300,7 +316,7 @@ SET lease_expires_at = $1::timestamptz,
 WHERE provider_intents.merchant_id = $2::uuid AND id = $3
   AND status = 'unknown_needs_verify'
   AND (lease_expires_at IS NULL OR lease_expires_at <= $4::timestamptz)
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state
 `
 
 type ClaimUnknownProviderIntentByIDParams struct {
@@ -358,6 +374,14 @@ func (q *Queries) ClaimUnknownProviderIntentByID(ctx context.Context, arg ClaimU
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
@@ -404,7 +428,7 @@ SET status = $1::text,
     lease_expires_at = NULL,
     updated_at = $4::timestamptz
 WHERE id = $5::uuid AND merchant_id = $6::uuid
-  AND intent_type IN ('order_collection', 'manual_rebill', 'subscription_collection')
+  AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
   AND status IN ('in_flight', 'unknown_needs_verify')
 `
 
@@ -549,51 +573,51 @@ INSERT INTO billing.provider_intents (
 )
 ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
     status = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN 'pending'
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN 'pending'
         ELSE billing.provider_intents.status
     END,
     next_attempt_at = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.next_attempt_at
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.next_attempt_at
         ELSE billing.provider_intents.next_attempt_at
     END,
     payload = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.payload
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.payload
         ELSE billing.provider_intents.payload
     END,
     psp_id = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.psp_id
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.psp_id
         ELSE billing.provider_intents.psp_id
     END,
     origin = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.origin
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.origin
         ELSE billing.provider_intents.origin
     END,
     origin_reason = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.origin_reason
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.origin_reason
         ELSE billing.provider_intents.origin_reason
     END,
     destructive_action_id = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.destructive_action_id
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.destructive_action_id
         ELSE billing.provider_intents.destructive_action_id
     END,
     actor = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.actor
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.actor
         ELSE billing.provider_intents.actor
     END,
     subject = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.subject
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.subject
         ELSE billing.provider_intents.subject
     END,
     credential = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.credential
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.credential
         ELSE billing.provider_intents.credential
     END,
     expires_at = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.expires_at
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.expires_at
         ELSE billing.provider_intents.expires_at
     END,
     lease_expires_at = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN COALESCE(EXCLUDED.lease_expires_at, billing.provider_intents.lease_expires_at)
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN COALESCE(EXCLUDED.lease_expires_at, billing.provider_intents.lease_expires_at)
         ELSE billing.provider_intents.lease_expires_at
     END,
     attempts = CASE
@@ -610,19 +634,19 @@ ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
         ELSE billing.provider_intents.last_failure_reason
     END,
     approved_at = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
         ELSE billing.provider_intents.approved_at
     END,
     approved_by = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
         ELSE billing.provider_intents.approved_by
     END,
     approval_reason = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
         ELSE billing.provider_intents.approval_reason
     END,
     updated_at = now()
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state
 `
 
 type EnqueueProviderIntentParams struct {
@@ -724,6 +748,14 @@ func (q *Queries) EnqueueProviderIntent(ctx context.Context, arg EnqueueProvider
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
@@ -736,7 +768,7 @@ SET status = 'expired',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND (pi.status = 'failed_retryable' OR (pi.status = 'pending' AND pi.attempts = 0))
-  AND NOT (pi.intent_type IN ('order_collection','subscription_collection') AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'submitted_at')
+  AND NOT (pi.intent_type IN ('invoice_collection','subscription_collection') AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'submitted_at')
   AND NOT (pi.intent_type = 'nmi_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND pi.expires_at IS NOT NULL
@@ -875,7 +907,7 @@ func (q *Queries) FreezeSolanaPullAgreement(ctx context.Context, arg FreezeSolan
 }
 
 const getLatestManualRebillForPeriod = `-- name: GetLatestManualRebillForPeriod :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'manual_rebill'
@@ -932,12 +964,20 @@ func (q *Queries) GetLatestManualRebillForPeriod(ctx context.Context, arg GetLat
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const getLatestSubscriptionCollectionForPeriod = `-- name: GetLatestSubscriptionCollectionForPeriod :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'subscription_collection'
@@ -991,12 +1031,20 @@ func (q *Queries) GetLatestSubscriptionCollectionForPeriod(ctx context.Context, 
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const getLiveTierChangeProviderIntent = `-- name: GetLiveTierChangeProviderIntent :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'initial_membership')
   AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
@@ -1049,12 +1097,20 @@ func (q *Queries) GetLiveTierChangeProviderIntent(ctx context.Context, arg GetLi
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const getProviderIntent = `-- name: GetProviderIntent :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents WHERE provider_intents.merchant_id = $2::uuid AND id = $1
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents WHERE provider_intents.merchant_id = $2::uuid AND id = $1
 `
 
 type GetProviderIntentParams struct {
@@ -1102,12 +1158,20 @@ func (q *Queries) GetProviderIntent(ctx context.Context, arg GetProviderIntentPa
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const getProviderIntentByIdempotencyKey = `-- name: GetProviderIntentByIdempotencyKey :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
 `
 
@@ -1156,12 +1220,20 @@ func (q *Queries) GetProviderIntentByIdempotencyKey(ctx context.Context, arg Get
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const getUnresolvedManualRebill = `-- name: GetUnresolvedManualRebill :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'manual_rebill'
@@ -1217,12 +1289,20 @@ func (q *Queries) GetUnresolvedManualRebill(ctx context.Context, arg GetUnresolv
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const getUnresolvedSubscriptionCollection = `-- name: GetUnresolvedSubscriptionCollection :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
   AND subscription_id = $2::uuid
   AND intent_type = 'subscription_collection'
@@ -1275,6 +1355,14 @@ func (q *Queries) GetUnresolvedSubscriptionCollection(ctx context.Context, arg G
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
@@ -1416,7 +1504,7 @@ func (q *Queries) HasUnattributedPaymentAfterRebillBoundary(ctx context.Context,
 }
 
 const listCompletedManualRebillPaymentCoverage = `-- name: ListCompletedManualRebillPaymentCoverage :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, p.id AS covered_payment_id, p.customer_id AS paid_customer_id,
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.customer_id, i.invoice_id, i.checkout_session_id, i.amount, i.currency, i.reference, i.transaction_id, i.rail_state, p.id AS covered_payment_id, p.customer_id AS paid_customer_id,
        p.psp_id AS paid_psp_id, p.subscription_id AS paid_subscription_id,
        p.rail AS paid_rail, p.transaction_id AS paid_transaction_id, (SELECT l.price_id FROM billing.invoice_lines l WHERE l.merchant_id=p.merchant_id AND l.invoice_id=p.invoice_id AND l.price_id=i.price_id LIMIT 1) AS paid_price_id,
        p.amount AS paid_amount, p.currency AS paid_currency
@@ -1498,6 +1586,14 @@ func (q *Queries) ListCompletedManualRebillPaymentCoverage(ctx context.Context, 
 			&i.BillingProviderIntent.CancelReason,
 			&i.BillingProviderIntent.AdmittedAt,
 			&i.BillingProviderIntent.BlockedBy,
+			&i.BillingProviderIntent.CustomerID,
+			&i.BillingProviderIntent.InvoiceID,
+			&i.BillingProviderIntent.CheckoutSessionID,
+			&i.BillingProviderIntent.Amount,
+			&i.BillingProviderIntent.Currency,
+			&i.BillingProviderIntent.Reference,
+			&i.BillingProviderIntent.TransactionID,
+			&i.BillingProviderIntent.RailState,
 			&i.CoveredPaymentID,
 			&i.PaidCustomerID,
 			&i.PaidPspID,
@@ -1519,7 +1615,7 @@ func (q *Queries) ListCompletedManualRebillPaymentCoverage(ctx context.Context, 
 }
 
 const listLiveProviderOperations = `-- name: ListLiveProviderOperations :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
   AND id > $2::uuid
   AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
@@ -1587,6 +1683,14 @@ func (q *Queries) ListLiveProviderOperations(ctx context.Context, arg ListLivePr
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -1663,7 +1767,7 @@ WITH paid_first_period AS (
       AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=$3::timestamptz
         OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=$3::timestamptz)
 )
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id=$1::uuid AND id IN (
     SELECT i.id FROM billing.provider_intents i
     WHERE i.merchant_id=$1::uuid AND i.status='succeeded' AND i.intent_type='initial_membership'
@@ -1680,12 +1784,12 @@ WHERE merchant_id=$1::uuid AND id IN (
     -- The first period can come from a card sale on an issued invoice or on
     -- the session that produced a paid checkout invoice.
     SELECT i.id FROM paid_first_period o
-    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'order_id' = o.id::text
-    WHERE o.origin <> 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id'
+    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.invoice_id = o.id
+    WHERE o.origin <> 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale'
     UNION ALL
     SELECT i.id FROM paid_first_period o
-    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'checkout_session_id' = o.checkout_session_id::text
-    WHERE o.origin = 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'checkout_session_id')
+    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.checkout_session_id = o.checkout_session_id
+    WHERE o.origin = 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale')
 ORDER BY id LIMIT 2
 `
 
@@ -1744,6 +1848,14 @@ func (q *Queries) ListPaidEngineAgreementsAtBoundary(ctx context.Context, arg Li
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -1756,7 +1868,7 @@ func (q *Queries) ListPaidEngineAgreementsAtBoundary(ctx context.Context, arg Li
 }
 
 const listProviderIntents = `-- name: ListProviderIntents :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE provider_intents.merchant_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)
   AND ($3::text IS NULL OR rail = $3::text)
   AND ($4::text IS NULL OR intent_type = $4::text)
@@ -1829,6 +1941,14 @@ func (q *Queries) ListProviderIntents(ctx context.Context, arg ListProviderInten
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -1841,7 +1961,7 @@ func (q *Queries) ListProviderIntents(ctx context.Context, arg ListProviderInten
 }
 
 const listProviderIntentsForCancel = `-- name: ListProviderIntentsForCancel :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE provider_intents.merchant_id = $1::uuid
   AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
   AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
@@ -1919,6 +2039,14 @@ func (q *Queries) ListProviderIntentsForCancel(ctx context.Context, arg ListProv
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -1931,7 +2059,7 @@ func (q *Queries) ListProviderIntentsForCancel(ctx context.Context, arg ListProv
 }
 
 const listRebillTermOwners = `-- name: ListRebillTermOwners :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.customer_id, i.invoice_id, i.checkout_session_id, i.amount, i.currency, i.reference, i.transaction_id, i.rail_state
 FROM billing.provider_intents i
 JOIN billing.subscriptions s ON s.id=i.subscription_id AND s.merchant_id=i.merchant_id
 WHERE i.merchant_id=$1::uuid
@@ -2004,6 +2132,14 @@ func (q *Queries) ListRebillTermOwners(ctx context.Context, arg ListRebillTermOw
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -2016,7 +2152,7 @@ func (q *Queries) ListRebillTermOwners(ctx context.Context, arg ListRebillTermOw
 }
 
 const listRetainedInitialEnrollmentsForArchive = `-- name: ListRetainedInitialEnrollmentsForArchive :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id=$1::uuid AND intent_type='initial_membership'
   AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
@@ -2074,6 +2210,14 @@ func (q *Queries) ListRetainedInitialEnrollmentsForArchive(ctx context.Context, 
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -2086,7 +2230,7 @@ func (q *Queries) ListRetainedInitialEnrollmentsForArchive(ctx context.Context, 
 }
 
 const listRetainedSalesForArchive = `-- name: ListRetainedSalesForArchive :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id=$1::uuid AND intent_type='nmi_sale'
   AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
@@ -2144,6 +2288,14 @@ func (q *Queries) ListRetainedSalesForArchive(ctx context.Context, arg ListRetai
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -2156,7 +2308,7 @@ func (q *Queries) ListRetainedSalesForArchive(ctx context.Context, arg ListRetai
 }
 
 const listRetainedSubscriptionCollectionsForArchive = `-- name: ListRetainedSubscriptionCollectionsForArchive :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE merchant_id=$1::uuid AND intent_type='subscription_collection'
   AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
@@ -2214,6 +2366,14 @@ func (q *Queries) ListRetainedSubscriptionCollectionsForArchive(ctx context.Cont
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -2226,7 +2386,7 @@ func (q *Queries) ListRetainedSubscriptionCollectionsForArchive(ctx context.Cont
 }
 
 const listStuckProviderIntents = `-- name: ListStuckProviderIntents :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE provider_intents.merchant_id = $1::uuid AND blocked_by IS NULL AND ( (status = 'pending' AND last_failure_reason IS NULL AND next_attempt_at <= $2::timestamptz)
    OR ((status = 'failed_retryable' OR status = 'pending' AND last_failure_reason IS NOT NULL) AND created_at <= $2::timestamptz)
    OR (status IN ('in_flight', 'unknown_needs_verify') AND created_at <= $3::timestamptz)
@@ -2299,6 +2459,14 @@ func (q *Queries) ListStuckProviderIntents(ctx context.Context, arg ListStuckPro
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
 		); err != nil {
 			return nil, err
 		}
@@ -2311,9 +2479,9 @@ func (q *Queries) ListStuckProviderIntents(ctx context.Context, arg ListStuckPro
 }
 
 const lockProviderIntentForCollectionCompletion = `-- name: LockProviderIntentForCollectionCompletion :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE id = $1::uuid AND merchant_id = $2::uuid
-  AND intent_type IN ('order_collection', 'manual_rebill', 'subscription_collection')
+  AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
 FOR UPDATE
 `
 
@@ -2364,12 +2532,20 @@ func (q *Queries) LockProviderIntentForCollectionCompletion(ctx context.Context,
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const lockProviderIntentForInitialEnrollmentCompletion = `-- name: LockProviderIntentForInitialEnrollmentCompletion :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE id=$1::uuid AND merchant_id=$2::uuid AND intent_type='initial_membership'
 FOR UPDATE
 `
@@ -2419,12 +2595,20 @@ func (q *Queries) LockProviderIntentForInitialEnrollmentCompletion(ctx context.C
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const lockProviderIntentForSaleCompletion = `-- name: LockProviderIntentForSaleCompletion :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE id=$1::uuid AND merchant_id=$2::uuid AND intent_type='nmi_sale'
 FOR UPDATE
 `
@@ -2474,12 +2658,20 @@ func (q *Queries) LockProviderIntentForSaleCompletion(ctx context.Context, arg L
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
 
 const lockProviderIntentForTierCompletion = `-- name: LockProviderIntentForTierCompletion :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE id=$1::uuid AND merchant_id=$2::uuid
   AND intent_type IN ('nmi_upgrade','stripe_tier_change')
 FOR UPDATE
@@ -2531,6 +2723,14 @@ func (q *Queries) LockProviderIntentForTierCompletion(ctx context.Context, arg L
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
 	)
 	return i, err
 }
@@ -2543,7 +2743,7 @@ SET status = 'failed_retryable',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = $3::uuid AND id = $4 AND status IN ('in_flight', 'unknown_needs_verify')
-  AND NOT (intent_type IN ('order_collection','subscription_collection') AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at'
+  AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at'
            AND NOT (intent_type = 'subscription_collection' AND coalesce(result_evidence, '{}'::jsonb) ? 'resend_armed'))
   AND NOT (intent_type = 'nmi_sale' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (intent_type = 'initial_membership' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'initial_submitted')
@@ -2587,7 +2787,7 @@ SET status = 'failed_terminal',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = $3::uuid AND id = $4 AND status IN ('in_flight', 'unknown_needs_verify')
-  AND intent_type NOT IN ('order_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection')
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection')
 `
 
 type MarkProviderIntentFailedTerminalParams struct {
@@ -2652,7 +2852,7 @@ SET status = 'succeeded',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = $3::uuid AND id = $4 AND status IN ('in_flight', 'unknown_needs_verify')
-  AND intent_type NOT IN ('order_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection')
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection')
 `
 
 type MarkProviderIntentSucceededParams struct {
@@ -2750,7 +2950,7 @@ SET status = 'pending',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = $4::uuid AND id = $5 AND status = 'in_flight'
-  AND NOT (intent_type IN ('order_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
+  AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
   -- A stale no-send result must not undo another executor's payment fence.
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'))
@@ -3080,7 +3280,7 @@ WHERE id = $3::uuid
   AND psp_id = $5::uuid
   AND intent_type = $6::text
   AND payload = $7::jsonb
-  AND (($1::text = 'qualified_receipt' AND intent_type IN ('order_collection','manual_rebill','nmi_upgrade','nmi_sale','initial_membership', 'subscription_collection')
+  AND (($1::text = 'qualified_receipt' AND intent_type IN ('invoice_collection','manual_rebill','nmi_upgrade','nmi_sale','initial_membership', 'subscription_collection')
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['rebill_decline','stripe_recurring_decline','qualified_collection_nonexecution','qualified_initial_refusal']))
        OR ($1::text = 'qualified_enrollment' AND intent_type IN ('nmi_upgrade','initial_membership')
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'))
@@ -3092,7 +3292,7 @@ WHERE id = $3::uuid
            AND COALESCE(result_evidence->>'submitted_at','') <> ''
            AND $2::jsonb->>'failure_code'='canceled'
            AND NOT (COALESCE(result_evidence,'{}'::jsonb) ?| ARRAY['qualified_receipt','rebill_decline','qualified_collection_nonexecution']))
-       OR ($1::text = 'qualified_collection_nonexecution' AND intent_type IN ('order_collection','subscription_collection')
+       OR ($1::text = 'qualified_collection_nonexecution' AND intent_type IN ('invoice_collection','subscription_collection')
            AND COALESCE(result_evidence->>'submitted_at', '') = $2::jsonb->>'submitted_at'
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_receipt')))
   AND status IN ('in_flight', 'unknown_needs_verify')

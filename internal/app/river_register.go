@@ -160,7 +160,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
 		RailCustomerService:          r.RailCustomerService,
-		CollectionAttemptService:     r.CollectionAttemptService,
+		CollectionService:            r.CollectionService,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,
 	}); err != nil {

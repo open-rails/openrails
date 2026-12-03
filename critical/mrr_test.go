@@ -661,14 +661,13 @@ func TestMRR(t *testing.T) {
 			require.Equal(t, "completed", receipts[0].Status)
 			// The run records the one instant every row it hid carries.
 			var affected struct {
-				Subscriptions      int       `json:"subscriptions"`
-				Payments           int       `json:"payments"`
-				CollectionAttempts int       `json:"collection_attempts"`
-				ProductAccess      int       `json:"product_access"`
-				DeletedAt          time.Time `json:"deleted_at"`
+				Subscriptions int       `json:"subscriptions"`
+				Payments      int       `json:"payments"`
+				ProductAccess int       `json:"product_access"`
+				DeletedAt     time.Time `json:"deleted_at"`
 			}
 			require.NoError(t, json.Unmarshal(receipts[0].Affected, &affected))
-			require.Equal(t, [4]int{1, 0, 0, 0}, [4]int{affected.Subscriptions, affected.Payments, affected.CollectionAttempts, affected.ProductAccess})
+			require.Equal(t, [3]int{1, 0, 0}, [3]int{affected.Subscriptions, affected.Payments, affected.ProductAccess})
 			var deleted time.Time
 			require.NoError(t, w.pool.QueryRow(ctx, "SELECT deleted_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 				w.alpha.MerchantID().UUID(), pruned.ID.UUID()).Scan(&deleted))

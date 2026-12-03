@@ -515,7 +515,7 @@ if err != nil {
 return *session.PayURL, nil // redirect the buyer there
 ```
 
-Keep the creation key with the purchase and resend it on retry to recover the same session and pay URL. The session has a separate key for each payment attempt. If its response is lost, read `/{id}/collection-attempt` using the original payment key. Customer preview, create, list, read, pay, confirm and expire are under `/v1/me/checkout-sessions`. Create can use the current cart or explicit price lines, and can include payment when it also supplies the expected total and a key. Payment success emits `checkout.session.completed` with the invoice ID and `invoice.paid`. Use [events](#events) or a server-side read to verify the purchase before fulfilling it in your application.
+Keep the creation key with the purchase and resend it on retry to recover the same session and pay URL. The session has a separate key for each payment. If its response is lost, read `/{id}/collection` using the original payment key: the collection (`pin_`) that payment made, its status and payment. Customer preview, create, list, read, pay, confirm and expire are under `/v1/me/checkout-sessions`. Create can use the current cart or explicit price lines, and can include payment when it also supplies the expected total and a key. Payment success emits `checkout.session.completed` with the invoice ID and `invoice.paid`. Use [events](#events) or a server-side read to verify the purchase before fulfilling it in your application.
 
 **Attribution.** Pass `Attribution` on `CreateCheckoutSession` or use billing-ui's `attribution` prop on `BuyButton`, `ProductList` and `Cart`. OpenRails drops invalid fields, reduces referrers to their host, and keeps campaign term and content for merchant reads. Set commission-bearing affiliate values through your server. Merchant session reads show the checkout facts, including attribution and funnel timestamps. billing-ui sends the `BillingProvider` locale as `Accept-Language`.
 
@@ -530,11 +530,11 @@ Keep the creation key with the purchase and resend it on retry to recover the sa
 | `PreviewCheckoutSession` | Price the purchase and see line refusals and available payment options |
 | `CreateCheckoutSession` | Freeze a customer's purchase, optionally with a hosted link |
 | `GetCheckoutSession`, `ListCheckoutSessions` | Read customer purchases as merchant staff |
-| `GetCheckoutSessionCollectionAttempt` | Recover the outcome of a checkout payment by its original key |
+| `GetCheckoutSessionCollection` | Recover the outcome of a checkout payment by its original key |
 | `ExpireCheckoutSession` | Abandon an open checkout |
 | `PreviewInvoice`, `CreateInvoice` | Price and issue a bill for separate collection |
 | `GetInvoice`, `ListInvoices` | Read bills and the paid invoices produced by checkout |
-| `GetInvoiceCollectionAttempt` | Recover the outcome of an invoice payment by its original key |
+| `GetInvoiceCollection` | Recover the outcome of an invoice payment by its original key |
 | `VoidInvoice` | Close an open merchant bill while its payment is idle or waiting for the customer |
 | `WaiveInvoiceBalance` | Void a usage invoice and write off what it owes |
 | `MarkInvoiceUncollectible` | Stop collecting and keep the debt |
@@ -1261,7 +1261,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 
 ## Idempotency
 
-A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoiceCollectionAttempt` reads an attempt by it. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit resets by `SourceID`. There is no response cache.
+A route that can move money or grant something takes a key, and its method takes it as `idempotencyKey` after `ctx`: `CreateInvoice`, `ChangeSubscription`, `RefundPayment`, `CreateProductAccess`, `ApproveProposals`; `GetInvoiceCollection` reads the collection it made. The same key and terms recover the operation; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, credit grants by customer and `SourceID`, external payments by `TransactionID`, lease usage by lease and item number, limit resets by `SourceID`. There is no response cache.
 
 ## Pagination
 
@@ -1326,7 +1326,7 @@ curl --fail-with-body -X POST "$OPENRAILS_API_URL/v1/app/entitlements/check" \
   amount is refused. Parse with `BigInt` or an exact decimal. `GET /v1/config`'s
   `currencies` gives each scale; a merchant's own units are in `GET /v1/me/config`'s `currencies`.
 - **Ids** are prefixed text accepted only in their own spelling (`prod_`, `sub_`,
-  `pay_`, `pm_`, `in_`, `psp_`, `cat_`, `lse_`, …); customers and merchants are
+  `pay_`, `pm_`, `in_`, `psp_`, `pin_`, `lse_`, …); customers and merchants are
   UUIDs; a price id is URL-encoded as a path segment.
 - **Times** are RFC 3339 UTC; absent values are `null`, empty lists `[]`.
   `DELETE` answers `204`.

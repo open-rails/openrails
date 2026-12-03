@@ -32,7 +32,7 @@ func ClaimInvoice(ctx context.Context, database *db.DB, sessionID uuid.UUID, sig
 	if err != nil {
 		return err
 	}
-	n, err := database.Gen(ctx).ClaimSolanaInvoiceSignature(ctx, gen.ClaimSolanaInvoiceSignatureParams{
+	n, err := database.Gen(ctx).ClaimSolanaCollectionSignature(ctx, gen.ClaimSolanaCollectionSignatureParams{
 		Signature: signature, MerchantID: mid.UUID(), ID: sessionID,
 	})
 	if db.IsUniqueViolation(err) {

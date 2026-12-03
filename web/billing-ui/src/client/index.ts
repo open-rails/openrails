@@ -63,7 +63,7 @@ export type {
   NextAction,
   Invoice,
   Attribution,
-  CollectionAttempt,
+  Collection,
   InvoiceLine,
   LineRefusal,
   PaymentInput,

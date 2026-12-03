@@ -31,21 +31,20 @@ type NMISalePayload struct {
 	// InvoiceCaptchaSubjects preserves the initiating HTTP address for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`
 
-	CollectionAttemptID uuid.UUID               `json:"order_attempt_id,omitempty"`
-	RequestFingerprint  string                  `json:"request_fingerprint"`
-	Provider            string                  `json:"provider"`
-	PSP                 string                  `json:"psp"`
-	Amount              int64                   `json:"amount,string"`
-	Currency            string                  `json:"currency"`
-	Description         string                  `json:"description"`
-	UserID              string                  `json:"user_id"`
-	E2ERunID            string                  `json:"e2e_run_id,omitempty"`
-	PaymentMethodID     uuid.UUID               `json:"payment_method_id"`
-	Instrument          charge.FrozenInstrument `json:"instrument"`
-	PaymentID           uuid.UUID               `json:"payment_id"`
-	AcceptedAt          time.Time               `json:"accepted_at"`
-	// InvoiceID is the invoice the sale pays, through its collection attempt
-	// CollectionAttemptID.
+	RequestFingerprint string                  `json:"request_fingerprint"`
+	Provider           string                  `json:"provider"`
+	PSP                string                  `json:"psp"`
+	Amount             int64                   `json:"amount,string"`
+	Currency           string                  `json:"currency"`
+	Description        string                  `json:"description"`
+	UserID             string                  `json:"user_id"`
+	E2ERunID           string                  `json:"e2e_run_id,omitempty"`
+	PaymentMethodID    uuid.UUID               `json:"payment_method_id"`
+	Instrument         charge.FrozenInstrument `json:"instrument"`
+	PaymentID          uuid.UUID               `json:"payment_id"`
+	AcceptedAt         time.Time               `json:"accepted_at"`
+	// InvoiceID or CheckoutSessionID is what the sale pays: the operation is
+	// its collection.
 	InvoiceID         uuid.UUID `json:"order_id,omitzero"`
 	CheckoutSessionID uuid.UUID `json:"checkout_session_id,omitzero"`
 	// Recurring: the invoice has a recurring line, so the charge stores the
@@ -125,10 +124,20 @@ func DecodeNMISalePayload(in gen.BillingProviderIntent) (NMISalePayload, error) 
 	return p, validateInvoiceSale(in, p, customer, err)
 }
 
+// boundTo reports a sale operation that is the collection of exactly the
+// payable, customer and terms its payload froze.
+func boundTo(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID) bool {
+	same := func(column *uuid.UUID, frozen uuid.UUID) bool {
+		return column == nil && frozen == uuid.Nil || column != nil && *column == frozen
+	}
+	return same(in.InvoiceID, p.InvoiceID) && same(in.CheckoutSessionID, p.CheckoutSessionID) && same(in.CustomerID, customer) &&
+		in.Amount != nil && *in.Amount == p.Amount && in.Currency != nil && *in.Currency == p.Currency
+}
+
 // validateInvoiceSale checks an invoice sale: money, instrument and binding.
 func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID, parseErr error) error {
 	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeNMISale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
-		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || p.CollectionAttemptID == uuid.Nil ||
+		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || !boundTo(in, p, customer) ||
 		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
 		return errors.New("card sale contradicts its payable")
 	}

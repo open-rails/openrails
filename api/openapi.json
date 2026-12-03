@@ -326,7 +326,7 @@
         ]
       }
     },
-    "/v1/me/invoices/{id}/collection-attempt": {
+    "/v1/me/invoices/{id}/collection": {
       "get": {
         "tags": [
           "customer"
@@ -354,7 +354,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CollectionAttempt"
+                  "$ref": "#/components/schemas/Collection"
                 }
               }
             }
@@ -724,13 +724,13 @@
         ]
       }
     },
-    "/v1/app/invoices/{id}/collection-attempt": {
+    "/v1/app/invoices/{id}/collection": {
       "get": {
         "tags": [
           "app"
         ],
-        "operationId": "GetInvoiceCollectionAttempt",
-        "description": "GetInvoiceCollectionAttempt reads one retained purchase payment attempt by idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key. It does not look up create-invoice-with-payment or renewal/usage keys, retry or perform a provider write.",
+        "operationId": "GetInvoiceCollection",
+        "description": "GetInvoiceCollection reads the collection one payment request made on the invoice, by idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key. It does not look up renewal or usage collections, retry or perform a provider write.",
         "parameters": [
           {
             "name": "id",
@@ -763,7 +763,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CollectionAttempt"
+                  "$ref": "#/components/schemas/Collection"
                 }
               }
             }
@@ -1563,7 +1563,7 @@
         ]
       }
     },
-    "/v1/me/checkout-sessions/{id}/collection-attempt": {
+    "/v1/me/checkout-sessions/{id}/collection": {
       "get": {
         "tags": [
           "customer"
@@ -1591,7 +1591,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CollectionAttempt"
+                  "$ref": "#/components/schemas/Collection"
                 }
               }
             }
@@ -2128,13 +2128,13 @@
         ]
       }
     },
-    "/v1/app/checkout-sessions/{id}/collection-attempt": {
+    "/v1/app/checkout-sessions/{id}/collection": {
       "get": {
         "tags": [
           "app"
         ],
-        "operationId": "GetCheckoutSessionCollectionAttempt",
-        "description": "GetCheckoutSessionCollectionAttempt reads the attempt for the original checkout payment key.",
+        "operationId": "GetCheckoutSessionCollection",
+        "description": "GetCheckoutSessionCollection reads the collection the original checkout payment key made.",
         "parameters": [
           {
             "name": "id",
@@ -2167,7 +2167,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CollectionAttempt"
+                  "$ref": "#/components/schemas/Collection"
                 }
               }
             }
@@ -17935,6 +17935,7 @@
               "failed_terminal",
               "in_flight",
               "pending",
+              "requires_action",
               "succeeded",
               "superseded",
               "unknown_needs_verify"
@@ -18011,6 +18012,7 @@
               "failed_terminal",
               "in_flight",
               "pending",
+              "requires_action",
               "succeeded",
               "superseded",
               "unknown_needs_verify"
@@ -18904,29 +18906,65 @@
           }
         }
       },
-      "CollectionAttempt": {
+      "Collection": {
         "type": "object",
         "properties": {
-          "invoice_id": {
+          "id": {
             "type": "string"
           },
+          "invoice_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "checkout_session_id": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "customer_id": {
             "type": "string"
           },
-          "attempt_id": {
-            "type": "string"
-          },
-          "state": {
-            "type": "string"
+          "status": {
+            "type": "string",
+            "enum": [
+              "canceled",
+              "expired",
+              "failed",
+              "processing",
+              "requires_action",
+              "succeeded"
+            ]
           },
           "payment_id": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "payment_method_id": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "psp_id": {
             "type": "string"
@@ -18940,9 +18978,13 @@
           }
         },
         "required": [
+          "id",
+          "invoice_id",
+          "checkout_session_id",
           "customer_id",
-          "attempt_id",
-          "state",
+          "status",
+          "payment_id",
+          "payment_method_id",
           "psp_id",
           "amount",
           "currency"
@@ -21796,8 +21838,6 @@
               "catalog_revision_conflict",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
-              "collection_attempt_closed",
-              "collection_attempt_expired",
               "consumption_not_found",
               "credential_expired",
               "credential_revoked",
@@ -27516,6 +27556,7 @@
               "failed_terminal",
               "in_flight",
               "pending",
+              "requires_action",
               "succeeded",
               "superseded",
               "unknown_needs_verify"
@@ -28822,8 +28863,6 @@
               "catalog_revision_conflict",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
-              "collection_attempt_closed",
-              "collection_attempt_expired",
               "consumption_not_found",
               "credential_expired",
               "credential_revoked",
@@ -29322,6 +29361,7 @@
               "failed_terminal",
               "in_flight",
               "pending",
+              "requires_action",
               "succeeded",
               "superseded",
               "unknown_needs_verify"
@@ -31833,6 +31873,7 @@
               "failed_terminal",
               "in_flight",
               "pending",
+              "requires_action",
               "succeeded",
               "superseded",
               "unknown_needs_verify"
@@ -33820,16 +33861,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The checkout is complete or expired."
-    },
-    "collection_attempt_closed": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The collection attempt already completed or was canceled."
-    },
-    "collection_attempt_expired": {
-      "status": 410,
-      "type": "invalid_request_error",
-      "meaning": "The collection attempt expired before it was paid."
     },
     "consumption_not_found": {
       "status": 404,

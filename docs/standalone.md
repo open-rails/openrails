@@ -965,10 +965,10 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | Table | Deleted |
 |---|---|
 | `subscription_changes`, `payment_attempts` | 25 months; a subscription's `terms` changes are permanent |
-| `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
+| `provider_intents` | Stripe Checkout page and Solana Pay collections that expired with nothing paid 90 days after `expires_at` (a CCBill FlexForm collection stays: its link never expires); instruction-only operations 25 months after they last changed; the rest are permanent |
 | `operator_findings` | resolved ones, 12 months after resolved and last seen |
 | kept provider facts (an orphan record's event or charge body) | dropped when placed; 540 days after last seen otherwise |
-| `collection_attempts`; `checkout_sessions`, `checkout_session_lines` | attempts that never reached a provider 90 days after `expires_at`; expired checkout sessions with no payment and no attempt, 397 days after `expired_at` |
+| `checkout_sessions`, `checkout_session_lines` | expired checkout sessions with no payment and no collection, 397 days after `expired_at` |
 | `carts` | 30 days after `last_changed_at` |
 | the event log | 90 days |
 | `webhook_events` | 90 days after completion |

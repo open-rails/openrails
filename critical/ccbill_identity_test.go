@@ -300,11 +300,11 @@ func TestCCBillIdentity(t *testing.T) {
 			require.NotNil(t, invoice.Payment.NextAction, string(raw))
 			page, err := url.Parse(*invoice.Payment.NextAction.URL)
 			require.NoError(t, err)
-			attempt, ok := strings.CutPrefix(page.Query().Get("reservationId"), "cat_")
-			require.True(t, ok, "new CCBill pages name a collection attempt")
+			attempt, ok := strings.CutPrefix(page.Query().Get("reservationId"), "pin_")
+			require.True(t, ok, "a CCBill page names its collection")
 			next := a.clock.Now().UTC().Add(720 * time.Hour)
 			status, body := ccbillNotice(t, a, "NewSaleSuccess", map[string]any{"subscriptionId": "0556677889900112233", "transactionId": "0812233445566778809",
-				"reservationId": "cat_" + attempt, "flexId": "critical-flex", "username": erin.Username,
+				"reservationId": "pin_" + attempt, "flexId": "critical-flex", "username": erin.Username,
 				"billedInitialPrice": "10.00", "billedRecurringPrice": "10.00", "billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly),
 				"cardType": "MASTERCARD", "last4": "5100"})
 			require.Equal(t, http.StatusOK, status, body)
@@ -840,16 +840,16 @@ func TestCCBillIdentity(t *testing.T) {
 
 // ccbillMembership is a world whose alpha sells a monthly membership by card
 // or on a CCBill FlexForm: the lines that buy it and the FlexForm's PSP.
-func ccbillMembership(t *testing.T) (*authorityWorld, *providerLedger, []billing.LineParams, billing.PSPID) {
+func ccbillMembership(t *testing.T, configure ...func(*world)) (*authorityWorld, *providerLedger, []billing.LineParams, billing.PSPID) {
 	t.Helper()
 	// A payment is never recorded in the database's future.
-	a, provider := newPaymentWorld(t, func(w *world) {
+	a, provider := newPaymentWorld(t, append([]func(*world){func(w *world) {
 		w.clock.Advance(-30 * 24 * time.Hour)
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
 		setCfgMerchant(&w.cfg, "alpha", m)
-	})
+	}}, configure...)...)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,

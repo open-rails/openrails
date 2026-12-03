@@ -142,18 +142,19 @@ test("OR-UI-01: exact cart, checkout ownership, paid receipt and customer policy
     total: "29970000",
   })
   const receipt = await page.evaluate(
-    (id) => window.billing.getCheckoutSessionCollectionAttempt(id, "sdk-oneoff"),
+    (id) => window.billing.getCheckoutSessionCollection(id, "sdk-oneoff"),
     facts.session.id
   )
   expect(receipt).toMatchObject({
     checkout_session_id: facts.session.id,
     customer_id: facts.f.alice,
-    state: "succeeded",
+    status: "succeeded",
     amount: "29970000",
     currency: "USD",
     payment_id: invoice.payment.payment_id,
   })
-  expect(receipt.invoice_id).toBeUndefined()
+  expect(receipt.invoice_id).toBeNull()
+  expect(receipt.id).toMatch(/^pin_/)
   expect(receipt.payment_method_id).toBeTruthy()
   await page.evaluate(
     (id) => window.billing.reportCheckoutPayURLFailure(id),

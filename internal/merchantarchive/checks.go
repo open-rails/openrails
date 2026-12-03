@@ -82,8 +82,8 @@ var excludedColumns = map[string]string{
 	"psp_reads":                "merchant_id subscription_id psp_id reason due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":                  "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":           "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end applied_as_of created_at updated_at",
-	"solana_pay_references":    "merchant_id reference collection_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
-	"solana_pay_receipts":      "merchant_id reference signature collection_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
+	"solana_pay_references":    "merchant_id reference operation_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
+	"solana_pay_receipts":      "merchant_id reference signature operation_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
 	"operator_findings":        "id merchant_id finding_type rail psp_id cause_key severity requires_review recommended_action last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id episode opened_at previous_resolved_at alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by",
 	"operator_finding_records": "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 }
@@ -273,7 +273,6 @@ type rowCheck struct{ table, predicate string }
 
 // preflightChecks are states the archive cannot carry.
 var preflightChecks = []rowCheck{
-	{"collection_attempts", "status NOT IN ('succeeded','failed','expired','canceled')"},
 	// A request still running under a live claim has an outcome the archive
 	// would miss; settled, failed and lapsed claims are not moved (#1099).
 	{"idempotency_keys", "status='processing' AND lease_expires_at > now()"},
@@ -283,7 +282,7 @@ var preflightChecks = []rowCheck{
 	{"solana_pay_receipts", "review_reason IS NOT NULL AND disposition <> 'duplicate' AND resolved_at IS NULL"},
 	// A Solana pull scheduled ahead and never attempted moves with its
 	// subscription; restore queues its wake.
-	{"provider_intents", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
+	{"provider_intents", "status IN ('pending','in_flight','requires_action','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payments", "status='pending'"},
 	{"usage_deliveries", "TRUE"},
 	// A live gate lease's usage holds claim capacity the archive would drop.
@@ -420,25 +419,25 @@ var referenceChecks = []rowCheck{
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.usage_card_prints p WHERE p.merchant_id=$1 AND p.print=usage_totals.print)`},
 	{"usage_receipts", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_receipts.customer_id)`},
-	{"balance_transactions", `source_id LIKE 'order_collection:%' AND
+	{"balance_transactions", `source_id LIKE 'invoice_collection:%' AND
 	 (source<>'invoice_charge' OR operation<>'invoice_payment' OR type<>'owed_payment' OR
 	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1
 	 AND a.id=balance_transactions.payment_id
 	 AND a.customer_id=balance_transactions.customer_id AND a.invoice_id=balance_transactions.invoice_id
 	 AND a.currency=balance_transactions.currency AND a.reversal_kind IS NULL))`},
-	// A settled Solana pull is one signed transaction: its operation and its
-	// attempt hold the same fenced execution, on the invoice its bill records.
+	// A settled Solana pull is one signed transaction: the operation that
+	// fenced its execution is the collection of the invoice its bill records.
 	{"invoices", `source_kind = 'solana_pull' AND EXISTS (
  SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.result_evidence ? 'execution')
  AND NOT EXISTS (
- SELECT 1 FROM billing.provider_intents i JOIN billing.collection_attempts a ON a.merchant_id=i.merchant_id
- AND a.id::text=i.result_evidence->'execution'->>'attempt_id'
+ SELECT 1 FROM billing.provider_intents i
  WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.intent_type='solana_pull' AND i.psp_id=invoices.psp_id
- AND a.rail_state->'solana_execution'=i.result_evidence->'execution'
- AND a.invoice_id=invoices.id AND a.psp_id=invoices.psp_id)`},
+ AND i.invoice_id=invoices.id AND i.transaction_id=i.result_evidence->'execution'->>'signature')`},
 	{"provider_intents", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=provider_intents.subscription_id))
 	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=provider_intents.payment_id))
-	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))`},
+	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))
+	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=provider_intents.invoice_id))
+	 OR (checkout_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id=$1 AND c.id=provider_intents.checkout_session_id))`},
 }
 
 func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {

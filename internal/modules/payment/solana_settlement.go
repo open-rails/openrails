@@ -31,7 +31,7 @@ import (
 // receipt. The only errors returned are ones worth retrying; anything that
 // would fail the same way again is recorded for review instead, so one bad
 // transfer never blocks the reference.
-func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, reference string, t solanamodule.ObservedTransfer) (*solanamodule.Receipt, error) {
+func (s *CollectionService) SettleSolanaTransfer(ctx context.Context, reference string, t solanamodule.ObservedTransfer) (*solanamodule.Receipt, error) {
 	if s.db == nil {
 		return nil, errors.New("purchase settlement database unavailable")
 	}
@@ -50,7 +50,7 @@ func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, ref
 			out = seen
 			return err
 		}
-		session, err := NewCollectionAttemptRepo(d).GetByID(ctx, ref.CollectionAttemptID)
+		session, err := NewCollectionRepo(d).GetByID(ctx, ref.OperationID)
 		if err != nil {
 			return err
 		}
@@ -61,9 +61,9 @@ func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, ref
 			ExpectedAmount: getUint64Field(session.RailState, "token_amount"),
 			ReceivedAmount: t.Amount, Payer: t.Payer, LandedAt: t.LandedAt,
 		}
-		open := session.Status == models.CollectionAttemptStatusCreated || session.Status == models.CollectionAttemptStatusRequiresAction || session.Status == models.CollectionAttemptStatusExpired
+		open := session.Status == models.OperationRequiresAction || session.Status == models.OperationExpired
 		if open && session.InvoiceID != nil {
-			// A transfer pays the invoice only on its current attempt while it
+			// A transfer pays the invoice only on its current collection while it
 			// takes payment; any other is money to review.
 			if open, err = solanaInvoiceLive(ctx, d, session); err != nil {
 				return err
@@ -86,7 +86,7 @@ func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, ref
 			receipt.Disposition, receipt.ReviewReason, receipt.PaymentID = solanamodule.Duplicate, solanamodule.ReasonClaimedElsewhere, nil
 			err = ledger.Record(ctx, receipt, now)
 		case err != nil && !transientSettleError(err):
-			s.db.Log.WarnContext(ctx, "Solana transfer could not settle its checkout or invoice", "collection_attempt_id", session.ID.String(), logx.Err(err))
+			s.db.Log.WarnContext(ctx, "Solana transfer could not settle its checkout or invoice", "operation_id", session.ID.String(), logx.Err(err))
 			receipt.Disposition, receipt.ReviewReason, receipt.PaymentID = solanamodule.Review, solanamodule.ReasonSettleFailed, nil
 			if err = ledger.Record(ctx, receipt, now); errors.Is(err, solanamodule.ErrSignatureClaimed) {
 				receipt.Disposition, receipt.ReviewReason = solanamodule.Duplicate, solanamodule.ReasonClaimedElsewhere
@@ -106,9 +106,9 @@ func (s *CollectionAttemptService) SettleSolanaTransfer(ctx context.Context, ref
 }
 
 // checkoutTakesSolana leaves a qualified transfer from an expired session to
-// checkout settlement. An unresolved different attempt must settle before the
-// same session can accept this transfer.
-func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.CollectionAttempt) (bool, error) {
+// checkout settlement. An unresolved different collection must settle before
+// the same session can accept this transfer.
+func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.Collection) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
@@ -122,7 +122,7 @@ func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.Collecti
 		return false, err
 	}
 	if row.Status == string(billing.CheckoutSessionOpen) &&
-		(row.AttemptID == nil || *row.AttemptID != attempt.ID) &&
+		(row.OperationID == nil || *row.OperationID != attempt.ID) &&
 		(row.PaymentStatus == string(billing.PaymentIntentProcessing) || row.PaymentStatus == string(billing.PaymentIntentRequiresAction)) {
 		return false, invoices.ErrInProgress
 	}
@@ -132,7 +132,7 @@ func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.Collecti
 // creditSolanaTransfer credits the purchase from its accepted terms, confirms
 // the reference and records the credit, all inside a savepoint: a transfer
 // already recorded elsewhere, or a purchase that refuses, leaves nothing.
-func (s *CollectionAttemptService) creditSolanaTransfer(ctx context.Context, d *db.DB, session *models.CollectionAttempt, receipt *solanamodule.Receipt, t solanamodule.ObservedTransfer, now time.Time) error {
+func (s *CollectionService) creditSolanaTransfer(ctx context.Context, d *db.DB, session *models.Collection, receipt *solanamodule.Receipt, t solanamodule.ObservedTransfer, now time.Time) error {
 	return d.RunInTx(ctx, func(ctx context.Context, sp pgx.Tx) error {
 		inner := s.db.NewWithPgxTx(sp)
 		// One landed transfer settles at most one purchase, across merchants
@@ -167,10 +167,10 @@ func (s *CollectionAttemptService) creditSolanaTransfer(ctx context.Context, d *
 // transactionIDConstraints are the unique indexes a transfer's transaction id
 // collides with when it already settled another payment or purchase.
 var transactionIDConstraints = map[string]bool{
-	"payments_channel_transaction_id_key":           true,
-	"payments_psp_id_transaction_id_key":            true,
-	"collection_attempts_psp_id_transaction_id_key": true,
-	"collection_attempts_transaction_id_key":        true,
+	"payments_channel_transaction_id_key":        true,
+	"payments_psp_id_transaction_id_key":         true,
+	"provider_intents_psp_id_transaction_id_key": true,
+	"provider_intents_solana_transaction_id_key": true,
 }
 
 // transientSettleError is a failure another attempt can get past: the
@@ -199,13 +199,13 @@ func transientSettleError(err error) bool {
 
 // ResolveSolanaPayReview closes a review receipt once an operator refunded
 // or otherwise settled its money.
-func (s *CollectionAttemptService) ResolveSolanaPayReview(ctx context.Context, signature, resolution string) error {
+func (s *CollectionService) ResolveSolanaPayReview(ctx context.Context, signature, resolution string) error {
 	resolved, err := solanamodule.NewPayLedger(s.db).Resolve(ctx, strings.TrimSpace(signature), resolution, s.now())
 	if err != nil {
 		return err
 	}
 	if !resolved {
-		return fmt.Errorf("%w: no open Solana Pay review for signature %s", ErrCollectionAttemptNotFound, signature)
+		return fmt.Errorf("%w: no open Solana Pay review for signature %s", ErrCollectionNotFound, signature)
 	}
 	return nil
 }

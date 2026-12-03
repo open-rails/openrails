@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -510,8 +511,8 @@ func SolanaDueSubscriptionSourceFromDB(d *db.DB) SolanaDueSubscriptionSource {
 	}
 }
 
-// SolanaLocalRecordResolverFromDB resolves pull-intent memo ids. Invoice
-// transfers settle through their reference ledger and collection attempts; the
+// SolanaLocalRecordResolverFromDB resolves pull-intent memo ids. Solana Pay
+// transfers settle through their reference ledger and collections; the
 // retired price-purchase backfill is not reconstructed. (nil,nil) leaves an
 // unmatched wallet scan for operator review.
 func SolanaLocalRecordResolverFromDB(d *db.DB) SolanaLocalRecordResolver {
@@ -521,6 +522,9 @@ func SolanaLocalRecordResolverFromDB(d *db.DB) SolanaLocalRecordResolver {
 			return nil, scopeErr
 		}
 		intent, err := d.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: scopeMerchantID.UUID(), ID: localID})
+		if err == nil && intent.IntentType != solanasubs.PullType {
+			return nil, nil
+		}
 		if err == nil {
 			rec := &SolanaLocalRecord{Kind: SolanaLocalKindPullIntent, Rail: intent.Rail}
 			var payload struct {

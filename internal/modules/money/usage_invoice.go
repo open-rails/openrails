@@ -250,7 +250,7 @@ func (s *MoneyService) destructiveUsageInvoice(ctx context.Context, id uuid.UUID
 		if invoice.Total != observed.Total || usage.Due(invoice) != usage.Due(observed) || invoice.Status != observed.Status || invoice.PaymentStatus != observed.PaymentStatus {
 			return false, ErrUsageActionNotAllowed
 		}
-		if (invoice.AttemptID == nil) != (observed.AttemptID == nil) || invoice.AttemptID != nil && *invoice.AttemptID != *observed.AttemptID {
+		if (invoice.OperationID == nil) != (observed.OperationID == nil) || invoice.OperationID != nil && *invoice.OperationID != *observed.OperationID {
 			return false, ErrUsageActionNotAllowed
 		}
 		if kind == destructive.MarkUncollectible {
@@ -375,8 +375,8 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 // clock; incidental updates must never stand in for operation identity.
 func usageInvoiceDestructiveCommand(ctx context.Context, kind destructive.Kind, invoice gen.BillingInvoice) (destructive.Command, error) {
 	revision := "initial"
-	if invoice.AttemptID != nil {
-		revision = invoice.AttemptID.String()
+	if invoice.OperationID != nil {
+		revision = invoice.OperationID.String()
 	}
 	return destructive.CommandFromContext(ctx, kind, invoice.ID.String(), string(kind)+":"+invoice.ID.String()+":"+revision, struct {
 		Revision, Status string

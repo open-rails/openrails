@@ -45,19 +45,19 @@ func (q *Queries) CompleteUsageInvoice(ctx context.Context, arg CompleteUsageInv
 	return result.RowsAffected(), nil
 }
 
-const countCollectionAttempts = `-- name: CountCollectionAttempts :one
-SELECT count(*)::bigint FROM billing.collection_attempts
+const countInvoiceCollections = `-- name: CountInvoiceCollections :one
+SELECT count(*)::bigint FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
 `
 
-type CountCollectionAttemptsParams struct {
+type CountInvoiceCollectionsParams struct {
 	MerchantID uuid.UUID
 	InvoiceID  uuid.UUID
 }
 
-// An invoice's attempts so far: a scheduled collection's ordinal.
-func (q *Queries) CountCollectionAttempts(ctx context.Context, arg CountCollectionAttemptsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countCollectionAttempts, arg.MerchantID, arg.InvoiceID)
+// An invoice's collections so far: a scheduled collection's ordinal.
+func (q *Queries) CountInvoiceCollections(ctx context.Context, arg CountInvoiceCollectionsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countInvoiceCollections, arg.MerchantID, arg.InvoiceID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -189,7 +189,7 @@ UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method',
     next_collection_attempt_at = $1::timestamptz, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage'
-  AND status = 'open' AND payment_status = 'processing' AND attempt_id = $5::uuid
+  AND status = 'open' AND payment_status = 'processing' AND operation_id = $5::uuid
 `
 
 type EndUsageCollectionParams struct {
@@ -197,7 +197,7 @@ type EndUsageCollectionParams struct {
 	Now           time.Time
 	MerchantID    uuid.UUID
 	ID            uuid.UUID
-	AttemptID     uuid.UUID
+	OperationID   uuid.UUID
 }
 
 // A collection that moved no money, settled, or was not executed: the invoice
@@ -209,7 +209,7 @@ func (q *Queries) EndUsageCollection(ctx context.Context, arg EndUsageCollection
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
-		arg.AttemptID,
+		arg.OperationID,
 	)
 	if err != nil {
 		return 0, err
@@ -308,7 +308,7 @@ func (q *Queries) GetPaymentOwedPayment(ctx context.Context, arg GetPaymentOwedP
 
 const getUsageInvoiceOfWindow = `-- name: GetUsageInvoiceOfWindow :one
 
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND origin = 'usage'
   AND currency = $3::text
   AND period_ends_at = $4::timestamptz AND period_starts_at <= $5::timestamptz
@@ -351,7 +351,7 @@ func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoi
 		&i.RequestDigest,
 		&i.PaymentMethodID,
 		&i.PspID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.LastPaymentError,
 		&i.CompletedAt,
@@ -586,7 +586,7 @@ func (q *Queries) ListDueUsageCollections(ctx context.Context, arg ListDueUsageC
 }
 
 const listInvoiceCollectionsForArchive = `-- name: ListInvoiceCollectionsForArchive :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.customer_id, i.invoice_id, i.checkout_session_id, i.amount, i.currency, i.reference, i.transaction_id, i.rail_state, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
     a.psp_id AS payment_psp_id, a.rail AS payment_rail, a.transaction_id AS payment_transaction_id, a.amount AS payment_amount,
     a.currency AS payment_currency, a.status AS payment_status, l.owed AS owed_paid,
     COALESCE(l.merchant_id = a.merchant_id AND l.customer_id = a.customer_id
@@ -596,7 +596,7 @@ SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_
 FROM billing.provider_intents i
 LEFT JOIN billing.payments a ON a.merchant_id = i.merchant_id AND a.id = (i.payload->>'payment_id')::uuid
 LEFT JOIN billing.balance_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
-WHERE i.merchant_id = $1::uuid AND i.intent_type = 'order_collection'
+WHERE i.merchant_id = $1::uuid AND i.intent_type = 'invoice_collection'
   AND ($2::uuid IS NULL OR i.id > $2::uuid)
 ORDER BY i.id
 LIMIT $3::int
@@ -672,6 +672,14 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.BillingProviderIntent.CancelReason,
 			&i.BillingProviderIntent.AdmittedAt,
 			&i.BillingProviderIntent.BlockedBy,
+			&i.BillingProviderIntent.CustomerID,
+			&i.BillingProviderIntent.InvoiceID,
+			&i.BillingProviderIntent.CheckoutSessionID,
+			&i.BillingProviderIntent.Amount,
+			&i.BillingProviderIntent.Currency,
+			&i.BillingProviderIntent.Reference,
+			&i.BillingProviderIntent.TransactionID,
+			&i.BillingProviderIntent.RailState,
 			&i.PaymentID,
 			&i.PaymentCustomerID,
 			&i.PaymentInvoiceID,
@@ -695,7 +703,7 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 }
 
 const listOpenUsageInvoices = `-- name: ListOpenUsageInvoices :many
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
 ORDER BY currency, created_at, id
@@ -732,7 +740,7 @@ func (q *Queries) ListOpenUsageInvoices(ctx context.Context, arg ListOpenUsageIn
 			&i.RequestDigest,
 			&i.PaymentMethodID,
 			&i.PspID,
-			&i.AttemptID,
+			&i.OperationID,
 			&i.PaymentID,
 			&i.LastPaymentError,
 			&i.CompletedAt,
@@ -943,7 +951,7 @@ func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePa
 }
 
 const lockUsageInvoice = `-- name: LockUsageInvoice :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND id = $3::uuid AND origin = 'usage'
 FOR UPDATE
 `
@@ -970,7 +978,7 @@ func (q *Queries) LockUsageInvoice(ctx context.Context, arg LockUsageInvoicePara
 		&i.RequestDigest,
 		&i.PaymentMethodID,
 		&i.PspID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.LastPaymentError,
 		&i.CompletedAt,
@@ -1059,17 +1067,17 @@ SET amount_paid = amount_paid + $1::bigint,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage'
   AND status IN ('open', 'uncollectible')
-  AND (payment_status <> 'processing' OR attempt_id = $5::uuid)
+  AND (payment_status <> 'processing' OR operation_id = $5::uuid)
   AND amount_paid + $1::bigint <= total
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, attempt_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key
 `
 
 type PayUsageInvoiceParams struct {
-	Amount     int64
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	AttemptID  *uuid.UUID
+	Amount      int64
+	Now         time.Time
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	OperationID *uuid.UUID
 }
 
 // Applies a payment, remittance or balance repayment to a usage invoice. A live
@@ -1080,7 +1088,7 @@ func (q *Queries) PayUsageInvoice(ctx context.Context, arg PayUsageInvoiceParams
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
-		arg.AttemptID,
+		arg.OperationID,
 	)
 	var i BillingInvoice
 	err := row.Scan(
@@ -1096,7 +1104,7 @@ func (q *Queries) PayUsageInvoice(ctx context.Context, arg PayUsageInvoiceParams
 		&i.RequestDigest,
 		&i.PaymentMethodID,
 		&i.PspID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.LastPaymentError,
 		&i.CompletedAt,
@@ -1145,7 +1153,7 @@ SET status = CASE WHEN $1::boolean THEN 'uncollectible' ELSE 'open' END,
     uncollectible_at = CASE WHEN $1::boolean THEN $2::timestamptz END,
     updated_at = $2::timestamptz
 WHERE merchant_id = $5::uuid AND id = $6::uuid AND origin = 'usage'
-  AND status = 'open' AND payment_status = 'processing' AND attempt_id = $7::uuid
+  AND status = 'open' AND payment_status = 'processing' AND operation_id = $7::uuid
 `
 
 type RecordUsageCollectionFailureParams struct {
@@ -1155,7 +1163,7 @@ type RecordUsageCollectionFailureParams struct {
 	LastPaymentError []byte
 	MerchantID       uuid.UUID
 	ID               uuid.UUID
-	AttemptID        uuid.UUID
+	OperationID      uuid.UUID
 }
 
 // A declined collection, in three dispositions encoded by the arguments:
@@ -1171,7 +1179,7 @@ func (q *Queries) RecordUsageCollectionFailure(ctx context.Context, arg RecordUs
 		arg.LastPaymentError,
 		arg.MerchantID,
 		arg.ID,
-		arg.AttemptID,
+		arg.OperationID,
 	)
 	if err != nil {
 		return 0, err
@@ -1209,7 +1217,7 @@ func (q *Queries) ResumeStoppedUsageCollection(ctx context.Context, arg ResumeSt
 
 const startUsageCollection = `-- name: StartUsageCollection :execrows
 UPDATE billing.invoices
-SET status = 'open', payment_status = 'processing', attempt_id = $1::uuid,
+SET status = 'open', payment_status = 'processing', operation_id = $1::uuid,
     payment_method_id = $2::uuid, psp_id = $3::uuid,
     next_collection_attempt_at = NULL, uncollectible_at = NULL, updated_at = $4::timestamptz
 WHERE merchant_id = $5::uuid AND id = $6::uuid AND origin = 'usage'
@@ -1217,7 +1225,7 @@ WHERE merchant_id = $5::uuid AND id = $6::uuid AND origin = 'usage'
 `
 
 type StartUsageCollectionParams struct {
-	AttemptID       uuid.UUID
+	OperationID     uuid.UUID
 	PaymentMethodID uuid.UUID
 	PspID           uuid.UUID
 	Now             time.Time
@@ -1229,7 +1237,7 @@ type StartUsageCollectionParams struct {
 // an uncollectible invoice reopens it.
 func (q *Queries) StartUsageCollection(ctx context.Context, arg StartUsageCollectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, startUsageCollection,
-		arg.AttemptID,
+		arg.OperationID,
 		arg.PaymentMethodID,
 		arg.PspID,
 		arg.Now,

@@ -131,12 +131,15 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 }
 
 func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) error {
-	if charge == nil || charge.AttemptID == uuid.Nil {
+	if charge == nil || charge.OperationID == uuid.Nil {
 		return nil
 	}
-	_, err := q.SettleCheckoutCollectionAttempt(ctx, gen.SettleCheckoutCollectionAttemptParams{
-		MerchantID: row.MerchantID, ID: charge.AttemptID, CheckoutSessionID: row.ID,
-		PaymentID: charge.PaymentID, TransactionID: charge.TransactionID, Now: now,
+	var transaction *string
+	if charge.TransactionID != "" {
+		transaction = &charge.TransactionID
+	}
+	_, err := q.SettleCollection(ctx, gen.SettleCollectionParams{
+		MerchantID: row.MerchantID, ID: charge.OperationID, PaymentID: charge.PaymentID, TransactionID: transaction, Now: now,
 	})
 	return err
 }

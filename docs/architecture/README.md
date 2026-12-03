@@ -8,7 +8,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 |---|---|---|
 | Revenue and balances | Customers' balances (credit lots and balance transactions, usage owed); revenue, deferred revenue and credit liability computed on read from paid lines, payments and lots; the monthly revenue report | [revenue.md](revenue.md) |
 | Catalog | Products, fixed and metered prices, meters and limits; the catalog document and applying it; price migrations | [catalog.md](catalog.md) |
-| Checkout sessions | Frozen purchases, payment links, collection attempts, expiry, and settlement | [checkout.md](checkout.md) |
+| Checkout sessions | Frozen purchases, payment links, collections, expiry, and settlement | [checkout.md](checkout.md) |
 | Invoices | Bills for purchases, merchant invoices, renewals, usage, and collection | [invoices.md](invoices.md) |
 | Subscriptions | The state machine, renewals, cancel and resume, plan and seat changes | [subscriptions.md](subscriptions.md) |
 | Recurring revenue (MRR) | MRR movements at every subscription change, scheduled churn and contraction, MRR at risk, the rollups | [mrr.md](mrr.md) |

@@ -139,7 +139,7 @@ type PayLedger struct{ db *db.DB }
 
 func NewPayLedger(d *db.DB) *PayLedger { return &PayLedger{db: d} }
 
-// Register gives a collection attempt its reference. A second call for the same
+// Register gives a collection its reference. A second call for the same
 // attempt returns the existing row; a different reference is refused.
 func (l *PayLedger) Register(ctx context.Context, kind ReferenceKind, sessionID uuid.UUID, reference string, quoteExpiresAt, now time.Time) (gen.BillingSolanaPayReference, error) {
 	mid, err := merchant.Require(ctx)
@@ -154,14 +154,14 @@ func (l *PayLedger) Register(ctx context.Context, kind ReferenceKind, sessionID 
 		watch = settle.Add(watchWindow)
 	}
 	row, err := l.db.Gen(ctx).RegisterSolanaPayReference(ctx, gen.RegisterSolanaPayReferenceParams{
-		MerchantID: mid.UUID(), Reference: reference, CollectionAttemptID: sessionID, Kind: string(kind),
+		MerchantID: mid.UUID(), Reference: reference, OperationID: sessionID, Kind: string(kind),
 		ExpiresAt: settle, WatchEndsAt: watch, Now: now,
 	})
 	if err != nil {
 		return row, err
 	}
 	if row.Reference != reference {
-		return row, fmt.Errorf("collection attempt %s already has Solana Pay reference %s", sessionID, row.Reference)
+		return row, fmt.Errorf("collection %s already has Solana Pay reference %s", sessionID, row.Reference)
 	}
 	// The poller sleeps until its next due reference: a new one wakes it.
 	return row, db.Notify(ctx, l.db.Gen(ctx), wakeChannel, "")
@@ -307,7 +307,7 @@ func (l *PayLedger) Record(ctx context.Context, r Receipt, now time.Time) error 
 		return err
 	}
 	n, err := l.db.Gen(ctx).InsertSolanaPayReceipt(ctx, gen.InsertSolanaPayReceiptParams{
-		MerchantID: mid.UUID(), Reference: r.Reference, Signature: r.Signature, CollectionAttemptID: r.SessionID,
+		MerchantID: mid.UUID(), Reference: r.Reference, Signature: r.Signature, OperationID: r.SessionID,
 		Disposition: string(r.Disposition), ReviewReason: optional(r.ReviewReason), Recipient: r.Recipient, TokenMint: r.TokenMint,
 		ExpectedAmount: expected, ReceivedAmount: received, Payer: optional(r.Payer), LandedAt: r.LandedAt,
 		PaymentID: r.PaymentID, Now: now,
@@ -328,14 +328,14 @@ func (l *PayLedger) RaiseReview(ctx context.Context, r Receipt, customerID strin
 		return nil
 	}
 	meta := map[string]any{
-		"reference":             r.Reference,
-		"collection_attempt_id": r.SessionID.String(),
-		"review_reason":         r.ReviewReason,
-		"recipient":             r.Recipient,
-		"token_mint":            r.TokenMint,
-		"expected_amount":       strconv.FormatUint(r.ExpectedAmount, 10),
-		"received_amount":       strconv.FormatUint(r.ReceivedAmount, 10),
-		"payer":                 r.Payer,
+		"reference":       r.Reference,
+		"operation_id":    r.SessionID.String(),
+		"review_reason":   r.ReviewReason,
+		"recipient":       r.Recipient,
+		"token_mint":      r.TokenMint,
+		"expected_amount": strconv.FormatUint(r.ExpectedAmount, 10),
+		"received_amount": strconv.FormatUint(r.ReceivedAmount, 10),
+		"payer":           r.Payer,
 	}
 	if r.LandedAt != nil {
 		meta["landed_at"] = r.LandedAt.UTC().Format(time.RFC3339)
@@ -381,15 +381,15 @@ func RecordLateSettlement(ctx context.Context, database *db.DB, landedAt time.Ti
 		IdempotencyKey: "solana-late:" + signature,
 		Err:            fmt.Errorf("transfer landed %s after its quote expired", landedAt.Sub(late.ExpiresAt).Round(time.Second)),
 		Metadata: map[string]any{
-			"reference":             reference,
-			"collection_attempt_id": strings.TrimSpace(late.SessionID),
-			"price_id":              late.PriceID,
-			"quote_expired_at":      late.ExpiresAt.UTC().Format(time.RFC3339),
-			"landed_at":             landedAt.UTC().Format(time.RFC3339),
-			"token":                 late.Token,
-			"token_amount":          strconv.FormatUint(late.TokenAmount, 10),
-			"fiat_amount":           strconv.FormatInt(late.Amount, 10),
-			"currency":              late.Currency,
+			"reference":        reference,
+			"operation_id":     strings.TrimSpace(late.SessionID),
+			"price_id":         late.PriceID,
+			"quote_expired_at": late.ExpiresAt.UTC().Format(time.RFC3339),
+			"landed_at":        landedAt.UTC().Format(time.RFC3339),
+			"token":            late.Token,
+			"token_amount":     strconv.FormatUint(late.TokenAmount, 10),
+			"fiat_amount":      strconv.FormatInt(late.Amount, 10),
+			"currency":         late.Currency,
 		},
 	}); err != nil {
 		return fmt.Errorf("record late Solana settlement alert: %w", err)
@@ -410,7 +410,7 @@ func DeleteSettled(ctx context.Context, d *db.DB, now time.Time, batch int32) (i
 
 func receiptFromRow(r gen.BillingSolanaPayReceipt) *Receipt {
 	out := &Receipt{
-		Reference: r.Reference, Signature: r.Signature, SessionID: r.CollectionAttemptID,
+		Reference: r.Reference, Signature: r.Signature, SessionID: r.OperationID,
 		Disposition: Disposition(r.Disposition), Recipient: r.Recipient, TokenMint: r.TokenMint,
 		ExpectedAmount: uint64(max(r.ExpectedAmount, 0)), ReceivedAmount: uint64(max(r.ReceivedAmount, 0)),
 		LandedAt: r.LandedAt, PaymentID: r.PaymentID,
@@ -452,10 +452,10 @@ func RecordOrphanedFirstPull(ctx context.Context, database *db.DB, now time.Time
 		IdempotencyKey: "solana-subscribe-slot-taken:" + signature,
 		Err:            fmt.Errorf("first pull %s landed but the customer already holds this product's subscription; refund it", signature),
 		Metadata: map[string]any{
-			"collection_attempt_id": strings.TrimSpace(late.SessionID),
-			"price_id":              late.PriceID,
-			"token":                 late.Token,
-			"token_amount":          strconv.FormatUint(late.TokenAmount, 10),
+			"operation_id": strings.TrimSpace(late.SessionID),
+			"price_id":     late.PriceID,
+			"token":        late.Token,
+			"token_amount": strconv.FormatUint(late.TokenAmount, 10),
 		},
 	})
 }

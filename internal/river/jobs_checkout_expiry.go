@@ -21,20 +21,20 @@ import (
 // KindCheckoutExpiry is the billing pass's checkout session expiry scan.
 const KindCheckoutExpiry = "openrails.checkout_session_expiry"
 
-// CheckoutExpiryWorker expires checkout sessions past their lifetime,
-// abandoned collection attempts and card saves left waiting for the bank's
-// authentication.
+// CheckoutExpiryWorker expires checkout sessions past their lifetime, invoice
+// collections left waiting on their customer and card saves left waiting for
+// the bank's authentication.
 type CheckoutExpiryWorker struct {
 	DB        *db.DB
 	Checkouts *checkout.Service
 	Clock     clockwork.Clock
 }
 
-// checkoutExpiryBatch is how many merchants, sessions or attempts one read
+// checkoutExpiryBatch is how many merchants, sessions or collections one read
 // takes. Each read is indexed on the expiry, so a pass costs what is due.
 const checkoutExpiryBatch = 200
 
-// DueBy reports a checkout session or a collection attempt past its expiry
+// DueBy reports a checkout session or a waiting collection past its expiry
 // since before at.
 func (w CheckoutExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 	due, err := invoices.ExpiryMerchants(ctx, w.DB, at, uuid.Nil, 1)
@@ -64,7 +64,7 @@ func (w CheckoutExpiryWorker) Pass(ctx context.Context) error {
 					return err
 				}
 				for {
-					n, err := w.DB.Gen(ctx).ExpireCollectionAttempts(ctx, gen.ExpireCollectionAttemptsParams{MerchantID: id, Now: now, RowLimit: checkoutExpiryBatch})
+					n, err := w.DB.Gen(ctx).ExpireWaitingCollections(ctx, gen.ExpireWaitingCollectionsParams{MerchantID: id, Now: now, RowLimit: checkoutExpiryBatch})
 					if err != nil || n < checkoutExpiryBatch {
 						return err
 					}

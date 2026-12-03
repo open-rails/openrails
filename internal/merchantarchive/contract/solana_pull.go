@@ -8,7 +8,6 @@ import (
 	"time"
 
 	solanago "github.com/gagliardetto/solana-go"
-	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -73,12 +72,12 @@ func solanaSubscriptionStatus(v any) bool {
 // solanaExecution is a signed pull as its fence recorded it before
 // submission (observed.Execution); only the block height is optional.
 func solanaExecution(v any) bool {
-	if !object(map[string]jsonRule{"intent_id": uuidValue, "attempt_id": uuidValue, "claim_attempt": integerValue, "signature": solanaSignature,
+	if !object(map[string]jsonRule{"intent_id": uuidValue, "claim_attempt": integerValue, "signature": solanaSignature,
 		"submitted_at": instantValue, "last_valid_block_height": unsignedValue})(v) {
 		return false
 	}
 	e := v.(map[string]any)
-	for _, k := range []string{"intent_id", "attempt_id", "claim_attempt", "signature", "submitted_at"} {
+	for _, k := range []string{"intent_id", "claim_attempt", "signature", "submitted_at"} {
 		if _, ok := e[k]; !ok {
 			return false
 		}
@@ -116,24 +115,22 @@ var solanaPullEvidenceJSON = nullable(object(map[string]jsonRule{
 	"not_executed": booleanValue, "needs_qualification": booleanValue, "decline_code": textValue,
 }))
 
-// validatePullAttempt: the attempt a settled pull recorded names itself, its
-// operation and the signature it settled.
-func validatePullAttempt(p Profile, values []*string) error {
-	raw := value(p, values, "rail_state")
-	if raw == nil {
+// validatePullCollection: a pull that paid a bill settled it with the
+// signature its execution recorded.
+func validatePullCollection(p Profile, values []*string) error {
+	if typ := value(p, values, "intent_type"); typ == nil || *typ != solanaPull || value(p, values, "invoice_id") == nil {
 		return nil
 	}
-	var state struct {
-		OperationID uuid.UUID           `json:"operation_id"`
-		Execution   *observed.Execution `json:"solana_execution"`
+	var evidence struct {
+		Execution *observed.Execution `json:"execution"`
 	}
-	if json.Unmarshal([]byte(*raw), &state) != nil || state.Execution == nil {
-		return nil // its shape is the JSON rule's
+	raw := value(p, values, "result_evidence")
+	if raw == nil || json.Unmarshal([]byte(*raw), &evidence) != nil || evidence.Execution == nil {
+		return fmt.Errorf("solana pull collection has no execution")
 	}
-	e := state.Execution
 	is := func(name, expected string) bool { v := value(p, values, name); return v != nil && *v == expected }
-	if !is("rail", string(models.RailSolana)) || !is("id", e.AttemptID.String()) || state.OperationID != e.IntentID || !is("status", "succeeded") || !is("transaction_id", e.Signature) {
-		return fmt.Errorf("solana pull attempt contradicts its execution")
+	if !is("status", "succeeded") || !is("transaction_id", evidence.Execution.Signature) || !is("id", evidence.Execution.IntentID.String()) {
+		return fmt.Errorf("solana pull collection contradicts its execution")
 	}
 	return nil
 }

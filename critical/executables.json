@@ -3580,7 +3580,7 @@
       "TestNoticesFollowState/OR-J39-S60/a-readonly-merchant-holds-its-notices-and-lets-their-withdrawals-through/a-resolution-passes-and-the-held-notice-stays-withdrawn"
     ],
     "OR-J39-S61": [
-      "TestNoticesFollowState/OR-J39-S61/a-resolution-an-operator-command-records-reaches-the-inbox"
+      "TestNoticesFollowState/OR-J39-S61/a-retry-whose-answer-was-lost-is-settled-by-the-runner-and-withdraws-the-notice"
     ],
     "OR-J39-S62": [
       "TestNoticesFollowState/OR-J39-S62/an-ongoing-notice-asked-again-unchanged-stays-read-and-records-nothing"
@@ -4285,6 +4285,27 @@
       "TestPriceMigrationOutcomes/OR-J19-S26/an-nmi-push-records-its-result-and-a-refused-one-its-blocked-move",
       "TestPriceMigrationOutcomes/OR-J19-S26/a-ccbill-subscriber-is-recorded-blocked-with-the-migration",
       "TestPriceMigrationOutcomes/OR-J19-S26"
+    ],
+    "OR-J10-S08": [
+      "TestOneOperationsTable/OR-J10-S08/two-tabs-paying-one-invoice-hold-one-live-collection"
+    ],
+    "OR-J08-S99": [
+      "TestOneOperationsTable/OR-J08-S99/a-conflicting-checkout-waits-for-a-live-collection-and-goes-ahead-once-it-ends"
+    ],
+    "OR-J09-S86": [
+      "TestOneOperationsTable/OR-J09-S86/a-3ds-payment-waits-on-the-customer-as-one-collection-then-completes"
+    ],
+    "OR-J16-S87": [
+      "TestOneOperationsTable/OR-J16-S87/a-declined-renewal-and-its-retry-are-collections-of-one-invoice-with-a-payment-only-on-success"
+    ],
+    "OR-J29-S79": [
+      "TestOneOperationsTable/OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept"
+    ],
+    "OR-J29-S80": [
+      "TestOneOperationsTable/OR-J29-S80/a-ccbill-page-is-kept-past-90-days-and-a-late-sale-on-it-settles"
+    ],
+    "OR-J28-S25": [
+      "TestOneOperationsTable/OR-J28-S25/a-paid-stripe-page-that-names-no-collection-raises-a-refund-repair-once"
     ]
   }
 }

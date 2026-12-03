@@ -349,7 +349,7 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_lots c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = $1::uuid AND r.id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid AND r.deleted_at IS NULL)
-  OR EXISTS(SELECT 1 FROM billing.collection_attempts cs WHERE cs.merchant_id = $1::uuid AND cs.payment_id = $2::uuid AND cs.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = $1::uuid AND pi.payment_id = $2::uuid)
   AS protected
 `
 
@@ -358,7 +358,7 @@ type PaymentHasProtectedDependentsParams struct {
 	PaymentID  uuid.UUID
 }
 
-// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or collection attempt is
+// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or an operation is
 // retracted through convergence, never pruned.
 func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg PaymentHasProtectedDependentsParams) (*bool, error) {
 	row := q.db.QueryRow(ctx, paymentHasProtectedDependents, arg.MerchantID, arg.PaymentID)
@@ -402,29 +402,6 @@ func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg P
 		return nil, err
 	}
 	return items, nil
-}
-
-const pruneSoftDeleteCollectionAttemptsBySubscription = `-- name: PruneSoftDeleteCollectionAttemptsBySubscription :execrows
-UPDATE billing.collection_attempts
-SET deleted_at = $1::timestamptz,
-    updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid
-  AND subscription_id = $3::uuid
-  AND deleted_at IS NULL
-`
-
-type PruneSoftDeleteCollectionAttemptsBySubscriptionParams struct {
-	Now            time.Time
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-func (q *Queries) PruneSoftDeleteCollectionAttemptsBySubscription(ctx context.Context, arg PruneSoftDeleteCollectionAttemptsBySubscriptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSoftDeleteCollectionAttemptsBySubscription, arg.Now, arg.MerchantID, arg.SubscriptionID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const pruneSoftDeletePaymentByID = `-- name: PruneSoftDeletePaymentByID :execrows

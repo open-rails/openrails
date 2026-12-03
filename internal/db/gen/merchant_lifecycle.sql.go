@@ -35,17 +35,6 @@ func (q *Queries) CountMerchantKeptProviderFacts(ctx context.Context, merchantID
 	return count, err
 }
 
-const countMerchantRowsCollectionAttempts = `-- name: CountMerchantRowsCollectionAttempts :one
-SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsCollectionAttempts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsCollectionAttempts, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsConsumptions = `-- name: CountMerchantRowsConsumptions :one
 SELECT count(*) FROM billing.consumptions WHERE merchant_id = $1
 `
@@ -226,15 +215,6 @@ WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction')
 // with the tombstoned merchant.
 func (q *Queries) PurgeMerchantKeptProviderFacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantKeptProviderFacts, merchantID)
-	return err
-}
-
-const purgeMerchantRowsCollectionAttempts = `-- name: PurgeMerchantRowsCollectionAttempts :exec
-DELETE FROM billing.collection_attempts WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsCollectionAttempts(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsCollectionAttempts, merchantID)
 	return err
 }
 

@@ -114,7 +114,7 @@ declines on the card reach `customer_retries` (default 3, per card), after a
 non-recoverable decline or forbidding issuer code, and while `awaiting_method` unless
 `decline.HolderCanClear`. Another card is always admitted.
 
-**Usage invoices.** An `order_collection` operation charges a due invoice. On a decline, `InvoiceCollectionHandler` applies `collection.FailureAction` to the answer and its advice (Stripe's and the network's) under the merchant's current `dunning_policy`, with the invoice's period as the cycle (at least 4 days); `usage.DeclineCollection` sets `next_collection_attempt_at`, marks it `uncollectible`, or stops collecting. Its transient answers count as failures; there is no transient ladder.
+**Usage invoices.** An `invoice_collection` operation charges a due invoice. On a decline, `InvoiceCollectionHandler` applies `collection.FailureAction` to the answer and its advice (Stripe's and the network's) under the merchant's current `dunning_policy`, with the invoice's period as the cycle (at least 4 days); `usage.DeclineCollection` sets `next_collection_attempt_at`, marks it `uncollectible`, or stops collecting. Its transient answers count as failures; there is no transient ladder.
 
 **Delinquency.** `delinquency.Compute` is the one answer: from a customer's open usage invoices in a currency (`ListCustomerOverdueUsageInvoices`, on `invoices_usage_open_idx`), the merchant's policy with its billing-policy overrides, and an instant. An invoice is overdue once its due date passes; the customer is in grace from the oldest one's due date, and delinquent once that one's grace ends and the overdue sum reaches the floor. Admission (`delinquent_unpaid_invoice`), invoice views (`Delinquent`), at-risk MRR, the at-risk subscription list and members read it (`delinquency.Read`); nothing stores it. Transitions are told once each, as `host_outbox` rows (`delinquency.grace`, `.entered`, `.cleared`) keyed by their invoice, state and instant; entering or leaving `delinquent` also notifies the customer. A change to a usage invoice (`usage.Changed`) tells its own transition in its transaction, from the invoices before and after it; a policy that cannot be read never fails the change: a change leaving no overdue invoice where there was one still tells `delinquency.cleared` (without `from_state`, `grace_days` or `amount_floor`, and with no customer notice, since grace and delinquent cannot be told apart), and any other announcement is skipped and logged; the hourly pass (`delinquency.Pass`) tells what time began within `delinquency.Lookback` (a week), an invoice falling due or a grace end, dated at that instant; a change to a customer's or the merchant's policy tells what it moved. Nothing is revoked or canceled.
 
@@ -139,7 +139,7 @@ Tables: `subscriptions` (`retry_attempts`, `transient_retries`, `next_retry_at`,
 
 ### 1. Exactly-once provider calls
 No pass calls a provider. Every retry is a `provider_intents` row
-(`manual_rebill`, `subscription_collection`, `order_collection`) recorded before
+(`manual_rebill`, `subscription_collection`, `invoice_collection`) recorded before
 its job, or a customer's request, runs it. An uncertain NMI submission is read,
 never resent (`internal/intents/collection_resend.go`). A customer retry needs
 an `Idempotency-Key` (reused elsewhere: `payment_idempotency_conflict`).

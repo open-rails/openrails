@@ -35,9 +35,10 @@ import (
 // Charge is money a provider took for an invoice, as its qualified receipt
 // reports it, or (Manual) money the merchant received outside OpenRails.
 type Charge struct {
-	Manual          bool
-	PaymentID       uuid.UUID
-	AttemptID       uuid.UUID
+	Manual    bool
+	PaymentID uuid.UUID
+	// OperationID is the collection that took it; nil for a manual payment.
+	OperationID     uuid.UUID
 	PSPID           uuid.UUID
 	Rail            string
 	TransactionID   string
@@ -172,7 +173,7 @@ func (s *Service) holdBeside(ctx context.Context, d *db.DB, invoice *Invoice, ch
 	if err != nil {
 		return false, err
 	}
-	if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, s.now()); err != nil {
+	if err := s.collected(ctx, q, invoice, charge, s.now()); err != nil {
 		return false, err
 	}
 	return true, intents.RefundLatePayment(ctx, d, payment, s.Clock)
@@ -218,7 +219,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		if _, err := q.SetInvoiceLatePayment(ctx, gen.SetInvoiceLatePaymentParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment.ID, Now: now}); err != nil {
 			return "", err
 		}
-		if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
+		if err := s.collected(ctx, q, invoice, charge, now); err != nil {
 			return "", err
 		}
 		return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
@@ -274,7 +275,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			return "", err
 		}
 	}
-	if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
+	if err := s.collected(ctx, q, invoice, charge, now); err != nil {
 		return "", err
 	}
 	if charge != nil && invoice.HasOneOff() {
@@ -307,7 +308,7 @@ func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, pa
 	if n, err := q.VoidOwnedInvoice(ctx, gen.VoidOwnedInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment.ID, Now: now}); err != nil || n != 1 {
 		return "", errors.Join(err, fmt.Errorf("invoice %s did not close", invoice.ID))
 	}
-	if err := s.attemptDone(ctx, q, invoice, "succeeded", charge, now); err != nil {
+	if err := s.collected(ctx, q, invoice, charge, now); err != nil {
 		return "", err
 	}
 	before := invoice.BillingInvoice
@@ -531,22 +532,26 @@ func seats(quantity *int32) int {
 	return int(*quantity)
 }
 
-// attemptDone ends the invoice's live attempt.
-func (s *Service) attemptDone(ctx context.Context, q *gen.Queries, invoice *Invoice, status string, charge *Charge, now time.Time) error {
-	if charge == nil || charge.AttemptID == uuid.Nil {
+// collected records the charge on the collection that took it.
+func (s *Service) collected(ctx context.Context, q *gen.Queries, invoice *Invoice, charge *Charge, now time.Time) error {
+	if charge == nil || charge.OperationID == uuid.Nil {
 		return nil
 	}
-	params := gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: charge.AttemptID, Status: status, Now: now}
-	if status == "succeeded" {
-		params.PaymentID, params.TransactionID = &charge.PaymentID, &charge.TransactionID
-	}
-	_, err := q.SetCollectionAttemptStatus(ctx, params)
+	_, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: invoice.MerchantID, ID: charge.OperationID, PaymentID: charge.PaymentID, TransactionID: textOrNil(charge.TransactionID), Now: now})
 	return err
 }
 
-// Declined records a definite decline of the invoice's attempt, in d's
-// transaction: the invoice is open again with the reason.
-func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, attemptID uuid.UUID, failure *billing.PaymentFailure) error {
+func textOrNil(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// Declined records a definite decline of the invoice's collection, in d's
+// transaction: the invoice is open again with the reason. A page or wallet
+// collection closes here; the runner closes its own.
+func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, operationID uuid.UUID, failure *billing.PaymentFailure) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -557,40 +562,38 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, attemptID u
 		return err
 	}
 	now := s.now()
-	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: attemptID, Status: "failed", Now: now}); err != nil {
-		return err
-	}
-	if invoice.AttemptID == nil || *invoice.AttemptID != attemptID || !invoice.Live() {
-		return nil
-	}
 	if failure == nil {
 		failure = &billing.PaymentFailure{Reason: "generic_decline", Message: "The payment was declined."}
+	}
+	if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: invoice.MerchantID, ID: operationID, Status: models.OperationFailed, Reason: textOrNil(string(failure.Reason)), Now: now}); err != nil {
+		return err
+	}
+	if invoice.OperationID == nil || *invoice.OperationID != operationID || !invoice.Live() {
+		return nil
 	}
 	raw, err := json.Marshal(failure)
 	if err != nil {
 		return err
 	}
-	if _, err := q.SetInvoiceDeclined(ctx, gen.SetInvoiceDeclinedParams{MerchantID: invoice.MerchantID, ID: invoice.ID, AttemptID: attemptID, LastPaymentError: raw, Now: now}); err != nil {
+	if _, err := q.SetInvoiceDeclined(ctx, gen.SetInvoiceDeclinedParams{MerchantID: invoice.MerchantID, ID: invoice.ID, OperationID: operationID, LastPaymentError: raw, Now: now}); err != nil {
 		return err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresPaymentMethod)
 	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason})
 }
 
-// Pending records that the invoice's live attempt waits for the customer
-// (requires_action) or the provider (processing).
-func (s *Service) Pending(ctx context.Context, invoiceID, attemptID uuid.UUID, status billing.PaymentIntentStatus) error {
+// Pending records that the invoice's live collection waits for the customer
+// (requires_action) or the provider (processing). The collection's own status
+// is its runner's.
+func (s *Service) Pending(ctx context.Context, invoiceID, operationID uuid.UUID, status billing.PaymentIntentStatus) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	q := s.DB.Gen(ctx)
 	now := s.now()
-	n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: mid.UUID(), ID: invoiceID, AttemptID: attemptID, PaymentStatus: string(status), Now: now})
+	n, err := q.SetInvoicePending(ctx, gen.SetInvoicePendingParams{MerchantID: mid.UUID(), ID: invoiceID, OperationID: operationID, PaymentStatus: string(status), Now: now})
 	if err != nil || n == 0 {
-		return err
-	}
-	if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: mid.UUID(), ID: attemptID, Status: string(status), Now: now}); err != nil {
 		return err
 	}
 	if status != billing.PaymentIntentRequiresAction {

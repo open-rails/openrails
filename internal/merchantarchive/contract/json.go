@@ -353,7 +353,7 @@ var jsonRules = map[string]jsonRule{
 
 	// The completed collection operation retains its frozen instrument and
 	// accepted terms for replay; none of these fields contains card data.
-	"provider_intents.order_collection.payload": object(map[string]jsonRule{
+	"provider_intents.invoice_collection.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),
 		"initiator":              textValue,
 		"order_id":               uuidValue, "invoice_id": uuidValue, "customer_id": uuidValue, "payment_id": uuidValue, "payment_method_id": uuidValue,
@@ -361,7 +361,7 @@ var jsonRules = map[string]jsonRule{
 		"hyperswitch": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
 		"instrument":  object(map[string]jsonRule{"psp_id": uuidValue, "custodian": textValue, "custodian_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue, "mandate": mandateJSON}),
 	}),
-	"provider_intents.order_collection.result_evidence": nullable(object(map[string]jsonRule{
+	"provider_intents.invoice_collection.result_evidence": nullable(object(map[string]jsonRule{
 		"qualified_receipt": collectedReceiptJSON,
 
 		"transaction_id": textValue, "external_invoice_id": textValue, "rail": textValue,
@@ -427,7 +427,6 @@ var jsonRules = map[string]jsonRule{
 	// Retained sale payloads include the terms the qualified receipt binds.
 	"provider_intents.nmi_sale.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),
-		"order_attempt_id":       uuidValue,
 		"request_fingerprint":    sha256Value, "provider": textValue, "psp": textValue, "amount": moneyStringValue, "currency": textValue, "description": textValue, "user_id": uuidValue, "e2e_run_id": textValue,
 		"payment_method_id": uuidValue, "payment_id": uuidValue, "accepted_at": textValue,
 		"instrument":     frozenInstrumentJSON,
@@ -447,7 +446,6 @@ var jsonRules = map[string]jsonRule{
 		"avs_response": textValue, "cvv_response": textValue, "decline_transaction_id": textValue, "card_brand": textValue, "card_last4": textValue,
 	})),
 	"provider_intents.initial_membership.payload": object(map[string]jsonRule{
-		"order_attempt_id":    uuidValue,
 		"terms":               initialMembershipTermsJSON,
 		"instrument":          object(map[string]jsonRule{"psp_id": uuidValue, "custodian": textValue, "custodian_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue, "mandate": mandateJSON}),
 		"native_schedule":     object(map[string]jsonRule{"plan_id": textValue, "start_date": textValue, "day_frequency": integerValue, "plan_payments": integerValue, "card": object(map[string]jsonRule{"FirstName": textValue, "LastName": textValue, "Address1": textValue, "City": textValue, "State": textValue, "Zip": textValue, "Country": textValue})}),
@@ -488,16 +486,13 @@ var jsonRules = map[string]jsonRule{
 	"customers.low_balance_amounts": lowBalanceAmountsJSON,
 	"usage_receipts.lines": array(object(map[string]jsonRule{"period_starts_at": textValue, "period_ends_at": textValue, "meter_key": textValue, "cell": textValue, "print": textValue,
 		"requests": integerValue, "quantity": integerValue, "stated": integerValue, "amount": integerValue, "forgiven": integerValue})),
-	"usage_receipts.charges":          array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
-	"usage_card_prints.card":          metadataJSON,
-	"event_store.usage_events.event":  metadataJSON,
-	"collection_attempts.metadata":    metadataJSON,
-	"collection_attempts.rail_fields": nullable(object(map[string]jsonRule{"rail": textValue, "psp": textValue, "payment_method_id": textValue, "token_symbol": textValue, "flow": textValue, "wallet": textValue, "email": textValue, "name_on_card": textValue, "first_name": textValue, "last_name": textValue, "address1": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue})),
-	// An attempt's operation, hosted page (Stripe Checkout, or a CCBill
-	// FlexForm with what it sold), Solana quote, Solana subscribe or the
-	// signed execution of a Solana pull.
-	"collection_attempts.rail_state": nullable(object(map[string]jsonRule{
-		"operation_id": uuidValue, "solana_execution": solanaExecution, "flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": textValue,
+	"usage_receipts.charges":         array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
+	"usage_card_prints.card":         metadataJSON,
+	"event_store.usage_events.event": metadataJSON,
+	// A page or wallet collection's state: its hosted page (Stripe Checkout,
+	// or a CCBill FlexForm with what it sold), Solana quote or subscribe.
+	"provider_intents.rail_state": nullable(object(map[string]jsonRule{
+		"flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": textValue,
 		"flex_id": textValue, "recurring_billing_option_id": textValue, "username": textValue, "interval_hours": hoursText, "price_id": uuidValue,
 		"token_symbol": textValue, "token_mint": textValue, "token_decimals": textValue, "recipient": textValue, "token_amount": moneyStringValue,
 		"token_price_usd": numberValue, "fx_rate": numberValue, "fx_currency": textValue, "quoted_at": textValue, "quote_expires_at": textValue,

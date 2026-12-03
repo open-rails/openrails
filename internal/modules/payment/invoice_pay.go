@@ -42,28 +42,28 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// Invoices are paid by collection attempts (mode invoice) whose charge is the sale
-// intent: its admission, submission fence, receipt and verification, settling
-// the invoice's own lines.
+// Invoices and checkout sessions are paid by collections. A card collection is
+// the sale operation itself: its admission, submission fence, receipt and
+// verification, settling the payable's own lines.
 
-// collectionAttemptTTL bounds one attempt; the invoice's own expiry bounds it too.
-const collectionAttemptTTL = 24 * time.Hour
+// collectionTTL bounds a page collection; a session's expiry bounds it too.
+const collectionTTL = 24 * time.Hour
 
 // SetInvoices arms invoice payment.
-func (s *CollectionAttemptService) SetInvoices(o *invoices.Service) {
+func (s *CollectionService) SetInvoices(o *invoices.Service) {
 	if s == nil {
 		return
 	}
 	s.invoices = o
 	if o != nil {
-		o.Abandon = s.AbandonCollectionAttempt
+		o.Abandon = s.AbandonCollection
 	}
 	if sale := s.saleService(); sale != nil {
 		sale.Invoices = o
 	}
 }
 
-func (s *CollectionAttemptService) saleService() *NMISaleService {
+func (s *CollectionService) saleService() *NMISaleService {
 	cs := s.purchaseService
 	if cs == nil {
 		return nil
@@ -116,7 +116,7 @@ func (o InvoiceOption) Accepts() []string {
 // one-time lines or the one line of a price with a Solana plan; or a CCBill
 // FlexForm, for the one line of a recurring price. A Basis Theory
 // custodian's PSP sells one-time lines.
-func (s *CollectionAttemptService) InvoiceOptions(ctx context.Context, prices []*models.Price, products []*models.Product) ([]InvoiceOption, error) {
+func (s *CollectionService) InvoiceOptions(ctx context.Context, prices []*models.Price, products []*models.Product) ([]InvoiceOption, error) {
 	if len(prices) == 0 || len(prices) != len(products) {
 		return []InvoiceOption{}, nil
 	}
@@ -188,7 +188,7 @@ func (s *CollectionAttemptService) InvoiceOptions(ctx context.Context, prices []
 // ccbillStandIns are the CCBill options for an invoice's one recurring line of
 // ours: the product's live CCBill provider prices on the same terms, each sold
 // on its own FlexForm. Ours never sell through CCBill; its prices do.
-func (s *CollectionAttemptService) ccbillStandIns(ctx context.Context, price *models.Price, product *models.Product) ([]InvoiceOption, error) {
+func (s *CollectionService) ccbillStandIns(ctx context.Context, price *models.Price, product *models.Product) ([]InvoiceOption, error) {
 	if price.ProviderOwned || !price.SellsVia(catalog.SellViaCard) || !price.IsRecurring() || s.priceService == nil || product == nil {
 		return nil, nil
 	}
@@ -233,7 +233,7 @@ func saleAccessHours(p *models.Price) *int {
 
 // CustomerInvoiceOptions adds saved platform cards with active reuse consent on
 // an offered NMI account. Changing custody for new cards does not move these cards.
-func (s *CollectionAttemptService) CustomerInvoiceOptions(ctx context.Context, customer uuid.UUID, prices []*models.Price, products []*models.Product) ([]InvoiceOption, error) {
+func (s *CollectionService) CustomerInvoiceOptions(ctx context.Context, customer uuid.UUID, prices []*models.Price, products []*models.Product) ([]InvoiceOption, error) {
 	options, err := s.InvoiceOptions(ctx, prices, products)
 	if err != nil || customer == uuid.Nil {
 		return options, err
@@ -274,13 +274,13 @@ func (s *CollectionAttemptService) CustomerInvoiceOptions(ctx context.Context, c
 	return options, nil
 }
 
-// FailedAttempts counts an invoice's failed attempts by PSP.
-func (s *CollectionAttemptService) FailedAttempts(ctx context.Context, invoice uuid.UUID) (map[uuid.UUID]int, error) {
+// FailedAttempts counts an invoice's failed collections by PSP.
+func (s *CollectionService) FailedAttempts(ctx context.Context, invoice uuid.UUID) (map[uuid.UUID]int, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Gen(ctx).CountInvoiceFailedAttemptsByPSP(ctx, gen.CountInvoiceFailedAttemptsByPSPParams{MerchantID: mid.UUID(), InvoiceID: invoice})
+	rows, err := s.db.Gen(ctx).CountInvoiceFailedCollectionsByPSP(ctx, gen.CountInvoiceFailedCollectionsByPSPParams{MerchantID: mid.UUID(), InvoiceID: invoice})
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +292,7 @@ func (s *CollectionAttemptService) FailedAttempts(ctx context.Context, invoice u
 }
 
 // custodyOf is who holds the cards an NMI option's PSP charges.
-func (s *CollectionAttemptService) custodyOf(ctx context.Context, o InvoiceOption) (string, *uuid.UUID, error) {
+func (s *CollectionService) custodyOf(ctx context.Context, o InvoiceOption) (string, *uuid.UUID, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return "", nil, err
@@ -361,20 +361,21 @@ var ErrInvoicePSPRequired = apperr.Invalidf("more than one PSP takes this paymen
 
 // TakesInvoices refuses while the merchant's provider writes are fenced or
 // held: such a merchant takes no invoices.
-func (s *CollectionAttemptService) TakesInvoices(ctx context.Context) error {
+func (s *CollectionService) TakesInvoices(ctx context.Context) error {
 	return s.requireProviderWrites(ctx)
 }
 
-// CollectionAttemptID is the attempt a key makes on an invoice.
-func CollectionAttemptID(merchantID, invoiceID uuid.UUID, key string) uuid.UUID {
-	return uuidutil.DerivedV7(uuidutil.TimeOf(invoiceID), uuid.NameSpaceURL, "openrails:order-attempt:"+merchantID.String()+":"+invoiceID.String()+":"+key)
+// CollectionID is the collection a request key makes on an invoice or
+// checkout session: a replayed key finds it.
+func CollectionID(merchantID, payableID uuid.UUID, key string) uuid.UUID {
+	return uuidutil.DerivedV7(uuidutil.TimeOf(payableID), uuid.NameSpaceURL, "openrails:order-attempt:"+merchantID.String()+":"+payableID.String()+":"+key)
 }
 
 // PayInvoice starts (or, for the same key, resumes) one attempt on the invoice
 // and runs its charge inline. The invoice reflects the outcome: complete, open
 // with last_payment_error, awaiting the customer's action, or processing. A
 // new card is charged and saved in one provider request.
-func (s *CollectionAttemptService) PayInvoice(ctx context.Context, in InvoicePayInput) (InvoiceCharge, error) {
+func (s *CollectionService) PayInvoice(ctx context.Context, in InvoicePayInput) (InvoiceCharge, error) {
 	payments := 0
 	for _, named := range []bool{in.PaymentMethodID != uuid.Nil, in.Card != nil, in.Solana != nil, in.Hosted != nil} {
 		if named {
@@ -399,7 +400,7 @@ func (s *CollectionAttemptService) PayInvoice(ctx context.Context, in InvoicePay
 	return s.payCardWithGuard(ctx, in, invoicePayable(in.Invoice))
 }
 
-func (s *CollectionAttemptService) payCardWithGuard(ctx context.Context, in InvoicePayInput, target payable) (InvoiceCharge, error) {
+func (s *CollectionService) payCardWithGuard(ctx context.Context, in InvoicePayInput, target payable) (InvoiceCharge, error) {
 	if err := s.GuardCardAttempt(ctx, in.User, in.PaymentMethodID != uuid.Nil); err != nil {
 		return InvoiceCharge{}, err
 	}
@@ -413,9 +414,9 @@ func (s *CollectionAttemptService) payCardWithGuard(ctx context.Context, in Invo
 // PayCheckout collects the frozen session through the same rail services as a
 // bill. The attempt remains attached to the session when settlement issues
 // the invoice.
-func (s *CollectionAttemptService) PayCheckout(ctx context.Context, session *checkout.Session, in InvoicePayInput) (InvoiceCharge, error) {
+func (s *CollectionService) PayCheckout(ctx context.Context, session *checkout.Session, in InvoicePayInput) (InvoiceCharge, error) {
 	if session == nil || in.User == nil || in.User.ID != session.CustomerID.String() || in.Key == "" {
-		return InvoiceCharge{}, ErrCollectionAttemptValidation
+		return InvoiceCharge{}, ErrCollectionValidation
 	}
 	target := checkoutPayable(session)
 	switch {
@@ -433,7 +434,7 @@ func (s *CollectionAttemptService) PayCheckout(ctx context.Context, session *che
 // requireEngineInvoice rechecks a cached read before entering a generic pay or
 // confirm path, including an existing intent's replay. New attempt admission
 // checks again in the transaction that binds that attempt.
-func (s *CollectionAttemptService) requireEngineInvoice(ctx context.Context, invoice *invoices.Invoice) error {
+func (s *CollectionService) requireEngineInvoice(ctx context.Context, invoice *invoices.Invoice) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -451,7 +452,7 @@ func (s *CollectionAttemptService) requireEngineInvoice(ctx context.Context, inv
 }
 
 // invoiceComplete reports whether the invoice is complete now.
-func (s *CollectionAttemptService) invoiceComplete(ctx context.Context, id uuid.UUID) bool {
+func (s *CollectionService) invoiceComplete(ctx context.Context, id uuid.UUID) bool {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false
@@ -479,7 +480,7 @@ type newCard struct {
 	collected string
 }
 
-func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInput, document payable) (InvoiceCharge, error) {
+func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, document payable) (InvoiceCharge, error) {
 	sale := s.saleService()
 	purchase := s.purchaseService
 	if sale == nil || sale.Intents == nil || s.invoices == nil || purchase == nil {
@@ -492,7 +493,7 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	attemptID := CollectionAttemptID(mid.UUID(), document.id, in.Key)
+	attemptID := CollectionID(mid.UUID(), document.id, in.Key)
 	fingerprint := invoiceSaleFingerprint(document.id, in, in.Key)
 	var invoiceID, sessionID uuid.UUID
 	description := "Invoice " + document.publicID
@@ -511,8 +512,8 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 		if err != nil {
 			return err
 		}
-		if p.InvoiceID != invoiceID || p.CheckoutSessionID != sessionID || p.CollectionAttemptID != attemptID || p.UserID != document.customer.String() || p.RequestFingerprint != fingerprint {
-			return fmt.Errorf("%w: %w", ErrCollectionAttemptConflict, billing.ErrIdempotencyKeyReused)
+		if intent.ID != attemptID || p.InvoiceID != invoiceID || p.CheckoutSessionID != sessionID || p.UserID != document.customer.String() || p.RequestFingerprint != fingerprint {
+			return fmt.Errorf("%w: %w", ErrCollectionConflict, billing.ErrIdempotencyKeyReused)
 		}
 		return nil
 	}
@@ -531,17 +532,14 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 		return InvoiceCharge{}, err
 	}
 
-	if document.session != nil {
-		if document.session.Status != string(billing.CheckoutSessionOpen) {
-			return InvoiceCharge{}, checkout.ErrNotPayable
-		}
-		prior, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
-		if err != nil && !db.IsNotFound(err) {
-			return InvoiceCharge{}, err
-		}
-		if err == nil && document.owns(prior) {
-			return InvoiceCharge{}, billing.ErrIdempotencyKeyReused
-		}
+	if document.session != nil && document.session.Status != string(billing.CheckoutSessionOpen) {
+		return InvoiceCharge{}, checkout.ErrNotPayable
+	}
+	// The key already opened a page or wallet on this payable.
+	if _, err := s.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: attemptID}); err == nil {
+		return InvoiceCharge{}, billing.ErrIdempotencyKeyReused
+	} else if !db.IsNotFound(err) {
+		return InvoiceCharge{}, err
 	}
 	// A card is charged in whole minor units; a sub-minor total has no card option.
 	if _, err := moneyutil.NativeToRailMinorExact(document.currency, document.total); err != nil {
@@ -651,7 +649,7 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 		}
 		payload := payments.NMISalePayload{
 			InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
-			CollectionAttemptID:    attemptID, RequestFingerprint: fingerprint, Provider: target.Rail, PSP: target.PSP,
+			RequestFingerprint:     fingerprint, Provider: target.Rail, PSP: target.PSP,
 			Amount: attempt.Amount, Currency: attempt.Currency, Description: description,
 			UserID: document.customer.String(), PaymentID: uuidutil.NewV7(), AcceptedAt: now, InvoiceID: invoiceID, CheckoutSessionID: sessionID, Recurring: document.recurring,
 			ClientNetwork: network,
@@ -712,17 +710,11 @@ func (s *CollectionAttemptService) payCard(ctx context.Context, in InvoicePayInp
 			custodianID = payload.Instrument.CustodianID
 		}
 		intent, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: target.Rail, PspID: chosen.PSPID, CustodianID: custodianID,
-			IntentType: payments.TypeNMISale, Payload: payload, IdempotencyKey: operationKey, NextAttemptAt: now, Origin: intents.OriginUser, OriginReason: "purchase payment", Inline: true})
+			IntentType: payments.TypeNMISale, OperationID: attemptID, Payload: payload, IdempotencyKey: operationKey, NextAttemptAt: now, Origin: intents.OriginUser, OriginReason: "purchase payment", Inline: true})
 		if err != nil {
 			return err
 		}
-		state, err := json.Marshal(map[string]any{"operation_id": intent.ID.String()})
-		if err != nil {
-			return err
-		}
-		attempt.ID, attempt.Rail, attempt.PspID, attempt.RailState = attemptID, target.Rail, chosen.PSPID, state
-		attempt.Status = string(models.CollectionAttemptStatusCreated)
-		return startCollectionAttempt(ctx, q, attempt, document, charged)
+		return startPayable(ctx, q, mid.UUID(), document, intent.ID, chosen.PSPID, charged, now)
 	})
 	if err != nil {
 		var pgErr interface{ SQLState() string }
@@ -775,7 +767,7 @@ func pick(options []InvoiceOption, psp uuid.UUID, kind func(InvoiceOption) bool)
 // prepareNewCard is a new card's instrument, facts and reuse: an NMI token is
 // charged as is; a Stripe payment method is read, charged on the customer's
 // Stripe customer, and saved by the same PaymentIntent.
-func (s *CollectionAttemptService) prepareNewCard(ctx context.Context, purchase *PurchaseService, sale *NMISaleService, in InvoicePayInput, customer uuid.UUID, option InvoiceOption) (*newCard, error) {
+func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *PurchaseService, sale *NMISaleService, in InvoicePayInput, customer uuid.UUID, option InvoiceOption) (*newCard, error) {
 	token := strings.TrimSpace(in.Card.Token)
 	if token == "" || len(token) > 255 || cardguard.ContainsPAN(token) {
 		return nil, apperr.Invalidf("payment.token is a PSP's single-use card token").WithParam("payment.token")
@@ -855,7 +847,7 @@ func (s *CollectionAttemptService) prepareNewCard(ctx context.Context, purchase 
 // NewCardBilling applies the merchant's billing fields to a new card's
 // details on option (merchantconfig.AdmitBillingDetails): a Stripe card's
 // address is Stripe's Payment Element's to collect, so it is kept as sent.
-func (s *CollectionAttemptService) NewCardBilling(ctx context.Context, option InvoiceOption, details *billing.BillingDetails) (*billing.BillingDetails, error) {
+func (s *CollectionService) NewCardBilling(ctx context.Context, option InvoiceOption, details *billing.BillingDetails) (*billing.BillingDetails, error) {
 	if models.Rail(option.Rail) == models.RailStripe {
 		return details, nil
 	}
@@ -872,7 +864,7 @@ func (s *CollectionAttemptService) NewCardBilling(ctx context.Context, option In
 // prepareBasisTheoryCard is a card the page's Basis Theory Elements
 // collected into a token intent, charged through the custodian's proxy. A
 // number the customer's custodian already holds is that card.
-func (s *CollectionAttemptService) prepareBasisTheoryCard(ctx context.Context, purchase *PurchaseService, in InvoicePayInput, customer uuid.UUID, option InvoiceOption, token, billingCountry string) (*newCard, error) {
+func (s *CollectionService) prepareBasisTheoryCard(ctx context.Context, purchase *PurchaseService, in InvoicePayInput, customer uuid.UUID, option InvoiceOption, token, billingCountry string) (*newCard, error) {
 	if option.CustodianID == nil || purchase.CustodianSaleService == nil {
 		return nil, errors.New("Basis Theory custody is not configured")
 	}
@@ -941,7 +933,7 @@ func newCardBilling(d *billing.BillingDetails, user *CustomerIdentity) *payments
 // payment awaiting authentication requires the customer's action, anything
 // else in flight is processing. A finished charge settled the invoice in its
 // own transaction.
-func (s *CollectionAttemptService) afterCardCharge(ctx context.Context, target payable, attemptID uuid.UUID, intent gen.BillingProviderIntent) (InvoiceCharge, error) {
+func (s *CollectionService) afterCardCharge(ctx context.Context, target payable, attemptID uuid.UUID, intent gen.BillingProviderIntent) (InvoiceCharge, error) {
 	switch intent.Status {
 	case intents.StatusSucceeded:
 		return InvoiceCharge{}, nil
@@ -961,14 +953,8 @@ func (s *CollectionAttemptService) afterCardCharge(ctx context.Context, target p
 		d := s.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
 		now := s.now()
-		n, err := q.SetCheckoutPaymentPending(ctx, gen.SetCheckoutPaymentPendingParams{
-			MerchantID: intent.MerchantID, ID: target.id, AttemptID: attemptID, PaymentStatus: string(status), Now: now,
-		})
-		if n == 0 || err != nil {
-			return err
-		}
-		_, err = q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{
-			MerchantID: intent.MerchantID, ID: attemptID, Status: string(status), Now: now,
+		_, err := q.SetCheckoutPaymentPending(ctx, gen.SetCheckoutPaymentPendingParams{
+			MerchantID: intent.MerchantID, ID: target.id, OperationID: attemptID, PaymentStatus: string(status), Now: now,
 		})
 		return err
 	})
@@ -998,46 +984,32 @@ func checkoutCardFingerprint(id uuid.UUID, in InvoicePayInput) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// InvoiceOperation is the provider intent of an invoice's attempt.
-func (s *CollectionAttemptService) InvoiceOperation(ctx context.Context, attemptID uuid.UUID) (gen.BillingProviderIntent, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return gen.BillingProviderIntent{}, err
-	}
-	attempt, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
-	if err != nil {
-		return gen.BillingProviderIntent{}, err
-	}
-	var state struct {
-		OperationID uuid.UUID `json:"operation_id"`
-	}
-	if err := json.Unmarshal(attempt.RailState, &state); err != nil || state.OperationID == uuid.Nil {
-		return gen.BillingProviderIntent{}, errors.New("collection attempt has no operation")
-	}
-	return intents.NewStore(s.db).Get(ctx, state.OperationID)
+// InvoiceOperation is a payable's card collection, as its runner reads it.
+func (s *CollectionService) InvoiceOperation(ctx context.Context, operationID uuid.UUID) (gen.BillingProviderIntent, error) {
+	return intents.NewStore(s.db).Get(ctx, operationID)
 }
 
 // InvoiceNextAction is what the customer completes for an invoice awaiting them:
 // Stripe's in-page authentication of the attempt's payment, or the Solana
 // Pay transaction request their wallet opens.
-func (s *CollectionAttemptService) InvoiceNextAction(ctx context.Context, invoice *invoices.Invoice, principal billingauth.Payer, resolver intents.StripeEngineServiceResolver) (*billing.NextAction, error) {
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || !invoice.AwaitsCustomer() || invoice.AttemptID == nil {
+func (s *CollectionService) InvoiceNextAction(ctx context.Context, invoice *invoices.Invoice, principal billingauth.Payer, resolver intents.StripeEngineServiceResolver) (*billing.NextAction, error) {
+	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || !invoice.AwaitsCustomer() || invoice.OperationID == nil {
 		return nil, nil
 	}
-	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.AttemptID)
+	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.OperationID)
 	switch {
 	case err != nil:
 		return nil, err
 	case solana:
 		return s.invoiceSolanaAction(invoice, attempt), nil
-	case hostedAttempt(attempt), ccbillAttempt(attempt):
+	case stripeCheckoutCollection(attempt), ccbillCollection(attempt):
 		return invoiceHostedAction(attempt), nil
 	}
 	purchase := s.purchaseService
 	if purchase == nil || resolver == nil {
 		return nil, errors.New("invoice authentication is unavailable")
 	}
-	operation, err := s.InvoiceOperation(ctx, *invoice.AttemptID)
+	operation, err := s.InvoiceOperation(ctx, *invoice.OperationID)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,7 +1019,7 @@ func (s *CollectionAttemptService) InvoiceNextAction(ctx context.Context, invoic
 // ConfirmInvoice reads the provider for the invoice's live attempt after the
 // customer acted: the verifier settles it, or it stays where it is. Failed
 // reports an attempt that ended without moving money.
-func (s *CollectionAttemptService) ConfirmInvoice(ctx context.Context, invoice *invoices.Invoice, principal billingauth.Payer, signature string) (InvoiceCharge, error) {
+func (s *CollectionService) ConfirmInvoice(ctx context.Context, invoice *invoices.Invoice, principal billingauth.Payer, signature string) (InvoiceCharge, error) {
 	if s.invoices == nil {
 		return InvoiceCharge{}, errors.New("invoices are unavailable")
 	}
@@ -1068,25 +1040,25 @@ func (s *CollectionAttemptService) ConfirmInvoice(ctx context.Context, invoice *
 		}
 		return InvoiceCharge{}, err
 	}
-	if invoice.AttemptID == nil || (!invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.PaymentIntentProcessing)) {
+	if invoice.OperationID == nil || (!invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.PaymentIntentProcessing)) {
 		return InvoiceCharge{}, nil
 	}
-	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.AttemptID)
+	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.OperationID)
 	switch {
 	case err != nil:
 		return InvoiceCharge{}, err
 	case solana:
 		return InvoiceCharge{}, s.confirmInvoiceSolana(ctx, attempt, signature)
-	case hostedAttempt(attempt):
+	case stripeCheckoutCollection(attempt):
 		return s.confirmInvoiceHosted(ctx, attempt)
-	case ccbillAttempt(attempt):
+	case ccbillCollection(attempt):
 		return s.confirmInvoiceCCBill(ctx, attempt)
 	}
 	purchase := s.purchaseService
 	if purchase == nil {
 		return InvoiceCharge{}, errors.New("invoice confirmation is unavailable")
 	}
-	operation, err := s.InvoiceOperation(ctx, *invoice.AttemptID)
+	operation, err := s.InvoiceOperation(ctx, *invoice.OperationID)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
@@ -1103,26 +1075,26 @@ func (s *CollectionAttemptService) ConfirmInvoice(ctx context.Context, invoice *
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	return s.afterCardCharge(ctx, invoicePayable(invoice), *invoice.AttemptID, current)
+	return s.afterCardCharge(ctx, invoicePayable(invoice), *invoice.OperationID, current)
 }
 
 // invoiceClosedKey marks the sale of an invoice canceled or expired while its
 // payment awaited the customer.
 const invoiceClosedKey = "invoice_closed"
 
-// AbandonCollectionAttempt closes the provider side of a closed invoice's attempt
-// that awaited the customer: the challenged payment is canceled at the
+// AbandonCollection closes the provider side of a closed payable's
+// collection that awaited the customer: the challenged payment is canceled at the
 // provider. A payment that completed first settles the invoice late instead.
-func (s *CollectionAttemptService) AbandonCollectionAttempt(ctx context.Context, attemptID uuid.UUID) error {
+func (s *CollectionService) AbandonCollection(ctx context.Context, attemptID uuid.UUID) error {
 	// A Solana attempt has nothing to cancel: a transfer landing after the
 	// invoice closed is recorded for review.
 	attempt, solana, err := s.invoiceSolanaAttempt(ctx, attemptID)
 	switch {
 	case err != nil || solana:
 		return err
-	case hostedAttempt(attempt):
+	case stripeCheckoutCollection(attempt):
 		return s.abandonInvoiceHosted(ctx, attempt)
-	case ccbillAttempt(attempt):
+	case ccbillCollection(attempt):
 		// Nothing to close at CCBill: a sale reported later settles late.
 		return nil
 	}
@@ -1143,15 +1115,15 @@ func (s *CollectionAttemptService) AbandonCollectionAttempt(ctx context.Context,
 	return err
 }
 
-// invoiceSolanaAttempt is the collection attempt, and whether it is on Solana.
-func (s *CollectionAttemptService) invoiceSolanaAttempt(ctx context.Context, attemptID uuid.UUID) (gen.BillingCollectionAttempt, bool, error) {
+// invoiceSolanaAttempt is the collection, and whether it is on Solana.
+func (s *CollectionService) invoiceSolanaAttempt(ctx context.Context, attemptID uuid.UUID) (gen.BillingProviderIntent, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingCollectionAttempt{}, false, err
+		return gen.BillingProviderIntent{}, false, err
 	}
-	attempt, err := s.db.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attemptID})
+	attempt, err := s.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: attemptID})
 	if err != nil {
-		return gen.BillingCollectionAttempt{}, false, err
+		return gen.BillingProviderIntent{}, false, err
 	}
 	return attempt, attempt.Rail == string(models.RailSolana), nil
 }
@@ -1168,16 +1140,6 @@ func uuidOrNil(id *uuid.UUID) uuid.UUID {
 func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID, receipt *intents.CollectedReceipt, success bool, evidence map[string]any, outcome intents.Outcome, now time.Time, saved *models.PaymentMethod) error {
 	if h.Sale.Invoices == nil || (p.CheckoutSessionID != uuid.Nil && h.Sale.Checkouts == nil) {
 		return errors.New("card sale settlement is unavailable")
-	}
-	if p.CheckoutSessionID != uuid.Nil {
-		attempt, err := d.Gen(ctx).GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: in.MerchantID, ID: p.CollectionAttemptID})
-		if err != nil {
-			return err
-		}
-		if attempt.CheckoutSessionID == nil || *attempt.CheckoutSessionID != p.CheckoutSessionID || attempt.CustomerID != customer ||
-			attempt.PspID != *in.PspID || attempt.Amount == nil || *attempt.Amount != p.Amount || attempt.Currency == nil || *attempt.Currency != p.Currency {
-			return ErrCollectionAttemptConflict
-		}
 	}
 	stripe := in.Rail == string(models.RailStripe)
 	// The method this sale charged, once it exists: a new card's only when
@@ -1211,7 +1173,7 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 				method = &saved.ID
 			}
 		}
-		paid := invoices.Charge{PaymentID: p.PaymentID, AttemptID: p.CollectionAttemptID, PSPID: *in.PspID, Rail: in.Rail,
+		paid := invoices.Charge{PaymentID: p.PaymentID, OperationID: in.ID, PSPID: *in.PspID, Rail: in.Rail,
 			TransactionID: receipt.TransactionID(), Amount: p.Amount, Currency: p.Currency, PurchasedAt: p.AcceptedAt,
 			TokenType: saleTokenType(p), Metadata: metadata, Cites: p.Instrument.Mandate, StoringRef: storing, Reuse: reuse}
 		switch {
@@ -1269,9 +1231,9 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 	}
 	failure := invoiceFailure(in.Rail, evidence)
 	if p.CheckoutSessionID != uuid.Nil {
-		return h.Sale.Checkouts.Declined(ctx, d, p.CheckoutSessionID, p.CollectionAttemptID, failure)
+		return h.Sale.Checkouts.Declined(ctx, d, p.CheckoutSessionID, in.ID, failure)
 	}
-	return h.Sale.Invoices.Declined(ctx, d, p.InvoiceID, p.CollectionAttemptID, failure)
+	return h.Sale.Invoices.Declined(ctx, d, p.InvoiceID, in.ID, failure)
 }
 
 // newCardMethod is the payment method a new card's successful invoice charge

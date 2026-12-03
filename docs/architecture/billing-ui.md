@@ -67,7 +67,7 @@ when the customer entry pulls in admin modules or styles.
 
 ### 1. Exactly-once provider calls
 The client retries only GETs; its one write resend, after `401 credential_expired`,
-is safe because the gate refused before the route ran. Pays and card saves carry an `Idempotency-Key`. The payment form can read the original collection attempt after a lost response. A deliberate new attempt after a failure uses a new key.
+is safe because the gate refused before the route ran. Pays and card saves carry an `Idempotency-Key`. The payment form can read the original collection after a lost response. A deliberate new payment after a failure uses a new key.
 
 Checks:
 - `send()` in `src/client/client.ts` sets one retry for GET and none for any other method.

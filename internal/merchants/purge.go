@@ -29,8 +29,8 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // merchantOwnedTables lists the merchant-owned data in purge order.
 // The customer_contacts inventory key counts the directory fields on customers.
 //
-// The order is load-bearing, not cosmetic. prices→products, subscriptions→prices
-// and collection_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
+// The order is load-bearing, not cosmetic. prices→products and subscriptions→prices
+// are RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
 // whole purge (SQLSTATE 23001) for any merchant that owned a product with a
 // price — i.e. every real one. Nothing caught it because the only test seeded a
 // single entitlement row.
@@ -43,7 +43,7 @@ var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"provider_intents",
-	"collection_attempts", "product_access", "consumptions", "disputes", "payments", "subscriptions",
+	"product_access", "consumptions", "disputes", "payments", "subscriptions",
 	// money_accounts: its settings and earned tier; the balance stays.
 	"money_accounts", "payment_methods", "psp_customers",
 	// The directory's copy of the merchant's customers and the tokens it
@@ -95,8 +95,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.CountMerchantRowsRailCustomers(ctx, id)
-	case "collection_attempts":
-		return q.CountMerchantRowsCollectionAttempts(ctx, id)
 	case "provider_intents":
 		return q.CountMerchantRowsProviderIntents(ctx, id)
 	case "money_accounts":
@@ -149,8 +147,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
-	case "collection_attempts":
-		return q.PurgeMerchantRowsCollectionAttempts(ctx, id)
 	case "provider_intents":
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
 	case "money_accounts":

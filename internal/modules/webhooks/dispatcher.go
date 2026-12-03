@@ -70,9 +70,9 @@ type WebhookDispatcher struct {
 	// comes from ctx; an unarmed rail fails closed.
 	RailConfigs railresolve.Source
 	// NMIResolver arms an NMI account's client for the reads a notice needs.
-	NMIResolver              railresolve.NMIClientResolver
-	CollectionAttemptService *payment.CollectionAttemptService
-	MoneyService             *money.MoneyService
+	NMIResolver       railresolve.NMIClientResolver
+	CollectionService *payment.CollectionService
+	MoneyService      *money.MoneyService
 	// ConvergeEnqueuer schedules the coalesced fetch-and-converge job the
 	// Stripe/NMI subscription-state handlers enqueue.
 	ConvergeEnqueuer SubscriptionConvergeEnqueuer
@@ -148,7 +148,7 @@ func (d *WebhookDispatcher) ccbillService(ctx context.Context, accountID string,
 		ProfileRepo:                  d.ProfileRepo,
 		PaymentService:               d.PaymentService,
 		DeduplicationService:         d.DeduplicationService,
-		CollectionAttemptService:     d.CollectionAttemptService,
+		CollectionService:            d.CollectionService,
 		MoneyService:                 d.MoneyService,
 		Disputes:                     d.Disputes,
 		Log:                          log,
@@ -243,17 +243,17 @@ func (d *WebhookDispatcher) stripeService(paymentState *payments.HTTPStripePayme
 		SubscriptionService:          d.SubscriptionService,
 		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
 
-		PaymentService:           d.PaymentService,
-		MoneyService:             d.MoneyService,
-		DeduplicationService:     d.DeduplicationService,
-		RailCustomerService:      d.RailCustomerService,
-		CollectionAttemptService: d.CollectionAttemptService,
-		Clock:                    d.Clock,
-		ConvergeEnqueuer:         d.ConvergeEnqueuer,
-		ObserveEnqueuer:          d.ObserveEnqueuer,
-		StripePaymentState:       paymentState,
-		Disputes:                 d.Disputes,
-		Log:                      log,
+		PaymentService:       d.PaymentService,
+		MoneyService:         d.MoneyService,
+		DeduplicationService: d.DeduplicationService,
+		RailCustomerService:  d.RailCustomerService,
+		CollectionService:    d.CollectionService,
+		Clock:                d.Clock,
+		ConvergeEnqueuer:     d.ConvergeEnqueuer,
+		ObserveEnqueuer:      d.ObserveEnqueuer,
+		StripePaymentState:   paymentState,
+		Disputes:             d.Disputes,
+		Log:                  log,
 	}
 }
 

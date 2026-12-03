@@ -22,7 +22,7 @@ import {
   invoiceSchema,
   checkoutPreviewSchema,
   checkoutSessionSchema,
-  collectionAttemptSchema,
+  collectionSchema,
   cartSchema,
   paymentMethodSchema,
   paymentSchema,
@@ -47,7 +47,7 @@ import {
   type CheckoutPreview,
   type CheckoutSession,
   type Invoice,
-  type CollectionAttempt,
+  type Collection,
   type PaymentInput,
   type Payment,
   type PaymentMethod,
@@ -505,14 +505,14 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       })
     },
 
-    getCheckoutSessionCollectionAttempt(
+    getCheckoutSessionCollection(
       sessionId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<CollectionAttempt> {
+    ): Promise<Collection> {
       return json(
-        collectionAttemptSchema,
-        `/me/checkout-sessions/${id(sessionId)}/collection-attempt`,
+        collectionSchema,
+        `/me/checkout-sessions/${id(sessionId)}/collection`,
         { headers: { "Idempotency-Key": idempotencyKey }, signal }
       )
     },
@@ -793,15 +793,15 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       return json(invoiceSchema, `/me/invoices/${id(invoiceId)}`, { signal })
     },
 
-    /** Reads the attempt from the original payInvoice key. */
-    getInvoiceCollectionAttempt(
+    /** Reads the collection the original payInvoice key made. */
+    getInvoiceCollection(
       invoiceId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<CollectionAttempt> {
+    ): Promise<Collection> {
       return json(
-        collectionAttemptSchema,
-        `/me/invoices/${id(invoiceId)}/collection-attempt`,
+        collectionSchema,
+        `/me/invoices/${id(invoiceId)}/collection`,
         {
           headers: { "Idempotency-Key": idempotencyKey },
           signal,

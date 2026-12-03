@@ -529,22 +529,22 @@ export const checkoutSessionSchema = invoiceSchema.pick({
 /** A purchase whose invoice is issued when checkout completes. */
 export type CheckoutSession = z.infer<typeof checkoutSessionSchema>
 
-/** Receipt of the original payment request. */
-export const collectionAttemptSchema = z.object({
+/** The collection the original payment request made. */
+export const collectionSchema = z.object({
+  id: z.string(),
   invoice_id: z.string().nullish(),
   checkout_session_id: z.string().nullish(),
   customer_id: z.string(),
-  attempt_id: z.string(),
-  state: z.string(),
-  payment_id: z.string().optional(),
-  payment_method_id: z.string().optional(),
+  status: z.enum(["processing", "requires_action", "succeeded", "failed", "expired", "canceled"]),
+  payment_id: z.string().nullish(),
+  payment_method_id: z.string().nullish(),
   psp_id: z.string(),
   amount,
   currency: z.string(),
-}).refine((attempt) => Boolean(attempt.invoice_id) !== Boolean(attempt.checkout_session_id), {
-  message: "A collection attempt must identify one bill or checkout session.",
+}).refine((collection) => Boolean(collection.invoice_id) !== Boolean(collection.checkout_session_id), {
+  message: "A collection must identify one bill or checkout session.",
 })
-export type CollectionAttempt = z.infer<typeof collectionAttemptSchema>
+export type Collection = z.infer<typeof collectionSchema>
 
 /** Why a line cannot be bought: `already_owned`, `entitlement_required`, `unavailable`, ... */
 export const lineRefusalSchema = z.object({
