@@ -37,15 +37,16 @@ type catalogApplicationPreparation struct {
 	accounts  map[uuid.UUID]merchants.PSPScope
 	warnings  []billing.CatalogWarning
 	refused   map[[2]string]bool
-	// solana are the Solana plans to publish once the application is
+	// solanaChecks are the Solana plans to publish once the application is
 	// admitted, on solanaAccount.
-	solana        []solanaPlanCheck
+	solanaChecks  []solanaPlanCheck
 	solanaAccount *merchants.PSPScope
 }
 
-// publishesPlan reports a price whose Solana plan the application publishes.
+// publishesPlan reports a price whose Solana plan the application publishes:
+// the publication is part of what the admission covers.
 func (p *catalogApplicationPreparation) publishesPlan(productKey, key string) bool {
-	for _, check := range p.solana {
+	for _, check := range p.solanaChecks {
 		if check.productKey == productKey && check.key == key {
 			return true
 		}
@@ -67,9 +68,9 @@ func (p *catalogApplicationPreparation) unpublished(check solanaPlanCheck, err e
 	}
 }
 
-// solanaPublisher reports why the deployment cannot publish a Solana plan:
-// a check that cannot publish is no admission target.
-func (s *Service) solanaPublisher(ctx context.Context) error {
+// canPublishSolanaPlans reports why the deployment cannot publish a Solana
+// plan: a plan that cannot be published spends no admission.
+func (s *Service) canPublishSolanaPlans(ctx context.Context) error {
 	if s.rt == nil || s.rt.SolanaPlanService == nil {
 		return recurring.ErrNoCranker
 	}
@@ -78,9 +79,11 @@ func (s *Service) solanaPublisher(ctx context.Context) error {
 }
 
 // publishSolanaPlans publishes the prepared Solana plans. It runs after
-// admission: a refused application spends nothing on chain.
+// admission: a refused application spends nothing on chain. A price whose
+// plan fails here and sells only on Solana leaves the document, so the
+// commit may write less than was admitted, never more.
 func (s *Service) publishSolanaPlans(ctx context.Context, prepared *catalogApplicationPreparation) error {
-	if len(prepared.solana) == 0 {
+	if len(prepared.solanaChecks) == 0 {
 		return nil
 	}
 	ctx, release, err := s.pin(ctx)
@@ -89,7 +92,7 @@ func (s *Service) publishSolanaPlans(ctx context.Context, prepared *catalogAppli
 	}
 	defer release()
 	account := prepared.solanaAccount
-	for _, check := range prepared.solana {
+	for _, check := range prepared.solanaChecks {
 		link, err := s.solanaPlanLink(ctx, solanaAccount{key: account.Key, id: account.ID}, check.request, check.priceID, nil)
 		if err != nil {
 			prepared.unpublished(check, err)
@@ -98,7 +101,7 @@ func (s *Service) publishSolanaPlans(ctx context.Context, prepared *catalogAppli
 		prepared.links[[2]string{check.productKey, check.key}][account.Key] = link
 		prepared.accounts[account.ID] = *account
 	}
-	prepared.solana = nil
+	prepared.solanaChecks = nil
 	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
 	return nil
 }
@@ -311,12 +314,12 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		prepared.accounts[p.account.ID] = p.account
 	}
 	if len(solanaChecks) > 0 {
-		if err := s.solanaPublisher(ctx); err != nil {
+		if err := s.canPublishSolanaPlans(ctx); err != nil {
 			for _, check := range solanaChecks {
 				prepared.unpublished(check, err)
 			}
 		} else {
-			prepared.solana, prepared.solanaAccount = solanaChecks, solanaPSP(accounts)
+			prepared.solanaChecks, prepared.solanaAccount = solanaChecks, solanaPSP(accounts)
 		}
 	}
 	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
