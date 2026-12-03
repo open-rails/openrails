@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -355,14 +356,22 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		if len(effects) == 0 && subscriptions.SnapshotOf(cur) == before {
 			return nil
 		}
+		var from, to *models.Product
 		if _, renewed := ev.(lifecycle.RenewalPaid); renewed {
-			if err := lc.ApplyScheduledTier(ctx, txdb, cur); err != nil {
+			if from, to, err = lc.ApplyScheduledTier(ctx, txdb, cur); err != nil {
 				return err
 			}
 		}
 		notices, opts := customerNotices(effects, d.RemoteGone), subscriptions.EffectOptions{}
 		if d.Kind == TransitionRenew && d.RenewalBill != nil && d.RenewalBill.Total > 0 {
 			opts.Notice.Amount, opts.Notice.Currency = &d.RenewalBill.Total, catalog.Currency(d.RenewalBill.Currency)
+		}
+		if to != nil {
+			opts.Notice.DowngradeApplied, opts.Notice.NewProduct = true, to.DisplayName
+			opts.Notice.FromProductID, opts.Notice.FromProductName = billing.ProductID(from.ID), from.DisplayName
+			opts.Notice.ToProductID, opts.Notice.ToProductName = billing.ProductID(to.ID), to.DisplayName
+			at := *cur.CurrentPeriodStartsAt
+			opts.Notice.EffectiveAt = &at
 		}
 		if d.Certainty == collection.CertaintyResumeCutoff {
 			// An end for failure to pay, told as one, naming the renewal.

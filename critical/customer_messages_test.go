@@ -544,6 +544,33 @@ func TestCustomerMessages(t *testing.T) {
 		require.EqualValues(t, 10_000_000, *renewed[0].Amount)
 		same(t, catalog.Currency("USD"), renewed[0].Currency)
 	})
+	t.Run("OR-J39-S69/a-provider-read-renewal-that-applies-a-scheduled-downgrade-names-the-new-tier", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub := nmiMembershipOn(t, a, p, catalog.Value(168), func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
+		_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-level"), TierRank: catalog.Value(2)})
+		require.NoError(t, err)
+		lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-lite", DisplayName: "NMI lite", TierGroup: ptr("nmi-level"), TierRank: 1, Entitlements: []string{"nmi:lite"}})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "nmi-lite-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "nmi-lite-downgrade"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		due := *sub.CurrentPeriodEndsAt
+		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.advanceTo(due.Add(25 * time.Hour))
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && *current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(due)
+		}, 20*time.Second, 20*time.Millisecond)
+		renewed := scheduledNotices(t, a.alpha, "premium_renewed", sub.CustomerID)
+		require.Len(t, renewed, 1)
+		require.True(t, renewed[0].DowngradeApplied, "the renewal NMI's read found applied the scheduled downgrade")
+		same(t, "NMI lite", renewed[0].ToProductName)
+	})
 	t.Run("OR-J39-S44/access-ended-notices-are-deduplicated-per-product", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"

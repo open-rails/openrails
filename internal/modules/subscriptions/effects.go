@@ -235,32 +235,36 @@ func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *life
 // ApplyScheduledTier opens a scheduled period-end tier change on a provider
 // renewal of an NMI schedule: the provider already bills the scheduled price,
 // so the renewed period is the new tier's. Call after a RenewalPaid
-// transition, before persisting the row.
-func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d *db.DB, sub *models.Subscription) error {
+// transition, before persisting the row. It returns the products it moved between.
+func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d *db.DB, sub *models.Subscription) (from, to *models.Product, err error) {
 	if sub.CollectionPolicy == models.CollectionPolicyEngine || !rails.IsNMI(sub.Rail) ||
 		sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil {
-		return nil
+		return nil, nil, nil
 	}
 	change := sub.Pending
 	if !change.IsDue(*sub.CurrentPeriodStartsAt) || change.FromPriceID != sub.PriceID {
-		return nil
+		return nil, nil, nil
 	}
 	price, err := catalog.NewPriceService(d).GetByID(ctx, change.PriceID)
 	if err != nil {
-		return fmt.Errorf("scheduled tier %s: price: %w", sub.ID, err)
+		return nil, nil, fmt.Errorf("scheduled tier %s: price: %w", sub.ID, err)
 	}
 	product, err := catalog.NewProductService(d).GetByID(ctx, price.ProductID)
 	if err != nil {
-		return fmt.Errorf("scheduled tier %s: product: %w", sub.ID, err)
+		return nil, nil, fmt.Errorf("scheduled tier %s: product: %w", sub.ID, err)
+	}
+	previous, err := catalog.NewProductService(d).GetByID(ctx, sub.ProductID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("scheduled tier %s: previous product: %w", sub.ID, err)
 	}
 	if err := ApplyChange(ctx, d, sub, *sub.CurrentPeriodStartsAt); err != nil {
-		return fmt.Errorf("scheduled tier %s: %w", sub.ID, err)
+		return nil, nil, fmt.Errorf("scheduled tier %s: %w", sub.ID, err)
 	}
 	sub.PriceID, sub.ProductID = price.ID, product.ID
 	sub.AccessDurationHoursSnapshot = price.AccessDurationHours
 	sub.ProviderAccessDefaultSnapshot = price.ProviderAccessDefault
 	sub.Price = price
-	return nil // The caller grants the newly paid period of the new product.
+	return previous, product, nil // The caller grants the newly paid period of the new product.
 }
 
 var ErrCancellationWriteDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "provider writes are disabled for this merchant")
