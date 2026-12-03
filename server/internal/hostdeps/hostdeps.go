@@ -214,6 +214,9 @@ func openPool(ctx context.Context, logger *slog.Logger, dsn string, pooled, retr
 	if pooled {
 		pc.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
 	}
+	if retry {
+		pgsession.PaceReconnects(pc)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {
 		return nil, fmt.Errorf("create pgx pool: %w", err)
@@ -242,6 +245,7 @@ func Session(cfg *hostconfig.Config) (*pgxpool.Config, error) {
 	}
 	pgsession.InUTC(pc)
 	pc.MaxConns, pc.MaxConnLifetime, pc.MaxConnIdleTime = maxConns, maxConnLifetime, maxConnIdleTime
+	pgsession.PaceReconnects(pc)
 	return pc, nil
 }
 

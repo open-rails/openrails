@@ -224,6 +224,8 @@ A return URL (a pay URL's `success_url` and `cancel_url`, a hosted payment's `re
 
 Boot migrates, replicas taking turns on a lock; `openrails migrate up` runs the same ahead of a deploy. A separate pool of 4 connections renews idempotency and webhook claims: count it in `max_connections`.
 
+Boot waits for the database, failing at once on refused credentials or a missing database. A running server that loses it answers 503 on `/health/ready` and 200 on `/health/live`, and serves again once it returns. Failed connections and a database refusing them while it starts back off together, up to 30 seconds apart; River logs the outage once every 30 seconds across its queues.
+
 SQL is authored in `billing`; another schema is reached by one token-aware
 rewrite of schema qualifiers, never other strings. The server's AuthKit keeps its
 tables in `<database.schema>_auth` (`billing_auth`) and its jobs in `<database.schema>_river`.
@@ -648,8 +650,8 @@ plus `run-worker` processes if you want workers apart, and embedded engines in o
 - **Shared through PostgreSQL:** every record, OpenRails' River queue (`<schema>_river`) and its leader
   election and unique jobs, idempotency claims, webhook deduplication and charge admission.
 - **Shared through Redis:** the abuse state above. A declared Redis that stops
-  answering costs sharing, not service: each instance falls back to memory,
-  logs, counts `openrails_abuse_state_fallbacks_total` and reports Redis
+  answering costs sharing, not service: each instance falls back to memory
+  (for cached reports too), logs, counts `openrails_abuse_state_fallbacks_total` and reports Redis
   degraded; what it counted meanwhile still counts when Redis returns. Use a
   trusted Redis 6.2+ with synchronized clocks across failover nodes.
 - **Identical everywhere:** schemas, merchant configuration (the same manifest, or Vault mount; an embedded host beside it declares each merchant's entry, without the manifest-only `remote_application`, as a document it parses with `ParseMerchantDocument`),
