@@ -181,12 +181,12 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		w := newStandaloneWorld(t)
 		// Two merchants' apps vouch for a staff member with the same id.
 		id := uuid.NewString()
-		staff := func(slug string) string {
+		staffAs := func(slug, id string) string {
 			var token billing.CustomerToken
 			w.command(t, map[string]any{"Op": "external-user-token", "Merchant": slug, "ID": id, "Scopes": []string{billing.ScopeMerchant}, "Permissions": []string{string(billing.MerchantCustomerManage)}}, &token)
 			return token.AccessToken
 		}
-		alpha, beta := staff("alpha"), staff("beta")
+		alpha, beta := staffAs("alpha", id), staffAs("beta", id)
 		record := func(token string) (int, []byte) {
 			return w.request(t, http.MethodPost, "/v1/admin/payments", token, map[string]any{})
 		}
@@ -206,6 +206,23 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		w.command(t, map[string]any{"Op": "unlock-admin", "ID": "https://alpha.critical.invalid|" + id}, &unlocked)
 		require.True(t, unlocked)
 		status, raw = record(alpha)
+		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+
+		// A subject holding a | (Auth0's) is logged escaped, so no issuer's
+		// subject reads as another's; its unescaped form is ambiguous.
+		piped := "auth0|" + uuid.NewString()
+		auth0 := staffAs("alpha", piped)
+		for range 10 {
+			status, raw := record(auth0)
+			require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+		}
+		status, raw = record(auth0)
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, w.commandError(t, map[string]any{"Op": "unlock-admin", "ID": "https://alpha.critical.invalid|" + piped}), "%7C")
+		unlocked = false
+		w.command(t, map[string]any{"Op": "unlock-admin", "ID": "https://alpha.critical.invalid|" + strings.ReplaceAll(piped, "|", "%7C")}, &unlocked)
+		require.True(t, unlocked)
+		status, raw = record(auth0)
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 	})
 

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -303,21 +304,31 @@ func adminRateLimitLockKey(userID string) string {
 	return fmt.Sprintf("admin-rl:{%s}:lock", userID)
 }
 
-// adminActorKey is an invoker's limiter key, issuer|subject: an issuer vouches
-// only for its own subjects, so two issuers' equal ids never share a lockout.
+// adminActorKey is an invoker's limiter key, issuer|subject with a % or |
+// inside either escaped (%25, %7C): an issuer vouches only for its own
+// subjects, so two issuers' ids never share a lockout, whatever either holds.
 func adminActorKey(issuer, subject string) string {
 	subject = strings.TrimSpace(subject)
 	if id, err := uuid.Parse(subject); err == nil {
 		subject = id.String()
 	}
-	return strings.TrimSpace(issuer) + "|" + subject
+	return actorEscaper.Replace(strings.TrimSpace(issuer)) + "|" + actorEscaper.Replace(subject)
 }
 
-// parseAdminActor is the limiter key of "<issuer>|<subject>".
+var actorEscaper = strings.NewReplacer("%", "%25", "|", "%7C")
+
+// parseAdminActor is the limiter key of "<issuer>|<subject>" as the lockout
+// was logged: one | between its escaped parts.
 func parseAdminActor(admin string) (string, error) {
+	refused := fmt.Errorf("%q is not <issuer>|<subject> as the lockout was logged, a | or %% inside either written %%7C or %%25", admin)
 	issuer, subject, ok := strings.Cut(admin, "|")
-	if !ok || strings.TrimSpace(issuer) == "" || strings.TrimSpace(subject) == "" {
-		return "", fmt.Errorf("%q is not <issuer>|<subject>, as the lockout was logged", admin)
+	if !ok || strings.Contains(subject, "|") {
+		return "", refused
+	}
+	issuer, ierr := url.PathUnescape(issuer)
+	subject, serr := url.PathUnescape(subject)
+	if ierr != nil || serr != nil || strings.TrimSpace(issuer) == "" || strings.TrimSpace(subject) == "" {
+		return "", refused
 	}
 	return adminActorKey(issuer, subject), nil
 }
