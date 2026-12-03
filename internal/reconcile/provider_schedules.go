@@ -326,23 +326,6 @@ func statedTerms(r RemoteSubscription, priceCurrency string) (recurringTerms, bo
 	return recurringTerms{amount: amount, currency: currency, hours: r.IntervalDays * 24, months: r.IntervalMonths}, true
 }
 
-// providerRecord is the provider's recurring record as a finding states it.
-type providerRecord struct {
-	Source             string     `json:"source"`
-	RailSubscriptionID string     `json:"rail_subscription_id"`
-	PlanID             string     `json:"plan_id,omitempty"`
-	Amount             string     `json:"amount"`
-	IntervalDays       int        `json:"interval_days"`
-	IntervalMonths     int        `json:"interval_months"`
-	NextBillingAt      *time.Time `json:"next_billing_at,omitempty"`
-	Paused             bool       `json:"paused"`
-}
-
-func providerRecordEvidence(rail models.Rail, entry *RemoteSubscription) *providerRecord {
-	return &providerRecord{Source: string(rail) + "_subscription", RailSubscriptionID: entry.RailSubscriptionID, PlanID: entry.PlanID, Amount: entry.Amount,
-		IntervalDays: entry.IntervalDays, IntervalMonths: entry.IntervalMonths, NextBillingAt: entry.NextBillingAt, Paused: entry.Paused}
-}
-
 // replayUnresolvedReceipts reads the accepted subscriptions' unresolved
 // receipts from the provider by id and records each as its schedule places
 // it, then resolves each subscription's finding. A receipt the provider does

@@ -71,13 +71,6 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
-func cycleSpan(hours, months int) time.Duration {
-	if months > 0 {
-		return time.Duration(months) * 31 * 24 * time.Hour
-	}
-	return time.Duration(hours) * time.Hour
-}
-
 // addCycle is the boundary n cycles from anchor: a calendar cadence keeps the
 // anchor's day, clamped in shorter months.
 func addCycle(anchor time.Time, n, hours, months int) time.Time {
