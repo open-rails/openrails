@@ -327,7 +327,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response=3&response_code=440&responsetext=Invalid+transaction+information"))}, nil
 			})
-			payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "customer-retry-440")
+			payMyRenewal(t, a, invoice, chargedCard(t, a, sub), "customer-retry-440")
 			attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
 			require.NoError(t, err)
 			require.Len(t, attempts.Items, 1)

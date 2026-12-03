@@ -988,7 +988,7 @@ func testNMISaleBoundaries(t *testing.T) {
 				require.NoError(t, err)
 				sub, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 				require.NoError(t, err)
-				require.NotNil(t, sub.PaymentMethodID)
+				require.Equal(t, methods.Items[0].ID, chargedCard(t, a, sub), "the stored card pays its subscription")
 			}
 			status, raw = a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+methods.Items[0].ID.String(), a.aliceToken, billing.UpdatePaymentMethodParams{Reusable: ptr(false)})
 			require.Equal(t, http.StatusOK, status, string(raw))

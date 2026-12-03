@@ -522,8 +522,12 @@ func TestPaymentMethodContracts(t *testing.T) {
 		case <-time.After(15 * time.Second):
 			t.Fatal("accepted renewal never reached provider")
 		}
+		// The subscription follows the default its purchase set: neither a new
+		// default nor its own card moves it while the renewal is in flight.
+		require.Nil(t, sub.PaymentMethodID)
 		status, raw := a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: replacement.ID})
-		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"rebill_terms_committed"`)
 		_, err := invoke[*billing.Subscription](t.Context(), a.alpha, "SetSubscriptionPaymentMethod", sub.ID, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &replacement.ID})
 		require.Error(t, err)
 		var refusal *billing.StatusError

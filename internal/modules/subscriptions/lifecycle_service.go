@@ -515,7 +515,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		if terms := params.Prepared; terms != nil {
 			subscription.ID, subscription.PspID, subscription.Quantity = terms.SubscriptionID, terms.PSPID, CloneQuantity(terms.Quantity)
 			subscription.CollectionPolicy = terms.CollectionPolicy
-			if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms.PaymentMethodID); err != nil {
+			if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms); err != nil {
 				return nil, nil, err
 			}
 			subscription.ProviderOrderRef = params.ProviderOrderRef

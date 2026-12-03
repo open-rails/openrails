@@ -204,7 +204,7 @@ func TestDunningSchedule(t *testing.T) {
 		require.Equal(t, due.Add(9*day), *current.Dunning.FinalRetryAt)
 		invoice := myRenewalInvoice(t, a, sub.ID)
 		for i := range 3 {
-			status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, fmt.Sprintf("customer-decline-%d", i))
+			status, raw := payMyRenewal(t, a, invoice, chargedCard(t, a, sub), fmt.Sprintf("customer-decline-%d", i))
 			require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 			require.Contains(t, string(raw), `"code":"card_declined"`)
 		}
@@ -216,7 +216,7 @@ func TestDunningSchedule(t *testing.T) {
 		require.Equal(t, due.Add(2*day), *current.Dunning.NextRetryAt)
 		require.Equal(t, 4, *current.Dunning.RetriesLeft)
 		require.Equal(t, due.Add(9*day), *current.Dunning.FinalRetryAt)
-		status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "past-the-cap")
+		status, raw := payMyRenewal(t, a, invoice, chargedCard(t, a, sub), "past-the-cap")
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"invoice_not_payable"`)
 		a.clock.Advance(due.Add(2 * day).Sub(a.clock.Now()))
@@ -239,7 +239,7 @@ func TestDunningSchedule(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, p, sub := purchasedMembershipWith(t, 7*24, dunningPolicy(billing.DunningPolicy{CustomerRetries: tc.setting}))
-				require.NotNil(t, sub.PaymentMethodID)
+				card := chargedCard(t, a, sub)
 				p.core.SetDecline("4242", "incorrect_zip")
 				a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
 				fleet := startFleet(t, a.world)
@@ -247,7 +247,7 @@ func TestDunningSchedule(t *testing.T) {
 				subscriptionState(t, a, sub.ID, "awaiting_method")
 				invoice := myRenewalInvoice(t, a, sub.ID)
 				for i := range tc.limit {
-					status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, fmt.Sprintf("corrected-address-%d", i))
+					status, raw := payMyRenewal(t, a, invoice, card, fmt.Sprintf("corrected-address-%d", i))
 					require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 					require.Contains(t, string(raw), `"code":"card_declined"`)
 				}
@@ -255,7 +255,7 @@ func TestDunningSchedule(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, retried.Items, tc.limit)
 				creates := paymentIntentCreates(p)
-				status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "past-the-cap")
+				status, raw := payMyRenewal(t, a, invoice, card, "past-the-cap")
 				require.Equal(t, http.StatusConflict, status, string(raw))
 				require.Contains(t, string(raw), `"code":"invoice_not_payable"`)
 				require.Equal(t, creates, paymentIntentCreates(p), "past the cap the card never reaches the provider")

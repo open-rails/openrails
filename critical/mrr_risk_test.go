@@ -301,13 +301,13 @@ func TestMRRRisk(t *testing.T) {
 	t.Run("OR-J42-S13/a-card-expiring-before-renewal-is-at-risk-now-from-state-with-no-case-a-new-expiry-clears-it-at-once", func(t *testing.T) {
 		boundary := monthsAgo(2)
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.clock.Advance(boundary.Add(-3 * 24 * time.Hour).Sub(w.clock.Now())) })
-		require.NotNil(t, sub.PaymentMethodID)
+		card := chargedCard(t, a, sub)
 		require.True(t, sub.CurrentPeriodEndsAt.After(boundary))
 		began := a.clock.Now()
 		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID), "the card covers the renewal")
 		expire := func(month, year int) {
 			t.Helper()
-			status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+sub.PaymentMethodID.String(), a.aliceToken,
+			status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+card.String(), a.aliceToken,
 				billing.UpdatePaymentMethodParams{ExpMonth: ptr(month), ExpYear: ptr(year)})
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}
@@ -495,11 +495,11 @@ func TestMRRRisk(t *testing.T) {
 		// The card expires at the boundary, before the renewal it pays for.
 		boundary := monthsAgo(3)
 		a, _, sub := purchasedMembershipWith(t, 24, func(w *world) { w.clock.Advance(boundary.Add(-12 * time.Hour).Sub(w.clock.Now())) })
-		require.NotNil(t, sub.PaymentMethodID)
+		card := chargedCard(t, a, sub)
 		require.True(t, sub.CurrentPeriodEndsAt.After(boundary))
 		a.clock.Advance(time.Hour)
 		expiry := boundary.Add(-24 * time.Hour)
-		status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+sub.PaymentMethodID.String(), a.aliceToken,
+		status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+card.String(), a.aliceToken,
 			billing.UpdatePaymentMethodParams{ExpMonth: ptr(int(expiry.Month())), ExpYear: ptr(expiry.Year())})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		risk := mrrRiskOf(t, a.alpha, sub.ID)
@@ -565,12 +565,12 @@ func TestMRRRisk(t *testing.T) {
 	t.Run("OR-J42-S23/canceled-at-period-end-a-card-update-clears-card-expiring-at-once-with-no-case", func(t *testing.T) {
 		boundary := monthsAgo(2)
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.clock.Advance(boundary.Add(-3 * 24 * time.Hour).Sub(w.clock.Now())) })
-		require.NotNil(t, sub.PaymentMethodID)
+		card := chargedCard(t, a, sub)
 		require.True(t, sub.CurrentPeriodEndsAt.After(boundary))
 		startFleet(t, a.world)
 		expire := func(month, year int) {
 			t.Helper()
-			status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+sub.PaymentMethodID.String(), a.aliceToken,
+			status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+card.String(), a.aliceToken,
 				billing.UpdatePaymentMethodParams{ExpMonth: ptr(month), ExpYear: ptr(year)})
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}

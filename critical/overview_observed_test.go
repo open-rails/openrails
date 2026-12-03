@@ -114,7 +114,7 @@ func atRiskOnce(t *testing.T) {
 	a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.clock.Advance(boundary.Add(-3 * 24 * time.Hour).Sub(w.clock.Now())) })
 	began := a.clock.Now()
 	expiry := boundary.Add(-24 * time.Hour)
-	status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+sub.PaymentMethodID.String(), a.aliceToken,
+	status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+chargedCard(t, a, sub).String(), a.aliceToken,
 		billing.UpdatePaymentMethodParams{ExpMonth: ptr(int(expiry.Month())), ExpYear: ptr(expiry.Year())})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	p.core.SetDecline("4242", "insufficient_funds")
@@ -225,7 +225,7 @@ func membersByState(t *testing.T) {
 	a.clock.Advance(time.Hour)
 	cancel(carolToken, carol)
 	expiry := boundary.Add(-day)
-	status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+dave.PaymentMethodID.String(), daveToken,
+	status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+chargedCard(t, a, dave).String(), daveToken,
 		billing.UpdatePaymentMethodParams{ExpMonth: ptr(int(expiry.Month())), ExpYear: ptr(expiry.Year())})
 	require.Equal(t, http.StatusOK, status, string(raw))
 
