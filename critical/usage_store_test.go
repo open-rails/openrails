@@ -163,7 +163,7 @@ func meteredPolicy(w *world) {
 
 // storeCounts are what each table of the store counts of alpha's usage, read
 // as stored (no FINAL): raw events, history's and the periods' requests, and
-// the metered spend units. With merges held (holdMerges) a copy any table
+// the hourly compute limit's units. With merges held (holdMerges) a copy any table
 // took twice shows.
 func storeCounts(t *testing.T, w *world) [4]uint64 {
 	t.Helper()
@@ -191,8 +191,8 @@ func TestUsageStore(t *testing.T) {
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
-		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		usageMeter(t, w.alpha, 1)
+		hourlyComputeLimit(t, w.alpha)
 		stream := newStream()
 		items := unitItems(customer, 1, 3)
 		failAfterCommit(t, stream)
@@ -254,8 +254,8 @@ func TestUsageStore(t *testing.T) {
 		})
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
-		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		usageMeter(t, w.alpha, 1)
+		hourlyComputeLimit(t, w.alpha)
 		stream := newStream()
 		// ClickHouse applies every view, then the client loses its
 		// acknowledgment. The request delivers the envelope again, under its
@@ -749,8 +749,8 @@ products:
 
 	t.Run("OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store", func(t *testing.T) {
 		source := newWorld(t, meteredPolicy)
-		setTierSpendLimit(t, source.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		product, _ := usageMeter(t, source.alpha, 100)
+		hourlyComputeLimit(t, source.alpha)
 		fixed, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",
 			Kind: catalog.PriceFixed, Currency: "USD", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 123}})
 		require.NoError(t, err)

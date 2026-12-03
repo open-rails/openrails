@@ -72,7 +72,7 @@ func TestUsageCounting(t *testing.T) {
 		_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE",
 			w.alpha.MerchantID().UUID(), customers[0].UUID())
 		require.NoError(t, err)
-		started := time.Now() //openrails:clock the lock wait is real time
+		started := time.Now()
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customers[0], "while-locked", 1))...)
 		require.Less(t, time.Since(started), time.Second, "intake takes no customer's lock")
 		require.NoError(t, tx.Rollback(t.Context()))

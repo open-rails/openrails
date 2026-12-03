@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/engine"
@@ -88,12 +89,19 @@ func exactlyOnceWorld(t *testing.T) (*world, *refusingInserts) {
 		w.deps.ClickHouse = conn
 	})
 	usageMeter(t, w.alpha, 1)
-	_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "hourly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
-		Reset: catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600}})
-	require.NoError(t, err)
-	grantTierKeys(t, w.alpha, "free", "hourly")
+	hourlyComputeLimit(t, w.alpha)
 	holdMerges(t, w)
 	return w, conn
+}
+
+// hourlyComputeLimit grants the free tier an hourly limit on the compute
+// meter: usage counts its units in limit_usage.
+func hourlyComputeLimit(t *testing.T, client *openrails.Client) {
+	t.Helper()
+	_, err := invoke[*billing.Limit](t.Context(), client, "SetLimit", "hourly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
+		Reset: catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600}})
+	require.NoError(t, err)
+	grantTierKeys(t, client, "free", "hourly")
 }
 
 // refuseRows makes a store table refuse every row until the returned func
