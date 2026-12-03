@@ -129,24 +129,25 @@ func noStoreRefusals(t *testing.T) {
 	_, err = invoke[*billing.MetricsResult](ctx, a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"rebills"}, Range: week})
 	require.NoError(t, err)
 
-	// An embedded engine's gate refuses at construction; a remote gate's first
-	// sync refuses every later request at once.
-	_, err = openrails.NewGate(a.alpha, openrails.GateDeps{})
-	require.ErrorIs(t, err, billing.ErrEventStoreRequired)
+	// A gate starts without the store, embedded or remote: a strict admission
+	// needs none. Its first sync refuses every other request, and the
+	// refusal is kept.
 	remote, _ := gateRemote(t, a)
-	g := newGate(t, remote, openrails.GateDeps{})
-	work := billing.AdmitParams{RequestID: "gate-no-store", CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-		Usage: &billing.UsageEstimate{EventType: "chat", Dimensions: map[string]int64{"tokens": 1}, Amount: ptr(int64(0))}}
-	admitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	_, err = g.Admit(admitCtx, work)
-	require.ErrorIs(t, err, billing.ErrEventStoreRequired)
-	require.NotErrorIs(t, err, openrails.ErrUnavailable)
-	started := time.Now()
-	work.RequestID = "gate-no-store-again"
-	_, err = g.Admit(admitCtx, work)
-	require.ErrorIs(t, err, billing.ErrEventStoreRequired)
-	require.Less(t, time.Since(started), time.Second, "the refusal is kept, not asked again")
+	for _, md := range []clientMode{{"embedded", a.alpha}, {"remote", remote}} {
+		g := newGate(t, md.c, openrails.GateDeps{})
+		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			Usage: &billing.UsageEstimate{EventType: "chat", Dimensions: map[string]int64{"tokens": 1}, Amount: ptr(int64(0))}}
+		admitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_, err = g.Admit(admitCtx, work)
+		require.ErrorIs(t, err, billing.ErrEventStoreRequired, md.name)
+		require.NotErrorIs(t, err, openrails.ErrUnavailable)
+		started := time.Now()
+		work.RequestID += "-again"
+		_, err = g.Admit(admitCtx, work)
+		cancel()
+		require.ErrorIs(t, err, billing.ErrEventStoreRequired, md.name)
+		require.Less(t, time.Since(started), time.Second, "the refusal is kept, not asked again")
+	}
 	require.False(t, usageFlag(t, a))
 }
 

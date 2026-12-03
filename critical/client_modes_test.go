@@ -339,6 +339,43 @@ func TestClientModes(t *testing.T) {
 			}
 			return md.c.Subscriptions().Cancel(ctx, sub, billing.CancelSubscriptionParams{Reason: "mode check"})
 		})
+
+		// A charged-back payment nests its chargeback, read alone and in a
+		// list: an empty list is [] at every depth, in either mode.
+		disputed, _ := m.buy(t, m.pack, 5_000_000, "modes-disputed")
+		paid, err := a.alpha.Payments().Get(ctx, disputed)
+		require.NoError(t, err)
+		var charge, intent string
+		for _, effect := range m.p.effects(t) {
+			if effect.ID == paid.TransactionID || effect.Operation == paid.TransactionID {
+				charge, intent = effect.ID, effect.Operation
+			}
+		}
+		require.NotEmpty(t, charge, "the sale's Stripe charge")
+		dispute := stripemock.Object{"id": "dp_modes", "object": "dispute", "amount": int64(500), "currency": "usd", "charge": charge, "payment_intent": intent,
+			"status": "needs_response", "reason": "fraudulent", "created": a.clock.Now().Unix(),
+			"payment_method_details": map[string]any{"type": "card", "card": map[string]any{"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"}}}
+		for _, notice := range [][2]string{{"evt_modes_created", "charge.dispute.created"}, {"evt_modes_withdrawn", "charge.dispute.funds_withdrawn"}} {
+			body := stripeNotice(t, notice[0], notice[1], dispute)
+			status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
+			require.Equal(t, http.StatusOK, status, raw)
+		}
+		read, err := a.alpha.Payments().Get(ctx, disputed)
+		require.NoError(t, err)
+		require.Len(t, read.Refunds, 1)
+		require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
+		chargeback := read.Refunds[0].ID
+		for _, md := range clientModes(a) {
+			nested, err := md.c.Payments().Get(ctx, disputed)
+			require.NoError(t, err)
+			require.NotNil(t, nested.Refunds[0].Refunds, "%s: a nested reversal's refunds are []", md.name)
+			require.Empty(t, nested.Refunds[0].Refunds)
+		}
+		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Payments().Get(ctx, disputed) })
+		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Payments().Get(ctx, chargeback) })
+		alike(t, a, false, func(md clientMode) (any, error) {
+			return invoke[*billing.ListPage[billing.Payment]](ctx, md.c, "ListPayments", billing.PaymentListParams{IDs: []billing.PaymentID{disputed, chargeback}})
+		})
 	})
 
 	t.Run("OR-J63-S02/each-operation-refuses-alike-in-process-and-over-http", func(t *testing.T) {
