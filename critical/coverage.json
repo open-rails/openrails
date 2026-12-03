@@ -2223,6 +2223,11 @@
       "name": "A failed PSP import cannot be applied"
     },
     {
+      "id": "OR-J38-S127",
+      "journey": "J38",
+      "name": "An import reads at most ten years of history: an older history_since is refused, and a provider record dated earlier starts the history ten years back"
+    },
+    {
       "id": "OR-J38-S77",
       "journey": "J38",
       "name": "A price picked for an import record is never deleted"

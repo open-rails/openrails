@@ -111,6 +111,12 @@ func clientError(scope merchants.PSPScope, err error) error {
 // historyWindow bounds one transaction read and its commit.
 const historyWindow = 30 * 24 * time.Hour
 
+// maxHistory is how far before its pull an import reads history: a history
+// start is window after window of provider reads on the queue every
+// merchant shares, so an older one is refused, and a provider record dated
+// earlier starts the history here.
+const maxHistory = 10 * 365 * 24 * time.Hour
+
 // stageBatch bounds one staging write.
 const stageBatch = 500
 
@@ -190,6 +196,9 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingImport, scope merch
 					since = &t
 				}
 			}
+		}
+		if floor := observed.Add(-maxHistory); since.Before(floor) {
+			since = &floor
 		}
 		if err := q.SetPSPImportRoster(ctx, gen.SetPSPImportRosterParams{MerchantID: row.MerchantID, ID: row.ID, PulledAt: observed, HistorySince: since}); err != nil {
 			return err

@@ -78,6 +78,29 @@ func TestPSPImportSafeguards(t *testing.T) {
 		require.Equal(t, billing.PSPImportFailed, imp.Status, "a person creates a failed import again")
 	})
 
+	t.Run("OR-J38-S127/an-import-reads-at-most-ten-years-of-history", func(t *testing.T) {
+		iw := bootImportWorld(t, "stripe")
+		now := iw.clock.Now().Truncate(time.Second)
+		started := now.AddDate(-20, 0, 0)
+		iw.stripe.AddProduct("prod_basic", "Basic")
+		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
+		iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.bob.Email, "Bob", nil), "pm_bob", "price_basic", 999, started, now.Add(20*24*time.Hour))
+		iw.clock.Advance(time.Minute)
+		iw.start(t)
+
+		tooOld := iw.clock.Now().AddDate(-11, 0, 0)
+		_, err := iw.api.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &tooOld})
+		status, code := refusalCode(t, err)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Equal(t, billing.CodeInvalidParam, code)
+
+		// A provider record twenty years old starts the history ten years back.
+		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
+		require.NotNil(t, imp.HistorySince)
+		floor := iw.clock.Now().Add(-10 * 365 * 24 * time.Hour)
+		require.WithinDuration(t, floor, *imp.HistorySince, time.Hour, "history starts at the ten-year limit, not at %s", started)
+	})
+
 	t.Run("OR-J38-S77/a-price-picked-for-an-import-record-is-never-deleted", func(t *testing.T) {
 		iw := newImportWorld(t, "ccbill")
 		for _, key := range []string{"picked", "current"} {
