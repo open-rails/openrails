@@ -8,38 +8,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// Error envelope types (billing.ErrorType*).
-const (
-	ErrorTypeInvalidRequest = billing.ErrorTypeInvalidRequest
-	ErrorTypeAuthentication = billing.ErrorTypeAuthentication
-	ErrorTypeAuthorization  = billing.ErrorTypeAuthorization
-	ErrorTypeAPI            = billing.ErrorTypeAPI
-	ErrorTypeCard           = billing.ErrorTypeCard
-	ErrorTypeRateLimit      = billing.ErrorTypeRateLimit
-)
-
-// Generic error codes (billing.Code*).
-const (
-	CodeInvalidParam         = billing.CodeInvalidParam
-	CodeResourceNotFound     = billing.CodeResourceNotFound
-	CodeResourceConflict     = billing.CodeResourceConflict
-	CodeIdempotencyKeyReused = billing.CodeIdempotencyKeyReused
-	CodeAuthRequired         = billing.CodeAuthenticationRequired
-	CodeResourceAccessDenied = billing.CodeResourceAccessDenied
-	CodeInsufficientFunds    = billing.CodeInsufficientFunds
-	CodeInsufficientCredits  = billing.CodeInsufficientCredits
-	CodePaymentFailed        = billing.CodePaymentFailed
-	CodeRateLimitExceeded    = billing.CodeRateLimitExceeded
-	CodeInternalError        = billing.CodeInternalError
-	CodeServiceUnavailable   = billing.CodeServiceUnavailable
-)
-
-// ErrorDetails contains the detailed error information (nested under "error" key)
-type ErrorDetails = billing.ErrorDetails
-
 // ErrorResponse is the top-level error response wrapper
 type ErrorResponse struct {
-	Error ErrorDetails `json:"error"`
+	Error billing.ErrorDetails `json:"error"`
 }
 
 // APIError represents an error that can be returned to clients
@@ -72,7 +43,7 @@ func (e *APIError) Error() string {
 // ToResponse converts an APIError to an ErrorResponse for JSON serialization
 func (e *APIError) ToResponse() ErrorResponse {
 	return ErrorResponse{
-		Error: ErrorDetails{
+		Error: billing.ErrorDetails{
 			Type:            e.Type,
 			Code:            e.Code,
 			Message:         e.Message,
@@ -91,7 +62,7 @@ func (e *APIError) ToResponse() ErrorResponse {
 func Coded(code billing.ErrorCode, message string) *APIError {
 	info, ok := billing.LookupErrorCode(code)
 	if !ok {
-		e := NewAPIError(http.StatusInternalServerError, ErrorTypeAPI, CodeInternalError, "internal error")
+		e := NewAPIError(http.StatusInternalServerError, billing.ErrorTypeAPI, billing.CodeInternalError, "internal error")
 		e.unregistered = code
 		return e
 	}
@@ -106,7 +77,7 @@ func Coded(code billing.ErrorCode, message string) *APIError {
 func SimpleErrorResponse(httpStatus int, message string) ErrorResponse {
 	errType, code := inferErrorTypeAndCode(httpStatus)
 	return ErrorResponse{
-		Error: ErrorDetails{
+		Error: billing.ErrorDetails{
 			Type:    errType,
 			Code:    code,
 			Message: message,
@@ -133,26 +104,26 @@ func TypeForCode(httpStatus int, code billing.ErrorCode) billing.ErrorType {
 func inferErrorTypeAndCode(httpStatus int) (billing.ErrorType, billing.ErrorCode) {
 	switch httpStatus {
 	case http.StatusBadRequest:
-		return ErrorTypeInvalidRequest, CodeInvalidParam
+		return billing.ErrorTypeInvalidRequest, billing.CodeInvalidParam
 	case http.StatusUnauthorized:
-		return ErrorTypeAuthentication, CodeAuthRequired
+		return billing.ErrorTypeAuthentication, billing.CodeAuthenticationRequired
 	case http.StatusForbidden:
-		return ErrorTypeAuthorization, CodeResourceAccessDenied
+		return billing.ErrorTypeAuthorization, billing.CodeResourceAccessDenied
 	case http.StatusNotFound:
-		return ErrorTypeInvalidRequest, CodeResourceNotFound
+		return billing.ErrorTypeInvalidRequest, billing.CodeResourceNotFound
 	case http.StatusConflict:
-		return ErrorTypeInvalidRequest, CodeResourceConflict
+		return billing.ErrorTypeInvalidRequest, billing.CodeResourceConflict
 	case http.StatusTooManyRequests:
-		return ErrorTypeRateLimit, CodeRateLimitExceeded
+		return billing.ErrorTypeRateLimit, billing.CodeRateLimitExceeded
 	case http.StatusPaymentRequired:
-		return ErrorTypeCard, CodePaymentFailed
+		return billing.ErrorTypeCard, billing.CodePaymentFailed
 	case http.StatusServiceUnavailable:
-		return ErrorTypeAPI, CodeServiceUnavailable
+		return billing.ErrorTypeAPI, billing.CodeServiceUnavailable
 	default:
 		if httpStatus >= 500 {
-			return ErrorTypeAPI, CodeInternalError
+			return billing.ErrorTypeAPI, billing.CodeInternalError
 		}
-		return ErrorTypeInvalidRequest, CodeInvalidParam
+		return billing.ErrorTypeInvalidRequest, billing.CodeInvalidParam
 	}
 }
 

@@ -196,12 +196,12 @@ func writePSPError(r *httprequest.Request, err error) {
 	var limited *merchants.ProbeLimitedError
 	switch {
 	case errors.As(err, &lastActive):
-		r.APIError(api.NewAPIError(http.StatusConflict, api.ErrorTypeInvalidRequest, billing.CodePSPLastActive, err.Error()).
+		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePSPLastActive, err.Error()).
 			WithMetadata(map[string]any{"psp_id": lastActive.PSP.String()}))
 	case errors.As(err, &limited):
 		seconds := int64((limited.RetryAfter + time.Second - 1) / time.Second)
 		r.SetHeader("Retry-After", strconv.FormatInt(seconds, 10))
-		r.APIError(api.NewAPIError(http.StatusTooManyRequests, api.ErrorTypeRateLimit, billing.CodePSPProbeLimited, err.Error()).
+		r.APIError(api.NewAPIError(http.StatusTooManyRequests, billing.ErrorTypeRateLimit, billing.CodePSPProbeLimited, err.Error()).
 			WithMetadata(map[string]any{"retry_after_seconds": seconds}))
 	default:
 		writeRefusal(r, err, "PSP operation failed")

@@ -26,7 +26,7 @@ func writePaymentMethodStale(r *httprequest.Request) {
 }
 
 func paymentMethodStale() *api.APIError {
-	return api.NewAPIError(http.StatusPaymentRequired, api.ErrorTypeCard, billing.CodePaymentMethodStale,
+	return api.NewAPIError(http.StatusPaymentRequired, billing.ErrorTypeCard, billing.CodePaymentMethodStale,
 		"This saved payment method can no longer be used. Add the card again.")
 }
 
@@ -55,10 +55,10 @@ func railPaymentRefusalError(rail, failureCode string, reason billing.DeclineRea
 	}
 	switch {
 	case decline.ProviderFault(reason):
-		return api.NewAPIError(http.StatusBadGateway, api.ErrorTypeAPI, billing.CodePaymentProviderRejected,
+		return api.NewAPIError(http.StatusBadGateway, billing.ErrorTypeAPI, billing.CodePaymentProviderRejected,
 			"The payment processor could not complete this payment. Please try again later.").WithMetadata(metadata)
 	default:
-		return api.NewAPIError(http.StatusPaymentRequired, api.ErrorTypeCard, billing.CodeCardDeclined,
+		return api.NewAPIError(http.StatusPaymentRequired, billing.ErrorTypeCard, billing.CodeCardDeclined,
 			failure.Message).WithMetadata(metadata)
 	}
 }

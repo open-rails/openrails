@@ -128,7 +128,7 @@ func (e *AdminRateLimitError) RetryAfterSeconds() int64 {
 
 // APIError is the refusal's answer.
 func (e *AdminRateLimitError) APIError() *api.APIError {
-	return &api.APIError{HTTPStatus: http.StatusTooManyRequests, Type: api.ErrorTypeRateLimit, Code: api.CodeRateLimitExceeded, Message: e.Error(), RetryAfter: time.Duration(e.RetryAfterSeconds()) * time.Second}
+	return &api.APIError{HTTPStatus: http.StatusTooManyRequests, Type: billing.ErrorTypeRateLimit, Code: billing.CodeRateLimitExceeded, Message: e.Error(), RetryAfter: time.Duration(e.RetryAfterSeconds()) * time.Second}
 }
 
 // Admit meters operation for the staff member the gate admitted to r: nil

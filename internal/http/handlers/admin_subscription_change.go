@@ -154,7 +154,7 @@ func adminTierChangeAdmissible(r *httprequest.Request, subscription *models.Subs
 	// An engine subscription's service answers its own schedule: the same
 	// downgrade replays, another is a typed refusal, an upgrade replaces it.
 	if subscription.Pending != nil && subscription.CollectionPolicy != models.CollectionPolicyEngine {
-		r.APIError(api.NewAPIError(http.StatusConflict, api.ErrorTypeInvalidRequest, billing.CodeSubscriptionChangeAlreadyScheduled, "subscription already has a change scheduled"))
+		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodeSubscriptionChangeAlreadyScheduled, "subscription already has a change scheduled"))
 		return false
 	}
 	// CCBill changes on its own hosted page and Solana in the customer's

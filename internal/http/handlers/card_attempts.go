@@ -52,7 +52,7 @@ func writeCardAttemptsBlocked(r *httprequest.Request, wait time.Duration) {
 }
 
 func cardAttemptsBlocked(wait time.Duration) *api.APIError {
-	out := api.NewAPIError(http.StatusTooManyRequests, api.ErrorTypeRateLimit, billing.CodeCardAttemptsBlocked,
+	out := api.NewAPIError(http.StatusTooManyRequests, billing.ErrorTypeRateLimit, billing.CodeCardAttemptsBlocked,
 		"Too many declined card attempts. Try again later.")
 	out.RetryAfter = max(wait, time.Second)
 	return out

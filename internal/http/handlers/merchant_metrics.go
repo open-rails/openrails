@@ -54,7 +54,7 @@ func MerchantMetricsQuery(r *httprequest.Request) {
 			return
 		}
 	}
-	r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, billing.CodeMetricsQueryInvalid, verr.Error()).
+	r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeMetricsQueryInvalid, verr.Error()).
 		WithMetadata(map[string]any{"errors": verr.Errors}))
 }
 
@@ -73,14 +73,14 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 		return
 	}
 	if n := len(params.Queries); (n == 0 && params.Page == nil) || n > metrics.MaxBatch {
-		r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, billing.CodeInvalidParam,
+		r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeInvalidParam,
 			fmt.Sprintf("a batch asks a page or 1 to %d queries", metrics.MaxBatch)).WithParam("queries"))
 		return
 	}
 	seen := map[string]bool{}
 	for i, q := range params.Queries {
 		if q.ID == "" || seen[q.ID] {
-			r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, billing.CodeInvalidParam,
+			r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeInvalidParam,
 				"each query has an id unique in the batch").WithParam(fmt.Sprintf("queries[%d].id", i)))
 			return
 		}
@@ -113,7 +113,7 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 		}
 		switch {
 		case a.Invalid != nil:
-			out.Error = &billing.ErrorDetails{Type: api.ErrorTypeInvalidRequest, Code: billing.CodeMetricsQueryInvalid,
+			out.Error = &billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeMetricsQueryInvalid,
 				Message: a.Invalid.Error(), Metadata: map[string]any{"errors": a.Invalid.Errors}}
 		case a.Err != nil:
 			if refusal := refusalOf(a.Err); refusal != nil {
@@ -121,7 +121,7 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 				out.Error = &details
 			} else {
 				r.Log.ErrorContext(r.Request.Context(), "metrics query failed", "error", a.Err, "request_id", r.RequestID(), "query", a.ID)
-				out.Error = &billing.ErrorDetails{Type: api.ErrorTypeAPI, Code: billing.CodeInternalError,
+				out.Error = &billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeInternalError,
 					Message: "metrics query failed", RequestID: r.RequestID()}
 			}
 		}
@@ -132,7 +132,7 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 	switch {
 	case err == nil:
 	case errors.As(err, &invalid):
-		r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, billing.CodeMetricsQueryInvalid, invalid.Error()).
+		r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeMetricsQueryInvalid, invalid.Error()).
 			WithParam("page.range").WithMetadata(map[string]any{"errors": invalid.Errors}))
 	default:
 		r.InternalError("metrics batch failed", err)
@@ -153,7 +153,7 @@ func MerchantRevenueReport(r *httprequest.Request) {
 	}
 	report, err := svc.RevenueReport(r.Request.Context(), params.Month, r.Clock.Now().UTC())
 	if errors.Is(err, metrics.ErrRevenueMonth) || errors.Is(err, metrics.ErrRevenueMonthAhead) {
-		r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, billing.CodeInvalidParam, err.Error()).WithParam("month"))
+		r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeInvalidParam, err.Error()).WithParam("month"))
 		return
 	}
 	if err != nil {

@@ -286,6 +286,6 @@ func writeUpdatedSubscription(r *httprequest.Request, userID string, customer bo
 // subscription's; nothing reached the provider. Same answer at the HTTP
 // pre-check and at the durable seam.
 func writePaymentMethodPSPMismatch(r *httprequest.Request) {
-	r.APIError(api.NewAPIError(http.StatusConflict, api.ErrorTypeInvalidRequest, billing.CodePaymentMethodPSPMismatch,
+	r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentMethodPSPMismatch,
 		"This payment method belongs to a different provider account than the subscription. Add the card again on the subscription's provider."))
 }
