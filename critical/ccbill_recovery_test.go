@@ -130,19 +130,25 @@ func recoveryFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w, 2)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context()))
-	queued, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateAvailable, rivertype.JobStateScheduled, rivertype.JobStatePending, rivertype.JobStateRetryable).First(1000))
-	require.NoError(t, err)
-	history := 0
-	for _, job := range queued.Jobs {
-		if job.Kind == "openrails.ccbill_history" {
-			history++
-			continue
-		}
-		_, err := fleet.JobCancel(t.Context(), job.ID)
+	// others cancels every queued job but the history reads and counts those.
+	others := func() int {
+		queued, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateAvailable, rivertype.JobStateScheduled, rivertype.JobStatePending, rivertype.JobStateRetryable).First(1000))
 		require.NoError(t, err)
+		history := 0
+		for _, job := range queued.Jobs {
+			if job.Kind == "openrails.ccbill_history" {
+				history++
+				continue
+			}
+			_, err := fleet.JobCancel(t.Context(), job.ID)
+			require.NoError(t, err)
+		}
+		return history
 	}
-	require.Equal(t, 1, history, "the import queued its history read")
+	// Counted before the engine's own workers can take it.
+	require.Equal(t, 1, others(), "the import queued its history read")
+	require.NoError(t, w.engine.Start(t.Context()))
+	others()
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
 }
