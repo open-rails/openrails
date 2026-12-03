@@ -82,11 +82,11 @@ func (q *Queries) CopyCheckoutInvoiceLines(ctx context.Context, arg CopyCheckout
 const createCheckoutInvoice = `-- name: CreateCheckoutInvoice :execrows
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    checkout_session_id, created_at, updated_at
+    checkout_session_id, created_at, updated_at, collection_method
 )
 SELECT merchant_id, $1::uuid, customer_id, 'checkout',
     'open', 'requires_payment_method', currency, total, id,
-    $2::timestamptz, $2::timestamptz
+    $2::timestamptz, $2::timestamptz, 'charge_automatically'
 FROM billing.checkout_sessions
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND status IN ('open', 'expired') AND invoice_id IS NULL

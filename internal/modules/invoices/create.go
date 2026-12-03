@@ -113,8 +113,14 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		if in.IdempotencyKey != "" {
 			key = &in.IdempotencyKey
 		}
+		// A merchant's bill waits for the customer to pay it; a checkout's is
+		// paid in session.
+		method := billing.CollectSendInvoice
+		if in.Origin == billing.InvoiceOriginCheckout {
+			method = billing.CollectChargeAutomatically
+		}
 		params := gen.CreateInvoiceParams{MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
-			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now}
+			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method)}
 		if err := q.CreateInvoice(ctx, params); err != nil {
 			return err
 		}

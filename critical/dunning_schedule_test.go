@@ -354,7 +354,7 @@ func TestDunningSchedule(t *testing.T) {
 	}
 	setPolicy := func(t *testing.T, a *authorityWorld, policy billing.DunningPolicy) {
 		t.Helper()
-		_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
+		_, err := a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
 		require.NoError(t, err)
 	}
 	// declineThrough runs the pass at each due retry until the case has

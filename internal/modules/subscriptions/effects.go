@@ -83,7 +83,7 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 				return nil, err
 			}
 		case lifecycle.OpenDunning:
-			if err := s.dunningAccess(ctx, d, ents, sub, now); err != nil {
+			if err := dunningAccess(ctx, d, ents, sub, now); err != nil {
 				return nil, err
 			}
 		case lifecycle.ProbeProvider, lifecycle.ReopenAccess:

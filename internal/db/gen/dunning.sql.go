@@ -46,14 +46,15 @@ const listDunningReplans = `-- name: ListDunningReplans :many
 SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND status = 'open'
   AND ((next_collection_attempt_at IS NOT NULL AND payment_status <> 'processing' AND dunning_declines > 0 AND dunning_declined_at IS NOT NULL)
-       OR (dunning_wait = 'payment_method' AND dunning_ends_at IS NOT NULL))
+       OR (dunning_wait IS NOT NULL AND dunning_ends_at IS NOT NULL))
 ORDER BY id
 FOR UPDATE
 `
 
 // A merchant's open dunning cases a policy edit re-plans: a retry scheduled
-// after a charged decline, and a renewal's wait for a card. Locked, on the
-// due and wait indexes: as many as cases are open.
+// after a charged decline, and a renewal's wait (its card wait re-ended, its
+// member's access re-granted). Locked, on the due and wait indexes: as many
+// as cases are open.
 func (q *Queries) ListDunningReplans(ctx context.Context, merchantID uuid.UUID) ([]BillingInvoice, error) {
 	rows, err := q.db.Query(ctx, listDunningReplans, merchantID)
 	if err != nil {
@@ -298,19 +299,21 @@ func (q *Queries) LockSubscriptionCase(ctx context.Context, arg LockSubscription
 
 const saveDunningCase = `-- name: SaveDunningCase :execrows
 UPDATE billing.invoices
-SET next_collection_attempt_at = $1::timestamptz,
-    dunning_declines = $2::int,
-    dunning_transient_declines = $3::int,
-    dunning_declined_at = $4::timestamptz,
-    dunning_advised_at = $5::timestamptz,
-    dunning_wait = $6::text,
-    dunning_ends_at = $7::timestamptz,
-    dunning_resumed_at = $8::timestamptz,
-    updated_at = $9::timestamptz
-WHERE merchant_id = $10::uuid AND id = $11::uuid AND dunning_declines IS NOT NULL
+SET collection_method = $1::text,
+    next_collection_attempt_at = $2::timestamptz,
+    dunning_declines = $3::int,
+    dunning_transient_declines = $4::int,
+    dunning_declined_at = $5::timestamptz,
+    dunning_advised_at = $6::timestamptz,
+    dunning_wait = $7::text,
+    dunning_ends_at = $8::timestamptz,
+    dunning_resumed_at = $9::timestamptz,
+    updated_at = $10::timestamptz
+WHERE merchant_id = $11::uuid AND id = $12::uuid AND dunning_declines IS NOT NULL
 `
 
 type SaveDunningCaseParams struct {
+	CollectionMethod  string
 	NextAttemptAt     *time.Time
 	Declines          int32
 	TransientDeclines int32
@@ -327,6 +330,7 @@ type SaveDunningCaseParams struct {
 // Writes a bill's dunning case as the dunning decision left it.
 func (q *Queries) SaveDunningCase(ctx context.Context, arg SaveDunningCaseParams) (int64, error) {
 	result, err := q.db.Exec(ctx, saveDunningCase,
+		arg.CollectionMethod,
 		arg.NextAttemptAt,
 		arg.Declines,
 		arg.TransientDeclines,
