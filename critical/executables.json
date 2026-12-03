@@ -4444,6 +4444,9 @@
     "OR-J04-S119": [
       "TestHostDeps/OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe"
     ],
+    "OR-J04-S120": [
+      "TestHostDeps/OR-J04-S120/a-database-that-refuses-the-servers-password-or-names-no-database-fails-boot-at-once"
+    ],
     "OR-J15-S137": [
       "TestWithoutLeases/OR-J15-S137/prune-never-removes-a-row-that-landed-while-it-read-the-provider"
     ],

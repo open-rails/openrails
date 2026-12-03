@@ -6938,6 +6938,11 @@
       "name": "A readiness probe that is refused and an unreachable Redis log nothing but structured lines, and no error per probe"
     },
     {
+      "id": "OR-J04-S120",
+      "journey": "J04",
+      "name": "a database that refuses the server's password or names no database fails boot at once"
+    },
+    {
       "id": "OR-J15-S137",
       "journey": "J15",
       "name": "A prune never removes a row that landed while it read the provider: a receipt created during the read is no excess, and the next prune, reading after it, finds it"
