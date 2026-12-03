@@ -458,7 +458,7 @@ func readsQuiet(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 		return false
 	}
 	for _, job := range jobs.Jobs {
-		if job.State != rivertype.JobStateAvailable || time.Until(job.ScheduledAt) < 2*time.Second {
+		if job.State != rivertype.JobStateAvailable || job.ScheduledAt.Sub(riverNow(fleet)) < 2*time.Second {
 			return false
 		}
 	}
