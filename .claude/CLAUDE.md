@@ -10,9 +10,9 @@ through `host-four`; these are placeholders, not customer or repository names.
 ## Modules
 - Root `github.com/open-rails/openrails`: the embedded library. It imports AuthKit's
   standard-library-only `auth` and `userinfo` contract packages, versioned in the
-  same AuthKit module. `tools/lint`'s `authboundary` analyzer forbids AuthKit's
-  runtime implementation from the embedded package graph; hosts opt into that
-  implementation themselves. There is no separate contract module or version.
+  same AuthKit module. `tools/lint`'s `boundary` analyzer forbids AuthKit's
+  runtime implementation, and User Intelligence's beyond its `notify` contract, from the
+  embedded package graph; hosts opt into those implementations themselves. There is no separate contract module or version.
 - `server/` is its own module, `github.com/open-rails/openrails/server`: package `server`,
   the binary `server/cmd/openrails`, everything AuthKit-backed under `server/internal/`
   (controlplane, operator, hostconfig, …) and `server/ci/paymentpage`, a payment-page
@@ -108,7 +108,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Wire: lists are `{data, next_cursor}` (cursor only); DELETE answers 204; nulls are
   present; times are RFC 3339 UTC; unknown request fields are refused; error codes
   come from the registry (`billing.ErrorCodes()`); IDs are prefixed (`psp_`, `in_`, …).
-- Customer messages: OpenRails holds each customer's contact (read live from the host's directory, or the copy on the customer row that imports and verified sign-in claims keep) and emails customers their billing messages (`internal/modules/messages`, through `Deps.Email`); the merchant's `messages` document turns each event type on or off. In-app notices are facts in the merchant's event log, delivered after commit by the `openrails.customer_notice` job with the fact's sequence to the merchant's channel: `Deps.Notifications` (`openrails.Notifications` over a `user-intelligence/notify.Publisher`) or a standalone merchant's signed `notifications` destination; publications wait while the merchant is read-only. OpenRails keeps no inbox, and AuthKit has none. A merchant's `event_notices` destination is told its event log moved (`openrails.event_notice`: a signed Standard Webhooks POST naming the log's position, no event data, a burst told once), held while the merchant is read-only; the host then reads on from its cursor. Removing customer email is the owner's call, never a side effect of other work.
+- Customer messages: OpenRails holds each customer's contact (read live from the host's directory, or the copy on the customer row that imports and verified sign-in claims keep) and sends customers their billing messages (`internal/modules/messages`): one structured `helpers/message.Message` per fact (category `openrails.<event>`, keyed fields documented in `docs/architecture/customer-messages.md`) through `Deps.Email`, a `helpers/message.Sender` the host wires (a direct SMTP/Twilio sender or User Intelligence's outbox). OpenRails renders no HTML and keeps no delivery record; the merchant's `messages` document turns each event type on or off. In-app notices are facts in the merchant's event log, delivered after commit by the `openrails.customer_notice` job with the fact's sequence to the merchant's channel: `Deps.Notifications` (`openrails.Notifications` over a `user-intelligence/notify.Publisher`) or a standalone merchant's signed `notifications` destination; publications wait while the merchant is read-only. OpenRails keeps no inbox, and AuthKit has none. A merchant's `event_notices` destination is told its event log moved (`openrails.event_notice`: a signed Standard Webhooks POST naming the log's position, no event data, a burst told once), held while the merchant is read-only; the host then reads on from its cursor. Removing customer email is the owner's call, never a side effect of other work.
 - Vocabulary: customer (not payer or user); subject (the native account acted as), invoker (the party actually acting, may be foreign), credential (how it was proven); `canceled`.
 
 ## Money
