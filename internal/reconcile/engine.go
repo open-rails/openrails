@@ -608,7 +608,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		if err != nil {
 			return rep, nil, nil, nil, err
 		}
-		admitted, reason, err := AdmitCancels(ctx, e.Local.DB, mid.UUID(), plannedCancels, now)
+		admitted, reason, err := AdmitCancels(ctx, e.Local.DB, mid.UUID(), plannedCancels)
 		if err != nil {
 			return rep, nil, nil, nil, fmt.Errorf("admit the pass's cancellations: %w", err)
 		}

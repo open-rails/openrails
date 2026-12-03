@@ -7,34 +7,27 @@ package gen
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
 
 const admitCancelWindow = `-- name: AdmitCancelWindow :execrows
 UPDATE billing.merchants
-SET cancel_window_started_at = CASE WHEN cancel_window_started_at > $1::timestamptz THEN cancel_window_started_at ELSE $2::timestamptz END,
-    cancels_in_window = $3::int
-WHERE id = $4::uuid
+SET cancel_window_started_at = CASE WHEN cancel_window_started_at > now() - make_interval(secs => $1::float8) THEN cancel_window_started_at ELSE now() END,
+    cancels_in_window = $2::int
+WHERE id = $3::uuid
 `
 
 type AdmitCancelWindowParams struct {
-	Since      time.Time
-	Now        time.Time
-	Admitted   int32
-	MerchantID uuid.UUID
+	WindowSeconds float64
+	Admitted      int32
+	MerchantID    uuid.UUID
 }
 
-// Records the hour's admitted cancellations; an hour begun at or before since
-// is replaced by one beginning now.
+// Records the hour's admitted cancellations; an hour begun window_seconds or
+// more ago is replaced by one beginning now, on the database's clock.
 func (q *Queries) AdmitCancelWindow(ctx context.Context, arg AdmitCancelWindowParams) (int64, error) {
-	result, err := q.db.Exec(ctx, admitCancelWindow,
-		arg.Since,
-		arg.Now,
-		arg.Admitted,
-		arg.MerchantID,
-	)
+	result, err := q.db.Exec(ctx, admitCancelWindow, arg.WindowSeconds, arg.Admitted, arg.MerchantID)
 	if err != nil {
 		return 0, err
 	}
@@ -83,21 +76,22 @@ func (q *Queries) CountMerchantLiveLinkedSubscriptions(ctx context.Context, merc
 }
 
 const lockCancelWindow = `-- name: LockCancelWindow :one
-SELECT (CASE WHEN cancel_window_started_at > $1::timestamptz THEN cancels_in_window ELSE 0 END)::int AS admitted
+SELECT (CASE WHEN cancel_window_started_at > now() - make_interval(secs => $1::float8) THEN cancels_in_window ELSE 0 END)::int AS admitted
 FROM billing.merchants
 WHERE id = $2::uuid
 FOR NO KEY UPDATE
 `
 
 type LockCancelWindowParams struct {
-	Since      time.Time
-	MerchantID uuid.UUID
+	WindowSeconds float64
+	MerchantID    uuid.UUID
 }
 
 // The cancellations convergence admitted in the merchant's hour, under the
-// merchant's row lock; an hour begun at or before since counts none.
+// merchant's row lock; an hour begun window_seconds or more ago, on the
+// database's clock, counts none.
 func (q *Queries) LockCancelWindow(ctx context.Context, arg LockCancelWindowParams) (int32, error) {
-	row := q.db.QueryRow(ctx, lockCancelWindow, arg.Since, arg.MerchantID)
+	row := q.db.QueryRow(ctx, lockCancelWindow, arg.WindowSeconds, arg.MerchantID)
 	var admitted int32
 	err := row.Scan(&admitted)
 	return admitted, err

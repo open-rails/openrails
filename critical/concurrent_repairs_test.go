@@ -295,7 +295,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		psp := uuid.New()
 		gate := func(planned int) bool {
 			t.Helper()
-			return reconcile.CancelsHeld(reconcile.GateCancelPass(ctx, database, w.alpha.MerchantID(), reconcile.ProviderNMI, psp, planned, w.clock.Now()))
+			return reconcile.CancelsHeld(reconcile.GateCancelPass(ctx, database, w.alpha.MerchantID(), reconcile.ProviderNMI, psp, planned))
 		}
 		// Each batch plans three cancellations, within one pass's cap; two
 		// batches in one hour would apply six.
@@ -304,7 +304,10 @@ func TestConcurrentRepairs(t *testing.T) {
 		capped, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.cancellation.capped"})
 		require.NoError(t, err)
 		require.Len(t, capped.Items, 1, "the held batch raises the cancellation cap")
-		w.clock.Advance(reconcile.CancelWindow + time.Second)
+		// The hour runs on the database's clock: it is over once its start is.
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+
+			" SET cancel_window_started_at = now() - interval '61 minutes' WHERE id = $1", w.alpha.MerchantID().UUID())
+		require.NoError(t, err)
 		require.False(t, gate(3), "the next hour admits them")
 	})
 }

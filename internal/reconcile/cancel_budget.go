@@ -110,21 +110,22 @@ func (b CancelBudget) Exceeded(planned, localLive int) (bool, string) {
 }
 
 // CancelWindow is the hour a merchant's convergence cancellations are counted
-// in, whichever pass, read batch or replica applies them.
+// in, whichever pass, read batch or replica applies them, on the database's
+// clock.
 const CancelWindow = time.Hour
 
 // AdmitCancels admits planned cancellations against the merchant's hour, under
 // its row lock: they and what its passes admitted this hour must stay within
 // the cap of its book as the hour began (its live book now plus those
 // admitted). Admitted, they count; refused, none applies and reason says why.
-func AdmitCancels(ctx context.Context, database *db.DB, merchantID uuid.UUID, planned int, now time.Time) (admitted bool, reason string, err error) {
+func AdmitCancels(ctx context.Context, database *db.DB, merchantID uuid.UUID, planned int) (admitted bool, reason string, err error) {
 	if planned <= 0 {
 		return true, "", nil
 	}
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
-		since := now.Add(-CancelWindow)
-		before, err := q.LockCancelWindow(ctx, gen.LockCancelWindowParams{MerchantID: merchantID, Since: since})
+		window := CancelWindow.Seconds()
+		before, err := q.LockCancelWindow(ctx, gen.LockCancelWindowParams{MerchantID: merchantID, WindowSeconds: window})
 		if err != nil {
 			return fmt.Errorf("lock the merchant's cancellation hour: %w", err)
 		}
@@ -139,7 +140,7 @@ func AdmitCancels(ctx context.Context, database *db.DB, merchantID uuid.UUID, pl
 				before, planned, limit, book)
 			return nil
 		}
-		if _, err := q.AdmitCancelWindow(ctx, gen.AdmitCancelWindowParams{MerchantID: merchantID, Since: since, Now: now, Admitted: before + int32(planned)}); err != nil {
+		if _, err := q.AdmitCancelWindow(ctx, gen.AdmitCancelWindowParams{MerchantID: merchantID, WindowSeconds: window, Admitted: before + int32(planned)}); err != nil {
 			return fmt.Errorf("count the merchant's admitted cancellations: %w", err)
 		}
 		admitted = true

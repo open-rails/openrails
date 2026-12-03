@@ -40,10 +40,10 @@ type cancelPass struct {
 // returns the context its decisions apply under: within the pass's budget and
 // the merchant's hour (AdmitCancels). An overrun raises the cancellation-cap
 // finding. ctx must be merchant-scoped.
-func GateCancelPass(ctx context.Context, database *db.DB, mid billing.MerchantID, provider Provider, pspID uuid.UUID, planned int, now time.Time) context.Context {
+func GateCancelPass(ctx context.Context, database *db.DB, mid billing.MerchantID, provider Provider, pspID uuid.UUID, planned int) context.Context {
 	pass := cancelPass{held: true, reason: "the pass planned no cancellation"}
 	if planned > 0 {
-		pass = evaluateCancelPass(ctx, database, mid, provider, pspID, planned, now)
+		pass = evaluateCancelPass(ctx, database, mid, provider, pspID, planned)
 	}
 	return context.WithValue(ctx, cancelPassKey{}, pass)
 }
@@ -60,7 +60,7 @@ func CancelsHeld(ctx context.Context) bool {
 	return ok && pass.held
 }
 
-func evaluateCancelPass(ctx context.Context, database *db.DB, mid billing.MerchantID, provider Provider, pspID uuid.UUID, planned int, now time.Time) cancelPass {
+func evaluateCancelPass(ctx context.Context, database *db.DB, mid billing.MerchantID, provider Provider, pspID uuid.UUID, planned int) cancelPass {
 	if v := destructive.New(database).Check(ctx, mid.UUID()); !v.Allowed || !v.EnforceArmed {
 		return cancelPass{held: true, reason: v.Reason}
 	}
@@ -73,7 +73,7 @@ func evaluateCancelPass(ctx context.Context, database *db.DB, mid billing.Mercha
 		recordGuardFinding(ctx, database.Log, q, mid, provider, "cancellation_cap", reason)
 		return cancelPass{held: true, reason: reason}
 	}
-	admitted, reason, err := AdmitCancels(ctx, database, mid.UUID(), planned, now)
+	admitted, reason, err := AdmitCancels(ctx, database, mid.UUID(), planned)
 	if err != nil {
 		return cancelPass{held: true, reason: "the merchant's cancellation hour could not be counted: " + err.Error()}
 	}
