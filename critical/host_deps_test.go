@@ -52,15 +52,48 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S125/a-process-that-only-serves-is-ready-without-start", func(t *testing.T) {
+		w := newWorld(t)
+		// It queues through the producer New bound; the processes that run
+		// the workers work what it queues.
+		require.NoError(t, w.engine.Ready(t.Context()), "an embedded engine that only serves needs no Start")
+
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		t.Cleanup(func() {
+			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+			require.NoError(t, err)
+		})
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := listener.Addr().(*net.TCPAddr).Port
+		require.NoError(t, listener.Close())
+		cmd := hostCLICommand(t, w, map[string]any{"port": port, "public_url": criticalPublicURL,
+			"auth": map[string]any{"keys": map[string]any{"path": keys}}}, "run-server", "--no-workers")
+		log := &lockedBuffer{}
+		cmd.Stdout, cmd.Stderr = log, log
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		eventually(t, func() bool {
+			response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health/ready", port))
+			if err != nil {
+				return false
+			}
+			_ = response.Body.Close()
+			return response.StatusCode == http.StatusOK
+		}, 90*time.Second, 200*time.Millisecond, "run-server --no-workers is ready: %s", log)
+	})
 	t.Run("OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
 		w := newWorld(t)
 		t.Cleanup(func() {
 			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
 			require.NoError(t, err)
 		})
+		// Without totp.key staff can enroll no second factor: it never
+		// becomes ready.
 		keys := t.TempDir()
 		writeSigningKeys(t, keys)
-		writeTOTPKey(t, keys)
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		port := listener.Addr().(*net.TCPAddr).Port

@@ -113,9 +113,9 @@ func (s *replicaSet) start(t *testing.T, quiet bool, adjust ...func(*river.Confi
 	t.Helper()
 	for _, r := range s.replicas {
 		require.NoError(t, r.host.Start(t.Context()))
-		if r.engine.Ready(t.Context()) == nil {
+		if fleet := engine.Graph(r.engine).Runtime.Fleet(); fleet != nil {
 			// The world started its engine already.
-			r.river = engine.Graph(r.engine).Runtime.Fleet()
+			r.river = fleet
 			continue
 		}
 		r.river = engineRiver(t, r.engine, adjust...)

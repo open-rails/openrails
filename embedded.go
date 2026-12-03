@@ -164,8 +164,8 @@ func (e *Engine) Close(ctx context.Context) error {
 }
 
 // Ready reports whether the engine can serve: Postgres, the merchant
-// directory and OpenRails' own River, running since Start; optional providers
-// never fail it (see Probes).
+// directory and, once Start ran, OpenRails' own River. A process that only
+// serves needs no Start. Optional providers never fail it (see Probes).
 func (e *Engine) Ready(ctx context.Context) error { return e.engine.Ready(ctx) }
 
 // Probe checks one optional dependency.

@@ -23,10 +23,11 @@ type ReadinessDependency struct {
 }
 
 // Ready is the readiness shared by the standalone /readyz and embedded
-// Runtime.Ready. Postgres, River (the host's fleet bound to RiverJobs, or
-// OpenRails' own running) are required. Redis, Vault, PSP posture and what
-// the configuration does not serve (Refusals) are reported from cached state
-// as optional (degraded) entries; Ready never contacts them.
+// Runtime.Ready. Postgres, the merchants service and, in a process that
+// started its workers, OpenRails' River running are required. Redis, Vault,
+// PSP posture and what the configuration does not serve (Refusals) are
+// reported from cached state as optional (degraded) entries; Ready never
+// contacts them.
 func (r *Runtime) Ready(ctx context.Context) ([]ReadinessDependency, error) {
 	if r == nil || r.riverClosed.Load() {
 		dep := ReadinessDependency{Name: "runtime", Err: fmt.Errorf("not initialized")}
@@ -52,17 +53,14 @@ func (r *Runtime) Ready(ctx context.Context) ([]ReadinessDependency, error) {
 	}
 	add("merchants", false, merchantsErr)
 
-	var riverErr error
-	if !r.RiverBound() {
-		riverErr = fmt.Errorf("River is not running: call Engine.Start")
-	}
-	add("river", false, riverErr)
-	if riverErr == nil {
-		var consumerErr error
+	// River is this process's to run once Start bound it; a process that
+	// only serves queues through the producer New bound.
+	if r.RiverBound() {
+		var riverErr error
 		if !r.workerConsumerRunning.Load() {
-			consumerErr = fmt.Errorf("OpenRails' River is bound but not running: call Engine.Start")
+			riverErr = fmt.Errorf("OpenRails' River is bound but not running")
 		}
-		add("river_consumer", false, consumerErr)
+		add("river", false, riverErr)
 	}
 
 	// A declared Redis that does not answer is degraded: abuse state is in

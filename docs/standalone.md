@@ -710,7 +710,7 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 |---|---|
 | `GET /` | a summary, always 200: `service`, `version`, `status` (`ready` or `not_ready`, as `/health/ready` would answer) and `links` to `/v1`, `/v1/config`, the console (`/admin/`, null when disabled) and the health routes. Public, and says no more than `/health/ready` |
 | `GET /health/live` | the process serves HTTP; only after PostgreSQL answers and migrations finish, so allow a long startup probe |
-| `GET /health/ready` | PostgreSQL, the merchants service, the River producer, a local River consumer, and a second factor staff can enroll (`totp.key`). Redis, Vault, ClickHouse, PSP posture and refused configuration are degraded, never failing. Public and detail-free: a failure is logged and answers 503 |
+| `GET /health/ready` | PostgreSQL, the merchants service, OpenRails' River where the process runs the workers (not under `--no-workers`), and a second factor staff can enroll (`totp.key`). Redis, Vault, ClickHouse, PSP posture and refused configuration are degraded, never failing. Public and detail-free: a failure is logged and answers 503 |
 | `GET /metrics` on `metrics_port` | the operator's Prometheus telemetry, on its own listener so it is never public (unset serves none; the chart enables it on 9090 with its own ClusterIP Service): `openrails_dependency_up{dependency,class}`, `openrails_abuse_state_fallbacks_total` and, per job kind, `openrails_job_overrunning`, `openrails_job_retryable`, `openrails_job_discarded` and `openrails_job_last_completed_timestamp_seconds`. Not the merchant dashboard's business metrics, which are the `/v1/metrics` API on `port`. `Server.MetricsHandler` mounts it in your own binary |
 | probes | `openrails_psp_posture`, `openrails_configuration` (what is not served and why), `openrails_solana_crankers` and `openrails_job_progress` |
 | `openrails workers [--json]` | each job kind as River holds it: overrunning, retrying and discarded jobs, last completion and the newest error |
@@ -720,7 +720,7 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 
 On SIGTERM the server fails readiness at once, keeps serving for 5 seconds,
 then stops within 20 seconds; give it a grace period of at least 25 seconds
-(Kubernetes' default is 30). `run-server --no-workers` serves but never becomes ready;
+(Kubernetes' default is 30). `run-server --no-workers` serves and is ready without workers;
 `run-worker` has no listener. The image's health check is for `run-server`: disable it
 for a `run-worker` container (`docker run --no-healthcheck`, or Compose `healthcheck: {disable: true}`).
 
@@ -1028,7 +1028,7 @@ the merchant the token is bound to.
 
 | Command | Does |
 |---|---|
-| `openrails run-server [--no-workers] [--merchant-manifest PATH]` | serve the API and work jobs; `--no-workers` serves but is never ready |
+| `openrails run-server [--no-workers] [--merchant-manifest PATH]` | serve the API and work jobs; `--no-workers` only serves |
 | `openrails run-worker [--merchant-manifest PATH]` | work jobs only |
 | `openrails migrate up`, `openrails migrate pg` | apply OpenRails', AuthKit's and River's migrations, and the event store's when ClickHouse is configured |
 | `openrails migrate status [--json]` | compare the applied ledger with the binary's; non-zero on any mismatch |

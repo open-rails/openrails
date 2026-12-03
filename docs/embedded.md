@@ -75,7 +75,7 @@ if err := bill.Start(ctx); err != nil {
 | Call | Does |
 |---|---|
 | `Engine.Start(ctx)` | runs OpenRails' own River workers in its queue ([below](#river)). A second `Start` is refused. |
-| `Engine.Ready(ctx)` | nil once PostgreSQL, the merchant directory and OpenRails' River (after `Start`) serve. Register it as your readiness check. |
+| `Engine.Ready(ctx)` | nil once PostgreSQL and the merchant directory serve and, in a process that called `Start`, OpenRails' River runs. Register it as your readiness check. |
 | `Engine.Probes()` | named checks of the optional parts, for your supervisor: `openrails_psp_posture`, `openrails_configuration`, `openrails_solana_crankers`, `openrails_job_progress`, `openrails_replicas` |
 | `Engine.Close(ctx)` | stops what `Start` started. Close the engine before your pool; OpenRails never closes `Deps.Postgres`. |
 
@@ -231,7 +231,7 @@ one instance migrates, the rest wait. To migrate as a deploy step instead, run
 
 ## River
 
-River is required, and OpenRails owns its queue: its jobs live in the billing schema plus `_river` (`billing_river`), apart from your own River and AuthKit's. Jobs queue from `New` on, in the same transactions as the billing writes; `Start` runs OpenRails' own client, and `Ready` fails until it does. Keep your own jobs in your own River schema. A process that only serves requests need not call `Start`: what it queues waits for the replicas that do.
+River is required, and OpenRails owns its queue: its jobs live in the billing schema plus `_river` (`billing_river`), apart from your own River and AuthKit's. Jobs queue from `New` on, in the same transactions as the billing writes; `Start` runs OpenRails' own client, and from then on `Ready` fails while it is not running. Keep your own jobs in your own River schema. A process that only serves requests need not call `Start`, and is ready without it: what it queues waits for the replicas that do. `openrails_job_progress` fails while no process runs them.
 
 The client works the `billing` (20 workers), `psp_import` (2), `provider_refresh` (4) and `default` (10) queues and rescues a crashed job once it has run past its own timeout and 10 minutes; each worker declares its own timeout. Every kind, queue and schedule: [River jobs](river-jobs.md).
 
