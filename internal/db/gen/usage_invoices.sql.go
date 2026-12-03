@@ -799,9 +799,11 @@ func (q *Queries) IssueUsageInvoice(ctx context.Context, arg IssueUsageInvoicePa
 }
 
 const latestIssuedUsageInvoiceEnd = `-- name: LatestIssuedUsageInvoiceEnd :one
-SELECT COALESCE(max(period_ends_at), '-infinity'::timestamptz)::timestamptz AS period_end FROM billing.invoices
+SELECT period_ends_at::timestamptz AS period_end FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
   AND origin = 'usage' AND status <> 'draft'
+ORDER BY period_ends_at DESC
+LIMIT 1
 `
 
 type LatestIssuedUsageInvoiceEndParams struct {
@@ -811,7 +813,8 @@ type LatestIssuedUsageInvoiceEndParams struct {
 }
 
 // Where the customer's issued usage invoices in the currency end: the next
-// draft starts no earlier, and owed is never dated before it.
+// draft starts no earlier, and owed is never dated before it. No row with
+// none issued.
 func (q *Queries) LatestIssuedUsageInvoiceEnd(ctx context.Context, arg LatestIssuedUsageInvoiceEndParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, latestIssuedUsageInvoiceEnd, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var period_end time.Time
