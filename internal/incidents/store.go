@@ -91,7 +91,9 @@ func DefaultKey(in Incident) string {
 // transaction (its own when q holds none). A resolved incident opens a new
 // episode; a dismissed one stays dismissed while it is seen (a proposal
 // opens again with other evidence); one that grows graver wakes from its
-// snooze. An incident whose items all cleared resolves. It returns the
+// snooze. An incident whose items all cleared resolves. A dismissed kept
+// item (Type.Kept) stores what it is seen with, its incident open or not,
+// and opens nothing. It returns the
 // incident as it now stands, or none (uuid.Nil id) when only cleared items
 // were seen and no incident was open.
 func Raise(ctx context.Context, q *gen.Queries, in Incident, items ...Item) (row gen.BillingIncident, err error) {
@@ -147,6 +149,7 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 		return gen.BillingIncident{}, err
 	}
 	stored := map[string]bool{}
+	var dismissed []Item
 	if exists {
 		rows, err := q.ListIncidentItemKeys(ctx, gen.ListIncidentItemKeysParams{IncidentID: before.ID, Keys: keys})
 		if err != nil {
@@ -159,6 +162,7 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 				for i := range items {
 					if items[i].Key == r.Key {
 						items[i].Cleared = true
+						dismissed = append(dismissed, items[i])
 					}
 				}
 			}
@@ -166,6 +170,12 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 	}
 	open := slices.ContainsFunc(items, func(i Item) bool { return !i.Cleared })
 	if !open && (!exists || before.State == StateResolved) {
+		if t.Kept && len(dismissed) > 0 {
+			// A dismissed provider fact still stores what it is seen with,
+			// its resolved incident left closed.
+			_, err := storeItems(ctx, q, t, before, dismissed, stored)
+			return gen.BillingIncident{}, err
+		}
 		return gen.BillingIncident{}, nil
 	}
 	var after gen.BillingIncident
