@@ -1019,6 +1019,36 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.Equal(t, "30.00", euros[0].Amount)
 		require.Equal(t, "4242", euros[0].Card.Last4, "the default card")
 	})
+	t.Run("OR-J26-S83/yen-usage-is-collected-in-whole-yen", func(t *testing.T) {
+		a, p, customer := usageBillingAccount(t, false, usageTermsIn("JPY"))
+		meterIn(t, a.alpha, "JPY", 10_000_000)
+		// Three units at ¥1,000 reach the ¥3,000 credit line: billed and
+		// collected at once.
+		oneUsage(t, a.alpha, usageIn(customer, "JPY", "yen-work", 3))
+		a.clock.Advance(time.Second)
+		fleet := startFleet(t, a.world)
+		runUsageDue(t, fleet)
+		var invoice billing.Invoice
+		eventually(t, func() bool {
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+			if err != nil || len(rows.Items) != 1 {
+				return false
+			}
+			invoice = rows.Items[0]
+			return invoice.Status == billing.InvoicePaid
+		}, 15*time.Second, 20*time.Millisecond, "the yen invoice is collected")
+		require.Equal(t, catalog.Currency("JPY"), invoice.Currency)
+		require.EqualValues(t, 30_000_000, invoice.Total)
+		var yen []nmimock.Sale
+		for _, sale := range p.core.Sales() {
+			if sale.Currency == "JPY" {
+				yen = append(yen, sale)
+			}
+		}
+		require.Len(t, yen, 1)
+		require.Equal(t, "3000.00", yen[0].Amount, "NMI takes major units: ¥3,000, never ¥30")
+		require.Equal(t, "4242", yen[0].Card.Last4, "the default card")
+	})
 	t.Run("OR-J26-S71/one-revocation-bills-and-holds-every-currency-until-the-default-is-set-again", func(t *testing.T) {
 		a, _, customer := usageBillingAccount(t, false, usageTermsIn("EUR"))
 		usageMeter(t, a.alpha, 10_000_000)
