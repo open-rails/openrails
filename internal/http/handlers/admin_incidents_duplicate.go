@@ -19,65 +19,84 @@ import (
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
-// executeCancelDuplicate cancels a subscription that bills one account a
-// second time beside the one kept (one customer, or customers sharing an
-// email: each keeps its own), now and as the merchant's, and refunds
-// each of its charges from when the kept one began. The cancel and refunds
-// are admitted together. While destructive provider actions are disarmed the
-// cancel lands and its provider stop waits for arming; while writes are
-// read-only the stop and the refunds wait on the intent ledger: the approval
-// stands and the writes are held. Each refund's outcome is reported; one the
-// provider refuses leaves the others standing.
-func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident, params map[string]any, notes string, result map[string]any) error {
-	dupID, err := paramTypedID(params, "subscription_id", billing.ParseSubscriptionID)
-	if err != nil {
-		return err
+// duplicatePlan is a duplicate subscription's cancel and refunds as its
+// re-check found them.
+type duplicatePlan struct {
+	dupID, keptID billing.SubscriptionID
+	dup           *models.Subscription
+	// refunds are the charges re-read settled at their PSPs; CCBill's are
+	// refunded at CCBill, each reported refused.
+	refunds, atCCBill []uuid.UUID
+}
+
+// checkDuplicate re-checks a duplicate subscription's facts, sending
+// nothing: the subscription it duplicates is live, and each charge it
+// refunds since that began is held settled and unrefunded at its PSP.
+func checkDuplicate(r *httprequest.Request, params map[string]any) (duplicatePlan, error) {
+	var plan duplicatePlan
+	var err error
+	if plan.dupID, err = paramTypedID(params, "subscription_id", billing.ParseSubscriptionID); err != nil {
+		return plan, err
 	}
-	keptID, err := paramTypedID(params, "kept_subscription_id", billing.ParseSubscriptionID)
-	if err != nil {
-		return err
+	if plan.keptID, err = paramTypedID(params, "kept_subscription_id", billing.ParseSubscriptionID); err != nil {
+		return plan, err
 	}
 	if r.State.DB == nil || r.State.AdminSubscriptionService == nil || r.State.SubscriptionRepo == nil || r.State.PaymentService == nil {
-		return errors.New("subscription and payment services unavailable")
+		return plan, errors.New("subscription and payment services unavailable")
 	}
 	if r.State.DestructiveAdmissions == nil {
-		return errors.New("destructive incident admission is not wired")
+		return plan, errors.New("destructive incident admission is not wired")
 	}
 	ctx := r.Request.Context()
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return plan, err
 	}
-	dup, err := r.State.SubscriptionRepo.GetByID(ctx, dupID.UUID())
-	if err != nil {
-		return paramErrorf("duplicate subscription %s not found", dupID)
+	if plan.dup, err = r.State.SubscriptionRepo.GetByID(ctx, plan.dupID.UUID()); err != nil {
+		return plan, paramErrorf("duplicate subscription %s not found", plan.dupID)
 	}
-	kept, err := r.State.SubscriptionRepo.GetByID(ctx, keptID.UUID())
+	kept, err := r.State.SubscriptionRepo.GetByID(ctx, plan.keptID.UUID())
 	if err != nil {
-		return paramErrorf("kept subscription %s not found", keptID)
+		return plan, paramErrorf("kept subscription %s not found", plan.keptID)
 	}
 	if !kept.Status.Live() {
-		return paramErrorf("%s, the subscription kept, has ended: dismiss this record instead", keptID)
+		return plan, factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
 	}
 	since := kept.CreatedAt
 	if kept.StartedAt != nil {
 		since = *kept.StartedAt
 	}
-	charges, err := r.State.DB.Gen(ctx).DuplicateSubscriptionCharges(ctx, gen.DuplicateSubscriptionChargesParams{MerchantID: mid.UUID(), SubscriptionID: dup.ID, Since: since})
+	charges, err := r.State.DB.Gen(ctx).DuplicateSubscriptionCharges(ctx, gen.DuplicateSubscriptionChargesParams{MerchantID: mid.UUID(), SubscriptionID: plan.dup.ID, Since: since})
 	if err != nil {
-		return fmt.Errorf("read the charges of %s: %w", dupID, err)
+		return plan, fmt.Errorf("read the charges of %s: %w", plan.dupID, err)
 	}
-	// CCBill refunds are made at CCBill: each is reported refused.
-	var refunds, atCCBill []uuid.UUID
 	for _, c := range charges {
 		switch {
 		case c.Amount <= c.Returned:
 		case models.DerefStr(c.Rail) == string(models.RailCCBill):
-			atCCBill = append(atCCBill, c.ID)
+			plan.atCCBill = append(plan.atCCBill, c.ID)
 		default:
-			refunds = append(refunds, c.ID)
+			if err := rereadCharge(r, c.ID); err != nil {
+				return plan, err
+			}
+			plan.refunds = append(plan.refunds, c.ID)
 		}
 	}
+	return plan, nil
+}
+
+// executeCancelDuplicate cancels a subscription that bills one account a
+// second time beside the one kept (one customer, or customers sharing an
+// email: each keeps its own), now and as the merchant's, and refunds the
+// charges its check re-read. The cancel and refunds are admitted together.
+// While destructive provider actions are disarmed the cancel lands and its
+// provider stop waits for arming; while writes are read-only the stop and
+// the refunds wait on the intent ledger: the approval stands and the writes
+// are held. Each refund's outcome is reported; one the provider refuses
+// leaves the others standing.
+func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident, plan duplicatePlan, notes string, result map[string]any) error {
+	ctx := r.Request.Context()
+	dup, dupID, keptID, refunds, atCCBill := plan.dup, plan.dupID, plan.keptID, plan.refunds, plan.atCCBill
 	reason := "duplicate of " + keptID.String() + " (incident " + billing.IncidentID(incident.ID).String() + ")"
 	if notes != "" {
 		reason += ": " + notes

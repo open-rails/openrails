@@ -125,10 +125,14 @@ func factsMovedf(format string, args ...any) error {
 	return &factsMoved{msg: fmt.Sprintf(format, args...)}
 }
 
-// itemAction runs one action on one open item with its params (the item's
-// recommendation).
+// itemWork runs one item's checked action.
+type itemWork func() (actionDone, error)
+
+// itemAction re-checks one open item's facts with its params (its
+// recommendation's) and prepares its work, sending nothing: the work runs
+// once every named item passed its check.
 type itemAction struct {
-	run func(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (actionDone, error)
+	check func(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error)
 	// recommended: it acts on what the item's own recommendation names, and
 	// is refused on an item that recommends no such action.
 	recommended bool
@@ -143,73 +147,119 @@ var itemActions = map[incidents.Action]itemAction{
 	incidents.ActionCancelOperation:        {cancelOperation, false},
 }
 
-// actOnItems runs action on the named open items, else the incident's one
-// open item, in order; the first refusal stops it, items done before it
-// staying done. It has answered when it returns false.
+// actOnItems re-checks every named item's facts, else the incident's one
+// open item's, sending nothing until all of them hold, then acts on each in
+// order. An item acted on before with the action answers what its record
+// states and is not acted on again. It has answered when it returns false.
 func actOnItems(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, action incidents.Action, req billing.IncidentActionParams, reason string) ([]billing.IncidentActionDone, bool) {
-	run, built := itemActions[action]
+	act, built := itemActions[action]
 	switch {
 	case !built:
 		r.ErrorCode(billing.CodeIncidentNotActionable, string(action)+" is declared but not built yet")
 		return nil, false
-	case len(req.Operations) > 0:
+	case len(req.Operations) > 0 || req.Expect != nil:
 		r.APIError(api.Coded(billing.CodeInvalidParam, string(action)+" acts on items, not operations").WithParam("operations"))
 		return nil, false
 	}
-	items, ok := openItems(r, row, req.Items)
+	items, ok := namedItems(r, row, req.Items)
 	if !ok {
 		return nil, false
 	}
-	params := make([]map[string]any, len(items))
+	ctx, actor := r.Request.Context(), resolveActorIdentity(r)
+	q := r.State.DB.Gen(ctx)
+	done := make([]billing.IncidentActionDone, len(items))
+	works := make([]itemWork, len(items))
 	for i, item := range items {
-		var recommended bool
-		if params[i], recommended = itemParams(row, item, action); run.recommended && !recommended {
+		d, replayed, err := recorded(ctx, q, mid, item, action)
+		if err != nil {
+			r.InternalError("read the item's earlier approval failed", err)
+			return nil, false
+		}
+		if replayed {
+			done[i] = d
+			continue
+		}
+		if item.ClearedAt != nil {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item.Key).WithParam("items"))
+			return nil, false
+		}
+		params, recommended := itemParams(row, item, action)
+		if act.recommended && !recommended {
 			r.APIError(api.Coded(billing.CodeIncidentNotActionable, "item "+item.Key+" recommends no "+string(action)+"; nothing was sent").WithParam("items"))
 			return nil, false
 		}
-	}
-	ctx, actor := r.Request.Context(), resolveActorIdentity(r)
-	q := r.State.DB.Gen(ctx)
-	done := make([]billing.IncidentActionDone, 0, len(items))
-	for i, item := range items {
-		out, err := run.run(r, row, item, params[i], reason)
-		if err != nil {
-			var moved *factsMoved
-			if errors.As(err, &moved) {
-				r.APIError(api.Coded(billing.CodeIncidentFactsMoved, moved.msg+"; nothing was sent").WithParam("items"))
-				return nil, false
-			}
-			if nerr := incidents.Failed(ctx, q, mid, row.ID, action, actor, err); nerr != nil {
-				r.Log.ErrorContext(ctx, "incident action: the failure could not be noted", logx.Err(nerr), "incident_id", row.ID)
-			}
-			setRetryAfter(r, err)
-			r.APIError(incidentActionRefusal(err))
+		if works[i], err = act.check(r, row, item, params, reason); err != nil {
+			refuseAction(r, row, mid, action, actor, item.Key, err, false, nil)
 			return nil, false
 		}
-		d := billing.IncidentActionDone{Key: item.Key, Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderIntentID{}, Execution: out.execution}
+	}
+	ran := false
+	for i, work := range works {
+		if work == nil {
+			continue
+		}
+		out, err := work()
+		if err != nil {
+			refuseAction(r, row, mid, action, actor, items[i].Key, err, ran, done[:i])
+			return nil, false
+		}
+		ran = true
+		d := billing.IncidentActionDone{Key: items[i].Key, Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderIntentID{}, Execution: out.execution}
 		if d.Execution == nil {
 			d.Execution = map[string]any{}
 		}
 		if out.skipped != "" {
 			d.Outcome, d.Detail = billing.IncidentActionSkipped, &out.skipped
-			done = append(done, d)
+			done[i] = d
 			continue
 		}
-		if err := incidents.Acted(ctx, q, mid, row.ID, item.Key, action, actor, reason, out.intents); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := incidents.Acted(ctx, q, mid, row.ID, items[i].Key, action, actor, reason, out.intents); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			r.InternalError("the action ran but could not be recorded", err)
 			return nil, false
 		}
 		if len(out.intents) > 0 {
 			d.Outcome, d.Operations = billing.IncidentActionQueued, incidents.Operations(out.intents)
 		}
-		done = append(done, d)
+		done[i] = d
 	}
 	return done, true
 }
 
-// openItems are the incident's open items keys names, else its one open
-// item; it has answered when it returns false.
-func openItems(r *httprequest.Request, row gen.BillingIncident, keys []string) ([]gen.BillingIncidentItem, bool) {
+// refuseAction answers the refusal of item key's action: a re-check that
+// found its facts moved (incident_facts_moved), else a failure the incident
+// notes. ran: work of the items before it ran; before is what the call did
+// to them (metadata done), each answering the same again when named again.
+func refuseAction(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, action incidents.Action, actor, key string, err error, ran bool, before []billing.IncidentActionDone) {
+	sent := "nothing was sent"
+	if ran {
+		sent = "the items before it were acted on (metadata.done); naming them again answers what they did"
+	}
+	var out *api.APIError
+	var moved *factsMoved
+	if errors.As(err, &moved) {
+		out = api.Coded(billing.CodeIncidentFactsMoved, "item "+key+": "+moved.msg+"; "+sent).WithParam("items")
+	} else {
+		ctx := r.Request.Context()
+		if nerr := incidents.Failed(ctx, r.State.DB.Gen(ctx), mid, row.ID, action, actor, err); nerr != nil {
+			r.Log.ErrorContext(ctx, "incident action: the failure could not be noted", logx.Err(nerr), "incident_id", row.ID)
+		}
+		setRetryAfter(r, err)
+		out = incidentActionRefusal(err)
+		out.Message = "item " + key + ": " + out.Message + "; " + sent
+	}
+	if len(before) > 0 {
+		metadata := map[string]any{"done": before}
+		for k, v := range out.Metadata {
+			metadata[k] = v
+		}
+		out.Metadata = metadata
+	}
+	r.APIError(out)
+}
+
+// namedItems are the incident's items keys names, open or acted on, else
+// its one open item; it has answered when it returns false.
+func namedItems(r *httprequest.Request, row gen.BillingIncident, keys []string) ([]gen.BillingIncidentItem, bool) {
 	ctx := r.Request.Context()
 	q := r.State.DB.Gen(ctx)
 	if len(keys) == 0 {
@@ -236,9 +286,9 @@ func openItems(r *httprequest.Request, row gen.BillingIncident, keys []string) (
 			continue
 		}
 		seen[key] = true
-		item, err := q.GetOpenIncidentItem(ctx, gen.GetOpenIncidentItemParams{IncidentID: row.ID, Key: key})
+		item, err := q.GetIncidentItem(ctx, gen.GetIncidentItemParams{IncidentID: row.ID, Key: key})
 		if errors.Is(err, pgx.ErrNoRows) {
-			r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+key).WithParam("items"))
+			r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no item "+key).WithParam("items"))
 			return nil, false
 		}
 		if err != nil {
@@ -248,6 +298,35 @@ func openItems(r *httprequest.Request, row gen.BillingIncident, keys []string) (
 		out = append(out, item)
 	}
 	return out, true
+}
+
+// recorded is what an earlier approval of action on item did, as the item
+// records it: completed, or queued while an operation it queued has not
+// succeeded. False when none did, or when an operation it queued ended
+// without succeeding: the action then runs again, each operation answering
+// by its own idempotency.
+func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.BillingIncidentItem, action incidents.Action) (billing.IncidentActionDone, bool, error) {
+	d := billing.IncidentActionDone{Key: item.Key, Outcome: billing.IncidentActionCompleted, Operations: incidents.Operations(item.IntentIds), Execution: map[string]any{}}
+	if item.Action == nil || *item.Action != string(action) {
+		return d, false, nil
+	}
+	if item.ClearedAt != nil || len(item.IntentIds) == 0 {
+		return d, true, nil
+	}
+	rows, err := q.IntentStatuses(ctx, gen.IntentStatusesParams{MerchantID: mid, Ids: item.IntentIds})
+	if err != nil {
+		return d, false, err
+	}
+	for _, in := range rows {
+		switch in.Status {
+		case intents.StatusFailedTerminal, intents.StatusSuperseded, intents.StatusExpired:
+			return d, false, nil
+		case intents.StatusSucceeded:
+		default:
+			d.Outcome = billing.IncidentActionQueued
+		}
+	}
+	return d, true, nil
 }
 
 // itemParams are the params of the item's own recommendation for action:
@@ -273,24 +352,63 @@ func itemParams(row gen.BillingIncident, item gen.BillingIncidentItem, action in
 	return rec.Params, true
 }
 
-// refundCharge re-reads the charge at its PSP, then refunds it through the
-// admin refund producer, admitted and keyed by the incident.
-func refundCharge(r *httprequest.Request, row gen.BillingIncident, _ gen.BillingIncidentItem, params map[string]any, reason string) (actionDone, error) {
+// refundCharge re-reads the charge at its PSP, and that a duplicate
+// purchase's kept one stands, then refunds it through the admin refund
+// producer, admitted and keyed by the incident.
+func refundCharge(r *httprequest.Request, row gen.BillingIncident, _ gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
 	payID, err := paramTypedID(params, "refund_payment_id", billing.ParsePaymentID)
 	if err != nil {
-		return actionDone{}, err
+		return nil, err
+	}
+	if err := keptPurchaseStands(r, params); err != nil {
+		return nil, err
 	}
 	if err := rereadCharge(r, payID.UUID()); err != nil {
-		return actionDone{}, err
+		return nil, err
 	}
-	result := map[string]any{}
-	if err := admitRefunds(r, row, []uuid.UUID{payID.UUID()}, params, reason); err != nil {
-		return actionDone{}, err
+	return func() (actionDone, error) {
+		result := map[string]any{}
+		if err := admitRefunds(r, row, []uuid.UUID{payID.UUID()}, params, reason); err != nil {
+			return actionDone{}, err
+		}
+		if err := refundPaymentForIncident(r, row, payID.UUID(), params, reason, result); err != nil {
+			return actionDone{execution: result}, err
+		}
+		return actionDone{execution: result, intents: queuedRefund(r, row, payID.UUID(), result)}, nil
+	}, nil
+}
+
+// keptPurchaseStands refuses the action on a duplicate purchase once the
+// purchase it keeps (kept_access_id) ended, or was revoked or refunded: the
+// duplicate is gone, and acting would leave the customer none.
+func keptPurchaseStands(r *httprequest.Request, params map[string]any) error {
+	if paramString(params, "kept_access_id") == "" {
+		return nil
 	}
-	if err := refundPaymentForIncident(r, row, payID.UUID(), params, reason, result); err != nil {
-		return actionDone{execution: result}, err
+	id, err := paramUUID(params, "kept_access_id")
+	if err != nil {
+		return err
 	}
-	return actionDone{execution: result, intents: queuedRefund(r, row, payID.UUID(), result)}, nil
+	ctx := r.Request.Context()
+	access, err := r.State.EntitlementService.GetAccessByID(ctx, id)
+	switch {
+	case db.IsNotFound(err):
+		return factsMovedf("the purchase kept, access %s, is gone", id)
+	case err != nil:
+		return fmt.Errorf("re-read the purchase kept, access %s: %w", id, err)
+	case !access.IsActiveAt(incidentNow(r)):
+		return factsMovedf("the purchase kept, access %s, has ended", id)
+	case access.PaymentID == nil:
+		return nil
+	}
+	refunded, err := r.State.PaymentService.GetRefundTotalByPaymentID(ctx, *access.PaymentID)
+	if err != nil {
+		return fmt.Errorf("re-read the refunds of the purchase kept, payment %s: %w", billing.PaymentID(*access.PaymentID), err)
+	}
+	if refunded > 0 {
+		return factsMovedf("the purchase kept, payment %s, was refunded", billing.PaymentID(*access.PaymentID))
+	}
+	return nil
 }
 
 // rereadCharge refuses a charge its PSP no longer holds settled, or that was
@@ -418,27 +536,40 @@ func queuedCancel(r *httprequest.Request, subscription string, result map[string
 
 // cancelAndRefund cancels a subscription and refunds: a duplicate of the
 // kept subscription its params name and its charges since that began, else
-// the payment they name, re-read at its PSP first.
-func cancelAndRefund(r *httprequest.Request, row gen.BillingIncident, _ gen.BillingIncidentItem, params map[string]any, reason string) (actionDone, error) {
-	result := map[string]any{}
+// the payment they name. Each charge is re-read at its PSP first, and what
+// the duplicate keeps re-checked.
+func cancelAndRefund(r *httprequest.Request, row gen.BillingIncident, _ gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
 	if _, kept := params["kept_subscription_id"]; kept {
-		err := executeCancelDuplicate(r, row, params, reason, result)
-		return actionDone{execution: result, intents: queuedDuplicate(r, row, result)}, err
+		plan, err := checkDuplicate(r, params)
+		if err != nil {
+			return nil, err
+		}
+		return func() (actionDone, error) {
+			result := map[string]any{}
+			err := executeCancelDuplicate(r, row, plan, reason, result)
+			return actionDone{execution: result, intents: queuedDuplicate(r, row, result)}, err
+		}, nil
 	}
 	pay, hasRefund, err := paramOptionalTypedID(params, "refund_payment_id", billing.ParsePaymentID)
 	if err != nil {
-		return actionDone{}, err
+		return nil, err
+	}
+	if err := keptPurchaseStands(r, params); err != nil {
+		return nil, err
 	}
 	if hasRefund {
 		if err := rereadCharge(r, pay.UUID()); err != nil {
-			return actionDone{}, err
+			return nil, err
 		}
 	}
-	if err := executeCancelAndRefund(r, row, params, reason, result); err != nil {
-		return actionDone{execution: result}, err
-	}
-	subscription, _ := result["subscription_id"].(string)
-	return actionDone{execution: result, intents: append(queuedRefund(r, row, pay.UUID(), result), queuedCancel(r, subscription, result)...)}, nil
+	return func() (actionDone, error) {
+		result := map[string]any{}
+		if err := executeCancelAndRefund(r, row, params, reason, result); err != nil {
+			return actionDone{execution: result}, err
+		}
+		subscription, _ := result["subscription_id"].(string)
+		return actionDone{execution: result, intents: append(queuedRefund(r, row, pay.UUID(), result), queuedCancel(r, subscription, result)...)}, nil
+	}, nil
 }
 
 // queuedDuplicate is every operation a duplicate's cancel queued: its
@@ -458,38 +589,45 @@ func queuedDuplicate(r *httprequest.Request, row gen.BillingIncident, result map
 
 // cancelProviderSchedule re-reads the ended subscription's schedule at its
 // provider, then queues its stop there, admitted as the person's cancel.
-func cancelProviderSchedule(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (actionDone, error) {
+func cancelProviderSchedule(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
 	ctx := r.Request.Context()
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return actionDone{}, err
+		return nil, err
 	}
 	subID, err := itemSubscription(item, params)
 	if err != nil {
-		return actionDone{}, err
+		return nil, err
 	}
 	sub, err := r.State.SubscriptionRepo.GetByID(ctx, subID)
 	if err != nil {
-		return actionDone{}, paramErrorf("subscription %s not found", billing.SubscriptionID(subID))
+		return nil, paramErrorf("subscription %s not found", billing.SubscriptionID(subID))
 	}
 	if sub.Status.Live() {
-		return actionDone{}, factsMovedf("subscription %s is live again", billing.SubscriptionID(subID))
+		return nil, factsMovedf("subscription %s is live again", billing.SubscriptionID(subID))
 	}
 	if _, ok := intents.ProviderCancelType(sub); !ok {
-		return actionDone{}, paramErrorf("no provider schedule bills subscription %s", billing.SubscriptionID(subID))
+		return nil, paramErrorf("no provider schedule bills subscription %s", billing.SubscriptionID(subID))
 	}
 	live, err := r.State.PullClients().ScheduleLive(ctx, mid, sub)
 	switch {
 	case errors.Is(err, reconcile.ErrUnreadable):
-		return actionDone{}, paramErrorf("its PSP cannot be read back: stop schedule %s at the provider, then dismiss the item", sub.RailSubscriptionID)
+		return nil, paramErrorf("its PSP cannot be read back: stop schedule %s at the provider, then dismiss the item", sub.RailSubscriptionID)
 	case err != nil:
-		return actionDone{}, fmt.Errorf("re-read schedule %s at its provider: %w", sub.RailSubscriptionID, err)
+		return nil, fmt.Errorf("re-read schedule %s at its provider: %w", sub.RailSubscriptionID, err)
 	case !live:
-		return actionDone{}, factsMovedf("the provider no longer bills schedule %s", sub.RailSubscriptionID)
+		return nil, factsMovedf("the provider no longer bills schedule %s", sub.RailSubscriptionID)
 	}
 	if r.State.DestructiveAdmissions == nil {
-		return actionDone{}, errors.New("destructive incident admission is not wired")
+		return nil, errors.New("destructive incident admission is not wired")
 	}
+	return func() (actionDone, error) { return stopProviderSchedule(r, row, mid, sub, reason) }, nil
+}
+
+// stopProviderSchedule queues the stop of sub's provider schedule, admitted
+// as the person's cancel, unless its subscription is live again.
+func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, mid billing.MerchantID, sub *models.Subscription, reason string) (actionDone, error) {
+	ctx := r.Request.Context()
 	actor, err := destructive.ActorFromContext(ctx)
 	if err != nil {
 		return actionDone{}, err
@@ -539,59 +677,75 @@ func itemSubscription(item gen.BillingIncidentItem, params map[string]any) (uuid
 }
 
 // revokeAccess ends one product-access window (as of a time), or what a
-// subscription grants.
-func revokeAccess(r *httprequest.Request, _ gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, _ string) (actionDone, error) {
-	result := map[string]any{}
+// live subscription grants.
+func revokeAccess(r *httprequest.Request, _ gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, _ string) (itemWork, error) {
 	if _, ok := params["access_id"]; ok {
-		return actionDone{execution: result}, executeRevokeProductAccess(r, params, result)
+		if _, err := paramUUID(params, "access_id"); err != nil {
+			return nil, err
+		}
+		return func() (actionDone, error) {
+			result := map[string]any{}
+			return actionDone{execution: result}, executeRevokeProductAccess(r, params, result)
+		}, nil
 	}
 	ctx := r.Request.Context()
 	subID, err := itemSubscription(item, params)
 	if err != nil {
-		return actionDone{}, err
+		return nil, err
 	}
 	customer, err := paramUUID(params, "customer_id")
 	if err != nil {
-		return actionDone{}, err
+		return nil, err
 	}
 	sub, err := r.State.SubscriptionRepo.GetByID(ctx, subID)
 	if err != nil {
-		return actionDone{}, paramErrorf("subscription %s not found", billing.SubscriptionID(subID))
+		return nil, paramErrorf("subscription %s not found", billing.SubscriptionID(subID))
 	}
 	if !sub.Status.Live() {
-		return actionDone{}, factsMovedf("subscription %s has ended", billing.SubscriptionID(subID))
+		return nil, factsMovedf("subscription %s has ended", billing.SubscriptionID(subID))
 	}
-	if err := r.State.EntitlementService.RevokeSourcesForSubscriptionAsOf(ctx, customer.String(), subID, incidentNow(r), models.AccessRevokeChargeback,
-		models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
-		return actionDone{}, err
-	}
-	result["subscription_id"], result["access"] = billing.SubscriptionID(subID).String(), "revoked"
-	return actionDone{execution: result}, nil
+	return func() (actionDone, error) {
+		if err := r.State.EntitlementService.RevokeSourcesForSubscriptionAsOf(ctx, customer.String(), subID, incidentNow(r), models.AccessRevokeChargeback,
+			models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
+			return actionDone{}, err
+		}
+		return actionDone{execution: map[string]any{"subscription_id": billing.SubscriptionID(subID).String(), "access": "revoked"}}, nil
+	}, nil
 }
 
 // grantAccess grants the product the item names free.
-func grantAccess(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, _ string) (actionDone, error) {
-	result := map[string]any{}
-	return actionDone{execution: result}, executeGrantProduct(r, row, item.Key, params, result)
+func grantAccess(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, _ string) (itemWork, error) {
+	if _, err := paramUUID(params, "customer_id"); err != nil {
+		return nil, err
+	}
+	if _, err := paramTypedID(params, "product_id", billing.ParseProductID); err != nil {
+		return nil, err
+	}
+	return func() (actionDone, error) {
+		result := map[string]any{}
+		return actionDone{execution: result}, executeGrantProduct(r, row, item.Key, params, result)
+	}, nil
 }
 
 // cancelOperation cancels the provider operation an item names, unless it
 // may have reached its provider.
-func cancelOperation(r *httprequest.Request, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (actionDone, error) {
+func cancelOperation(r *httprequest.Request, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
 	id, err := uuid.Parse(item.Key)
 	if err != nil {
-		return actionDone{}, paramErrorf("item %s names no provider operation", item.Key)
+		return nil, paramErrorf("item %s names no provider operation", item.Key)
 	}
-	ctx := destructive.BindAdmissions(r.Request.Context(), r.State.DestructiveAdmissions)
-	out, err := intents.NewStore(r.State.DB).Cancel(ctx, intents.CancelRequest{Filter: intents.CancelFilter{IDs: []uuid.UUID{id}}, Reason: reason})
-	if err != nil {
-		return actionDone{}, err
-	}
-	op := billing.ProviderIntentID(id).String()
-	if len(out.Canceled) == 0 {
-		return actionDone{skipped: "operation " + op + " may be running or have reached its provider: it is read back there"}, nil
-	}
-	return actionDone{execution: map[string]any{"operation_id": op, "canceled": true}}, nil
+	return func() (actionDone, error) {
+		ctx := destructive.BindAdmissions(r.Request.Context(), r.State.DestructiveAdmissions)
+		out, err := intents.NewStore(r.State.DB).Cancel(ctx, intents.CancelRequest{Filter: intents.CancelFilter{IDs: []uuid.UUID{id}}, Reason: reason})
+		if err != nil {
+			return actionDone{}, err
+		}
+		op := billing.ProviderIntentID(id).String()
+		if len(out.Canceled) == 0 {
+			return actionDone{skipped: "operation " + op + " may be running or have reached its provider: it is read back there"}, nil
+		}
+		return actionDone{execution: map[string]any{"operation_id": op, "canceled": true}}, nil
+	}, nil
 }
 
 // actOnHeld releases (approves) or discards (cancels) the operations a hold
