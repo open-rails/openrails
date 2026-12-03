@@ -83,6 +83,16 @@ func DefaultKey(in Incident) string {
 	return "merchant"
 }
 
+// SubjectKey is DefaultKey of a stored incident: the key of the item that is
+// its subject itself.
+func SubjectKey(row gen.BillingIncident) string {
+	in := Incident{Subject: row.Subject, PSP: row.PspID}
+	if row.MerchantID != nil {
+		in.Merchant = *row.MerchantID
+	}
+	return DefaultKey(in)
+}
+
 // Raise opens, or sees again, in's incident with its items, in q's
 // transaction (its own when q holds none). A resolved incident opens a new
 // episode; a dismissed one stays dismissed while it is seen; one that grows

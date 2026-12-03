@@ -125,15 +125,20 @@ func factsMovedf(format string, args ...any) error {
 
 // itemAction runs one action on one open item with its params (the item's
 // recommendation).
-type itemAction func(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (actionDone, error)
+type itemAction struct {
+	run func(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (actionDone, error)
+	// recommended: it acts on what the item's own recommendation names, and
+	// is refused on an item that recommends no such action.
+	recommended bool
+}
 
 var itemActions = map[incidents.Action]itemAction{
-	incidents.ActionRefundCharge:           refundCharge,
-	incidents.ActionCancelAndRefund:        cancelAndRefund,
-	incidents.ActionCancelProviderSchedule: cancelProviderSchedule,
-	incidents.ActionRevokeAccess:           revokeAccess,
-	incidents.ActionGrantAccess:            grantAccess,
-	incidents.ActionCancelOperation:        cancelOperation,
+	incidents.ActionRefundCharge:           {refundCharge, true},
+	incidents.ActionCancelAndRefund:        {cancelAndRefund, true},
+	incidents.ActionCancelProviderSchedule: {cancelProviderSchedule, false},
+	incidents.ActionRevokeAccess:           {revokeAccess, true},
+	incidents.ActionGrantAccess:            {grantAccess, true},
+	incidents.ActionCancelOperation:        {cancelOperation, false},
 }
 
 // actOnItems runs action on the named open items, else the incident's one
@@ -153,11 +158,19 @@ func actOnItems(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, 
 	if !ok {
 		return nil, false
 	}
+	params := make([]map[string]any, len(items))
+	for i, item := range items {
+		var recommended bool
+		if params[i], recommended = itemParams(row, item, action); run.recommended && !recommended {
+			r.APIError(api.Coded(billing.CodeIncidentNotActionable, "item "+item.Key+" recommends no "+string(action)+"; nothing was sent").WithParam("items"))
+			return nil, false
+		}
+	}
 	ctx, actor := r.Request.Context(), resolveActorIdentity(r)
 	q := r.State.DB.Gen(ctx)
 	done := make([]billing.IncidentActionDone, 0, len(items))
-	for _, item := range items {
-		out, err := run(r, row, item, itemParams(row, item, action), reason)
+	for i, item := range items {
+		out, err := run.run(r, row, item, params[i], reason)
 		if err != nil {
 			var moved *factsMoved
 			if errors.As(err, &moved) {
@@ -236,22 +249,27 @@ func openItems(r *httprequest.Request, row gen.BillingIncident, keys []string) (
 	return out, true
 }
 
-// itemParams are the params of the item's recommendation for action, else
-// of the incident's; none when neither names it.
-func itemParams(row gen.BillingIncident, item gen.BillingIncidentItem, action incidents.Action) map[string]any {
-	for _, raw := range [][]byte{item.Body, row.Evidence} {
-		evidence := map[string]any{}
-		if len(raw) == 0 || json.Unmarshal(raw, &evidence) != nil {
-			continue
-		}
-		if rec, ok := recommend.FromEvidence(evidence); ok && rec.Action == string(action) {
-			if rec.Params == nil {
-				rec.Params = map[string]any{}
-			}
-			return rec.Params
-		}
+// itemParams are the params of the item's own recommendation for action:
+// its body's, or the incident's evidence for the item that is the incident's
+// subject itself and has no body. False when it recommends no such action:
+// another item's recommendation is never this one's.
+func itemParams(row gen.BillingIncident, item gen.BillingIncidentItem, action incidents.Action) (map[string]any, bool) {
+	raw := item.Body
+	if len(raw) == 0 && item.Key == incidents.SubjectKey(row) {
+		raw = row.Evidence
 	}
-	return map[string]any{}
+	evidence := map[string]any{}
+	if len(raw) == 0 || json.Unmarshal(raw, &evidence) != nil {
+		return map[string]any{}, false
+	}
+	rec, ok := recommend.FromEvidence(evidence)
+	if !ok || rec.Action != string(action) {
+		return map[string]any{}, false
+	}
+	if rec.Params == nil {
+		rec.Params = map[string]any{}
+	}
+	return rec.Params, true
 }
 
 // refundCharge re-reads the charge at its PSP, then refunds it through the

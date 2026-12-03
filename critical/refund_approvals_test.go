@@ -55,6 +55,15 @@ func refundIncident(t *testing.T) (*authorityWorld, *nmiJournal, billing.Inciden
 	return a, p, incident.ID, payment
 }
 
+// customerPayment is the customer's one payment.
+func customerPayment(t *testing.T, a *authorityWorld, customer billing.CustomerID) billing.Payment {
+	t.Helper()
+	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
+	require.NoError(t, err)
+	require.Len(t, payments.Items, 1)
+	return payments.Items[0]
+}
+
 // refundAction approves incident's refund_charge as person.
 func refundAction(t *testing.T, a *authorityWorld, person string, incident billing.IncidentID) (int, []byte, error) {
 	return a.do(t.Context(), http.MethodPost, "/v1/merchant/incidents/"+incident.String()+"/actions/refund_charge", person,
@@ -334,6 +343,36 @@ func TestRefundApprovals(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, items.Items, 1)
 		require.Nil(t, items.Items[0].Action, "nothing was approved")
+	})
+	t.Run("OR-J20-S206/an-action-acts-on-its-named-items-own-recommendation-never-another-items", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		armDestructive(t, a, true)
+		subA := buyNMIEngine(t, a, p, a.aliceToken, "owned-a", "1111")
+		subB := buyNMIEngine(t, a, p, a.bobToken, "owned-b", "2222")
+		// Customer A's item recommends cancel_and_refund, customer B's,
+		// raised after it, refund_charge: the incident's evidence is B's.
+		itemA, itemB := "ownership:"+subA.CustomerID.String()+":a", "ownership:"+subB.CustomerID.String()+":b"
+		incident := raiseRecommendation(t, a, itemA, recommend.CancelAndRefundRec(subA.ID, customerPayment(t, a, subA.CustomerID).ID))
+		require.Equal(t, incident, raiseRecommendation(t, a, itemB, recommend.RefundChargeRec(customerPayment(t, a, subB.CustomerID).ID, 0, billing.RefundDuplicate)))
+		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+
+		// A refund_charge naming A finds no refund A recommends: refused,
+		// nothing sent.
+		status, raw := actOn(t, a, person, incident, incidents.ActionRefundCharge, billing.IncidentActionParams{Items: []string{itemA}, Reason: "refund A"})
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"incident_not_actionable"`)
+		sent, queued := refundsAsked(t, a, p)
+		require.Zero(t, sent, "no refund reaches NMI")
+		require.Zero(t, queued, "no refund is queued")
+		subscriptionState(t, a, subA.ID, "active")
+		subscriptionState(t, a, subB.ID, "active")
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", incident, billing.IncidentItemListParams{IncludeCleared: true})
+		require.NoError(t, err)
+		require.Len(t, items.Items, 2)
+		for _, item := range items.Items {
+			require.Nil(t, item.Action, "%s: nothing was approved", item.Key)
+			require.Nil(t, item.ClearedAt, "%s stays open", item.Key)
+		}
 	})
 	t.Run("OR-J20-S203/a-refund-approved-twice-or-after-its-refund-refunds-once", func(t *testing.T) {
 		approvers := func(a *authorityWorld) (string, string) {
