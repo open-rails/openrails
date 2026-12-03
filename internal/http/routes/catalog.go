@@ -28,10 +28,11 @@ var catalogRoutes = []Route{
 			"Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
 		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes("catalog_apply_failed", "catalog_managed_by_dashboard", "catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "meter_price_conflict", "resource_conflict", "service_unavailable"), Handler: h(handlers.ApplyCatalog)},
 	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
-		Doc: "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it " +
-			"changes nothing. Each product, price key, meter and limit is there with the fields not at their default; a " +
-			"price key is its current version, and an archived key with earlier versions names that version by id. " +
-			"Without the event store it leaves out meters, limits and metered prices.",
+		Doc: "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it " +
+			"changes nothing: a file. Archived products and price keys are left out, as a file leaves them out. Each " +
+			"live product, price key, meter and limit is there with the fields not at their default; a price key is its " +
+			"current version. It reads a catalog of any size, past what a submitted document may hold. Without the event " +
+			"store it leaves out meters, limits and metered prices.",
 		Responses: []Reply{{200, catalog.Application{}}}, Handler: h(handlers.GetCatalogDocument)},
 
 	{Method: GET, Path: "/v1/catalog/meters", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListMeters", Level: LevelRead,

@@ -104,7 +104,6 @@ type catalogObjectState struct {
 	productID uuid.UUID
 	priceID   uuid.UUID         // a price key's current version
 	publicID  billing.PriceID   // and its public id
-	versions  int               // a price key's versions
 	binding   map[string]string // a provider price's binding at its PSP
 }
 
@@ -189,13 +188,8 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		obj := priceObject(productKeys[p.ProductID], p.Key)
 		// Rows come oldest version first: the key's current version is its live
 		// one, or else its newest.
-		versions := 1
-		if prior := state[obj]; prior != nil {
-			versions = prior.versions + 1
-			if string(prior.fields["archived"]) == "false" {
-				prior.versions = versions
-				continue
-			}
+		if prior := state[obj]; prior != nil && string(prior.fields["archived"]) == "false" {
+			continue
 		}
 		if p.Kind == string(catalogwire.PriceMetered) {
 			var terms catalogwire.MeteredTerms
@@ -203,7 +197,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 				return nil, fmt.Errorf("price %q metered terms: %w", p.Key, err)
 			}
 			price := catalogwire.MeteredPrice{Meter: models.DerefStr(p.MeterKey), MeteredTerms: terms}
-			state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), versions: versions,
+			state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID),
 				fields: map[string]json.RawMessage{"kind": catalogJSON(p.Kind), "currency": catalogJSON(models.DerefStr(p.Currency)), "archived": catalogJSON(p.Archived), "metered": catalogJSON(price)}}
 			continue
 		}
@@ -247,7 +241,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		if p.SellVia != nil {
 			sellVia = catalogJSON(p.SellVia)
 		}
-		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), versions: versions, binding: binding, hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
+		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), binding: binding, hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
 			"kind":                    catalogJSON(p.Kind),
 			"currency":                catalogJSON(models.DerefStr(p.Currency)),
 			"unit_amount":             catalogMoney(models.DerefInt64(p.Amount)),
