@@ -13,30 +13,34 @@ import (
 // Step is one rate of the hot merchant's ramp, measured over its last three
 // quarters, From to To.
 type Step struct {
-	Rate           int                `json:"rate"`
-	Customers      int                `json:"hot_customers"`
-	From           time.Time          `json:"from"`
-	To             time.Time          `json:"to"`
-	Seconds        float64            `json:"seconds"`
-	Offered        float64            `json:"offered"`
-	Achieved       float64            `json:"achieved"`
-	HotP50US       int64              `json:"hot_p50_us_median"`
-	HotP99US       int64              `json:"hot_p99_us_median"`
-	MissP50US      int64              `json:"miss_p50_us_median"`
-	MissP99US      int64              `json:"miss_p99_us_median"`
-	MissRate       float64            `json:"miss_rate"`
-	SyncP99US      int64              `json:"sync_p99_us_median"`
-	SyncsPerSecond float64            `json:"syncs_per_second"`
-	BacklogStart   int64              `json:"backlog_start"`
-	BacklogEnd     int64              `json:"backlog_end"`
-	Shed           int64              `json:"shed"`
-	Lagged         int64              `json:"lagged"`
-	Unavailable    int64              `json:"unavailable"`
-	Errors         int64              `json:"errors"`
-	MachineBusy    float64            `json:"machine_busy"`
-	Cores          map[string]float64 `json:"cores"`
-	Saturated      bool               `json:"saturated"`
-	Reasons        []string           `json:"reasons"`
+	Rate           int       `json:"rate"`
+	Customers      int       `json:"hot_customers"`
+	From           time.Time `json:"from"`
+	To             time.Time `json:"to"`
+	Seconds        float64   `json:"seconds"`
+	Offered        float64   `json:"offered"`
+	Achieved       float64   `json:"achieved"`
+	HotP50US       int64     `json:"hot_p50_us_median"`
+	HotP99US       int64     `json:"hot_p99_us_median"`
+	MissP50US      int64     `json:"miss_p50_us_median"`
+	MissP99US      int64     `json:"miss_p99_us_median"`
+	MissRate       float64   `json:"miss_rate"`
+	SyncP99US      int64     `json:"sync_p99_us_median"`
+	SyncsPerSecond float64   `json:"syncs_per_second"`
+	// BacklogStart and BacklogEnd are the hot merchant's captured events
+	// not yet stored. One may read below zero: a process reports its
+	// captures once a second, and some are stored before it does.
+	BacklogStart      int64              `json:"backlog_start"`
+	BacklogEnd        int64              `json:"backlog_end"`
+	BacklogUnmeasured bool               `json:"backlog_unmeasured,omitempty"`
+	Shed              int64              `json:"shed"`
+	Lagged            int64              `json:"lagged"`
+	Unavailable       int64              `json:"unavailable"`
+	Errors            int64              `json:"errors"`
+	MachineBusy       float64            `json:"machine_busy"`
+	Cores             map[string]float64 `json:"cores"`
+	Saturated         bool               `json:"saturated"`
+	Reasons           []string           `json:"reasons"`
 	// HotStored is the hot merchant's events stored a second.
 	HotStored float64 `json:"hot_stored"`
 	// WarmP99US is the p99 of the hot merchant's decisions made on a view
@@ -63,15 +67,15 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	}
 	sleepCtx(ctx, time.Until(settled))
 	// hotStored is the hot merchant's stored events and its backlog.
-	hotStored := func() (int64, int64) {
+	hotStored := func() (int64, int64, bool) {
 		stored, err := e.countEvents(ctx, schema, hot)
 		if err != nil {
-			return -1, -1
+			return 0, 0, false
 		}
-		return stored, f.totals().Captured[hotSlug] - stored
+		return stored, f.totals().Captured[hotSlug] - stored, true
 	}
 	t0, start := f.totals(), time.Now()
-	s0, b0 := hotStored()
+	s0, b0, ok0 := hotStored()
 	st.From = start.UTC()
 	if f.meter != nil {
 		f.meter.begin(ctx)
@@ -93,9 +97,9 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 		}
 	}
 	t1 := f.totals()
-	s1, b1 := hotStored()
+	s1, b1, ok1 := hotStored()
 	el := time.Since(start).Seconds()
-	if s0 >= 0 && s1 >= 0 {
+	if ok0 && ok1 {
 		st.HotStored = float64(s1-s0) / el
 	}
 	st.To, st.Seconds = time.Now().UTC(), el
@@ -107,7 +111,7 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	st.HotP50US, st.HotP99US, st.SyncP99US = median(p50s), median(p99s), median(s99s)
 	st.MissP50US, st.MissP99US = median(c50s), median(c99s)
 	st.MissRate = float64(t1.Missed-t0.Missed) / float64(max(t1.Hot-t0.Hot, 1))
-	st.BacklogStart, st.BacklogEnd = b0, b1
+	st.BacklogStart, st.BacklogEnd, st.BacklogUnmeasured = b0, b1, !ok0 || !ok1
 	st.Shed, st.Lagged = t1.Shed-t0.Shed, t1.Lagged-t0.Lagged
 	st.Unavailable, st.Errors = t1.Unavailable-t0.Unavailable, t1.Errors-t0.Errors
 	st.MachineBusy, st.Cores = w.cpuBetween(start, time.Now())
@@ -115,7 +119,7 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	if st.Achieved < 0.9*st.Offered {
 		st.Reasons = append(st.Reasons, fmt.Sprintf("decided %.0f/s of %.0f/s offered", st.Achieved, st.Offered))
 	}
-	if b1 >= 0 && b0 >= 0 && st.backlogGrew() {
+	if !st.settles() && !st.BacklogUnmeasured {
 		st.Reasons = append(st.Reasons, fmt.Sprintf("settlement backlog grew from %d to %d events", b0, b1))
 	}
 	// A warm decision, made on a view without waiting, is the one a limit's

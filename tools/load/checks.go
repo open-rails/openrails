@@ -624,6 +624,9 @@ const (
 	maxWarmP99US    = 100
 	backlogSeconds  = 2
 	backlogFloorSec = 3
+	// maxUnserved is the share of a step's decisions that may answer
+	// unavailable or fail: one refused for want of capacity was not served.
+	maxUnserved = 0.01
 )
 
 // pgWrite is one measure of Postgres's writes; growth under slack a second
@@ -646,6 +649,9 @@ func (st Step) backlogGrew() bool {
 	return st.BacklogEnd-st.BacklogStart > backlogSeconds*int64(st.Rate) && st.BacklogEnd > backlogFloorSec*int64(st.Rate)
 }
 
+// settles reports a step whose hot backlog was measured and did not grow.
+func (st Step) settles() bool { return !st.BacklogUnmeasured && !st.backlogGrew() }
+
 // checkScale holds every step of the scale world's ramp to the load gate;
 // stopped is why the ramp ended early, if it did.
 func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
@@ -659,9 +665,11 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 	for _, st := range w.Steps {
 		ran[st.Rate] = true
 		name := func(check string) string { return fmt.Sprintf("step-%d/%s", st.Rate, check) }
-		w.check(name("settles"), st.BacklogStart >= 0 && st.BacklogEnd >= 0 && !st.backlogGrew(),
+		w.check(name("settles"), st.settles(),
 			"hot backlog %d → %d events over %.0f s; hot stored %.0f events/s (every merchant %.0f) of %.0f decided", st.BacklogStart, st.BacklogEnd, st.Seconds, st.HotStored, loadOf(st).Stored, st.Achieved)
 		w.check(name("warm-p99"), st.Warm > 0 && st.WarmP99US <= maxWarmP99US, "%d warm hot decisions, p99 %s ms (at most %s)", st.Warm, ms(st.WarmP99US), ms(maxWarmP99US))
+		ok, detail := st.served()
+		w.check(name("available"), ok, "%s", detail)
 		l := st.Load
 		if l == nil {
 			w.check(name("measured"), false, "no load measured")
@@ -695,6 +703,15 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 		detail = fmt.Sprintf("steps %s did not run: %s", strings.Join(missing, ", "), stopped)
 	}
 	w.check("ramp-complete", len(missing) == 0, "%s", detail)
+}
+
+// served reports whether at most maxUnserved of the step's decisions
+// answered unavailable or failed.
+func (st Step) served() (bool, string) {
+	decided := st.Achieved * st.Seconds
+	unserved := float64(st.Unavailable + st.Errors)
+	ok := decided > 0 && unserved <= maxUnserved*decided
+	return ok, fmt.Sprintf("%d unavailable and %d failed of %.0f decisions (at most %.0f%%)", st.Unavailable, st.Errors, decided, 100*maxUnserved)
 }
 
 func loadOf(st Step) *StepLoad {
