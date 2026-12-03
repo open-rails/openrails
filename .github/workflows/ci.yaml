@@ -752,6 +752,15 @@ jobs:
         env:
           SHARDS: ${{ needs.scope.outputs.shards }}
         run: go -C tools run ./critical prove -want "$(jq length <<<"$SHARDS")" "$RUNNER_TEMP"/critical/*/events.jsonl
+      # The complete run's shard balance: `go -C tools run ./critical durations -run RUN` commits it.
+      - name: Measure the shard balance
+        run: go -C tools run ./critical durations "$RUNNER_TEMP"/critical/*/events.jsonl
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: critical-durations
+          path: critical/durations.json
+          if-no-files-found: error
+          retention-days: 30
 
   # A push saves the critical build cache the shards of dispatches on the RC
   # (and merge groups) restore.

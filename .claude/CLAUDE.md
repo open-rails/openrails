@@ -288,7 +288,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 
 ## Tests
 - The suite is `critical/`: named end-to-end scenarios over real PostgreSQL, Redis, Vault and ClickHouse (`OPENRAILS_CRITICAL_DSN`, `_REDIS_URL`, `_VAULT_ADDR`, `_VAULT_TOKEN`, `_CLICKHOUSE_ADDR`, all owned and disposable; each world creates its own PostgreSQL schema and ClickHouse database). `critical/coverage.json` lists the scenarios and `critical/executables.json` maps each to the test that runs it; a `t.Run` with subtests registers its parent too. `go -C tools run ./critical -case OR-Jxx-Syy` (or `-journey Jxx`) runs a selection against disposable services (`OPENRAILS_CRITICAL_*`); CI runs them all in shards (`-shard K/N`), and `critical prove` checks the shards' reports together. A `Validate` dispatch with `critical: "J24 OR-J04-S80"` runs only those in CI, on one runner, and qualifies nothing.
-- After a full run, refresh the shard balance: `gh run download RUN -p 'critical-results-*' -D DIR`, then `go -C tools run ./critical durations DIR/*/events.jsonl`. A test missing from `critical/durations.json` weighs the median.
+- A full run's `Critical coverage` job uploads the shard balance it measured; `go -C tools run ./critical durations -run RUN` writes it to `critical/durations.json` to commit. A test missing from it weighs its scenarios at the measured seconds per scenario.
 - A behaviour change gets a scenario that fails first, and sweeps `critical/` for the codes,
   constants and statuses it changed. Green-in-my-package is not green.
 - A test that needs PostgreSQL, Redis, Vault or a fixture process is tagged `integration`, like

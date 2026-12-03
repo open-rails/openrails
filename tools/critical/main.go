@@ -4,14 +4,15 @@
 //
 //	go -C tools run ./critical [-case OR-JNN-SNN]... [-journey JNN]... | [-shard K/N]
 //	go -C tools run ./critical prove [-want N] REPORT...
-//	go -C tools run ./critical durations REPORT...
+//	go -C tools run ./critical durations REPORT... | -run RUN
 //
 // A selection (-case, -journey) runs only those scenarios and qualifies
 // nothing. -shard K/N runs the top-level tests critical/durations.json
 // balances onto shard K; the last shard runs every test the others do not, so
 // the shards cover the package once. Each run checks its own cases. prove
-// checks that the shards' reports together are one complete run, and
-// durations rewrites the balance from complete-run reports.
+// checks that the shards' reports together are one complete run.
+// durations rewrites the balance from complete-run reports, or with -run
+// takes it from a complete CI run's critical-durations artifact.
 package main
 
 import (
@@ -55,15 +56,24 @@ func run(args []string) error {
 	if err := os.Chdir(strings.TrimSpace(string(top))); err != nil {
 		return err
 	}
-	if len(args) > 0 && (args[0] == "prove" || args[0] == "durations") {
-		flags := flag.NewFlagSet(args[0], flag.ExitOnError)
+	if len(args) > 0 && args[0] == "durations" {
+		flags := flag.NewFlagSet("durations", flag.ExitOnError)
+		run := flags.String("run", "", "a complete CI run whose "+durationsArtifact+" artifact replaces the file")
+		_ = flags.Parse(args[1:])
+		if *run != "" {
+			return fetchDurations(*run)
+		}
+		if flags.NArg() == 0 {
+			return errors.New("give the reports or -run RUN")
+		}
+		return durations(flags.Args())
+	}
+	if len(args) > 0 && args[0] == "prove" {
+		flags := flag.NewFlagSet("prove", flag.ExitOnError)
 		want := flags.Int("want", 0, "the number of shard reports a complete run has")
 		_ = flags.Parse(args[1:])
 		if flags.NArg() == 0 {
 			return errors.New("give the reports")
-		}
-		if args[0] == "durations" {
-			return durations(flags.Args())
 		}
 		if *want > 0 && flags.NArg() != *want {
 			return fmt.Errorf("%d shard reports; expected %d", flags.NArg(), *want)
@@ -401,7 +411,7 @@ func durations(reports []string) error {
 		}
 	}
 	out, err := json.MarshalIndent(map[string]any{
-		"meaning": "Seconds each top-level critical test took in a complete run; they balance the CI shards. Regenerate with go -C tools run ./critical durations REPORT...",
+		"meaning": "Seconds each top-level critical test took in a complete run; they balance the CI shards. Refresh with go -C tools run ./critical durations -run RUN",
 		"seconds": seconds,
 	}, "", "  ")
 	if err != nil {
@@ -410,9 +420,41 @@ func durations(reports []string) error {
 	return os.WriteFile("critical/durations.json", append(out, '\n'), 0o644)
 }
 
+// durationsArtifact is the CI artifact of a complete run's durations.json.
+const durationsArtifact = "critical-durations"
+
+// fetchDurations replaces critical/durations.json with a complete CI run's.
+func fetchDurations(run string) error {
+	dir, err := os.MkdirTemp("", "critical-durations-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	cmd := exec.Command("gh", "run", "download", run, "-n", durationsArtifact, "-D", dir)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("run %s: %w", run, err)
+	}
+	path := filepath.Join(dir, "durations.json")
+	var d struct {
+		Seconds map[string]float64 `json:"seconds"`
+	}
+	if err := readJSON(path, &d); err != nil {
+		return err
+	}
+	if len(d.Seconds) == 0 {
+		return fmt.Errorf("run %s measured no tests", run)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile("critical/durations.json", raw, 0o644)
+}
+
 // topLevel is the critical package's top-level tests, from its tagged test
-// files, and the tests the bindings name.
-func (s *suite) topLevel() (map[string]bool, error) {
+// files, and the tests the bindings name, each with its scenarios.
+func (s *suite) topLevel() (map[string]int, error) {
 	cmd := exec.Command("go", "list", "-find", "-tags", "integration", "-f", "{{range .TestGoFiles}}{{$.Dir}}/{{.}}\n{{end}}{{range .XTestGoFiles}}{{$.Dir}}/{{.}}\n{{end}}", "./critical")
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	cmd.Stderr = os.Stderr
@@ -420,44 +462,49 @@ func (s *suite) topLevel() (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	tests := map[string]bool{}
+	tests := map[string]int{}
 	for _, path := range strings.Fields(string(listed)) {
 		src, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
 		for _, m := range testFunc.FindAllSubmatch(src, -1) {
-			tests[string(m[1])] = true
+			tests[string(m[1])] += 0
 		}
 	}
-	for name := range s.owners {
-		tests[top(name)] = true
+	ids := map[string]map[string]bool{}
+	for name, id := range s.owners {
+		if ids[top(name)] == nil {
+			ids[top(name)] = map[string]bool{}
+		}
+		ids[top(name)][id] = true
+	}
+	for t, set := range ids {
+		tests[t] = len(set)
 	}
 	return tests, nil
 }
 
-// balance puts the longest test first onto the least loaded shard; a test
-// without a measurement weighs the median.
-func balance(count int, tests map[string]bool, seconds map[string]float64) []map[string]bool {
-	var known []float64
-	for t := range tests {
+// balance puts the longest test first onto the least loaded shard. A test
+// without a measurement weighs its scenarios at the measured seconds per
+// scenario.
+func balance(count int, tests map[string]int, seconds map[string]float64) []map[string]bool {
+	// In name order: every shard's job computes the same plan to the bit.
+	measured, scenarios := 0.0, 0
+	for _, t := range sortedKeys(tests) {
 		if v, ok := seconds[t]; ok {
-			known = append(known, v)
+			measured, scenarios = measured+v, scenarios+tests[t]
 		}
 	}
-	weight := 1.0
-	if len(known) > 0 {
-		sort.Float64s(known)
-		weight = known[len(known)/2]
-		if len(known)%2 == 0 {
-			weight = (known[len(known)/2-1] + known[len(known)/2]) / 2
-		}
+	perScenario := 1.0
+	if scenarios > 0 {
+		perScenario = measured / float64(scenarios)
 	}
 	of := func(t string) float64 {
 		if v, ok := seconds[t]; ok {
 			return v
 		}
-		return weight
+		return float64(max(tests[t], 1)) * perScenario
 	}
 	order := sortedKeys(tests)
 	sort.SliceStable(order, func(i, j int) bool { return of(order[i]) > of(order[j]) })

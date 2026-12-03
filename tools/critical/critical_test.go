@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -52,6 +53,18 @@ func TestShardsCoverThePackageOnce(t *testing.T) {
 				t.Errorf("%d shards run %s %d times", count, test, covered[test])
 			}
 		}
+	}
+}
+
+// An unmeasured test weighs its scenarios at the measured seconds per
+// scenario: twenty unmeasured scenarios outweigh a measured ten.
+func TestAnUnmeasuredTestWeighsItsScenarios(t *testing.T) {
+	tests := map[string]int{"TestTen": 10, "TestOne": 1, "TestNewTwenty": 20, "TestNewOne": 1}
+	seconds := map[string]float64{"TestTen": 100, "TestOne": 10, "TestGone": 500}
+	shards := balance(2, tests, seconds)
+	alone := map[string]bool{"TestNewTwenty": true}
+	if !reflect.DeepEqual(shards[0], alone) && !reflect.DeepEqual(shards[1], alone) {
+		t.Fatalf("TestNewTwenty (200s by its scenarios) shares a shard: %v", shards)
 	}
 }
 
