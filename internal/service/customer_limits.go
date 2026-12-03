@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -250,12 +249,26 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if err != nil {
 			return err
 		}
+		defs, err := limits.Definitions(ctx, q, mid.UUID())
+		if err != nil {
+			return err
+		}
+		counted := map[string]bool{}
+		for _, def := range defs {
+			if !def.Restriction() {
+				counted[def.Meter] = true
+			}
+		}
+		// Units are taken of the meters a limit counts.
 		units, read := map[string]int64{}, []string{}
 		for key, m := range meters {
 			if m.EventType != usage.EventType {
 				continue
 			}
 			read = append(read, key)
+			if !counted[key] {
+				continue
+			}
 			n, err := limits.MeterUnits(m, usage)
 			if err != nil {
 				return err
@@ -284,10 +297,6 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if err != nil {
 			return err
 		}
-		defs, err := limits.Definitions(ctx, q, mid.UUID())
-		if err != nil {
-			return err
-		}
 		prior, err := q.ListConsumptionsByKey(ctx, gen.ListConsumptionsByKeyParams{MerchantID: mid.UUID(), CustomerID: customer, IdempotencyKey: key})
 		if err != nil {
 			return err
@@ -295,10 +304,10 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if len(prior) > 0 {
 			took := map[string]int64{}
 			for _, row := range prior {
+				if units[row.MeterKey] != row.Units {
+					return apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key already took other units")
+				}
 				took[row.MeterKey] = row.Units
-			}
-			if !maps.Equal(took, units) {
-				return apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key already took other units")
 			}
 			out, err = consumption(ctx, reader, defs, p.CustomerID, prior[0].ID, took, prior[0].CreatedAt, prior[0].ReversedAt)
 			return err

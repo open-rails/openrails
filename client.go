@@ -148,7 +148,7 @@ func items(in any) int64 {
 	v := reflect.Indirect(reflect.ValueOf(in))
 	if v.Kind() == reflect.Struct {
 		if f := v.FieldByName("Items"); f.IsValid() && f.Kind() == reflect.Slice {
-			return int64(f.Len())
+			return int64(min(f.Len(), billing.MaxBatchItems))
 		}
 	}
 	return 1

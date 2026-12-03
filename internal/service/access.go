@@ -165,6 +165,10 @@ func (s *Service) GrantProductAccess(ctx context.Context, key string, items []bi
 	if err != nil {
 		return nil, err
 	}
+	// Each grant's source id is the key and its index, at most 255 bytes.
+	if len(key) > 200 {
+		return nil, apperr.Invalidf("Idempotency-Key is at most 200 bytes").WithParam("Idempotency-Key")
+	}
 	staff, ok := billingauth.StaffFromContext(ctx)
 	if !ok {
 		return nil, apperr.New(http.StatusUnauthorized, billing.CodeAuthenticationRequired, "missing admin identity")

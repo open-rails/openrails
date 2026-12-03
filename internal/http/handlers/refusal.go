@@ -113,9 +113,10 @@ func refusalOf(err error) *api.APIError {
 		return out
 	}
 
-	// A coded refusal a service already answered in the wire's terms.
+	// A coded refusal a service already answered in the wire's terms, a
+	// provider's 502 among them.
 	var coded *api.APIError
-	if errors.As(err, &coded) && coded.HTTPStatus < 500 {
+	if errors.As(err, &coded) {
 		return coded
 	}
 	var refusal *apperr.Error

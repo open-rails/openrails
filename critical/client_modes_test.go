@@ -449,6 +449,10 @@ func TestClientModes(t *testing.T) {
 		require.False(t, refused.Allowed(), "three a week: the fourth never overshoots")
 		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
 		require.NoError(t, third.Release(ctx))
+		for _, md := range clientModes(a) {
+			_, err := gates[md.name].Admit(ctx, billing.AdmitParams{RequestID: "vote-3", CustomerID: customer, Strict: true, Usage: &billing.UsageEstimate{EventType: "mode-vote"}})
+			requireCode(t, err, billing.CodeResourceConflict)
+		}
 		require.True(t, vote(gates["remote"], "vote-5").Allowed(), "a released vote comes back")
 		require.NoError(t, first.Capture(ctx, nil), "a strict ticket is already taken: Capture confirms it")
 		for _, md := range clientModes(a) {

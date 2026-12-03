@@ -47,14 +47,6 @@ func RefundPayment(r *httprequest.Request) {
 
 // writeAdminRefundError answers a refused refund by its code; anything else
 // is an internal failure.
-func writeAdminRefundError(r *httprequest.Request, err error) {
-	var refusal *api.APIError
-	if errors.As(err, &refusal) {
-		r.APIError(refusal)
-		return
-	}
-	writeRefusal(r, err, "refund request failed")
-}
 
 // ListPayments (GET /admin/payments) is one page of the merchant's
 // payments, newest first.
