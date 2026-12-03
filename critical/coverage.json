@@ -7181,6 +7181,46 @@
       "id": "OR-J26-S81",
       "journey": "J26",
       "name": "An open usage invoice is collected as its customer's invoice profile now says, its content as issued"
+    },
+    {
+      "id": "OR-J26-S80",
+      "journey": "J26",
+      "name": "A usage invoice and an engine renewal are dunned by one engine: under one policy both take the same try-again step and the same spaced retry, and one billing pass collects both"
+    },
+    {
+      "id": "OR-J16-S204",
+      "journey": "J16",
+      "name": "An NMI schedule's dunning case is the bill of the cycle NMI declined, and OpenRails' paid retry pays that invoice at the terms in force with no second invoice for the cycle"
+    },
+    {
+      "id": "OR-J16-S205",
+      "journey": "J16",
+      "name": "A skipped NMI renewal and a resumed one open the case on their cycle's invoice, and the resumed budget moves a deferred first attempt and its window's start together"
+    },
+    {
+      "id": "OR-J16-S206",
+      "journey": "J16",
+      "name": "A CCBill past-due subscription, whose retries CCBill runs, is asked by id once its provider grace passes with no word, access kept"
+    },
+    {
+      "id": "OR-J16-S207",
+      "journey": "J16",
+      "name": "A declined Solana pull is dunned on the period's renewal invoice, the next pull is its retry, and the retry that pays settles that invoice"
+    },
+    {
+      "id": "OR-J16-S208",
+      "journey": "J16",
+      "name": "A renewal's wait for a card and its advice deferral are stored on its invoice with their ends, and each ends the case there"
+    },
+    {
+      "id": "OR-J16-S209",
+      "journey": "J16",
+      "name": "A dunning policy edit moves dunned members' access onto its access during dunning at once: suspend ends it, keep grants it back"
+    },
+    {
+      "id": "OR-J16-S210",
+      "journey": "J16",
+      "name": "A lowered policy ends a usage case its declines already spend at its due retry: uncollectible, uncharged, the customer told collection stopped"
     }
   ]
 }
