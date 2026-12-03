@@ -2310,6 +2310,7 @@ CREATE TABLE billing.provider_intents (
     reference text CHECK (reference <> ''),
     transaction_id text CHECK (transaction_id <> ''),
     rail_state jsonb,
+    claim_token integer NOT NULL DEFAULT 0,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT provider_intents_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT provider_intents_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
@@ -2344,6 +2345,7 @@ COMMENT ON TABLE billing.provider_intents IS 'Operations OpenRails asks a PSP or
 COMMENT ON COLUMN billing.provider_intents.intent_type IS 'Registry key of the type''s executor, verifier, relevance and backoff.';
 COMMENT ON COLUMN billing.provider_intents.idempotency_key IS 'The logical intent: a re-enqueue refreshes a pending one, revives a superseded or expired one, and leaves any other.';
 COMMENT ON COLUMN billing.provider_intents.lease_expires_at IS 'An in_flight intent, claimed in a commit before its provider call, becomes unknown_needs_verify past its lease; a provider read settles it before any retry.';
+COMMENT ON COLUMN billing.provider_intents.claim_token IS 'The fencing token of the claim that holds it: every claim, and every recovery of a lapsed one, increments it, and an outcome is written only by the claim whose token it still carries.';
 COMMENT ON COLUMN billing.provider_intents.executed_at IS 'When OpenRails recorded the provider''s confirmation that the write took effect.';
 COMMENT ON COLUMN billing.provider_intents.origin IS 'user and admin intents run under limited writes; system intents need full.';
 COMMENT ON COLUMN billing.provider_intents.actor IS 'The invoker of a user or admin intent; keys the per-invoker destructive rate ceiling.';

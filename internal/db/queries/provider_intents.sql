@@ -120,6 +120,7 @@ UPDATE billing.provider_intents pi
 SET status = 'in_flight',
     lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
     attempts = pi.attempts + 1,
+    claim_token = pi.claim_token + 1,
     blocked_by = NULL,
     updated_at = now()
 WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
@@ -138,12 +139,14 @@ WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
       END
 RETURNING pi.*;
 
--- Claims ONE unknown operation for operator resolution. Like the verifier
--- claim, status and attempts are unchanged; the lease excludes a concurrent
--- verifier or resolver.
+-- Claims ONE unknown operation for its verifier or an operator's
+-- resolution. Status and attempts are unchanged; the lease excludes a
+-- concurrent verifier or resolver, and the new claim token fences out an
+-- earlier one.
 -- name: ClaimUnknownProviderIntentByID :one
 UPDATE billing.provider_intents
 SET lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
+    claim_token = claim_token + 1,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
   AND status = 'unknown_needs_verify'
@@ -157,24 +160,27 @@ UPDATE billing.provider_intents
 SET lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status = 'unknown_needs_verify'
+  AND claim_token = sqlc.arg(claim_token)::int
   AND lease_expires_at IS NOT NULL
 RETURNING next_attempt_at;
 
 -- Renews a live claim while its handler runs: the executor beats every lease/4,
 -- so lease_expires_at measures silence from a dead executor, not provider
 -- latency. A lapsed lease is never renewed (another executor may hold the row);
--- only the claim's own (status, attempts) fencing token renews. 0 rows = lost.
+-- only the claim's own token renews. 0 rows = lost.
 -- name: RenewProviderIntentClaim :execrows
 UPDATE billing.provider_intents
 SET lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
   AND status = sqlc.arg(status)::text
-  AND attempts = sqlc.arg(attempts)::int
+  AND claim_token = sqlc.arg(claim_token)::int
   AND lease_expires_at IS NOT NULL
   AND lease_expires_at > now();
 
--- Outcome transitions; each releases the lease.
+-- Outcome transitions; each releases the lease. Only the claim whose token
+-- the row still carries writes one: a lapsed claim's answer is kept beside
+-- the row instead (RecordProviderIntentFencedOutcome).
 -- name: MarkProviderIntentSucceeded :execrows
 UPDATE billing.provider_intents
 SET status = 'succeeded',
@@ -194,6 +200,7 @@ SET status = 'succeeded',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection');
 
 -- name: MarkProviderIntentFailedRetryable :execrows
@@ -204,6 +211,7 @@ SET status = 'failed_retryable',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at'
            AND NOT (intent_type = 'subscription_collection' AND coalesce(result_evidence, '{}'::jsonb) ? 'resend_armed'))
   AND NOT (intent_type = 'nmi_sale' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'sale_submitted')
@@ -220,7 +228,8 @@ SET status = 'unknown_needs_verify',
     last_failure_reason = sqlc.arg(reason),
     lease_expires_at = NULL,
     updated_at = now()
-WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify');
+WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int;
 
 -- name: MarkProviderIntentFailedTerminal :execrows
 UPDATE billing.provider_intents
@@ -240,6 +249,7 @@ SET status = 'failed_terminal',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection');
 
 -- Park: the attempt was deliberately NOT made (mode gate, kill switch,
@@ -259,6 +269,7 @@ SET status = 'pending',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status = 'in_flight'
+  AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
   -- A stale no-send result must not undo another executor's payment fence.
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
@@ -283,6 +294,7 @@ SET status = 'pending',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
@@ -295,8 +307,20 @@ SET status = 'superseded',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (intent_type='initial_membership' AND coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND intent_type <> 'subscription_collection';
+
+-- Keeps the answer of a claim the row no longer carries beside the row's own
+-- outcome, never in place of it. No row: the claim still holds.
+-- name: RecordProviderIntentFencedOutcome :one
+UPDATE billing.provider_intents
+SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('fenced_outcomes',
+        COALESCE(result_evidence->'fenced_outcomes', '[]'::jsonb) || jsonb_build_array(sqlc.arg(outcome)::jsonb)),
+    updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND claim_token <> sqlc.arg(claim_token)::int
+RETURNING status;
 
 -- An operator's cancel: a page of the merchant's live intents its filter
 -- names, after the id cursor. The filters combine; a null one is any.
@@ -729,9 +753,11 @@ WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uui
       )
   AND pi.intent_type <> 'subscription_collection';
 
+-- A lapsed claim's token retires with it: its executor writes nothing more.
 -- name: RecoverAbandonedProviderIntentByID :execrows
 UPDATE billing.provider_intents
 SET status = 'unknown_needs_verify', lease_expires_at = NULL, next_attempt_at = sqlc.arg(now)::timestamptz,
+    claim_token = claim_token + 1,
     last_failure_reason = 'executor lease expired; verify before retry', updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'in_flight' AND (lease_expires_at IS NULL OR lease_expires_at <= now());
@@ -802,7 +828,7 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-      AND status = sqlc.arg(status)::text AND attempts = sqlc.arg(attempts)::int
+      AND status = sqlc.arg(status)::text AND claim_token = sqlc.arg(claim_token)::int
       AND lease_expires_at > now() + make_interval(secs => sqlc.arg(hold_seconds)::float8)
 );
 

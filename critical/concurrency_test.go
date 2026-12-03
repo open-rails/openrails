@@ -1,0 +1,182 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/db/gen"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/stripemock"
+)
+
+// Concurrency: replicas on one database racing one operation. Each scenario
+// forces its interleaving with provider holds or by taking a claim and
+// committing late, and counts what reached the provider. They run on one
+// engine's runner and store; every step is a database claim, so a second
+// engine on the same database interleaves identically.
+
+// operationOf is the one operation of kind on payment.
+func operationOf(t *testing.T, w *world, kind string, payment billing.PaymentID) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND intent_type = $2 AND payment_id = $3", w.alpha.MerchantID().UUID(), kind, payment.UUID()).Scan(&id))
+	return id
+}
+
+// fencedOutcomes are the answers of lapsed claims kept on operation id.
+func fencedOutcomes(t *testing.T, row gen.BillingProviderIntent) []map[string]any {
+	t.Helper()
+	var evidence struct {
+		Fenced []map[string]any `json:"fenced_outcomes"`
+	}
+	if len(row.ResultEvidence) > 0 {
+		require.NoError(t, json.Unmarshal(row.ResultEvidence, &evidence))
+	}
+	return evidence.Fenced
+}
+
+// heldStripeRefund is a staff refund of paid accepted under readonly writes:
+// held, never tried. Writes are full again when it returns.
+func heldStripeRefund(t *testing.T, s *sales, paid billing.PaymentID, key string) (billing.Payment, uuid.UUID) {
+	t.Helper()
+	alpha := s.a.alpha.MerchantID()
+	setWritePosture(t, s.a.world, "readonly", alpha)
+	refund, err := s.a.alpha.RefundPayment(t.Context(), key, paid, billing.RefundPaymentParams{Full: true, Reason: "Concurrency scenario"})
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentPending, refund.Status)
+	setWritePosture(t, s.a.world, "full", alpha)
+	return *refund, operationOf(t, s.a.world, intents.TypeStripeRefund, paid)
+}
+
+// stripeRefundPosts matches Stripe refund creates.
+func stripeRefundPosts(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/v1/refunds"
+}
+
+func TestConcurrency(t *testing.T) {
+	t.Run("OR-J29-S201/a-lapsed-claim-writes-no-outcome-over-the-live-claim-and-its-answer-is-kept", staleClaimFenced)
+}
+
+// A claims a refund and stalls past its lease. B recovers it, reads Stripe
+// (nothing under the key), claims it again and sends; Stripe holds B's call.
+// A then commits every outcome late: none lands on B's claim, each is kept
+// beside it, and B's refund settles once. A lapsed claim's success on an
+// operation that finished otherwise raises life.operation.fenced_outcome.
+func staleClaimFenced(t *testing.T) {
+	s := newSales(t)
+	w := s.a.world
+	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	store := runner.Store
+	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
+
+	paid := s.buy(t, "s201-sale")
+	reservation, id := heldStripeRefund(t, s, paid.ID, "s201-refund")
+	now := w.clock.Now()
+	stale, ok, err := store.ClaimNowByID(ctx, id, now, now.Add(intents.DefaultLease))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	w.clock.Advance(3 * time.Minute)
+	_, err = store.PrepareDispatch(ctx, id, w.clock.Now())
+	require.NoError(t, err)
+	verified, err := runner.VerifyByID(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedRetryable, verified.Status, "Stripe holds no refund under the key: it may be sent")
+
+	held := s.p.core.Hold(stripeRefundPosts, stripemock.HoldRequest)
+	done := make(chan gen.BillingProviderIntent, 1)
+	go func() {
+		row, _ := runner.ExecuteNowByID(context.WithoutCancel(ctx), id)
+		done <- row
+	}()
+	select {
+	case <-held.Arrived():
+	case <-time.After(15 * time.Second):
+		t.Fatal("B's refund never reached Stripe")
+	}
+	live, err := store.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusInFlight, live.Status)
+	require.Greater(t, live.ClaimToken, stale.ClaimToken)
+
+	at := w.clock.Now()
+	require.ErrorIs(t, store.MarkFailedTerminal(ctx, stale, "stale: not executed", map[string]any{"not_executed": true}), intents.ErrClaimFenced)
+	require.ErrorIs(t, store.MarkFailedRetryable(ctx, stale, at, "stale: retry"), intents.ErrClaimFenced)
+	require.ErrorIs(t, store.MarkUnknown(ctx, stale, at, "stale: unknown", nil), intents.ErrClaimFenced)
+	require.ErrorIs(t, store.Park(ctx, stale, at, "stale: park"), intents.ErrClaimFenced)
+	require.ErrorIs(t, store.Block(ctx, stale, blocks.MerchantReadonly, "stale: block", nil, false, at), intents.ErrClaimFenced)
+	require.ErrorIs(t, store.MarkSuperseded(ctx, stale, "stale: supersede"), intents.ErrClaimFenced)
+	require.ErrorIs(t, store.MarkSucceeded(ctx, stale, at, map[string]any{"provider_refund_id": "re_stale_answer"}), intents.ErrClaimFenced)
+	renewed, err := store.RenewClaim(ctx, id, stale.Status, stale.ClaimToken, at, at.Add(time.Minute))
+	require.NoError(t, err)
+	require.False(t, renewed, "a lapsed claim renews nothing")
+
+	after, err := store.Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusInFlight, after.Status, "B's claim stands")
+	require.Equal(t, live.Attempts, after.Attempts)
+	require.Equal(t, live.ClaimToken, after.ClaimToken)
+	require.Equal(t, live.LeaseExpiresAt, after.LeaseExpiresAt)
+	kept := fencedOutcomes(t, after)
+	require.Len(t, kept, 7, "every late outcome is kept")
+	require.Equal(t, intents.StatusSucceeded, kept[6]["status"])
+	require.Equal(t, "re_stale_answer", kept[6]["evidence"].(map[string]any)["provider_refund_id"], "the late provider answer is not dropped")
+
+	held.Release()
+	var final gen.BillingProviderIntent
+	select {
+	case final = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("B's refund never finished")
+	}
+	require.Equal(t, intents.StatusSucceeded, final.Status)
+	require.Len(t, s.p.core.Refunds(), 1, "one refund reached Stripe")
+	refunded, err := s.a.alpha.GetPayment(t.Context(), reservation.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentSucceeded, refunded.Status)
+
+	// A second refund ends refused at Stripe while a lapsed claim of it later
+	// gets a success: that answer reaches a finished operation.
+	second := s.buy(t, "s201-second-sale")
+	_, id2 := heldStripeRefund(t, s, second.ID, "s201-second-refund")
+	now = w.clock.Now()
+	stale2, ok, err := store.ClaimNowByID(ctx, id2, now, now.Add(intents.DefaultLease))
+	require.NoError(t, err)
+	require.True(t, ok)
+	w.clock.Advance(3 * time.Minute)
+	_, err = store.PrepareDispatch(ctx, id2, w.clock.Now())
+	require.NoError(t, err)
+	_, err = runner.VerifyByID(ctx, id2)
+	require.NoError(t, err)
+	s.p.core.Intercept(stripeRefundPosts, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}}, Request: r,
+			Body: io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","code":"charge_already_refunded","message":"Charge has already been refunded."}}`))}, nil
+	})
+	refused, err := runner.ExecuteNowByID(ctx, id2)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedTerminal, refused.Status)
+	require.ErrorIs(t, store.MarkSucceeded(ctx, stale2, w.clock.Now(), map[string]any{"provider_refund_id": "re_late_answer"}), intents.ErrClaimFenced)
+	ended, err := store.Get(ctx, id2)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedTerminal, ended.Status, "the late answer is not applied")
+	open, err := s.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: intents.FencedOutcomeFinding})
+	require.NoError(t, err)
+	require.Len(t, open.Items, 1)
+	require.Equal(t, id2.String(), open.Items[0].SubjectKey)
+}

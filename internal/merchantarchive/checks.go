@@ -100,8 +100,9 @@ var omittedColumns = map[string]string{
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval or cancel is the source operator's (a
 	// canceled row's reason still names it): the destination's decides anew.
-	// A cause is the source's: the destination's gates decide.
-	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by approval_reason canceled_at canceled_by cancel_reason admitted_at blocked_by",
+	// A cause is the source's: the destination's gates decide. A claim
+	// token fences the source's executors only.
+	"provider_intents": "claim_token destructive_action_id sent_attempt approved_at approved_by approval_reason canceled_at canceled_by cancel_reason admitted_at blocked_by",
 	// What a read of the provider last saw of a bound plan or price: the
 	// destination's reads see it again.
 	"price_psp_bindings": "provider_retired_at provider_seen_at",

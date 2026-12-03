@@ -127,7 +127,7 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 		if !eligible || !reflect.DeepEqual(current, p.confirmationTerms) {
 			out := TerminalWithEvidence(errConfirmationChanged.Error(), map[string]any{"not_executed": true})
 			refused = &out
-			return NewStore(d).MarkFailedTerminal(ctx, in.ID, out.Reason, out.Evidence)
+			return NewStore(d).MarkFailedTerminal(ctx, in, out.Reason, out.Evidence)
 		}
 		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 			return err
@@ -254,7 +254,7 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 				reason = errConfirmationChanged.Error()
 			}
 			out = TerminalWithEvidence(reason, out.Evidence)
-			return NewStore(d).MarkFailedTerminal(ctx, in.ID, reason, out.Evidence)
+			return NewStore(d).MarkFailedTerminal(ctx, in, reason, out.Evidence)
 		}
 		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 			return err
@@ -280,7 +280,7 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 				return err
 			}
 		}
-		return NewStore(d).MarkSucceeded(ctx, in.ID, now, out.Evidence)
+		return NewStore(d).MarkSucceeded(ctx, in, now, out.Evidence)
 	})
 	if err != nil {
 		return Ambiguous("confirmation retained; local completion pending: " + err.Error())

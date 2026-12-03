@@ -30,12 +30,16 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
    inline) records the row: frozen `payload`, its PSP (`psp_id`, a composite key
    to `psps` with `rail`), origin, and an `idempotency_key` unique per merchant.
    Its `openrails.provider_operation` wake commits in the same transaction.
-2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped as a fencing token) and checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the destructive-action breaker; a charge also checks `RebillHold`. A refusal time fixes parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes). One a cause holds (`blocks.Cause`: the merchant's writes, rebills or destructive arming, a breaker trip, a PSP's credentials, a PSP silent for an hour) blocks on it instead: pending, named in `blocked_by`, with no wake of its own, until the fix releases it in its commit (`blocks.Release`: `controls.Set` raising the writes, arming destructive actions or releasing rebills, `controls.ArmBook`, a trip's reset or end, a PSP's changed configuration or answered read) or `openrails.block_recheck` finds the cause cleared; each cause logged once per merchant, and one finding per cause an operator fixes; one that must wait (`WaitUntil`) stays pending until then with no attempt; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
+2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped, and `claim_token`, which every claim and every recovery of a lapsed one increments) and beats its lease from then on; it checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the destructive-action breaker; a charge also checks `RebillHold`. A refusal time fixes parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes). One a cause holds (`blocks.Cause`: the merchant's writes, rebills or destructive arming, a breaker trip, a PSP's credentials, a PSP silent for an hour) blocks on it instead: pending, named in `blocked_by`, with no wake of its own, until the fix releases it in its commit (`blocks.Release`: `controls.Set` raising the writes, arming destructive actions or releasing rebills, `controls.ArmBook`, a trip's reset or end, a PSP's changed configuration or answered read) or `openrails.block_recheck` finds the cause cleared; each cause logged once per merchant, and one finding per cause an operator fixes; one that must wait (`WaitUntil`) stays pending until then with no attempt; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
 3. An irreversible type's breaker admission (`Admissions.AdmitWrite`) sets `provider_intents.sent_attempt` under its lock, for the claim's own attempt only; a park clears it. The claim committed before `Execute` runs, so a process that dies mid-call leaves the row `in_flight` for a provider read. A charge first calls `Store.RequireClaim` on its own connection: the claim must still hold a lease beyond `ProviderCallHold` (30 s).
 4. The outcome is written on a detached context (`LedgerWriteContext`):
    `succeeded`, `failed_retryable` (provably not executed), `unknown_needs_verify`,
-   `failed_terminal`, or parked. A lapsed lease becomes unknown, never a
-   re-execution (`Store.PrepareDispatch`). Unknown work runs `Verify`, reads only.
+   `failed_terminal`, or parked, only by the claim whose `claim_token` the row
+   still carries. A lapsed claim's outcome is kept in `result_evidence.fenced_outcomes`
+   (`ErrClaimFenced`), never applied; one reporting a provider effect after the
+   operation finished otherwise raises `life.operation.fenced_outcome`. A lapsed
+   lease becomes unknown, never a re-execution (`Store.PrepareDispatch`).
+   Unknown work runs `Verify`, reads only.
    The row is the record of the write: what (`intent_type`, the subscription,
    payment or price), where (`rail`, `psp_id`, `custodian_id`), who asked
    (`origin`, `actor`, `subject`, `credential`), who approved it and why
@@ -230,9 +234,9 @@ Other tables: `psp_sync_state`, `webhook_health_daily`. Solana keeps no tables o
 ### 1. Exactly-once provider calls
 
 This system is where the guarantee lives. A write is a `provider_intents` row,
-unique on its idempotency key, committed with its wake. Every claim bumps
-`attempts`, so a superseded executor's claim never matches, and
-`Store.RequireClaim` re-reads it just before a charge. A lost lease becomes
+unique on its idempotency key, committed with its wake. Every claim increments
+`claim_token`, so a superseded executor's claim never matches: it neither sends
+(`Store.RequireClaim` re-reads it just before a charge) nor writes an outcome. A lost lease becomes
 unknown, and unknown work only reads. Partial unique indexes allow one open
 operation per obligation (`provider_intents_obligation_unreleased_key`,
 `provider_intents_subscription_id_tier_change_subscription_key`).

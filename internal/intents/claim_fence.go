@@ -2,13 +2,17 @@ package intents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -16,14 +20,14 @@ import (
 // and returns to verification.
 var ErrClaimLost = errors.New("the executor's claim lapsed or passed to another executor before the provider call")
 
-// claim is the fencing token of one executor run: every claim of a row bumps
-// attempts, so a later executor's claim never matches an earlier one. lost is
-// set when the run's heartbeat finds the claim gone.
+// claim is one run's hold on a row: every claim of a row increments its
+// token, so a later claim never matches an earlier one. lost is set when the
+// run's heartbeat finds the claim gone.
 type claim struct {
-	id       uuid.UUID
-	status   string
-	attempts int32
-	lost     atomic.Bool
+	id     uuid.UUID
+	status string
+	token  int32
+	lost   atomic.Bool
 }
 
 func (c *claim) lose() { c.lost.Store(true) }
@@ -31,7 +35,7 @@ func (c *claim) lose() { c.lost.Store(true) }
 type claimKey struct{}
 
 func withClaim(ctx context.Context, in gen.BillingProviderIntent) (context.Context, *claim) {
-	c := &claim{id: in.ID, status: in.Status, attempts: in.Attempts}
+	c := &claim{id: in.ID, status: in.Status, token: in.ClaimToken}
 	return context.WithValue(ctx, claimKey{}, c), c
 }
 
@@ -75,7 +79,7 @@ func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	held, err := s.db.Gen(ctx).ProviderIntentClaimHeld(ctx, gen.ProviderIntentClaimHeldParams{
-		MerchantID: mid.UUID(), ID: id, Status: c.status, Attempts: c.attempts, HoldSeconds: ProviderCallHold.Seconds(),
+		MerchantID: mid.UUID(), ID: id, Status: c.status, ClaimToken: c.token, HoldSeconds: ProviderCallHold.Seconds(),
 	})
 	if err != nil {
 		return err
@@ -84,4 +88,53 @@ func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID) error {
 		return ErrClaimLost
 	}
 	return nil
+}
+
+// ErrClaimFenced: the claim that reached an outcome no longer holds its
+// operation. The outcome is kept beside the row (fenced_outcomes), never
+// applied in place of the live claim's.
+var ErrClaimFenced = errors.New("the claim that reached this outcome no longer holds the operation; its answer is kept, not applied")
+
+// FencedOutcomeFinding is a lapsed claim's answer that reports a provider
+// effect after its operation finished another way: nothing reads it again.
+const FencedOutcomeFinding = "life.operation.fenced_outcome"
+
+// fenced keeps the outcome (status, reason, evidence) of in's claim when the
+// row no longer carries its token, and answers ErrClaimFenced; when the claim
+// still holds, the transition's own predicate refused it, and it answers
+// refused.
+func (s *Store) fenced(ctx context.Context, in gen.BillingProviderIntent, status, reason string, evidence map[string]any, refused error) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	entry := map[string]any{"claim_token": in.ClaimToken, "attempt": in.Attempts, "status": status}
+	if reason != "" {
+		entry["reason"] = reason
+	}
+	if len(evidence) > 0 {
+		entry["evidence"] = evidence
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	q := s.db.Gen(ctx)
+	current, err := q.RecordProviderIntentFencedOutcome(ctx, gen.RecordProviderIntentFencedOutcomeParams{MerchantID: mid.UUID(), ID: in.ID, ClaimToken: in.ClaimToken, Outcome: raw})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return refused
+	}
+	if err != nil {
+		return err
+	}
+	effect := status == StatusSucceeded || status == StatusUnknownNeedsVerify && len(evidence) > 0
+	if !effect || !OperationTerminal(current) || current == StatusSucceeded {
+		return ErrClaimFenced
+	}
+	action := fmt.Sprintf("Operation %s (%s) finished %s, but an executor that had lost its claim on it then got the provider's answer: %s. Compare the provider's records with the operation and settle the difference by hand.", in.ID, in.IntentType, current, status)
+	if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: in.PspID, FindingType: FencedOutcomeFinding, SubjectKey: in.ID.String(),
+		Status: findings.StatusRequiresReview, RecommendedAction: &action, Evidence: raw}); err != nil {
+		return fmt.Errorf("record a lapsed claim's answer: %w", err)
+	}
+	return ErrClaimFenced
 }

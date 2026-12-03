@@ -6911,6 +6911,11 @@
       "id": "OR-J38-S140",
       "journey": "J38",
       "name": "CCBill's retry moves a member's billing date two days on: its rebill, a 30-day cycle from its renewal date, renews the cycle it was due for on its price, re-anchors the accepted terms from CCBill's next date (the earlier anchor a terms change), pays through that next date and raises no off-cadence finding"
+    },
+    {
+      "id": "OR-J29-S201",
+      "journey": "J29",
+      "name": "A claim that lapsed and commits late writes no outcome over the live claim: every transition is fenced by the claim token, its answers are kept beside the row, and a late success on an operation that finished otherwise raises life.operation.fenced_outcome"
     }
   ]
 }
