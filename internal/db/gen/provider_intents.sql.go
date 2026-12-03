@@ -226,7 +226,7 @@ SET status = 'in_flight',
     updated_at = now()
 WHERE pi.merchant_id = $2::uuid AND pi.id = $3
   AND pi.status IN ('pending', 'failed_retryable')
-  AND (pi.intent_type = 'subscription_collection' OR (pi.status = 'pending' AND pi.attempts > 0) OR pi.expires_at IS NULL OR pi.expires_at > $4::timestamptz)
+  AND (pi.expires_at IS NULL OR pi.expires_at > $4::timestamptz)
   AND CASE $5::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
         WHEN 'due' THEN pi.next_attempt_at <= $4::timestamptz AND pi.blocked_by IS NULL
@@ -249,10 +249,11 @@ type ClaimProviderIntentByIDParams struct {
 // just enqueued it and takes only its first attempt; 'due' is its scheduled
 // wake, once the next attempt and any producer hold are due, so a second wake
 // never retries early; 'now' is an explicit retry by the operation's owner or
-// an operator, whatever its backoff. All honor the relevance window; anything
-// not claimable is left to the scheduled executor. An in_flight row is never
-// claimed again: a lapsed claim is recovered to unknown_needs_verify and read
-// back first. A wake never claims an operation blocked on a cause: its
+// an operator, whatever its backoff. All honor the relevance window, however
+// often the operation was tried before; anything not claimable is left to the
+// scheduled executor, which expires it past its window. An in_flight row is
+// never claimed again: a lapsed claim is recovered to unknown_needs_verify and
+// read back first. A wake never claims an operation blocked on a cause: its
 // release does; an explicit retry clears the block and the gates decide again.
 func (q *Queries) ClaimProviderIntentByID(ctx context.Context, arg ClaimProviderIntentByIDParams) (BillingProviderIntent, error) {
 	row := q.db.QueryRow(ctx, claimProviderIntentByID,
@@ -773,7 +774,7 @@ SET status = 'expired',
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
-WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND (pi.status = 'failed_retryable' OR (pi.status = 'pending' AND pi.attempts = 0))
+WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND pi.status IN ('pending', 'failed_retryable')
   AND NOT (pi.intent_type IN ('invoice_collection','subscription_collection') AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'submitted_at')
   AND NOT (pi.intent_type = 'nmi_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
@@ -786,7 +787,6 @@ WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND (pi.status = 'failed_re
             WHERE h.cleared_at IS NULL AND h.scope_key = ANY ($5::text[])
         )
       )
-  AND pi.intent_type <> 'subscription_collection'
 `
 
 type ExpireProviderIntentByIDParams struct {
@@ -797,6 +797,9 @@ type ExpireProviderIntentByIDParams struct {
 	TripKeys         []string
 }
 
+// Past its relevance window a pending or retrying operation expires, however
+// often a park, a block or a failure put it back; the submission marks below
+// keep one that may have reached its provider.
 func (q *Queries) ExpireProviderIntentByID(ctx context.Context, arg ExpireProviderIntentByIDParams) (int64, error) {
 	result, err := q.db.Exec(ctx, expireProviderIntentByID,
 		arg.ID,

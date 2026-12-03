@@ -189,6 +189,9 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if err != nil {
 			return err
 		}
+		if in.ExpiresAt != nil && !h.now().Before(*in.ExpiresAt) {
+			return fmt.Errorf("%w: its relevance window passed", errRebillSuperseded)
+		}
 		failures := c.Declines
 		charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
 		if err != nil {

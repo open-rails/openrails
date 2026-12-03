@@ -7148,6 +7148,16 @@
       "name": "A policy change followed by another edit before its follow-up runs still moves open cases onto the current policy"
     },
     {
+      "id": "OR-J16-S211",
+      "journey": "J16",
+      "name": "A recovery retry whose relevance window passes while its schedule read is held is settled as not charged, and its card is never charged after the window"
+    },
+    {
+      "id": "OR-J16-S214",
+      "journey": "J16",
+      "name": "A recovery retry the merchant's held rebills block after an unsent attempt: the hold is lifted after the window, and the card is never charged; the retry expires unclaimed, no request reaches NMI, and its dunning case ends"
+    },
+    {
       "id": "OR-J63-S01",
       "journey": "J63",
       "name": "Each Go client operation answers alike in process, calling its handler's service, and over HTTP: refunds, cancels, migrations and merchant edits included"

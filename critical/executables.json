@@ -4570,6 +4570,12 @@
     "OR-J16-S203": [
       "TestDunningSchedule/OR-J16-S203/a-policy-change-followed-by-another-edit-before-its-follow-up-still-moves-open-cases"
     ],
+    "OR-J16-S211": [
+      "TestDunning/OR-J16-S211/a-retry-whose-window-passes-while-it-is-prepared-is-not-charged"
+    ],
+    "OR-J16-S214": [
+      "TestDunning/OR-J16-S214/a-held-retry-released-after-its-window-expires-and-its-case-ends"
+    ],
     "OR-J63-S01": [
       "TestClientModes/OR-J63-S01/each-operation-answers-alike-in-process-and-over-http"
     ],

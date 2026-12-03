@@ -6,14 +6,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/db/gen"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -394,6 +403,169 @@ func TestDunning(t *testing.T) {
 		hold.Release()
 		nmiRenewalReadback(t, a, p, sub)
 	})
+	t.Run("OR-J16-S211/a-retry-whose-window-passes-while-it-is-prepared-is-not-charged", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		fleet := skippedNMIRenewal(t, a, p, sub)
+		charges := len(p.charges())
+		// The retry reads its schedule before it charges; hold that read.
+		hold := p.core.Hold(scheduleRecordRead(sub), nmimock.HoldRequest)
+		defer hold.Release()
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		select {
+		case <-hold.Arrived():
+		case <-time.After(20 * time.Second):
+			t.Fatal("the queued retry never read its schedule")
+		}
+		retry := recoveryRetry(t, a, sub.ID)
+		require.Equal(t, intents.StatusInFlight, retry.Status, "the held read is the retry's own")
+		require.NotNil(t, retry.ExpiresAt)
+		// Its window, the case's, ends while the read is held.
+		advanceTo(a.world, retry.ExpiresAt.Add(time.Second))
+		hold.Release()
+		require.Eventually(t, func() bool {
+			status := retryStatus(a, retry.ID)
+			return status != "" && status != intents.StatusInFlight
+		}, 20*time.Second, 20*time.Millisecond, "the retry settles")
+		retry = recoveryRetry(t, a, sub.ID)
+		require.Equal(t, intents.StatusFailedTerminal, retry.Status, "the retry is not charged")
+		var evidence map[string]any
+		require.NoError(t, json.Unmarshal(retry.ResultEvidence, &evidence))
+		require.Equal(t, true, evidence["not_executed"], "settled as not charged")
+		require.NotContains(t, evidence, "submitted_at", "nothing was marked as sent")
+		require.NotNil(t, retry.LastFailureReason)
+		require.Contains(t, *retry.LastFailureReason, "relevance window passed")
+		require.Len(t, p.charges(), charges, "the card is not charged after the window")
+	})
+	t.Run("OR-J16-S214/a-held-retry-released-after-its-window-expires-and-its-case-ends", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		fleet := skippedNMIRenewal(t, a, p, sub)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+		// The retry's first run stalls on its schedule read, which then fails.
+		var stalled atomic.Bool
+		arrived, release := make(chan struct{}), make(chan struct{})
+		p.core.Intercept(scheduleRecordRead(sub), func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if !stalled.CompareAndSwap(false, true) {
+				return serve(), nil
+			}
+			close(arrived)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}, Request: r}, nil
+		})
+		var unstall sync.Once
+		defer unstall.Do(func() { close(release) })
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		select {
+		case <-arrived:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the queued retry never read its schedule")
+		}
+		retry := recoveryRetry(t, a, sub.ID)
+		require.Equal(t, intents.StatusInFlight, retry.Status, "the stalled read is the retry's own")
+		// Its executor is silent past its lease: the retry is read back, and
+		// as nothing was submitted it may run again.
+		lapseLease(t, a.world, retry.ID)
+		retry, err := runner.Store.PrepareDispatch(ctx, retry.ID, a.clock.Now())
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, retry.Status)
+		retry, err = runner.VerifyByID(ctx, retry.ID)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusFailedRetryable, retry.Status, "an unsubmitted retry may run again")
+		// The merchant holds its rebills. The stalled run's failed read lands
+		// after its claim lapsed: it is kept beside the retry, not applied.
+		setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+		unstall.Do(func() { close(release) })
+		require.Eventually(t, func() bool {
+			row, err := runner.Store.Get(ctx, retry.ID)
+			return err == nil && strings.Contains(string(row.ResultEvidence), "fenced_outcomes")
+		}, 20*time.Second, 20*time.Millisecond, "the stalled run finishes")
+		// Its next run meets the hold: it waits on it, tried once, unsent.
+		advanceTo(a.world, retry.NextAttemptAt)
+		require.Eventually(t, func() bool {
+			driveOperations(t, fleet)
+			row, err := runner.Store.Get(ctx, retry.ID)
+			return err == nil && row.BlockedBy != nil
+		}, 20*time.Second, 50*time.Millisecond, "the held rebills block the retry")
+		retry, err = runner.Store.Get(ctx, retry.ID)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusPending, retry.Status)
+		require.Equal(t, string(blocks.MerchantRebills), *retry.BlockedBy)
+		require.EqualValues(t, 1, retry.Attempts, "tried once before the hold")
+		require.NotEmpty(t, fencedOutcomes(t, retry))
+		require.True(t, retry.ExpiresAt.After(a.clock.Now()), "inside its window")
+		// The merchant lifts the hold after the window ends: the retry
+		// expires, never claimed again, and nothing reaches NMI.
+		require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
+		arrivals, charges := len(p.core.Arrivals()), len(p.charges())
+		advanceTo(a.world, retry.ExpiresAt.Add(time.Hour))
+		setControl(t, a.world, "rebills_held", false, a.alpha.MerchantID())
+		require.Eventually(t, func() bool {
+			driveOperations(t, fleet)
+			return intents.OperationTerminal(retryStatus(a, retry.ID))
+		}, 20*time.Second, 50*time.Millisecond, "the released retry ends")
+		retry, err = runner.Store.Get(ctx, retry.ID)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusExpired, retry.Status, "past its window the retry is not claimed")
+		require.EqualValues(t, 1, retry.Attempts, "nor tried again")
+		require.Len(t, p.core.Arrivals(), arrivals, "no request reaches NMI")
+		// Its case ends: the due pass no longer waits on the retry, and
+		// queues no other.
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, a, sub.ID, "unverified")
+		require.Len(t, p.charges(), charges, "the card is never charged after the window")
+		var retries int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE subscription_id = $1 AND intent_type = 'manual_rebill'", sub.ID.UUID()).Scan(&retries))
+		require.Equal(t, 1, retries)
+	})
+}
+
+// skippedNMIRenewal is sub's renewal NMI's schedule skipped, a day overdue:
+// the fleet's first pass hands it to dunning, past_due, and its next queues
+// the case's recovery retry.
+func skippedNMIRenewal(t *testing.T, a *authorityWorld, p *nmiJournal, sub *billing.Subscription) *river.Client[pgx.Tx] {
+	t.Helper()
+	due := *sub.CurrentPeriodEndsAt
+	p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+	a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+	fleet := hostFleet(t, a.world)
+	fleet.PeriodicJobs().Clear()
+	require.NoError(t, a.engine.Start(t.Context()))
+	require.NoError(t, fleet.Start(t.Context()))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	subscriptionState(t, a, sub.ID, "past_due")
+	return fleet
+}
+
+// scheduleRecordRead matches a read of sub's NMI schedule record, which a
+// recovery retry makes before it charges.
+func scheduleRecordRead(sub *billing.Subscription) func(*http.Request) bool {
+	path := "/subscriptions/" + *sub.RailSubscriptionID
+	return func(r *http.Request) bool { return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, path) }
+}
+
+// recoveryRetry is sub's one recovery retry, as stored.
+func recoveryRetry(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) gen.BillingProviderIntent {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE subscription_id = $1 AND intent_type = 'manual_rebill'", sub.UUID()).Scan(&id))
+	row, err := intents.NewStore(embedded.Graph(a.engine).Runtime.DB).Get(merchant.WithID(t.Context(), a.alpha.MerchantID()), id)
+	require.NoError(t, err)
+	return row
+}
+
+// retryStatus is operation id's stored status, "" when it cannot be read.
+func retryStatus(a *authorityWorld, id uuid.UUID) string {
+	var status string
+	if err := a.pool.QueryRow(context.Background(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE id = $1", id).Scan(&status); err != nil {
+		return ""
+	}
+	return status
 }
 
 // subscriptionConvergeJob is the convergence a subscription's provider
