@@ -153,10 +153,13 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 			}
 		}
 		// What gates closed holding is named by their Close; anything missing
-		// beyond it was lost without a word.
+		// beyond it was lost without a word. Raw events collapse a copy on
+		// event_id when merged, so FINAL counts each event once and the rows
+		// as stored show a copy only until a merge; the summing rollups keep
+		// any copy for good (checkRollups).
 		unsent := w.Counters["unsent_at_close|"+slug]
 		w.check("stored-once/"+slug, missing == 0 && extra == 0 && raw[slug] == kept && amountGap == 0,
-			"captured %d, stored %d under FINAL (%d raw); missing %d, extra %d, amount difference %d micros; gates closed with %d unsent, %d missing beyond them",
+			"captured %d, stored %d under FINAL (%d rows as stored); missing %d, extra %d, amount difference %d micros; gates closed with %d unsent, %d missing beyond them",
 			captured, kept, raw[slug], missing, extra, amountGap, unsent, max(0, missing-unsent))
 	}
 	e.checkRollups(ctx, w, schema, bySlug, final)
@@ -173,35 +176,43 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 // charged quantity and its amount at the plan's unit price.
 type storedEvents struct{ n, quantity, amount int64 }
 
-// checkRollups compares each merchant's usage_history with its raw events,
-// both under FINAL: the events' rows count them, the charges' rows sum
-// their quantities.
+// checkRollups compares each merchant's summing rollups, read as stored (no
+// FINAL: they sum and keep no event id), with its raw events under FINAL:
+// usage_periods and usage_history each count every event once (their
+// no-meter rows) and sum the charges' quantities. A delivery a table took
+// twice stays in its sums whatever merges did to the raw copy.
 func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, bySlug map[string]string, final map[string]map[string]storedEvents) {
-	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), sumIf(requests, meter = ''), sumIf(quantity, meter != '') FROM `"+schema+"`.usage_history FINAL GROUP BY merchant_id")
-	if err != nil {
-		w.fail("rollups: %v", err)
-		return
-	}
 	type sums struct{ requests, quantity int64 }
-	got := map[string]sums{}
-	for rows.Next() {
-		var m string
+	want := map[string]sums{}
+	for _, slug := range bySlug {
 		var s sums
-		if err := rows.Scan(&m, &s.requests, &s.quantity); err != nil {
-			w.fail("rollups: %v", err)
-			break
+		for _, f := range final[slug] {
+			s.requests += f.n
+			s.quantity += f.quantity
 		}
-		got[bySlug[m]] = s
+		want[slug] = s
 	}
-	_ = rows.Close()
-	for _, slug := range slices.Sorted(maps.Values(bySlug)) {
-		var want sums
-		for _, s := range final[slug] {
-			want.requests += s.n
-			want.quantity += s.quantity
+	for _, table := range []string{"usage_periods", "usage_history"} {
+		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), toInt64(sumIf(quantity, meter != '')) FROM `"+schema+"`."+table+" GROUP BY merchant_id")
+		if err != nil {
+			w.fail("rollups: %s: %v", table, err)
+			continue
 		}
-		w.check("rollups-equal-raw/"+slug, got[slug] == want, "usage_history %d events, quantity %d; raw %d events, quantity %d",
-			got[slug].requests, got[slug].quantity, want.requests, want.quantity)
+		got := map[string]sums{}
+		for rows.Next() {
+			var m string
+			var s sums
+			if err := rows.Scan(&m, &s.requests, &s.quantity); err != nil {
+				w.fail("rollups: %s: %v", table, err)
+				break
+			}
+			got[bySlug[m]] = s
+		}
+		_ = rows.Close()
+		for _, slug := range slices.Sorted(maps.Values(bySlug)) {
+			w.check("rollups-equal-raw/"+table+"/"+slug, got[slug] == want[slug], "%s %d events, quantity %d; raw %d events, quantity %d",
+				table, got[slug].requests, got[slug].quantity, want[slug].requests, want[slug].quantity)
+		}
 	}
 }
 
@@ -396,6 +407,7 @@ const queryKinds = `multiIf(
   query ILIKE '%usage_events FINAL ARRAY JOIN%', 'forgiveness_shares',
   query ILIKE '%usage_events%', 'usage_events',
   query ILIKE '%limit_usage%', 'view_limit_usage',
+  query ILIKE '%usage_periods%', 'usage_periods',
   query ILIKE '%usage_history%', 'usage_history',
   'other')`
 
@@ -535,7 +547,8 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 			continue
 		}
 		var before int64
-		if err := e.ch.QueryRow(ctx, "SELECT sum(amount) FROM `"+schema+"`.usage_events FINAL WHERE merchant_id = "+uuidLit(seeds[slug].id.UUID())+
+		if err := e.ch.QueryRow(ctx, "SELECT toInt64(sum(arraySum(charges.quantity))) * "+strconv.FormatInt(e.plan.UnitPrice, 10)+
+			" FROM `"+schema+"`.usage_events FINAL WHERE merchant_id = "+uuidLit(seeds[slug].id.UUID())+
 			" AND customer_id = "+uuidLit(g.CustomerID.UUID())+" AND occurred_at < "+timeLit(*g.ExpiresAt)).Scan(&before); err != nil {
 			w.fail("usage before lapse: %v", err)
 			continue

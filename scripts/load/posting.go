@@ -303,14 +303,13 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	spread := max(int64(now.Sub(from).Seconds())-60, 1)
 	back := fmt.Sprintf("toIntervalSecond(number %% %d)", spread)
 	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_intake (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, "+
-		"stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, day_at, dimensions, metadata, amount, stated, charged, forgiven, "+
-		"`charges.meter`, `charges.cell`, `charges.print`, `charges.quantity`, `charges.stated`) "+
+		"stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
+		"`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, `charges.amount`, `charges.discount`) "+
 		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, source, concat(source_id, '-', toString(number)), "+
-		"stream_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, ingested_at, period_starts_at, toStartOfDay(toDateTime(occurred_at - %[2]s, 'UTC')), "+
-		"dimensions, metadata, toInt64(arraySum(charges.quantity)) * %[3]d, stated, charged, forgiven, "+
-		"charges.meter, charges.cell, charges.print, charges.quantity, charges.stated "+
-		"FROM `%[1]s`.usage_events AS src CROSS JOIN numbers(%[4]d) AS num WHERE src.merchant_id = toUUID('%[5]s') AND src.customer_id = toUUID('%[6]s')",
-		database, back, e.plan.UnitPrice, n, merchant, customer)
+		"stream_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
+		"charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated, charges.amount, charges.discount "+
+		"FROM `%[1]s`.usage_events AS src CROSS JOIN numbers(%[3]d) AS num WHERE src.merchant_id = toUUID('%[4]s') AND src.customer_id = toUUID('%[5]s')",
+		database, back, n, merchant, customer)
 	if err := e.ch.Exec(ctx, q); err != nil {
 		return err
 	}
