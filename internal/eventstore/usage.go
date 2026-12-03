@@ -26,7 +26,7 @@ const (
 // the context's. usage_events keeps what was reported, its identity, its
 // pricing; Limits only feed the rollups.
 type UsageEvent struct {
-	// EventID is the intake identity: LeaseEventID of (merchant, lease, n), or
+	// EventID is the intake identity: StreamEventID of (merchant, stream, n), or
 	// RequestEventID of the request id.
 	EventID     uuid.UUID
 	CustomerID  billing.CustomerID
@@ -37,8 +37,8 @@ type UsageEvent struct {
 	Outcome     UsageOutcome
 	Source      string
 	SourceID    string
-	// LeaseID and N number a synced item; zero for a direct capture.
-	LeaseID        uuid.UUID
+	// StreamID and N number a synced item; zero for a direct capture.
+	StreamID       uuid.UUID
 	N              uint64
 	OccurredAt     time.Time
 	AdmittedAt     time.Time
@@ -77,7 +77,7 @@ type UsageLimit struct {
 }
 
 const insertUsage = "INSERT INTO {database}.usage_intake (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
-	"invoker_type, outcome, source, source_id, lease_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, " +
+	"invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, " +
 	"dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.print`, " +
 	"`charges.quantity`, `charges.stated`, `charges.amount`, `charges.discount`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
@@ -108,7 +108,7 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 			dimensions = map[string]int64{}
 		}
 		if err := batch.Append(uuid.UUID(mid), e.EventID, uuid.UUID(e.CustomerID), e.Currency, e.EventType, e.Invoker,
-			e.InvokerType, string(e.Outcome), e.Source, e.SourceID, e.LeaseID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
+			e.InvokerType, string(e.Outcome), e.Source, e.SourceID, e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
 			e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated, e.Charged, e.Forgiven,
 			c.meter, c.cell, c.print, c.quantity, c.stated, c.amount, c.discount, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
@@ -172,9 +172,11 @@ func limitColumns(in []UsageLimit) limits {
 // usageNamespace names usage events' intake identities.
 var usageNamespace = uuid.MustParse("6f1c5a3e-2b8d-5c4e-9a71-0d3e8b2f4c19")
 
-// LeaseEventID is the identity of a lease's usage item n, timed at the lease.
-func LeaseEventID(mid billing.MerchantID, lease uuid.UUID, n int64) uuid.UUID {
-	return uuidutil.DerivedV7(uuidutil.TimeOf(lease), usageNamespace, mid.String()+"/lease/"+lease.String()+"/"+strconv.FormatInt(n, 10))
+// StreamEventID is the identity of a usage stream's item n, timed at the
+// stream. "/lease/" is the name's first spelling, kept so an item's identity
+// never changes.
+func StreamEventID(mid billing.MerchantID, stream uuid.UUID, n int64) uuid.UUID {
+	return uuidutil.DerivedV7(uuidutil.TimeOf(stream), usageNamespace, mid.String()+"/lease/"+stream.String()+"/"+strconv.FormatInt(n, 10))
 }
 
 // RequestEventID is the identity of the capture of an admitted request, timed

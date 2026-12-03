@@ -110,7 +110,7 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // Customer reads one customer's limits: what usage took of them from its
 // consumptions and the event store (Events, else the one bound to Q's
 // transaction; Loaded when already read), the rest from PostgreSQL.
-// ExceptLease leaves one lease's usage holds out of what it reads as held.
+// ExceptStream leaves one stream's usage holds out of what it reads as held.
 // Exact reads the store with Pending, the customer's usage awaiting
 // delivery under the caller's lock, instead of refusing while it waits.
 // Tiers are the customer's trust tiers in every currency, the default
@@ -127,7 +127,7 @@ type Customer struct {
 	CurrencyTiers map[string]string
 	Period        PeriodFunc
 	Now           time.Time
-	ExceptLease   *uuid.UUID
+	ExceptStream  *uuid.UUID
 }
 
 // group is where a limit's line is chosen: the limits on one named meter
@@ -446,7 +446,7 @@ func (c Customer) standing(ctx context.Context, def Definition, members []Defini
 }
 
 func (c Customer) holder() Holder {
-	return Holder{Q: c.Q, Events: c.Events, Loaded: c.Loaded, Exact: c.Exact, Pending: c.Pending, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, ExceptLease: c.ExceptLease}
+	return Holder{Q: c.Q, Events: c.Events, Loaded: c.Loaded, Exact: c.Exact, Pending: c.Pending, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, ExceptStream: c.ExceptStream}
 }
 
 // Applies reports whether def counts a request in currency of eventType

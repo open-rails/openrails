@@ -184,7 +184,7 @@ func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchant
 	for _, t := range totals {
 		period := t.PeriodStartsAt.UTC()
 		switch {
-		case t.LeaseID == uuid.Nil:
+		case t.StreamID == uuid.Nil:
 			posted.add(period, t)
 		case !everything && !(t.LapseAt.Before(cut) && period.Before(cut)):
 			left = true

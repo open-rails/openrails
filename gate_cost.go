@@ -86,7 +86,7 @@ func admitRequest(p billing.AdmitParams) request {
 	return request{usage: &limits.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Dimensions: p.Usage.Dimensions, Metadata: p.Usage.Metadata}, stated: p.Usage.Amount}
 }
 
-func usageRequest(u billing.LeaseUsage) request {
+func usageRequest(u billing.UsageItem) request {
 	return request{usage: &limits.Usage{EventType: u.EventType, Dimensions: u.Dimensions, Metadata: u.Metadata}, stated: u.Amount}
 }
 

@@ -227,10 +227,10 @@ func TestLimitDecisions(t *testing.T) {
 		// the balance alike: a hold lasts a moment, so the sync takes it rather
 		// than failing every customer the gate serves, and a view still answers.
 		for _, amount := range []int64{most, bound} {
-			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount},
+			syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount},
 				{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Amount: amount}}})
 		}
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{workView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
 		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "the usage holds fill the limit")
 		require.EqualValues(t, 2*bound, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Held, "each balance hold claims at most the bound")
 
@@ -238,11 +238,11 @@ func TestLimitDecisions(t *testing.T) {
 		// refused alone; the next settles.
 		other := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, other, "plan", 24)
-		work := func(id string, units int64) billing.LeaseUsage {
-			return billing.LeaseUsage{CustomerID: other, Invoker: other.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		work := func(id string, units int64) billing.UsageItem {
+			return billing.UsageItem{CustomerID: other, Invoker: other.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 				EventType: "work", Dimensions: map[string]int64{"units": units}, Amount: ptr(int64(0)), Source: "critical", SourceID: id}
 		}
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, work("most", most), work("one", 1))})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, work("most", most), work("one", 1))})
 		require.Len(t, out.Usage.Refused, 1)
 		require.EqualValues(t, 1, out.Usage.Refused[0].N)
 		require.Equal(t, billing.CodeInvalidParam, out.Usage.Refused[0].Error.Code)
@@ -498,7 +498,7 @@ func TestLimitDecisions(t *testing.T) {
 		}
 		euro := usageInput(customer, "euro", 4)
 		euro.Currency, euro.EventType = "EUR", "euro-compute"
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "dollar", 5), euro)...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "dollar", 5), euro)...)
 		require.EqualValues(t, 100_000_000, customerLimit(t, w.alpha, customer, "hourly").Used,
 			"50 USD and 40 EUR at 1.25 settle in the USD tier's limit")
 		// The EUR tier's grant counts the request; both tiers' limits on the
@@ -524,7 +524,7 @@ func TestLimitDecisions(t *testing.T) {
 		setTierSpendLimit(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		view := func() (*billing.LimitSet, billing.ViewLimit) {
 			t.Helper()
-			out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+			out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 			set := out.LimitSets[0]
 			require.Nil(t, set.Refusal)
 			require.Contains(t, set.Limits, "hourly")
@@ -539,7 +539,7 @@ func TestLimitDecisions(t *testing.T) {
 		// once.
 		failed := usageInput(customer, "owed", 0)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(20_000_001))
-		settleUsage(t, a.alpha, newLease(), numbered(1, failed)...)
+		settleUsage(t, a.alpha, newStream(), numbered(1, failed)...)
 		require.EqualValues(t, 20_000_000, owed(t, a.alpha, customer))
 		set, _ = view()
 		require.Zero(t, set.CreditLine)
@@ -554,7 +554,7 @@ func TestLimitDecisions(t *testing.T) {
 
 		// Another gate's $20 of open requests fills the window while the line
 		// has room.
-		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(),
+		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(),
 			Holds: []billing.UsageHold{{CustomerID: customer, Limit: window.Limit, Unit: window.Unit, Amount: 20_000_000}}})
 		set, window = view()
 		require.EqualValues(t, 20_000_000, window.Held)

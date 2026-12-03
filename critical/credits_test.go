@@ -34,19 +34,19 @@ func TestCredits(t *testing.T) {
 
 		// A gate's hold on the balance names its currency and moves no money;
 		// the usage that settles takes its place.
-		lease := newLease()
-		_, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "balance", Unit: "units", Amount: 600}}})
+		stream := newStream()
+		_, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "balance", Unit: "units", Amount: 600}}})
 		require.Equal(t, "holds[0].unit", *requireCode(t, err, billing.CodeInvalidParam).Param)
-		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Holds: balanceHold(customer, 600)})
+		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: balanceHold(customer, 600)})
 		balance(t, w.alpha, customer, 1000, 0, 1000)
-		item := numbered(1, billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		item := numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 			EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(int64(450)), Source: "critical", SourceID: "reserved-work"})
-		out := settleUsage(t, w.alpha, lease, item...)
+		out := settleUsage(t, w.alpha, stream, item...)
 		require.EqualValues(t, 1, out.Usage.ThroughN)
 		// The 450 is pending, off what the customer may spend at once; the
 		// ledger has not moved.
 		balance(t, w.alpha, customer, 550, 450, 1000)
-		out = settleUsage(t, w.alpha, lease, item...)
+		out = settleUsage(t, w.alpha, stream, item...)
 		require.EqualValues(t, 1, out.Usage.ThroughN)
 		balance(t, w.alpha, customer, 550, 450, 1000)
 		// A billing pass within the day posts nothing; the next day's posts it.

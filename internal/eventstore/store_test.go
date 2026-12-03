@@ -15,10 +15,11 @@ func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 6 || migrations[0].Name != "0001_usage.sql" || migrations[1].Name != "0002_usage_intake.sql" ||
+	if len(migrations) != 7 || migrations[0].Name != "0001_usage.sql" || migrations[1].Name != "0002_usage_intake.sql" ||
 		migrations[2].Name != "0003_usage_history_hours.sql" || migrations[3].Name != "0004_usage_history_order.sql" ||
 		migrations[4].Version != 5 || migrations[4].Name != "0005_usage_history_quarter_hours.sql" ||
-		migrations[5].Version != 6 || migrations[5].Name != "0006_drop_usage_quantities.sql" {
+		migrations[5].Version != 6 || migrations[5].Name != "0006_drop_usage_quantities.sql" ||
+		migrations[6].Version != 7 || migrations[6].Name != "0007_usage_stream_id.sql" {
 		t.Fatalf("migrations = %+v", migrations)
 	}
 	s := &Store{database: "critical_x"}

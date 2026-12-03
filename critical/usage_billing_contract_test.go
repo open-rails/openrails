@@ -178,7 +178,7 @@ func meterIn(t *testing.T, client *openrails.Client, currency catalog.Currency, 
 	require.NoError(t, err)
 }
 
-func usageIn(customer billing.CustomerID, currency catalog.Currency, id string, units int64) billing.LeaseUsage {
+func usageIn(customer billing.CustomerID, currency catalog.Currency, id string, units int64) billing.UsageItem {
 	in := usageInput(customer, id, units)
 	in.Currency, in.EventType = currency, "compute-"+strings.ToLower(string(currency))
 	return in
@@ -561,7 +561,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, false)
 		// $30 reaches the credit line: the account is checked at once, and no
 		// pass runs before the archive.
-		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Close: true, Usage: numbered(1, usageInput(customer, "pulled-forward", 3))})
+		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Close: true, Usage: numbered(1, usageInput(customer, "pulled-forward", 3))})
 		exported := usageDueAt(t, a.world, customer)
 		require.NotNil(t, exported)
 		require.False(t, exported.After(a.clock.Now()), "the crossing checks it at once, before its bill date")
@@ -880,7 +880,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		p.money(t, 1, 3000)
 		// A $1,500 request is within the dollar line, which the yen cap does
 		// not bind.
-		out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		set := out.LimitSets[0]
 		require.Nil(t, set.Refusal)
 		require.GreaterOrEqual(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining+set.CreditLine, int64(1_500_000_000))
@@ -901,7 +901,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "the customer's policy has no grace")
-		out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.NotNil(t, out.LimitSets[0].Refusal)
 		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.LimitSets[0].Refusal.DenyCode)
 	})

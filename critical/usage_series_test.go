@@ -67,7 +67,7 @@ func TestUsageSeries(t *testing.T) {
 		// 01:30 before the clocks fall back and 01:30 after, an hour apart.
 		before, after := usageInput(customer, "before", 2), usageInput(customer, "after", 3)
 		before.OccurredAt, after.OccurredAt = day.Add(90*time.Minute), day.Add(150*time.Minute)
-		settleUsage(t, w.alpha, leaseMintedAt(w.clock.Now()), numbered(1, before, after)...)
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), numbered(1, before, after)...)
 
 		series, err := w.alpha.GetUsageSeries(t.Context(), customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
 			Timezone: "America/New_York", From: day, To: next})
@@ -102,7 +102,7 @@ func TestUsageSeries(t *testing.T) {
 		base := w.clock.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
 		late, early := usageInput(customer, "late-evening", 2), usageInput(customer, "after-midnight", 3)
 		late.OccurredAt, early.OccurredAt = base.Add(18*time.Hour+15*time.Minute), base.Add(18*time.Hour+45*time.Minute)
-		settleUsage(t, w.alpha, newLease(), numbered(1, late, early)...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, late, early)...)
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT uniqExact(bucket_at) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"), "two quarter hours")
 
 		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, Timezone: "Asia/Kolkata",
@@ -142,7 +142,7 @@ func TestUsageSeries(t *testing.T) {
 		used := w.clock.Now().UTC()
 		app, phone := usageInput(customer, "app", 2), usageInput(customer, "phone", 3)
 		app.Invoker, phone.Invoker = "app", "phone"
-		settleUsage(t, w.alpha, leaseMintedAt(used), numbered(1, app, phone)...)
+		settleUsage(t, w.alpha, streamMintedAt(used), numbered(1, app, phone)...)
 		w.clock.Advance(121 * 24 * time.Hour)
 		require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE `"+w.schema+"`.usage_events MATERIALIZE TTL SETTINGS mutations_sync = 2"))
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "the raw events expired")
@@ -199,7 +199,7 @@ func TestUsageSeries(t *testing.T) {
 		a := newAuthorityWorld(t)
 		usageMeter(t, a.alphaRemote, 100)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
-		settleUsage(t, a.alphaRemote, newLease(), numbered(1, usageInput(alice, "alice-own", 2), usageInput(bob, "bob-own", 3))...)
+		settleUsage(t, a.alphaRemote, newStream(), numbered(1, usageInput(alice, "alice-own", 2), usageInput(bob, "bob-own", 3))...)
 		read := func(token string, extra url.Values) billing.UsageSeries {
 			t.Helper()
 			q := url.Values{"currency": {"USD"}, "interval": {"day"}}
@@ -236,9 +236,9 @@ func TestUsageSeries(t *testing.T) {
 		w := newWorld(t, earlyInMonth)
 		pricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
 		customer, _ := fundedCustomer(t, w)
-		lease := newLease()
+		stream := newStream()
 		day := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "first", 8))...)
+		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "first", 8))...)
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
@@ -246,7 +246,7 @@ func TestUsageSeries(t *testing.T) {
 		// the second item is taken at no price and a discount of 20.
 		second := usageInput(customer, "second", 4)
 		second.OccurredAt = day.Add(time.Hour)
-		settleUsage(t, w.alpha, lease, numbered(2, second)...)
+		settleUsage(t, w.alpha, stream, numbered(2, second)...)
 		nextDay(w)
 		postDays(t, fleet)
 		w.clock.Advance(70 * 24 * time.Hour)
@@ -280,7 +280,7 @@ func TestUsageSeries(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		failed := usageInput(customer, "failed", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(70))
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "ok", 2), failed)...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "ok", 2), failed)...)
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT uniqExact(bucket_at) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"), "one row for the bucket's events")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"))
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT toUInt64(sum(failed_requests)) FROM {db}.usage_history WHERE merchant_id = {m}"))
@@ -308,7 +308,7 @@ func TestUsageSeries(t *testing.T) {
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := usageInput(customer, "late", 2)
 		late.OccurredAt, late.AdmittedAt = admitted, ptr(admitted)
-		settleUsage(t, w.alpha, leaseMintedAt(admitted), numbered(1, late)...)
+		settleUsage(t, w.alpha, streamMintedAt(admitted), numbered(1, late)...)
 		windows := func(where string) uint64 {
 			return storeCount(t, w, "SELECT count() FROM {db}.limit_usage WHERE merchant_id = {m} AND "+where)
 		}
@@ -318,7 +318,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Zero(t, rows)
 
 		// Usage admitted now counts toward the window it is in.
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "now", 1))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "now", 1))...)
 		require.EqualValues(t, 1, windows("1"))
 		require.Zero(t, windows(fmt.Sprintf("window_ends_at <= toDateTime64(%d, 6, 'UTC')", w.clock.Now().Unix())))
 		balance(t, w.alpha, customer, 700, 300, 1000)

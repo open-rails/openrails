@@ -31,7 +31,7 @@ func workView(customer billing.CustomerID) billing.ViewParams {
 }
 
 // viewOf is an answer's view of a customer.
-func viewOf(t *testing.T, out *billing.SyncLeasesResult, customer billing.CustomerID) billing.View {
+func viewOf(t *testing.T, out *billing.SyncUsageResult, customer billing.CustomerID) billing.View {
 	t.Helper()
 	for _, v := range out.Views {
 		if v.CustomerID == customer {
@@ -55,7 +55,7 @@ func lineOf(t *testing.T, v billing.View, limit string) billing.ViewLimit {
 }
 
 // quotaPlan is a lifetime quota of work units: a gate's usage holds on it
-// count while its lease is live.
+// count while its stream is live.
 const quotaPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -81,58 +81,58 @@ func grantQuota(t *testing.T, w *world, customer billing.CustomerID) {
 	grantLimitProduct(t, w.alpha, customer, "plan", 24)
 }
 
-func TestLeaseSyncs(t *testing.T) {
+func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S06/a-lost-reply-resends-a-gap-is-refused", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
-		lease := newLease()
+		stream := newStream()
 		first := numbered(1, usageInput(customer, "a", 1), usageInput(customer, "b", 1), usageInput(customer, "c", 1))
-		settleUsage(t, w.alpha, lease, first...)
+		settleUsage(t, w.alpha, stream, first...)
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		// The reply was lost: the gate resends its unacknowledged items with
 		// the next one, and only the new one settles.
-		out := settleUsage(t, w.alpha, lease, append(first, numbered(4, usageInput(customer, "d", 1))...)...)
+		out := settleUsage(t, w.alpha, stream, append(first, numbered(4, usageInput(customer, "d", 1))...)...)
 		require.EqualValues(t, 4, out.Usage.ThroughN)
 		balance(t, w.alpha, customer, 600, 400, 1000)
 		// A gap is refused and settles nothing; the item that fills it does.
-		gap := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(6, usageInput(customer, "f", 1))})
+		gap := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(6, usageInput(customer, "f", 1))})
 		require.EqualValues(t, 4, gap.Usage.ThroughN)
 		refused := refusedItem(t, gap, 6)
 		require.Equal(t, http.StatusConflict, refused.Status)
 		require.Equal(t, billing.CodeUsageOutOfOrder, refused.Error.Code)
 		balance(t, w.alpha, customer, 600, 400, 1000)
-		settleUsage(t, w.alpha, lease, numbered(5, usageInput(customer, "e", 1), usageInput(customer, "f", 1))...)
+		settleUsage(t, w.alpha, stream, numbered(5, usageInput(customer, "e", 1), usageInput(customer, "f", 1))...)
 		balance(t, w.alpha, customer, 400, 600, 1000)
 	})
 
-	t.Run("OR-J24-S07/a-new-process-resends-a-dead-leases-outbox-once", func(t *testing.T) {
+	t.Run("OR-J24-S07/a-new-process-resends-a-dead-streams-outbox-once", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
-		lease := newLease()
+		stream := newStream()
 		grantQuota(t, w, customer)
 		outbox := numbered(1, usageInput(customer, "a", 1), usageInput(customer, "b", 2), usageInput(customer, "c", 3))
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: outbox[:2], Views: []billing.ViewParams{computeView(customer)},
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: outbox[:2], Views: []billing.ViewParams{computeView(customer)},
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Usage.Refused)
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "quota").Held)
 		// The process dies with item 3 unsent and a request open; once the
-		// lease stops syncing its usage hold counts nowhere.
-		w.clock.Advance(limits.LeaseLifetime + time.Second)
+		// stream stops syncing its usage hold counts nowhere.
+		w.clock.Advance(limits.StreamLifetime + time.Second)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		// Its successor resends the outbox against the dead lease with close:
+		// Its successor resends the outbox against the dead stream with close:
 		// the first two answer their receipts, the third settles as late
 		// usage, and the close clears its usage holds for good.
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: outbox, Close: true})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: outbox, Close: true})
 		require.EqualValues(t, 3, out.Usage.ThroughN)
 		require.Empty(t, out.Usage.Refused)
-		require.False(t, out.Lease.ExpiresAt.After(w.clock.Now()), "a closed lease has ended")
+		require.False(t, out.Stream.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
 		balance(t, w.alpha, customer, 400, 600, 1000)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
-		again := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: outbox})
+		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: outbox})
 		require.Empty(t, again.Usage.Refused)
 		balance(t, w.alpha, customer, 400, 600, 1000)
 	})
@@ -140,11 +140,11 @@ func TestLeaseSyncs(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
-		lease := newLease()
+		stream := newStream()
 		// A batch job numbers its items from its own cursor.
 		batch := numbered(9041, usageInput(customer, "row-9041", 1), usageInput(customer, "row-9042", 1))
-		settleUsage(t, w.alpha, lease, batch...)
-		out := settleUsage(t, w.alpha, lease, batch...)
+		settleUsage(t, w.alpha, stream, batch...)
+		out := settleUsage(t, w.alpha, stream, batch...)
 		require.EqualValues(t, 9042, out.Usage.ThroughN)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		fleet := startFleet(t, w)
@@ -164,12 +164,12 @@ func TestLeaseSyncs(t *testing.T) {
 			PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}}}, Currency: "USD"},
 		)
 		require.NoError(t, err)
-		items := make([]billing.LeaseUsage, 1000)
+		items := make([]billing.UsageItem, 1000)
 		for i := range items {
-			items[i] = billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			items[i] = billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 				EventType: "chat", Dimensions: map[string]int64{"input_tokens": 1234}, Source: "critical", SourceID: fmt.Sprintf("req-%d", i)}
 		}
-		settleUsage(t, w.alpha, newLease(), numbered(1, items...)...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, items...)...)
 		// 1,234,000 tokens at $0.15 per million.
 		balance(t, w.alpha, customer, 1_000_000-185_100, 185_100, 1_000_000)
 	})
@@ -192,10 +192,10 @@ func TestLeaseSyncs(t *testing.T) {
 		fund(t, w.alpha, periods, "periods", 1000)
 		now := w.clock.Now().UTC()
 		start := time.Unix(now.Unix()-now.Unix()%(30*24*3600), 0).UTC()
-		late := billing.LeaseUsage{CustomerID: periods, Invoker: periods.String(), Currency: "USD", EventType: "graduated", Dimensions: map[string]int64{"units": 8}, Source: "critical", SourceID: "late", OccurredAt: start.Add(-time.Hour)}
+		late := billing.UsageItem{CustomerID: periods, Invoker: periods.String(), Currency: "USD", EventType: "graduated", Dimensions: map[string]int64{"units": 8}, Source: "critical", SourceID: "late", OccurredAt: start.Add(-time.Hour)}
 		current := late
 		current.SourceID, current.OccurredAt = "current", time.Time{}
-		settleUsage(t, w.alpha, newLease(), numbered(1, late, current)...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, late, current)...)
 		balance(t, w.alpha, periods, 1000-16, 16, 1000)
 	})
 
@@ -203,11 +203,11 @@ func TestLeaseSyncs(t *testing.T) {
 		w := newWorld(t, earlyInMonth)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
-		lease := newLease()
-		settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "a", 2))...)
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "a", 2))...)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		// Until it posts, the usage is pending: a view leaves what remains.
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{computeView(customer)}})
 		require.EqualValues(t, 800, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
 
 		// A top-up posts nothing: the usage stays pending.
@@ -215,7 +215,7 @@ func TestLeaseSyncs(t *testing.T) {
 		fund(t, w.alpha, customer, "top-up", 500)
 		balance(t, w.alpha, customer, 1300, 200, 1500)
 		require.Empty(t, usageDeductions(t, w.alpha, customer))
-		settleUsage(t, w.alpha, lease, numbered(2, usageInput(customer, "b", 1))...)
+		settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "b", 1))...)
 		balance(t, w.alpha, customer, 1200, 300, 1500)
 
 		// The day's usage posts once, after the day ends.
@@ -243,9 +243,9 @@ func TestLeaseSyncs(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		// Gates decide on views that lag settled usage by a few syncs: usage
 		// can settle past zero. It is pending, and the balance shows it.
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "past-zero", 15))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "past-zero", 15))...)
 		balance(t, w.alpha, customer, -500, 1500, 1000)
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
 		// The posting takes the balance and leaves the rest owed.
 		fleet := startFleet(t, w)
@@ -263,88 +263,88 @@ func TestLeaseSyncs(t *testing.T) {
 		applyLimits(t, w.alpha, unitPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
-		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(customer, "opens", 1))...)
-		gates := make([]billing.LeaseID, 10)
+		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "opens", 1))...)
+		gates := make([]billing.UsageStreamID, 10)
 		for i := range gates {
-			gates[i] = newLease()
-			out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: gates[i], Views: []billing.ViewParams{workView(customer)}})
+			gates[i] = newStream()
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: gates[i], Views: []billing.ViewParams{workView(customer)}})
 			require.NotNil(t, out.LimitSets[0])
 			require.Nil(t, out.LimitSets[0].Refusal)
 			require.Contains(t, out.LimitSets[0].Limits, "quota")
 			require.EqualValues(t, 99, lineOf(t, viewOf(t, out, customer), "quota").Remaining, "each process sees what is left")
-			require.Equal(t, i+2, out.Gates, "every live lease counts, the batch job's too")
+			require.Equal(t, i+2, out.Gates, "every live stream counts, the batch job's too")
 		}
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held, "views reserve nothing")
 
 		// A batch settles 95 units: each process's next view shows it.
-		settleUsage(t, w.alpha, newLease(), numbered(1, workReport(customer, "batch", 95))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "batch", 95))...)
 		for _, gate := range gates {
-			out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: gate, Views: []billing.ViewParams{workView(customer)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: gate, Views: []billing.ViewParams{workView(customer)}})
 			line := lineOf(t, viewOf(t, out, customer), "quota")
 			require.EqualValues(t, 96, line.Used)
 			require.EqualValues(t, 4, line.Remaining)
 		}
 	})
-	t.Run("OR-J24-S16/a-closed-lease-settles-and-clears-its-usage-holds", func(t *testing.T) {
+	t.Run("OR-J24-S16/a-closed-stream-settles-and-clears-its-usage-holds", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		grantQuota(t, w, customer)
-		lease := newLease()
-		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Holds: quotaHold(customer, 200)})
+		stream := newStream()
+		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
 		require.EqualValues(t, 200, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// A sync with close settles its usage, then clears its usage holds
 		// and ends it, long before it would expire.
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(1, usageInput(customer, "last", 1)), Close: true})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(1, usageInput(customer, "last", 1)), Close: true})
 		require.EqualValues(t, 1, out.Usage.ThroughN)
 		require.Empty(t, out.Usage.Refused)
-		require.False(t, out.Lease.ExpiresAt.After(w.clock.Now()), "a closed lease has ended")
+		require.False(t, out.Stream.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 900, 100, 1000)
 
-		// Usage against a closed lease still settles, in full, and its usage
+		// Usage against a closed stream still settles, in full, and its usage
 		// holds stay clear.
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(2, usageInput(customer, "late", 1)),
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, usageInput(customer, "late", 1)),
 			Holds: quotaHold(customer, 100)})
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 800, 200, 1000)
-		again := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Close: true})
+		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		require.EqualValues(t, 2, again.Usage.ThroughN)
-		require.Equal(t, out.Lease.ExpiresAt, again.Lease.ExpiresAt, "a lease closes once")
+		require.Equal(t, out.Stream.ExpiresAt, again.Stream.ExpiresAt, "a stream closes once")
 	})
 
 	t.Run("OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
-		// The shape a batch reporter sends: a lease id and numbered usage,
+		// The shape a batch reporter sends: a stream id and numbered usage,
 		// nothing else.
-		lease := newLease()
+		stream := newStream()
 		items := numbered(1, usageInput(customer, "fee-1", 1), usageInput(customer, "fee-2", 2))
-		out, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+		out, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		require.Empty(t, out.Usage.Refused)
 		require.Empty(t, out.Views)
 		require.Empty(t, out.LimitSets)
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		again, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+		again, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, again.Usage.ThroughN)
 		require.Empty(t, again.Usage.Refused, "a resend answers its receipt")
 		changed := items[1]
 		changed.Dimensions = map[string]int64{"units": 3}
-		out, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: []billing.LeaseUsage{items[0], changed}})
+		out, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{items[0], changed}})
 		require.NoError(t, err)
 		require.Len(t, out.Usage.Refused, 1)
 		require.Equal(t, billing.CodeIdempotencyKeyReused, refusedItem(t, out, 2).Error.Code)
 		require.Equal(t, http.StatusUnprocessableEntity, out.Usage.Refused[0].Status)
 		require.Equal(t, "usage[1]", *out.Usage.Refused[0].Error.Param)
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: []billing.LeaseUsage{changed}})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}})
 		require.Len(t, out.Usage.Refused, 1)
 		refused := refusedItem(t, out, 2)
 		require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
@@ -352,7 +352,7 @@ func TestLeaseSyncs(t *testing.T) {
 		require.Equal(t, "usage item 2 was settled with other terms", refused.Error.Message)
 		require.Equal(t, "usage[0]", *refused.Error.Param)
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: items[:1]})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items[:1]})
 		require.Empty(t, out.Usage.Refused)
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
@@ -368,8 +368,8 @@ func TestLeaseSyncs(t *testing.T) {
 		attributed.Invoker = "apiKey:customer"
 		work := usageInput(customer, "attributed", 2)
 		work.Invoker = attributed.Invoker
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{
-			LeaseID: newLease(), Usage: numbered(1, usageInput(customer, "batch", 3), work),
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{
+			StreamID: newStream(), Usage: numbered(1, usageInput(customer, "batch", 3), work),
 			Views: []billing.ViewParams{computeView(customer), attributed},
 		})
 		require.Empty(t, out.Usage.Refused)
@@ -389,12 +389,12 @@ func TestLeaseSyncs(t *testing.T) {
 		plain, _ := fundedCustomer(t, w)
 		gold, _ := fundedCustomer(t, w)
 		setCustomerTier(t, w, gold, "JPY", "gold")
-		lease := newLease()
+		stream := newStream()
 		items := numbered(1, usageInput(gold, "gold", 2))
-		_, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+		_, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err, "the missing conversion leaves capture retryable")
 		balance(t, w.alpha, gold, 1000, 0, 1000)
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(plain, "plain", 1))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(plain, "plain", 1))...)
 
 		btc := computeView(plain)
 		btc.Currency = "BTC"
@@ -402,7 +402,7 @@ func TestLeaseSyncs(t *testing.T) {
 		agent.InvokerType = "agent"
 		goldJPY := computeView(gold)
 		goldJPY.Currency, goldJPY.EventType = "JPY", nil
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{
 			btc, agent, computeView(gold), goldJPY, computeView(plain),
 		}})
 		require.Len(t, out.RefusedViews, 3)
@@ -419,8 +419,8 @@ func TestLeaseSyncs(t *testing.T) {
 		fx.down.Store(false)
 		// The successful production refresh clears the cached upstream failure.
 		require.NoError(t, engine.Graph(w.engine).Runtime.FXProvider.Refresh(t.Context()))
-		settleUsage(t, w.alpha, lease, items...)
-		settleUsage(t, w.alpha, lease, items...)
+		settleUsage(t, w.alpha, stream, items...)
+		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, gold, 800, 200, 1000)
 		require.EqualValues(t, 2, customerLimit(t, w.alpha, gold, "hourly").Used, "one capture of 200 USD native units at a 1:1 rate is 2 JPY native units")
 	})
@@ -437,7 +437,7 @@ func TestLeaseSyncs(t *testing.T) {
 		w.clock.Advance(2 * time.Second)
 		before, after := usageInput(customer, "before", 1), usageInput(customer, "after", 2)
 		before.AdmittedAt, after.AdmittedAt = ptr(boundary.Add(-time.Millisecond)), ptr(boundary)
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, before, after), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, before, after), Views: []billing.ViewParams{computeView(customer)}})
 		require.Empty(t, out.Usage.Refused)
 		line := lineOf(t, viewOf(t, out, customer), "weekly")
 		require.True(t, line.WindowStartsAt.Equal(boundary))
@@ -448,8 +448,8 @@ func TestLeaseSyncs(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
-		lease := newLease()
-		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease})
+		stream := newStream()
+		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream})
 		// A host transaction holds the customer's spend lock.
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
@@ -459,7 +459,7 @@ func TestLeaseSyncs(t *testing.T) {
 		// A sync holding the customer's usage for the first time takes no
 		// lock of the customer and so commits at once.
 		started := time.Now()
-		_, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Holds: quotaHold(customer, 200)})
+		_, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
 		require.NoError(t, err)
 		require.Less(t, time.Since(started), time.Second)
 		require.NoError(t, tx.Commit(t.Context()))

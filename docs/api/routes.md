@@ -256,7 +256,7 @@ The caller's none/read/update access to staff areas and effective application pe
 
 ## Programmatic (`/v1/app`)
 
-The host backend's own calls, with `RouteGroups.Programmatic`: an application the host's Auth admits, never a person, holding the route's permission. Each operation owns its durable replay: invoices use `Idempotency-Key`, lease syncs use the lease's item numbers and running charges use `reference`.
+The host backend's own calls, with `RouteGroups.Programmatic`: an application the host's Auth admits, never a person, holding the route's permission. Each operation owns its durable replay: invoices use `Idempotency-Key`, usage syncs use the stream's item numbers and running charges use `reference`.
 
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|
@@ -275,8 +275,8 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | GET | `/v1/app/running-charges` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `ListPage<RunningCharge>` |  |
 | GET | `/v1/app/limits` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `ListPage<CustomerLimit>` |  |
 | POST | `/v1/app/consumptions` | application | `merchant:usage:manage`<br>`root:usage:manage` | `ConsumeParams` | 201 `Consumption`<br>200 `Consumption` | `Idempotency-Key` |
-| POST | `/v1/app/consumptions/{id}/release` | application | `merchant:usage:manage`<br>`root:usage:manage` | — | 200 `Consumption` |  |
-| POST | `/v1/app/leases/sync` | application | `merchant:usage:manage`<br>`root:usage:manage` | `SyncLeasesParams` | 200 `SyncLeasesResult` | event store |
+| POST | `/v1/app/consumptions/{id}/reverse` | application | `merchant:usage:manage`<br>`root:usage:manage` | — | 200 `Consumption` |  |
+| POST | `/v1/app/usage/sync` | application | `merchant:usage:manage`<br>`root:usage:manage` | `SyncUsageParams` | 200 `SyncUsageResult` | event store |
 | GET | `/v1/app/events` | application | `merchant:events:read`<br>`root:events:read` | — | 200 `EventPage` |  |
 
 ## Provider webhooks

@@ -7,6 +7,7 @@ migration 0003_usage_history_hours.sql sha256:c84be3a33ab84dac5ea9fecc647b23559a
 migration 0004_usage_history_order.sql sha256:e8c9d41899fa752cc8a508bd8c191a0446e5a26e3d1a1417ecfcfd92429a6f6c
 migration 0005_usage_history_quarter_hours.sql sha256:225eb4b9da00de11ff3fe5e6a60e96cead472579f16ac507678bea479b9ac12c
 migration 0006_drop_usage_quantities.sql sha256:59246c13acc429b338b8c44aefd447917fd38d4f9b8b1c72928491bb71ceb258
+migration 0007_usage_stream_id.sql sha256:9f541ec8c0e91c8d53b40797cf332b00efe3ca63b2145ab4ec06f3c7206c5196
 
 table limit_usage
   engine ReplacingMergeTree ORDER BY (merchant_id, customer_id, limit_key, window_starts_at, event_id, contribution) TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + toIntervalDay(1) WHERE window_ends_at IS NOT NULL SETTINGS index_granularity = 1024
@@ -44,7 +45,7 @@ table usage_events
   column outcome Enum8('succeeded' = 1, 'failed' = 2)
   column source LowCardinality(String)
   column source_id String CODEC(ZSTD(1))
-  column lease_id UUID CODEC(ZSTD(1))
+  column stream_id UUID CODEC(ZSTD(1))
   column n UInt64 CODEC(ZSTD(1))
   column occurred_at DateTime64(6, 'UTC') CODEC(ZSTD(1))
   column admitted_at DateTime64(6, 'UTC') CODEC(ZSTD(1))
@@ -65,7 +66,7 @@ table usage_events
   column charges.discount Array(Int64) CODEC(ZSTD(1))
 
 materialized view usage_events_mv TO {database}.usage_events
-  SELECT merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, lease_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, toUInt8(empty(invoker) AND empty(metadata)) AS redacted, charges.meter, charges.cell, charges.print, charges.quantity, charges.stated, charges.amount, charges.discount FROM {database}.usage_intake
+  SELECT merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, toUInt8(empty(invoker) AND empty(metadata)) AS redacted, charges.meter, charges.cell, charges.print, charges.quantity, charges.stated, charges.amount, charges.discount FROM {database}.usage_intake
 
 table usage_history
   engine ReplacingMergeTree PARTITION BY toYYYYMM(bucket_at) ORDER BY (merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, bucket_at, event_id, contribution) SETTINGS index_granularity = 1024
@@ -105,7 +106,7 @@ table usage_intake
   column outcome Enum8('succeeded' = 1, 'failed' = 2)
   column source LowCardinality(String)
   column source_id String
-  column lease_id UUID
+  column stream_id UUID
   column n UInt64
   column occurred_at DateTime64(6, 'UTC')
   column admitted_at DateTime64(6, 'UTC')

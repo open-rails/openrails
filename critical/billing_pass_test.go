@@ -310,7 +310,7 @@ func TestBillingPass(t *testing.T) {
 		require.NoError(t, err)
 		fleet := quietFleet(t, w)
 		remaining := func() int64 {
-			out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 			return lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining
 		}
 		advanceTo(w, midnight.Add(-time.Second))
@@ -347,7 +347,7 @@ func TestBillingPass(t *testing.T) {
 		entered := eventsOf(t, a.alpha, "delinquency.entered")
 		require.Len(t, entered, 1, "the pass after its grace end tells it")
 		require.True(t, entered[0].OccurredAt.Equal(graceEnds), "dated at the grace end: %s", entered[0].OccurredAt)
-		out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.NotNil(t, out.LimitSets[0].Refusal, "a gate refuses a delinquent customer's requests")
 		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.LimitSets[0].Refusal.DenyCode)
 		require.Equal(t, graceEnds.Format(time.DateOnly), nextHour(graceEnds).Add(-time.Second).Format(time.DateOnly), "the same day as its grace end")

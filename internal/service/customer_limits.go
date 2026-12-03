@@ -265,7 +265,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, params bil
 			if prior[0].MeterKey != meter || prior[0].Units != quantity {
 				return apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key already consumed another meter or quantity")
 			}
-			out, err = consumption(ctx, reader, defs, params.CustomerID, meter, prior[0].ID, prior[0].Units, prior[0].CreatedAt, prior[0].ReleasedAt)
+			out, err = consumption(ctx, reader, defs, params.CustomerID, meter, prior[0].ID, prior[0].Units, prior[0].CreatedAt, prior[0].ReversedAt)
 			return err
 		}
 		meters, err := limits.Meters(ctx, q, mid.UUID())
@@ -299,11 +299,11 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, params bil
 	return out, created, nil
 }
 
-// ReleaseConsumption gives a consumption's units back: they count no
-// more. Releasing it again answers it as released. The release commits on
-// its own; the customer's lines are then read best effort, empty when they
-// cannot be (an event store out of reach must not undo a release).
-func (s *Service) ReleaseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
+// ReverseConsumption reverses a consumption: its units count no more.
+// Reversing it again answers it as reversed. The reversal commits on its
+// own; the customer's lines are then read best effort, empty when they
+// cannot be (an event store out of reach must not undo a reversal).
+func (s *Service) ReverseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
 	if id.IsZero() {
 		return nil, apperr.Invalidf("id is required").WithParam("id")
 	}
@@ -330,10 +330,10 @@ func (s *Service) ReleaseConsumption(ctx context.Context, id billing.Consumption
 			return err
 		}
 		now := s.now().UTC().Truncate(time.Microsecond)
-		if _, err := q.ReleaseConsumption(ctx, gen.ReleaseConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID(), ReleasedAt: now}); err != nil {
+		if _, err := q.ReverseConsumption(ctx, gen.ReverseConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID(), ReversedAt: now}); err != nil {
 			return err
 		}
-		// Read under the lock: a release that won a race keeps its instant.
+		// Read under the lock: a reversal that won a race keeps its instant.
 		rows, err = q.GetConsumption(ctx, gen.GetConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID()})
 		return err
 	})
@@ -342,8 +342,8 @@ func (s *Service) ReleaseConsumption(ctx context.Context, id billing.Consumption
 	}
 	r := rows[0]
 	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(r.CustomerID), Meter: r.MeterKey, Quantity: r.Units, ConsumedAt: ptrTime(r.CreatedAt.UTC())}
-	if r.ReleasedAt != nil {
-		out.ReleasedAt = ptrTime(r.ReleasedAt.UTC())
+	if r.ReversedAt != nil {
+		out.ReversedAt = ptrTime(r.ReversedAt.UTC())
 	}
 	database := s.rt.DB
 	_ = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -367,14 +367,14 @@ func (s *Service) ReleaseConsumption(ctx context.Context, id billing.Consumption
 
 // consumption answers a recorded consumption with the customer's lines on
 // its meter now.
-func consumption(ctx context.Context, reader limits.Customer, defs []limits.Definition, customer billing.CustomerID, meter string, id uuid.UUID, quantity int64, consumedAt time.Time, releasedAt *time.Time) (*billing.Consumption, error) {
+func consumption(ctx context.Context, reader limits.Customer, defs []limits.Definition, customer billing.CustomerID, meter string, id uuid.UUID, quantity int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Consumption, error) {
 	lines, err := meterLines(ctx, reader, defs, meter)
 	if err != nil {
 		return nil, err
 	}
 	out := &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Meter: meter, Quantity: quantity, Limits: lines, ConsumedAt: ptrTime(consumedAt.UTC())}
-	if releasedAt != nil {
-		out.ReleasedAt = ptrTime(releasedAt.UTC())
+	if reversedAt != nil {
+		out.ReversedAt = ptrTime(reversedAt.UTC())
 	}
 	return out, nil
 }

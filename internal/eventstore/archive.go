@@ -76,7 +76,7 @@ type archivedEvent struct {
 	Outcome        string           `json:"outcome"`
 	Source         string           `json:"source"`
 	SourceID       string           `json:"source_id"`
-	LeaseID        uuid.UUID        `json:"lease_id"`
+	StreamID       uuid.UUID        `json:"stream_id"`
 	N              uint64           `json:"n"`
 	OccurredAt     time.Time        `json:"occurred_at"`
 	AdmittedAt     time.Time        `json:"admitted_at"`
@@ -90,7 +90,7 @@ type archivedEvent struct {
 	Charges        []UsageCharge    `json:"charges"`
 }
 
-const eventColumns = "event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, lease_id, n, occurred_at, admitted_at, " +
+const eventColumns = "event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, " +
 	"ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.print`, `charges.quantity`, `charges.stated`, " +
 	"`charges.amount`, `charges.discount`, redacted"
 
@@ -102,7 +102,7 @@ func (s *Store) ExportUsage(ctx context.Context, emit func(table string, values 
 		return err
 	}
 	rows, err := s.conn.Query(ctx, s.resolve(`SELECT event_id, customer_id, currency, event_type, invoker, invoker_type, toString(outcome), source, source_id,
-       lease_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven,
+       stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven,
        charges.meter, charges.cell, charges.print, charges.quantity, charges.stated, charges.amount, charges.discount
 FROM {database}.usage_events FINAL WHERE merchant_id = `+mid+` ORDER BY customer_id, occurred_at, event_id`))
 	if err != nil {
@@ -113,7 +113,7 @@ FROM {database}.usage_events FINAL WHERE merchant_id = `+mid+` ORDER BY customer
 		var meter, cell, print []string
 		var quantity, stated, amount, discount []int64
 		if err := rows.Scan(&e.EventID, &e.CustomerID, &e.Currency, &e.EventType, &e.Invoker, &e.InvokerType, &e.Outcome, &e.Source, &e.SourceID,
-			&e.LeaseID, &e.N, &e.OccurredAt, &e.AdmittedAt, &e.IngestedAt, &e.PeriodStartsAt, &e.Dimensions, &e.Metadata, &e.Stated,
+			&e.StreamID, &e.N, &e.OccurredAt, &e.AdmittedAt, &e.IngestedAt, &e.PeriodStartsAt, &e.Dimensions, &e.Metadata, &e.Stated,
 			&e.Charged, &e.Forgiven, &meter, &cell, &print, &quantity, &stated, &amount, &discount); err != nil {
 			rows.Close()
 			return fail("export usage", err)
@@ -228,7 +228,7 @@ func (s *Store) ImportUsage(ctx context.Context, table string, rows [][]*string)
 				redacted = 1
 			}
 			if err := batch.Append(merchant, e.EventID, e.CustomerID, e.Currency, e.EventType, e.Invoker, e.InvokerType, e.Outcome, e.Source, e.SourceID,
-				e.LeaseID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated,
+				e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated,
 				e.Charged, e.Forgiven, c.meter, c.cell, c.print, c.quantity, c.stated, c.amount, c.discount, redacted); err != nil {
 				return fail("restore usage", err)
 			}

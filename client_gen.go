@@ -780,7 +780,7 @@ func (c *Client) ListCustomerLimits(ctx context.Context, params billing.Customer
 // taken. idempotencyKey is required: a retry with it for the customer
 // answers the same consumption; with another meter or quantity it is
 // idempotency_key_reused. A meter a metered price prices is refused
-// meter_priced: its usage goes through a Gate. Release the consumption if
+// meter_priced: its usage goes through a Gate. Reverse the consumption if
 // the action fails.
 func (c *Client) Consume(ctx context.Context, idempotencyKey string, params billing.ConsumeParams) (*billing.Consumption, error) {
 	var out billing.Consumption
@@ -790,33 +790,33 @@ func (c *Client) Consume(ctx context.Context, idempotencyKey string, params bill
 	return &out, nil
 }
 
-// ReleaseConsumption gives a consumption's units back when the action it
-// admitted failed: they count no more. Releasing it again answers it
-// released. The release commits whatever happens next: its Limits are empty
-// when the lines cannot be read.
-func (c *Client) ReleaseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
+// ReverseConsumption reverses a consumption when the action it admitted
+// failed: its units count no more. Reversing it again answers it reversed.
+// The reversal commits whatever happens next: its Limits are empty when the
+// lines cannot be read.
+func (c *Client) ReverseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
 	var out billing.Consumption
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/consumptions/{id}/release", args: []string{id.String()}}, &out); err != nil {
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/consumptions/{id}/reverse", args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// SyncLeases syncs one lease, the protocol under Gate (hosts call NewGate).
-// A sync carries the lease's usage, numbered within the lease, its gate's
-// usage holds (what it has had open across a sync) and the customers whose
-// views it asks for; it settles all the usage it carries and answers how far
-// the usage settled (a resend is matched by lease and number), each view
-// (where the customer stands on its limits, reserving nothing), the limit
-// set of each invoker's attributes, the pricing a gate costs requests with,
-// and how many of the merchant's leases are live. The first sync under a new
-// LeaseID creates the lease; a lease answers resends for 61 days after its
-// last sync. Settled usage posts to the balance daily, once its day ends in
-// the merchant's accounting zone, and before any other movement of the
-// customer's balance.
-func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams) (*billing.SyncLeasesResult, error) {
-	var out billing.SyncLeasesResult
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/leases/sync", body: params}, &out); err != nil {
+// SyncUsage syncs one usage stream, the protocol under Gate (hosts call
+// NewGate). A sync carries the stream's usage, numbered within the stream,
+// its gate's usage holds (what it has had open across a sync) and the
+// customers whose views it asks for; it settles all the usage it carries and
+// answers how far the usage settled (a resend is matched by stream and
+// number), each view (where the customer stands on its limits, reserving
+// nothing), the limit set of each invoker's attributes, the pricing a gate
+// costs requests with, and how many of the merchant's streams are live. The
+// first sync under a new StreamID creates the stream; a stream answers
+// resends for 61 days after its last sync. Settled usage posts to the
+// balance daily, once its day ends in the merchant's accounting zone, and
+// before any other movement of the customer's balance.
+func (c *Client) SyncUsage(ctx context.Context, params billing.SyncUsageParams) (*billing.SyncUsageResult, error) {
+	var out billing.SyncUsageResult
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/usage/sync", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

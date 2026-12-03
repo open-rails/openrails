@@ -83,7 +83,7 @@ func main() {
 		log.Fatal(err)
 	}
 	// Open requests have captured or released their tickets. Close sends the
-	// captured usage and closes the lease, clearing its usage holds, before
+	// captured usage and closes the stream, clearing its usage holds, before
 	// main returns and Redis closes.
 	<-drained
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

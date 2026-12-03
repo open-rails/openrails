@@ -41,7 +41,7 @@ func TestMerchantUnits(t *testing.T) {
 	t.Run("OR-J48-S08/a-gate-decides-on-the-unit-balance-and-an-overrun-is-forgiven-usage", unitOverrun)
 	t.Run("OR-J48-S09/a-packs-reversals-take-what-they-took-as-they-settled", unitReversalsAsSettled)
 	t.Run("OR-J48-S10/a-period-whose-price-falls-takes-back-forgiveness-first", unitPriceFalls)
-	t.Run("OR-J48-S11/a-lease-sync-takes-usage-in-a-declared-unit-only", unitLeaseUsage)
+	t.Run("OR-J48-S11/a-usage-sync-takes-usage-in-a-declared-unit-only", unitLeaseUsage)
 	t.Run("OR-J48-S12/the-first-balance-in-a-unit-takes-the-units-lock", unitFirstBalance)
 	t.Run("OR-J48-S13/a-unit-priced-invoices-revenue-is-its-lots-money-per-currency", unitInvoiceRevenue)
 	t.Run("OR-J48-S14/a-packs-chargeback-takes-its-spent-units-money-as-contra-and-the-line-keeps-its-revenue", unitPackChargeback)
@@ -476,10 +476,10 @@ func imageUse(n int64) billing.CaptureUsage {
 	return billing.CaptureUsage{Dimensions: map[string]int64{"images": n}}
 }
 
-// useImages settles n images of customer's usage through a lease of its own.
+// useImages settles n images of customer's usage through a stream of its own.
 func useImages(t *testing.T, a *authorityWorld, customer billing.CustomerID, id string, n int64) {
 	t.Helper()
-	settleUsage(t, a.alpha, newLease(), numbered(1, billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, a.alpha, newStream(), numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
 		Currency: "GOLD", EventType: "image", Dimensions: map[string]int64{"images": n}, Source: "critical", SourceID: id})...)
 }
 
@@ -931,7 +931,7 @@ func unitPriceFalls(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	// A sixth of the same day, reported late, brings the period's price to
 	// 6: it posted 20. Its marginal price is never below zero.
-	settleUsage(t, a.alpha, newLease(), numbered(1, billing.LeaseUsage{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
+	settleUsage(t, a.alpha, newStream(), numbered(1, billing.UsageItem{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
 		Currency: "GOLD", EventType: "image", Dimensions: map[string]int64{"images": 1}, Source: "critical", SourceID: "sixth", OccurredAt: day.Add(time.Hour)})...)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	nextDay(a.world)
@@ -971,11 +971,11 @@ func unitLeaseUsage(t *testing.T) {
 	imageMeter(t, a)
 	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
-	item := billing.LeaseUsage{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", EventType: "image",
+	item := billing.UsageItem{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", EventType: "image",
 		Dimensions: map[string]int64{"images": 1}, Source: "critical", SourceID: "gate"}
 	undeclared := item
 	undeclared.Currency, undeclared.SourceID = "SILVER", "undeclared"
-	out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, item, undeclared)})
+	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, item, undeclared)})
 	require.Equal(t, billing.CodeCurrencyUnsupported, refusedItem(t, out, 2).Error.Code, "a unit the merchant does not declare is refused")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 16, 4, 20)
 }

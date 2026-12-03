@@ -1,14 +1,14 @@
-// Package leases syncs gates' leases: in one transaction per sync it settles
-// their usage in order, as far as its time allows, and replaces their usage
-// holds; once it committed it inserts the usage into the event store and
-// answers views of the customers they serve.
+// Package usagestreams syncs usage streams: in one transaction per sync it
+// settles a stream's usage in order, as far as its time allows, and replaces
+// its usage holds; once it committed it inserts the usage into the event
+// store and answers views of the customers it serves.
 //
-// A sync locks its lease, shares the merchant's catalog fence, and locks
-// customers in ID order before settling new usage. Lease progress, balance
+// A sync locks its stream, shares the merchant's catalog fence, and locks
+// customers in ID order before settling new usage. Stream progress, balance
 // alerts, and the usage delivery envelope commit in the same transaction.
 // Delivery runs after commit, and views are read in batches from a snapshot
 // (views.go).
-package leases
+package usagestreams
 
 import (
 	"cmp"
@@ -51,14 +51,14 @@ import (
 
 // Bookkeeping constants. None is a setting: only speed depends on them.
 const (
-	// maxReceipts and maxReceiptBytes bound the receipts a lease keeps: a
+	// maxReceipts and maxReceiptBytes bound the receipts a stream keeps: a
 	// gate resends only what its lost replies left unacknowledged.
 	maxReceipts     = 64
 	maxReceiptBytes = 128 << 10
-	// leaseIDSkew is how far a lease id's time may run ahead of the server
-	// clock: an id with no lease older than the replay horizon less it names
-	// a lease that may already be forgotten.
-	leaseIDSkew = retention.Day
+	// streamIDSkew is how far a stream id's time may run ahead of the server
+	// clock: an id with no stream older than the replay horizon less it names
+	// a stream that may already be forgotten.
+	streamIDSkew = retention.Day
 	// commitMargin is how far inside limits.SyncTimeout a sync must reach its
 	// commit; one that ran longer is refused and retried.
 	commitMargin = time.Second
@@ -87,11 +87,11 @@ const (
 	UsageChunkCustomers = 100
 )
 
-// FailpointKind names a lease sync at failpoint.AfterChunk and, between its
+// FailpointKind names a usage sync at failpoint.AfterChunk and, between its
 // commit and its insert, failpoint.Committed.
-const FailpointKind = "lease-sync"
+const FailpointKind = "usage-sync"
 
-// Syncer syncs leases of the context's merchant.
+// Syncer syncs streams of the context's merchant.
 type Syncer struct {
 	DB       *db.DB
 	Money    *money.MoneyService
@@ -105,7 +105,7 @@ type Syncer struct {
 	Now    func() time.Time
 }
 
-// receipt is what one settlement of a lease answered. A refused item keeps
+// receipt is what one settlement of a stream answered. A refused item keeps
 // only its number and code.
 type receipt struct {
 	FromN    int64          `json:"from_n"`
@@ -130,7 +130,7 @@ type refusedEntry struct {
 }
 
 // answer is a refused item's answer rebuilt from its receipt.
-func (e refusedEntry) answer() billing.LeaseUsageRefusal {
+func (e refusedEntry) answer() billing.UsageItemRefusal {
 	status, typ, meaning := http.StatusUnprocessableEntity, billing.ErrorType(""), "the usage item was refused when it settled"
 	if info, ok := billing.LookupErrorCode(e.Code); ok {
 		status, typ = info.Status, info.Type
@@ -141,7 +141,7 @@ func (e refusedEntry) answer() billing.LeaseUsageRefusal {
 	if typ == "" {
 		typ = api.TypeForCode(status, e.Code)
 	}
-	return billing.LeaseUsageRefusal{N: e.N, Status: status, Error: &billing.ErrorDetails{Type: typ, Code: e.Code,
+	return billing.UsageItemRefusal{N: e.N, Status: status, Error: &billing.ErrorDetails{Type: typ, Code: e.Code,
 		Message: fmt.Sprintf("usage item %d was refused when it settled: %s", e.N, meaning)}}
 }
 
@@ -156,12 +156,12 @@ var (
 
 // validate refuses a sync whose shape is wrong before anything is read. A
 // view request or usage item is refused alone, never the sync.
-func validate(p billing.SyncLeasesParams) error {
+func validate(p billing.SyncUsageParams) error {
 	switch {
-	case p.LeaseID.IsZero():
-		return invalid("lease_id", "lease_id is required")
-	case p.LeaseID.UUID().Version() != 7:
-		return invalid("lease_id", "lease_id must be a UUIDv7")
+	case p.StreamID.IsZero():
+		return invalid("stream_id", "stream_id is required")
+	case p.StreamID.UUID().Version() != 7:
+		return invalid("stream_id", "stream_id must be a UUIDv7")
 	case len(p.Usage) > billing.MaxSyncUsageItems:
 		return invalid("usage", "a sync carries at most %d usage items", billing.MaxSyncUsageItems)
 	case len(p.Holds) > billing.MaxSyncHolds:
@@ -194,8 +194,8 @@ func validate(p billing.SyncLeasesParams) error {
 	return nil
 }
 
-// Sync is one sync of a lease.
-func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.SyncLeasesResult, error) {
+// Sync is one sync of a stream.
+func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.SyncUsageResult, error) {
 	if err := validate(p); err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 			return nil, err
 		}
 	}
-	var out *billing.SyncLeasesResult
+	var out *billing.SyncUsageResult
 	var run *syncRun
 	began := time.Now()
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -237,14 +237,14 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 		now := s.Now().UTC().Truncate(time.Microsecond)
 		d := s.DB.NewWithPgxTx(tx)
 		run = &syncRun{Syncer: s, ctx: ctx, q: q, merchant: mid.UUID(), now: now, p: p, began: began, settled: money.NewUsageSettlement(s.DB.EventStore()),
-			money: s.Money.WithDatabase(d), failed: func(u billing.LeaseUsage) []money.FailedUsageWindow {
+			money: s.Money.WithDatabase(d), failed: func(u billing.UsageItem) []money.FailedUsageWindow {
 				return failed[windowKey{u.CustomerID, cmp.Or(u.InvokerType, billing.InvokerTypeCustomer), money.NormalizeCurrency(string(u.Currency))}]
 			}}
 		var err error
 		if out, err = run.sync(); err != nil {
 			return err
 		}
-		if err := run.settled.Enqueue(ctx, q, mid.UUID(), run.lease.ID); err != nil {
+		if err := run.settled.Enqueue(ctx, q, mid.UUID(), run.stream.ID); err != nil {
 			return err
 		}
 		if err := run.probe(); err != nil {
@@ -258,7 +258,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 	if err != nil {
 		return nil, err
 	}
-	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind, Operation: run.lease.ID}); err != nil {
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind, Operation: run.stream.ID}); err != nil {
 		return nil, err
 	}
 	run.insert(ctx)
@@ -294,7 +294,7 @@ func (r *syncRun) probe() error {
 	return r.settled.Ping(ctx)
 }
 
-// insert tries pending deliveries for this lease after commit, including
+// insert tries pending deliveries for this stream after commit, including
 // receipts a client resent. The worker takes anything the request leaves.
 func (r *syncRun) insert(ctx context.Context) {
 	if len(r.p.Usage) == 0 {
@@ -302,8 +302,8 @@ func (r *syncRun) insert(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertBudget)
 	defer cancel()
-	ids, err := r.DB.Gen(ctx).ListLeaseUsageDeliveries(ctx, gen.ListLeaseUsageDeliveriesParams{
-		MerchantID: r.merchant, LeaseID: r.lease.ID, RowLimit: insertAttempts,
+	ids, err := r.DB.Gen(ctx).ListStreamUsageDeliveries(ctx, gen.ListStreamUsageDeliveriesParams{
+		MerchantID: r.merchant, StreamID: r.stream.ID, RowLimit: insertAttempts,
 	})
 	for _, id := range ids {
 		args := usagedelivery.Args{MerchantID: r.merchant, DeliveryID: id}
@@ -316,7 +316,7 @@ func (r *syncRun) insert(ctx context.Context) {
 		}
 	}
 	if err != nil && r.DB.Log != nil {
-		r.DB.Log.WarnContext(ctx, "lease sync: committed usage is awaiting delivery", "lease_id", r.lease.ID, logx.Err(err))
+		r.DB.Log.WarnContext(ctx, "usage sync: committed usage is awaiting delivery", "stream_id", r.stream.ID, logx.Err(err))
 	}
 }
 
@@ -352,14 +352,14 @@ type syncRun struct {
 	q        *gen.Queries
 	merchant uuid.UUID
 	now      time.Time
-	p        billing.SyncLeasesParams
+	p        billing.SyncUsageParams
 	money    *money.MoneyService
-	failed   func(billing.LeaseUsage) []money.FailedUsageWindow
+	failed   func(billing.UsageItem) []money.FailedUsageWindow
 	// began is the sync's start by the real clock.
 	began time.Time
 
-	lease  gen.BillingLease
-	result *billing.SyncLeasesResult
+	stream gen.BillingUsageStream
+	result *billing.SyncUsageResult
 	prefix prefix
 	// settled is the usage it settled, inserted once it committed.
 	settled *money.UsageSettlement
@@ -376,9 +376,9 @@ type prefix struct {
 }
 
 // usagePrefix finds the sync's prefix of new usage: items at or below the
-// lease's settled number are resends.
+// stream's settled number are resends.
 func (r *syncRun) usagePrefix() prefix {
-	through := r.lease.SettledThroughN
+	through := r.stream.SettledThroughN
 	var p prefix
 	for p.first < len(r.p.Usage) && r.p.Usage[p.first].N <= through {
 		p.first++
@@ -397,8 +397,8 @@ func (r *syncRun) usagePrefix() prefix {
 	return p
 }
 
-func (r *syncRun) sync() (*billing.SyncLeasesResult, error) {
-	if err := r.lockLease(); err != nil {
+func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
+	if err := r.lockStream(); err != nil {
 		return nil, err
 	}
 	if _, err := r.q.ReadMerchantSettingsLock(r.ctx, r.merchant); err != nil {
@@ -419,8 +419,8 @@ func (r *syncRun) sync() (*billing.SyncLeasesResult, error) {
 			return nil, err
 		}
 	}
-	r.result = &billing.SyncLeasesResult{Views: []billing.View{}, LimitSets: make([]*billing.LimitSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
-		Usage: billing.LeaseUsageResult{Refused: []billing.LeaseUsageRefusal{}}}
+	r.result = &billing.SyncUsageResult{Views: []billing.View{}, LimitSets: make([]*billing.LimitSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
+		Usage: billing.UsageItemsResult{Refused: []billing.UsageItemRefusal{}}}
 	// Usage settles first, always.
 	through, receipts, err := r.settle()
 	if err != nil {
@@ -429,70 +429,70 @@ func (r *syncRun) sync() (*billing.SyncLeasesResult, error) {
 	if err := r.money.FinishUsageActions(r.ctx, r.q, r.settled.Changed()); err != nil {
 		return nil, err
 	}
-	closedAt := r.lease.ClosedAt
+	closedAt := r.stream.ClosedAt
 	if r.p.Close || closedAt != nil {
-		if err := r.q.ClearUsageHolds(r.ctx, gen.ClearUsageHoldsParams{MerchantID: r.merchant, LeaseID: r.lease.ID}); err != nil {
+		if err := r.q.ClearUsageHolds(r.ctx, gen.ClearUsageHoldsParams{MerchantID: r.merchant, StreamID: r.stream.ID}); err != nil {
 			return nil, err
 		}
 	} else if err := r.replaceHolds(); err != nil {
 		return nil, err
 	}
 	if r.p.Close && closedAt == nil {
-		if err := r.q.CloseLease(r.ctx, gen.CloseLeaseParams{ClosedAt: r.now, MerchantID: r.merchant, ID: r.lease.ID}); err != nil {
+		if err := r.q.CloseUsageStream(r.ctx, gen.CloseUsageStreamParams{ClosedAt: r.now, MerchantID: r.merchant, ID: r.stream.ID}); err != nil {
 			return nil, err
 		}
 		closedAt = &r.now
-		if r.now.Before(r.lease.CreatedAt) {
-			closedAt = &r.lease.CreatedAt
+		if r.now.Before(r.stream.CreatedAt) {
+			closedAt = &r.stream.CreatedAt
 		}
 	}
 	encoded, err := encodeReceipts(receipts)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.q.UpdateLeaseSettlement(r.ctx, gen.UpdateLeaseSettlementParams{SettledThroughN: through, Receipts: encoded, MerchantID: r.merchant, ID: r.lease.ID}); err != nil {
+	if err := r.q.UpdateUsageStreamSettlement(r.ctx, gen.UpdateUsageStreamSettlementParams{SettledThroughN: through, Receipts: encoded, MerchantID: r.merchant, ID: r.stream.ID}); err != nil {
 		return nil, err
 	}
-	lastSync := r.lease.LastSyncAt
+	lastSync := r.stream.LastSyncAt
 	if closedAt == nil && r.now.After(lastSync) {
 		lastSync = r.now
 	}
-	expires := lastSync.Add(limits.LeaseLifetime)
+	expires := lastSync.Add(limits.StreamLifetime)
 	if closedAt != nil && closedAt.Before(expires) {
 		expires = *closedAt
 	}
-	live, err := r.q.CountLiveLeases(r.ctx, gen.CountLiveLeasesParams{MerchantID: r.merchant, LiveSince: limits.LeaseLiveSince(r.now)})
+	live, err := r.q.CountLiveUsageStreams(r.ctx, gen.CountLiveUsageStreamsParams{MerchantID: r.merchant, LiveSince: limits.StreamLiveSince(r.now)})
 	if err != nil {
 		return nil, err
 	}
-	r.result.Lease = billing.Lease{ID: r.p.LeaseID, ExpiresAt: expires}
+	r.result.Stream = billing.UsageStream{ID: r.p.StreamID, ExpiresAt: expires}
 	r.result.Usage.ThroughN = through
 	r.result.Gates = int(max(live, 1))
 	return r.result, nil
 }
 
-// lockLease locks the lease, creating it on its first sync, and renews it
-// unless it was closed. An id older than the replay horizon with no lease
+// lockStream locks the stream, creating it on its first sync, and renews it
+// unless it was closed. An id older than the replay horizon with no stream
 // names one that may already be forgotten: its usage must not post again.
-func (r *syncRun) lockLease() error {
-	id := r.p.LeaseID.UUID()
-	row, err := r.q.LockLease(r.ctx, gen.LockLeaseParams{MerchantID: r.merchant, ID: id})
+func (r *syncRun) lockStream() error {
+	id := r.p.StreamID.UUID()
+	row, err := r.q.LockUsageStream(r.ctx, gen.LockUsageStreamParams{MerchantID: r.merchant, ID: id})
 	switch {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):
 		sec, nsec := id.Time().UnixTime()
-		if time.Unix(sec, nsec).Before(r.now.Add(-(retention.Leases - leaseIDSkew))) {
-			return apperr.New(http.StatusNotFound, billing.CodeLeaseNotFound, "the lease is older than the replay horizon and no longer kept").WithParam("lease_id")
+		if time.Unix(sec, nsec).Before(r.now.Add(-(retention.UsageStreams - streamIDSkew))) {
+			return apperr.New(http.StatusNotFound, billing.CodeUsageStreamNotFound, "the stream is older than the replay horizon and no longer kept").WithParam("stream_id")
 		}
-		// A batch job numbers its items from its own cursor: a new lease
+		// A batch job numbers its items from its own cursor: a new stream
 		// starts just before its first item.
 		base := int64(0)
 		if len(r.p.Usage) > 0 {
 			base = r.p.Usage[0].N - 1
 		}
-		row, err = r.q.InsertLease(r.ctx, gen.InsertLeaseParams{MerchantID: r.merchant, ID: id, Now: r.now, SettledThroughN: base})
+		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, SettledThroughN: base})
 		if errors.Is(err, pgx.ErrNoRows) {
-			row, err = r.q.LockLease(r.ctx, gen.LockLeaseParams{MerchantID: r.merchant, ID: id})
+			row, err = r.q.LockUsageStream(r.ctx, gen.LockUsageStreamParams{MerchantID: r.merchant, ID: id})
 		}
 		if err != nil {
 			return err
@@ -500,14 +500,14 @@ func (r *syncRun) lockLease() error {
 	default:
 		return err
 	}
-	r.lease = row
+	r.stream = row
 	if r.p.Close || row.ClosedAt != nil {
 		return nil
 	}
-	return r.q.RenewLease(r.ctx, gen.RenewLeaseParams{Now: r.now, MerchantID: r.merchant, ID: id})
+	return r.q.RenewUsageStream(r.ctx, gen.RenewUsageStreamParams{Now: r.now, MerchantID: r.merchant, ID: id})
 }
 
-// replaceHolds replaces the lease's usage holds, on the balance and limits
+// replaceHolds replaces the stream's usage holds, on the balance and limits
 // alike, writing only the ones that changed: its own rows, never the
 // customer's. In the transaction that settles usage, the usage takes its
 // hold's place at once.
@@ -524,7 +524,7 @@ func (r *syncRun) replaceHolds() error {
 		k := line{h.CustomerID.UUID(), h.Limit, h.Unit}
 		want[k] = satAdd(want[k], h.Amount)
 	}
-	rows, err := r.q.ListUsageHolds(r.ctx, gen.ListUsageHoldsParams{MerchantID: r.merchant, LeaseID: r.lease.ID})
+	rows, err := r.q.ListUsageHolds(r.ctx, gen.ListUsageHoldsParams{MerchantID: r.merchant, StreamID: r.stream.ID})
 	if err != nil {
 		return err
 	}
@@ -533,7 +533,7 @@ func (r *syncRun) replaceHolds() error {
 		k := line{row.CustomerID, row.LimitKey, row.Unit}
 		have[k] = row.Amount
 		if _, kept := want[k]; !kept {
-			if err := r.q.DeleteUsageHold(r.ctx, gen.DeleteUsageHoldParams{MerchantID: r.merchant, LeaseID: r.lease.ID,
+			if err := r.q.DeleteUsageHold(r.ctx, gen.DeleteUsageHoldParams{MerchantID: r.merchant, StreamID: r.stream.ID,
 				CustomerID: k.customer, LimitKey: k.limit, Unit: k.unit}); err != nil {
 				return err
 			}
@@ -553,7 +553,7 @@ func (r *syncRun) replaceHolds() error {
 		if have[k] == want[k] {
 			continue
 		}
-		if err := r.q.UpsertUsageHold(r.ctx, gen.UpsertUsageHoldParams{MerchantID: r.merchant, LeaseID: r.lease.ID, CustomerID: k.customer,
+		if err := r.q.UpsertUsageHold(r.ctx, gen.UpsertUsageHoldParams{MerchantID: r.merchant, StreamID: r.stream.ID, CustomerID: k.customer,
 			LimitKey: k.limit, Unit: k.unit, Amount: want[k], Now: r.now}); err != nil {
 			return err
 		}
@@ -566,13 +566,13 @@ func (r *syncRun) replaceHolds() error {
 // settled nor refused.
 func (r *syncRun) settle() (int64, []receipt, error) {
 	var receipts []receipt
-	if err := json.Unmarshal(r.lease.Receipts, &receipts); err != nil {
-		return 0, nil, fmt.Errorf("decode lease receipts: %w", err)
+	if err := json.Unmarshal(r.stream.Receipts, &receipts); err != nil {
+		return 0, nil, fmt.Errorf("decode stream receipts: %w", err)
 	}
-	through := r.lease.SettledThroughN
+	through := r.stream.SettledThroughN
 	refuse := func(n int64, err error) {
 		status, details := Details(err)
-		r.result.Usage.Refused = append(r.result.Usage.Refused, billing.LeaseUsageRefusal{N: n, Status: status, Error: &details})
+		r.result.Usage.Refused = append(r.result.Usage.Refused, billing.UsageItemRefusal{N: n, Status: status, Error: &details})
 	}
 	// Resent items answer their settlements' receipts.
 	digests := make([]string, len(r.p.Usage))
@@ -606,15 +606,15 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 	}
 	// New items settle in order, chunk by chunk while the sync has time; a
 	// gap stops them once every item before it settled.
-	var refusals []billing.LeaseUsageRefusal
+	var refusals []billing.UsageItemRefusal
 	refuseNew := func(i int, err error) {
 		status, details := Details(err)
-		refusals = append(refusals, billing.LeaseUsageRefusal{N: r.p.Usage[i].N, Status: status, Error: &details})
+		refusals = append(refusals, billing.UsageItemRefusal{N: r.p.Usage[i].N, Status: status, Error: &details})
 	}
 	end := first
 	for end < r.prefix.end {
 		if end > first {
-			if err := failpoint.Hit(r.ctx, failpoint.Site{Point: failpoint.AfterChunk, Kind: FailpointKind, Operation: r.lease.ID}); err != nil {
+			if err := failpoint.Hit(r.ctx, failpoint.Site{Point: failpoint.AfterChunk, Kind: FailpointKind, Operation: r.stream.ID}); err != nil {
 				return 0, nil, err
 			}
 			if time.Since(r.began) > UsageBudget {
@@ -662,17 +662,17 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 		}
 		for j := end; j < len(r.p.Usage); j++ {
 			refuse(r.p.Usage[j].N, apperr.New(http.StatusConflict, billing.CodeUsageOutOfOrder,
-				fmt.Sprintf("usage item %d skips %d, which the lease has not settled", r.p.Usage[j].N, next)).WithParam(fmt.Sprintf("usage[%d].n", j)))
+				fmt.Sprintf("usage item %d skips %d, which the stream has not settled", r.p.Usage[j].N, next)).WithParam(fmt.Sprintf("usage[%d].n", j)))
 		}
 	}
 	if end == first {
-		slices.SortFunc(r.result.Usage.Refused, func(a, b billing.LeaseUsageRefusal) int { return cmp.Compare(a.N, b.N) })
+		slices.SortFunc(r.result.Usage.Refused, func(a, b billing.UsageItemRefusal) int { return cmp.Compare(a.N, b.N) })
 		return through, receipts, nil
 	}
 	last := r.p.Usage[end-1].N
-	slices.SortFunc(refusals, func(a, b billing.LeaseUsageRefusal) int { return cmp.Compare(a.N, b.N) })
+	slices.SortFunc(refusals, func(a, b billing.UsageItemRefusal) int { return cmp.Compare(a.N, b.N) })
 	r.result.Usage.Refused = append(r.result.Usage.Refused, refusals...)
-	slices.SortFunc(r.result.Usage.Refused, func(a, b billing.LeaseUsageRefusal) int { return cmp.Compare(a.N, b.N) })
+	slices.SortFunc(r.result.Usage.Refused, func(a, b billing.UsageItemRefusal) int { return cmp.Compare(a.N, b.N) })
 	rc := receipt{FromN: through + 1, ThroughN: last, Digests: digests[first:end], Refused: make([]refusedEntry, 0, len(refusals))}
 	for _, ref := range refusals {
 		code := billing.CodeInternalError
@@ -704,7 +704,7 @@ func encodeReceipts(receipts []receipt) ([]byte, error) {
 }
 
 // checkItem refuses an item no settlement takes.
-func (r *syncRun) checkItem(u billing.LeaseUsage) error {
+func (r *syncRun) checkItem(u billing.UsageItem) error {
 	switch {
 	case u.CustomerID.IsZero():
 		return invalid("customer_id", "customer_id required")
@@ -736,9 +736,9 @@ func (r *syncRun) chunkEnd(start int) int {
 	return i
 }
 
-// usageItem is a lease's usage report as intake takes it, priced by the
+// usageItem is a stream's usage report as intake takes it, priced by the
 // cards in force and counted by its meters.
-func (r *syncRun) usageItem(u billing.LeaseUsage) (money.UsageItem, error) {
+func (r *syncRun) usageItem(u billing.UsageItem) (money.UsageItem, error) {
 	if err := r.checkItem(u); err != nil {
 		return money.UsageItem{}, err
 	}
@@ -748,7 +748,7 @@ func (r *syncRun) usageItem(u billing.LeaseUsage) (money.UsageItem, error) {
 	if item.Failed {
 		item.FailedWindows = r.failed(u)
 		if strings.TrimSpace(u.EventType) != "" {
-			key, err := money.NewIdempotencyKey(money.UsageOperation(u.EventType), r.p.LeaseID.String(), strconv.FormatInt(u.N, 10))
+			key, err := money.NewIdempotencyKey(money.UsageOperation(u.EventType), r.p.StreamID.String(), strconv.FormatInt(u.N, 10))
 			if err != nil {
 				return money.UsageItem{}, invalid("event_type", "%s", err.Error())
 			}
@@ -817,7 +817,7 @@ func prefixParam(err error, prefix string) error {
 
 // itemDigest names an item's terms: a resend under its number must repeat
 // them.
-func itemDigest(u billing.LeaseUsage) string {
+func itemDigest(u billing.UsageItem) string {
 	u.OccurredAt = u.OccurredAt.UTC().Truncate(time.Microsecond)
 	if u.AdmittedAt != nil {
 		at := u.AdmittedAt.UTC().Truncate(time.Microsecond)

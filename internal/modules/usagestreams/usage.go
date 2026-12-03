@@ -1,4 +1,4 @@
-package leases
+package usagestreams
 
 import (
 	"context"
@@ -80,7 +80,7 @@ func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
 		byCurrency[k.currency] = append(byCurrency[k.currency], k.customer)
 	}
 	held, err := v.q.ListBalanceHeld(ctx, gen.ListBalanceHeldParams{MerchantID: v.run.merchant, CustomerIds: ids,
-		LeaseLiveSince: limits.LeaseLiveSince(v.run.now), ExceptLease: &v.run.lease.ID})
+		StreamLiveSince: limits.StreamLiveSince(v.run.now), ExceptStream: &v.run.stream.ID})
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func (u *storeUsage) Limit(ctx context.Context, customer uuid.UUID, c limits.Cla
 	if err != nil {
 		return limits.Standing{}, nil, err
 	}
-	h := limits.Holder{Q: v.q, Events: u.store, Loaded: rows, MerchantID: v.run.merchant, CustomerID: customer, Now: v.run.now, ExceptLease: &v.run.lease.ID}
+	h := limits.Holder{Q: v.q, Events: u.store, Loaded: rows, MerchantID: v.run.merchant, CustomerID: customer, Now: v.run.now, ExceptStream: &v.run.stream.ID}
 	s, err := h.Standing(ctx, c)
 	if err != nil {
 		return s, nil, err

@@ -143,8 +143,8 @@ type ConsumeParams struct {
 // limit_reached (a line it does not fit, with its reset) or
 // allowance_not_granted (no line on the meter), and then ID is empty and
 // nothing was taken. Limits are the customer's lines on the meter after it,
-// or as they refused it; a release that could not read them answers them
-// empty (the release stands).
+// or as they refused it; a reversal that could not read them answers them
+// empty (the reversal stands).
 type Consumption struct {
 	ID         ConsumptionID   `json:"id"`
 	CustomerID CustomerID      `json:"customer_id"`
@@ -153,5 +153,5 @@ type Consumption struct {
 	Limits     []CustomerLimit `json:"limits"`
 	Refusal    *Refusal        `json:"refusal"`
 	ConsumedAt *time.Time      `json:"consumed_at"`
-	ReleasedAt *time.Time      `json:"released_at"`
+	ReversedAt *time.Time      `json:"reversed_at"`
 }

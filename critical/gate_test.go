@@ -52,7 +52,7 @@ products:
 `
 
 // sessionPlan is tokenPlan with a session of 8 seconds, which ends within
-// one lease's life.
+// one stream's life.
 const sessionPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
@@ -105,7 +105,7 @@ products:
           pricing: {model: dynamic}
 `
 
-// gateWire is a remote gate's transport to OpenRails: it counts lease
+// gateWire is a remote gate's transport to OpenRails: it counts stream
 // syncs, can be cut, can lose a sync's reply after the server answered, and
 // can watch each sync (watch answers whether to lose that sync's reply).
 type gateWire struct {
@@ -113,7 +113,7 @@ type gateWire struct {
 	syncs     atomic.Int64
 	down      atomic.Bool
 	dropReply atomic.Int64
-	watch     func(billing.SyncLeasesParams, *billing.SyncLeasesResult) bool
+	watch     func(billing.SyncUsageParams, *billing.SyncUsageResult) bool
 	hold      atomic.Pointer[syncHold]
 }
 
@@ -146,7 +146,7 @@ func (h *syncHold) wait(t *testing.T) {
 
 func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 	var h *syncHold
-	if r.URL.Path == "/v1/app/leases/sync" {
+	if r.URL.Path == "/v1/app/usage/sync" {
 		h = w.hold.Swap(nil)
 	}
 	down := w.down.Load()
@@ -161,11 +161,11 @@ func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 	if down {
 		return nil, errors.New("critical fixture cannot reach OpenRails")
 	}
-	if r.URL.Path != "/v1/app/leases/sync" {
+	if r.URL.Path != "/v1/app/usage/sync" {
 		return w.RoundTripper.RoundTrip(r)
 	}
 	w.syncs.Add(1)
-	var params billing.SyncLeasesParams
+	var params billing.SyncUsageParams
 	if w.watch != nil {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -189,7 +189,7 @@ func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
-		var out billing.SyncLeasesResult
+		var out billing.SyncUsageResult
 		if err := json.Unmarshal(body, &out); err != nil {
 			return nil, err
 		}
@@ -265,14 +265,14 @@ func gateCustomer(t *testing.T, a *authorityWorld) billing.CustomerID {
 // memOutbox is the host's durable store, as a map that outlives its gates.
 type memOutbox struct {
 	mu    sync.Mutex
-	items map[billing.LeaseUsageRef]billing.LeaseUsage
+	items map[billing.UsageItemRef]billing.UsageItem
 }
 
 func (o *memOutbox) Put(_ context.Context, items []billing.OutboxItem) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, it := range items {
-		o.items[billing.LeaseUsageRef{LeaseID: it.LeaseID, N: it.Usage.N}] = it.Usage
+		o.items[billing.UsageItemRef{StreamID: it.StreamID, N: it.Usage.N}] = it.Usage
 	}
 	return nil
 }
@@ -282,12 +282,12 @@ func (o *memOutbox) Pending(context.Context) ([]billing.OutboxItem, error) {
 	defer o.mu.Unlock()
 	out := make([]billing.OutboxItem, 0, len(o.items))
 	for ref, u := range o.items {
-		out = append(out, billing.OutboxItem{LeaseID: ref.LeaseID, Usage: u})
+		out = append(out, billing.OutboxItem{StreamID: ref.StreamID, Usage: u})
 	}
 	return out, nil
 }
 
-func (o *memOutbox) Ack(_ context.Context, refs []billing.LeaseUsageRef) error {
+func (o *memOutbox) Ack(_ context.Context, refs []billing.UsageItemRef) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, r := range refs {
@@ -439,8 +439,8 @@ func TestGate(t *testing.T) {
 		require.EqualValues(t, 8, customerLimit(t, a.alpha, customer, "daily").Used)
 
 		// A process stops with unsent usage: with an outbox a new process
-		// resends it against the old lease; without one it is never billed.
-		outbox := &memOutbox{items: map[billing.LeaseUsageRef]billing.LeaseUsage{}}
+		// resends it against the old stream; without one it is never billed.
+		outbox := &memOutbox{items: map[billing.UsageItemRef]billing.UsageItem{}}
 		durableClient, durableWire := gateRemote(t, a)
 		durable := newGate(t, durableClient, openrails.GateDeps{Outbox: outbox})
 		plainClient, plainWire := gateRemote(t, a)
@@ -466,14 +466,14 @@ func TestGate(t *testing.T) {
 		require.Eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the restarted process resends and acknowledges")
 		require.EqualValues(t, 11, customerLimit(t, a.alpha, customer, "daily").Used, "the outbox's 3 units settle once; the 5 without one never")
 
-		// The stopped processes' leases lapse: nothing they had counts.
-		a.clock.Advance(limits.LeaseLifetime + time.Second)
+		// The stopped processes' streams lapse: nothing they had counts.
+		a.clock.Advance(limits.StreamLifetime + time.Second)
 		_, err = restarted.Consume(t.Context(), gateWork(customer, "after", 1))
 		require.NoError(t, err)
 		gateFlush(t, restarted)
 		require.EqualValues(t, 12, customerLimit(t, a.alpha, customer, "daily").Used)
 		require.NoError(t, restarted.Close(t.Context()))
-		require.Zero(t, customerLimit(t, a.alpha, customer, "daily").Held, "no stopped lease holds anything")
+		require.Zero(t, customerLimit(t, a.alpha, customer, "daily").Held, "no stopped stream holds anything")
 	})
 
 	t.Run("OR-J23-S22/a-ticket-lives-across-syncs-and-captures-across-a-session-reset", func(t *testing.T) {
@@ -534,7 +534,7 @@ func TestGate(t *testing.T) {
 		wire.down.Store(false)
 	})
 
-	t.Run("OR-J23-S27/closing-a-gate-ends-its-lease-and-releases-what-it-had", func(t *testing.T) {
+	t.Run("OR-J23-S27/closing-a-gate-ends-its-usage-stream-and-releases-what-it-had", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyLimits(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
@@ -549,7 +549,7 @@ func TestGate(t *testing.T) {
 		require.NoError(t, g.Close(t.Context()))
 		daily := customerLimit(t, a.alpha, customer, "daily")
 		require.EqualValues(t, 2, daily.Used)
-		require.Zero(t, daily.Held, "a closed lease holds nothing, before it would have lapsed")
+		require.Zero(t, daily.Held, "a closed stream holds nothing, before it would have lapsed")
 	})
 
 	t.Run("OR-J23-S37/four-gates-racing-a-small-balance-overshoot-at-most-the-bound", func(t *testing.T) {
@@ -684,9 +684,9 @@ func TestGate(t *testing.T) {
 		quiet := wire.syncs.Load()
 		time.Sleep(3 * time.Second)
 		require.Equal(t, quiet, wire.syncs.Load(), "an idle gate stops syncing")
-		// Its lease lapses: another lease's sync no longer counts it.
-		a.clock.Advance(limits.LeaseLifetime + time.Second)
-		out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease()})
+		// Its stream lapses: another stream's sync no longer counts it.
+		a.clock.Advance(limits.StreamLifetime + time.Second)
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream()})
 		require.Equal(t, 1, out.Gates)
 		// Its stale view decides one request with no sync, and the next waits
 		// for a sync to answer it.

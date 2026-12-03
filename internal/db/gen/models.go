@@ -206,8 +206,8 @@ type BillingConsumption struct {
 	WindowStartsAt time.Time
 	// When the row stops counting: its window's end, or the end of the last read of a rolling or rate bucket; NULL for a lifetime limit.
 	WindowEndsAt *time.Time
-	// When the host gave the units back: a released row counts nothing.
-	ReleasedAt *time.Time
+	// When the host reversed the consumption: a reversed row counts nothing.
+	ReversedAt *time.Time
 	CreatedAt  time.Time
 }
 
@@ -638,21 +638,6 @@ type BillingInvoiceLine struct {
 	ServiceEndsAt   *time.Time
 	// An early end (an immediate cancellation, a revocation): the line earns the rest of its money there. Only ever moved earlier, so a closed month never changes.
 	ServiceEndedAt *time.Time
-}
-
-// A connection from a host's usage gate (or batch job) that reports usage and usage holds against limits; it stays live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
-type BillingLease struct {
-	MerchantID uuid.UUID
-	// The UUID the client chose; lse_ on the wire.
-	ID         uuid.UUID
-	CreatedAt  time.Time
-	LastSyncAt time.Time
-	// The highest usage item number settled; items settle in order.
-	SettledThroughN int64
-	// Usage against a closed lease still settles.
-	ClosedAt *time.Time
-	// The latest settlements' receipts, oldest first.
-	Receipts []byte
 }
 
 // Window starts the clock and subscription cannot place: a session or first-use window's, and a staff reset's inside a calendar week or month. Usage is counted in the event store and consumptions. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.
@@ -1581,20 +1566,20 @@ type BillingUsageCardPrint struct {
 	CreatedAt  time.Time
 }
 
-// Accepted lease usage awaiting ClickHouse. The row is deleted on acknowledgment. The lease may be pruned before delivery.
+// Accepted stream usage awaiting ClickHouse. The row is deleted on acknowledgment. The stream may be pruned before delivery.
 type BillingUsageDelivery struct {
 	MerchantID  uuid.UUID
 	ID          uuid.UUID
-	LeaseID     uuid.UUID
+	StreamID    uuid.UUID
 	CustomerIds []uuid.UUID
 	Events      []byte
 	CreatedAt   time.Time
 }
 
-// A gate's upper-bound claims on a customer's balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per lease; other gates count them against what is left. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
+// A gate's upper-bound claims on a customer's balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per usage stream; other gates count them against what is left. Retention: rows; each sync replaces its stream's rows, close clears them, and they go with the stream.
 type BillingUsageHold struct {
 	MerchantID uuid.UUID
-	LeaseID    uuid.UUID
+	StreamID   uuid.UUID
 	CustomerID uuid.UUID
 	LimitKey   string
 	Unit       string
@@ -1623,6 +1608,21 @@ type BillingUsageReceipt struct {
 	Charges []byte
 }
 
+// One reporter's (a usage gate's or a batch job's) numbered stream of usage: each item settles once, in order, and a resend answers its receipt. It is live 10 seconds after each sync, and its usage holds lapse with it. Retention: rows are deleted 61 days after last_sync_at.
+type BillingUsageStream struct {
+	MerchantID uuid.UUID
+	// The UUID the client chose; ust_ on the wire.
+	ID         uuid.UUID
+	CreatedAt  time.Time
+	LastSyncAt time.Time
+	// The highest usage item number settled; items settle in order.
+	SettledThroughN int64
+	// Usage against a closed stream still settles.
+	ClosedAt *time.Time
+	// The latest settlements' receipts, oldest first.
+	Receipts []byte
+}
+
 // Running usage totals per customer, currency, pricing period, meter cell and rate-card version: what is settled but unposted, then what each period posted. Retention: rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted.
 type BillingUsageTotal struct {
 	MerchantID     uuid.UUID
@@ -1636,8 +1636,8 @@ type BillingUsageTotal struct {
 	Print string
 	// The latest lapse of a held credit lot at or before the usage, else the period's start.
 	LapseAt time.Time
-	// The settling lease; the nil UUID once posted.
-	LeaseID  uuid.UUID
+	// The settling usage stream; the nil UUID once posted.
+	StreamID uuid.UUID
 	Quantity int64
 	Stated   int64
 	Requests int64

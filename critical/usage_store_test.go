@@ -190,32 +190,32 @@ func TestUsageStore(t *testing.T) {
 		other, _ := fundedCustomer(t, w)
 		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		usageMeter(t, w.alpha, 1)
-		lease := newLease()
+		stream := newStream()
 		items := unitItems(customer, 1, 3)
-		failAfterCommit(t, lease)
-		_, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+		failAfterCommit(t, stream)
+		_, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [3]uint64{}, storeCounts(t, w))
 
-		// A separate lease cannot read an incomplete allowance. Its other
+		// A separate stream cannot read an incomplete allowance. Its other
 		// customer still gets a view.
-		query := billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer), computeView(other)}}
-		pending := syncLease(t, w.alpha, query)
+		query := billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer), computeView(other)}}
+		pending := syncUsage(t, w.alpha, query)
 		require.Nil(t, pending.LimitSets[0])
 		require.NotNil(t, pending.LimitSets[1])
 		require.Len(t, pending.Views, 1)
 		require.Equal(t, other, pending.Views[0].CustomerID)
 		failed := usageInput(customer, "wait-for-grace", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(25))
-		_, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, failed)})
+		_, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, failed)})
 		requireUnavailable(t, err)
 
 		// Deliver part of the committed payload in a different batch before
 		// the worker retries the full envelope.
 		var payload []byte
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT events FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-			" WHERE merchant_id=$1 AND lease_id=$2", w.alpha.MerchantID().UUID(), lease.UUID()).Scan(&payload))
+			" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&payload))
 		var events []eventstore.UsageEvent
 		require.NoError(t, json.Unmarshal(payload, &events))
 		require.Len(t, events, 3)
@@ -225,19 +225,19 @@ func TestUsageStore(t *testing.T) {
 		require.Eventually(t, func() bool {
 			var pending int
 			err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-				" WHERE merchant_id=$1 AND lease_id=$2", w.alpha.MerchantID().UUID(), lease.UUID()).Scan(&pending)
+				" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&pending)
 			return err == nil && pending == 0
 		}, 10*time.Second, 20*time.Millisecond, "the worker acknowledges delivery without a client resend")
 		require.Equal(t, [3]uint64{3, 3, 3}, storeCounts(t, w))
 		count := storeCount(t, w, "SELECT toUInt64(sum(amount)) FROM {db}.usage_history FINAL WHERE merchant_id = {m}")
 		require.EqualValues(t, 3, count)
 
-		settleUsage(t, w.alpha, lease, items...)
+		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [3]uint64{3, 3, 3}, storeCounts(t, w))
-		recovered := syncLease(t, w.alpha, query)
+		recovered := syncUsage(t, w.alpha, query)
 		require.NotNil(t, recovered.LimitSets[0])
-		settleUsage(t, w.alpha, lease, numbered(4, usageInput(customer, "next", 1))...)
+		settleUsage(t, w.alpha, stream, numbered(4, usageInput(customer, "next", 1))...)
 		require.Equal(t, [3]uint64{4, 4, 4}, storeCounts(t, w))
 		nextDay(w)
 		postDays(t, fleet)
@@ -256,22 +256,22 @@ func TestUsageStore(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		usageMeter(t, w.alpha, 1)
-		lease := newLease()
+		stream := newStream()
 		// ClickHouse applies the projections, then the client loses its
 		// acknowledgment. The request retries the same accepted usage.
 		conn.loseAck.Store(1)
-		settleUsage(t, w.alpha, lease, unitItems(customer, 1, 3)...)
+		settleUsage(t, w.alpha, stream, unitItems(customer, 1, 3)...)
 		require.Zero(t, conn.loseAck.Load())
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [3]uint64{3, 3, 3}, storeCounts(t, w))
 
 		conn.refuse.Store(1 << 20)
 		retry := unitItems(customer, 4, 2)
-		settleUsage(t, w.alpha, lease, retry...)
+		settleUsage(t, w.alpha, stream, retry...)
 		balance(t, w.alpha, customer, 995, 5, 1000)
 		require.Equal(t, [3]uint64{3, 3, 3}, storeCounts(t, w))
 		conn.refuse.Store(0)
-		settleUsage(t, w.alpha, lease, retry...)
+		settleUsage(t, w.alpha, stream, retry...)
 		balance(t, w.alpha, customer, 995, 5, 1000)
 		require.Equal(t, [3]uint64{5, 5, 5}, storeCounts(t, w))
 	})
@@ -286,11 +286,11 @@ func TestUsageStore(t *testing.T) {
 		user, _ := fundedCustomer(t, w)
 		other := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, other, "other", 1000)
-		lease := newLease()
-		settleUsage(t, w.alpha, lease, numbered(1, usageInput(user, "before", 1))...)
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, numbered(1, usageInput(user, "before", 1))...)
 
 		conn.down.Store(true)
-		_, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(2, usageInput(user, "during", 2))})
+		_, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, usageInput(user, "during", 2))})
 		requireUnavailable(t, err)
 		// A balance is PostgreSQL's alone: it reads and moves, its pending
 		// usage included.
@@ -301,7 +301,7 @@ func TestUsageStore(t *testing.T) {
 		balance(t, w.alpha, other, 1500, 0, 1500)
 
 		conn.down.Store(false)
-		out := settleUsage(t, w.alpha, lease, numbered(2, usageInput(user, "during", 2))...)
+		out := settleUsage(t, w.alpha, stream, numbered(2, usageInput(user, "during", 2))...)
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		balance(t, w.alpha, user, 1200, 300, 1500)
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "every item settled once")
@@ -312,9 +312,9 @@ func TestUsageStore(t *testing.T) {
 			w := newWorld(t, earlyInMonth)
 			pricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 10, 5, 10))
 			customer, _ := fundedCustomer(t, w)
-			lease := newLease()
+			stream := newStream()
 			day := w.clock.Now().UTC()
-			settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "first", 6))...)
+			settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "first", 6))...)
 			balance(t, w.alpha, customer, 940, 60, 1000)
 			fleet := startFleet(t, w)
 			nextDay(w)
@@ -324,7 +324,7 @@ func TestUsageStore(t *testing.T) {
 			// marginal price: 12 units cost 110.
 			second := usageInput(customer, "second", 6)
 			second.OccurredAt = day.Add(time.Hour)
-			settleUsage(t, w.alpha, lease, numbered(2, second)...)
+			settleUsage(t, w.alpha, stream, numbered(2, second)...)
 			balance(t, w.alpha, customer, 890, 50, 940)
 			nextDay(w)
 			postDays(t, fleet)
@@ -338,9 +338,9 @@ func TestUsageStore(t *testing.T) {
 			w := newWorld(t, earlyInMonth)
 			pricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
 			customer, _ := fundedCustomer(t, w)
-			lease := newLease()
+			stream := newStream()
 			day := w.clock.Now().UTC()
-			settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "first", 8))...)
+			settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "first", 8))...)
 			balance(t, w.alpha, customer, 920, 80, 1000)
 			fleet := startFleet(t, w)
 			nextDay(w)
@@ -350,7 +350,7 @@ func TestUsageStore(t *testing.T) {
 			// marginal price is never below zero, so nothing is pending.
 			second := usageInput(customer, "second", 4)
 			second.OccurredAt = day.Add(time.Hour)
-			settleUsage(t, w.alpha, lease, numbered(2, second)...)
+			settleUsage(t, w.alpha, stream, numbered(2, second)...)
 			balance(t, w.alpha, customer, 920, 0, 920)
 			nextDay(w)
 			postDays(t, fleet)
@@ -369,12 +369,12 @@ func TestUsageStore(t *testing.T) {
 			w := newWorld(t, earlyInMonth)
 			_, params := usageMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
-			lease := newLease()
-			settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "old-card", 2))...)
+			stream := newStream()
+			settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "old-card", 2))...)
 			params.Metered.Pricing.PerUnit.UnitAmount = 300
 			_, err := w.alpha.CreatePrice(t.Context(), params)
 			require.NoError(t, err)
-			settleUsage(t, w.alpha, lease, numbered(2, usageInput(customer, "new-card", 1))...)
+			settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "new-card", 1))...)
 			fleet := startFleet(t, w)
 			used := w.clock.Now()
 			nextMonth(w)
@@ -392,19 +392,19 @@ func TestUsageStore(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		// Two gates, one after the other: the second prices from where the
 		// first left the period, 4 units at 10 and 2 at 5.
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "first-gate", 6))...)
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "second-gate", 6))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "first-gate", 6))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "second-gate", 6))...)
 		balance(t, w.alpha, customer, 890, 110, 1000)
 		totals := pgx.Identifier{w.schema, "usage_totals"}.Sanitize()
 		rows := func() (unposted, posted, quantity int64) {
 			t.Helper()
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE lease_id <> $2), count(*) FILTER (WHERE lease_id = $2), "+
-				"coalesce(sum(quantity) FILTER (WHERE lease_id = $2), 0)::bigint FROM "+totals+" WHERE merchant_id = $1",
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE stream_id <> $2), count(*) FILTER (WHERE stream_id = $2), "+
+				"coalesce(sum(quantity) FILTER (WHERE stream_id = $2), 0)::bigint FROM "+totals+" WHERE merchant_id = $1",
 				w.alpha.MerchantID().UUID(), uuid.Nil).Scan(&unposted, &posted, &quantity))
 			return unposted, posted, quantity
 		}
 		unposted, posted, _ := rows()
-		require.Equal(t, [2]int64{2, 0}, [2]int64{unposted, posted}, "each gate's usage is its lease's running total")
+		require.Equal(t, [2]int64{2, 0}, [2]int64{unposted, posted}, "each gate's usage is its stream's running total")
 
 		fleet := startFleet(t, w)
 		used := w.clock.Now()
@@ -436,7 +436,7 @@ func TestUsageStore(t *testing.T) {
 		})
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "last-evening", 2))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "last-evening", 2))...)
 		fleet := startFleet(t, w)
 		postDays(t, fleet)
 		require.Empty(t, usageDeductions(t, w.alpha, customer), "New York's day has not ended")
@@ -468,10 +468,10 @@ func TestUsageStore(t *testing.T) {
 		now := a.clock.Now().In(kolkata)
 		evening := time.Date(now.Year(), now.Month()+1, 10, 23, 30, 0, 0, kolkata)
 		a.clock.Advance(evening.Sub(a.clock.Now()))
-		lease := newLease()
-		settleUsage(t, a.alphaRemote, lease, numbered(1, usageInput(alice, "late-evening", 2))...)
+		stream := newStream()
+		settleUsage(t, a.alphaRemote, stream, numbered(1, usageInput(alice, "late-evening", 2))...)
 		a.clock.Advance(time.Hour)
-		settleUsage(t, a.alphaRemote, lease, numbered(2, usageInput(alice, "after-midnight", 4))...)
+		settleUsage(t, a.alphaRemote, stream, numbered(2, usageInput(alice, "after-midnight", 4))...)
 		report := func(day time.Time) billing.UsageRow {
 			t.Helper()
 			q := url.Values{"currency": {"USD"}, "from": {day.Format(time.RFC3339)}, "to": {day.Add(time.Minute).Format(time.RFC3339)}}
@@ -503,9 +503,9 @@ func TestUsageStore(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fleet := startFleet(t, w)
-		lease := newLease()
+		stream := newStream()
 		occurred := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "in-month", 2))...)
+		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "in-month", 2))...)
 		nextMonth(w)
 		postDays(t, fleet)
 		require.EqualValues(t, 200, owed(t, w.alpha, customer))
@@ -513,7 +513,7 @@ func TestUsageStore(t *testing.T) {
 		w.clock.Advance(2 * 24 * time.Hour)
 		late := usageInput(customer, "late", 1)
 		late.OccurredAt = occurred
-		settleUsage(t, w.alpha, lease, numbered(2, late)...)
+		settleUsage(t, w.alpha, stream, numbered(2, late)...)
 		postDays(t, fleet)
 		require.EqualValues(t, 300, owed(t, w.alpha, customer), "the late item posts at once: its day ended")
 		require.Len(t, usageDeductions(t, w.alpha, customer), 2)
@@ -560,9 +560,9 @@ products:
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24*90)
-		lease := newLease()
+		stream := newStream()
 		admitted := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, lease, numbered(1, workReport(customer, "first", 10))...)
+		settleUsage(t, w.alpha, stream, numbered(1, workReport(customer, "first", 10))...)
 		for _, key := range []string{"fixed", "session", "rolling", "rate", "period", "ever"} {
 			require.EqualValues(t, 10, customerLimit(t, w.alpha, customer, key).Used, key)
 		}
@@ -575,7 +575,7 @@ products:
 		w.clock.Advance(time.Hour)
 		before := workReport(customer, "admitted-before-the-reset", 5)
 		before.AdmittedAt = &admitted
-		settleUsage(t, w.alpha, lease, numbered(2, before)...)
+		settleUsage(t, w.alpha, stream, numbered(2, before)...)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "fixed").Used, "the new window")
 		require.EqualValues(t, 15, customerLimit(t, w.alpha, customer, "ever").Used)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "rolling").Used, "the rolling window passed")
@@ -585,7 +585,7 @@ products:
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "pending", 2))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "pending", 2))...)
 		other := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, other, "funded", 500)
 		ctx := t.Context()
@@ -609,7 +609,7 @@ products:
 		require.NoError(t, err)
 		require.Empty(t, applied.Conflicts)
 		require.Equal(t, 1, applied.ProductsChanged)
-		_, err = client.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, usageInput(other, "metered", 1))})
+		_, err = client.SyncUsage(ctx, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(other, "metered", 1))})
 		requireNoStore(t, err)
 		balance(t, client, customer, 800, 200, 1000)
 		balance(t, client, other, 500, 0, 500)
@@ -642,7 +642,7 @@ products:
 		w.engine = engine
 		client, err = declaredMerchant(engine, "alpha")
 		require.NoError(t, err)
-		settleUsage(t, client, newLease(), numbered(1, usageInput(other, "after-the-attach", 1))...)
+		settleUsage(t, client, newStream(), numbered(1, usageInput(other, "after-the-attach", 1))...)
 		balance(t, client, other, 400, 100, 500)
 	})
 
@@ -656,21 +656,21 @@ products:
 		usageMeter(t, a.alpha, 100)
 		customer := keptCustomer(t, a, "erased")
 		fund(t, a.alpha, customer, "erased-funds", 1000)
-		settleUsage(t, a.alpha, newLease(), numbered(1, usageInput(customer, "personal", 2))...)
+		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "personal", 2))...)
 		balance(t, a.alpha, customer, 800, 200, 1000)
 		w := a.world
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND invoker != '' AND metadata != ''"))
 
-		lease := newLease()
+		stream := newStream()
 		queued := numbered(1, usageInput(customer, "queued-personal", 1))
 		conn.refuse.Store(1 << 20)
-		failAfterCommit(t, lease)
-		_, err := a.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: queued})
+		failAfterCommit(t, stream)
+		_, err := a.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: queued})
 		require.Error(t, err)
 		balance(t, a.alpha, customer, 700, 300, 1000)
 		var payload []byte
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT events FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-			" WHERE merchant_id=$1 AND lease_id=$2", w.alpha.MerchantID().UUID(), lease.UUID()).Scan(&payload))
+			" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&payload))
 		var delayed []eventstore.UsageEvent
 		require.NoError(t, json.Unmarshal(payload, &delayed))
 		require.Len(t, delayed, 1)
@@ -680,7 +680,7 @@ products:
 		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), customer))
 		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events))
 		conn.refuse.Store(0)
-		settleUsage(t, a.alpha, lease, queued...)
+		settleUsage(t, a.alpha, stream, queued...)
 		store := engine.Graph(w.engine).Runtime.DB.EventStore()
 		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), delayed), "an older attempt reaches the store late")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
@@ -703,10 +703,10 @@ products:
 		initial, err := source.alpha.GetPrice(t.Context(), *meter.PriceID)
 		require.NoError(t, err)
 		customer, _ := fundedCustomer(t, source)
-		lease := newLease()
+		stream := newStream()
 		usage := numbered(1, usageInput(customer, "archived", 3))
-		failAfterCommit(t, lease)
-		_, err = source.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Close: true, Usage: usage})
+		failAfterCommit(t, stream)
+		_, err = source.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Close: true, Usage: usage})
 		require.Error(t, err)
 		var partial bytes.Buffer
 		err = source.alpha.ExportBillingArchive(t.Context(), &partial)
@@ -715,11 +715,11 @@ products:
 		require.Equal(t, "usage_deliveries", pending.Metadata["table"])
 		var payload []byte
 		require.NoError(t, source.pool.QueryRow(t.Context(), "SELECT events FROM "+pgx.Identifier{source.schema, "usage_deliveries"}.Sanitize()+
-			" WHERE merchant_id=$1 AND lease_id=$2", source.alpha.MerchantID().UUID(), lease.UUID()).Scan(&payload))
+			" WHERE merchant_id=$1 AND stream_id=$2", source.alpha.MerchantID().UUID(), stream.UUID()).Scan(&payload))
 		var committed []eventstore.UsageEvent
 		require.NoError(t, json.Unmarshal(payload, &committed))
 		require.Len(t, committed, 1)
-		settleUsage(t, source.alpha, lease, usage...)
+		settleUsage(t, source.alpha, stream, usage...)
 		balance(t, source.alpha, customer, 700, 300, 1000)
 		archived, err := source.alpha.UpdatePrice(t.Context(), initial.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(true), ExpectedRevision: &initial.Revision})
@@ -826,7 +826,7 @@ products:
 		require.EqualValues(t, 3, settled, "the running totals arrive with PostgreSQL's tables")
 	})
 
-	t.Run("OR-J24-S55/equal-lease-ids-and-numbers-under-two-merchants-stay-apart", func(t *testing.T) {
+	t.Run("OR-J24-S55/equal-stream-ids-and-numbers-under-two-merchants-stay-apart", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
 		usageMeter(t, w.beta, 100)
@@ -834,9 +834,9 @@ products:
 		fund(t, w.alpha, customer, "alpha", 1000)
 		_, err := w.beta.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "beta"}})
 		require.NoError(t, err)
-		lease := newLease()
-		settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "same", 2))...)
-		settleUsage(t, w.beta, lease, numbered(1, usageInput(customer, "same", 3))...)
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "same", 2))...)
+		settleUsage(t, w.beta, stream, numbered(1, usageInput(customer, "same", 3))...)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		balance(t, w.beta, customer, 700, 300, 1000)
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
@@ -866,14 +866,14 @@ products:
 		// Its first and 25th hours, an hour between, and the next day's first.
 		at := []time.Time{day.Add(30 * time.Minute), day.Add(12 * time.Hour), next.Add(-30 * time.Minute), next.Add(30 * time.Minute)}
 		units := []int64{2, 3, 4, 2}
-		var items []billing.LeaseUsage
+		var items []billing.UsageItem
 		for i := range at {
 			u := usageInput(customer, fmt.Sprintf("hour-%d", i), units[i])
 			u.OccurredAt = at[i]
 			items = append(items, u)
 		}
-		// A lease minted now by the world's clock, a year ahead of the real one.
-		settleUsage(t, a.alpha, leaseMintedAt(a.clock.Now()), numbered(1, items...)...)
+		// A stream minted now by the world's clock, a year ahead of the real one.
+		settleUsage(t, a.alpha, streamMintedAt(a.clock.Now()), numbered(1, items...)...)
 		w := a.world
 		require.EqualValues(t, 4, storeCount(t, w, "SELECT uniqExact(bucket_at) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"), "one row a quarter hour")
 		require.Zero(t, storeCount(t, w, "SELECT countIf(toMinute(bucket_at) % 15 != 0 OR toSecond(bucket_at) != 0) FROM {db}.usage_history WHERE merchant_id = {m}"), "buckets are whole UTC quarter hours")
@@ -926,7 +926,7 @@ products:
 		room := billing.MaxUsageMetadataBytes - len(`{"note":""}`)
 		fits, over := usageInput(customer, "fits", 1), usageInput(customer, "over", 2)
 		fits.Metadata, over.Metadata = map[string]any{"note": strings.Repeat("a", room)}, map[string]any{"note": strings.Repeat("a", room+1)}
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, fits, over)})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, fits, over)})
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		require.Len(t, out.Usage.Refused, 1)
 		refused := out.Usage.Refused[0]

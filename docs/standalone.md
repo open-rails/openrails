@@ -976,12 +976,12 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `idempotency_keys` | at expiry |
 | `limit_windows` | a first-use window a day after `window_ends_at`; a staff reset 61 days after it |
 | `consumptions` | a day after `window_ends_at`, when the row stops counting; a lifetime limit's with the customer |
-| `leases` (with their usage holds) | 61 days after the last sync |
+| `usage_streams` (with their usage holds) | 61 days after the last sync |
 | `webhook_health_daily` | 13 months |
 
 The event store's tables expire by their own TTLs: raw usage events 90 days after they occurred and a limit window's usage a day after it ends (a lifetime limit's stays). Usage history, by UTC quarter hour, event type and meter, has no TTL; a merchant purge deletes its rows.
 
-The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a lease answers resends for 61 days after its last sync, and usage settled after its limit window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
+The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a usage stream answers resends for 61 days after its last sync, and usage settled after its limit window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 
 ## Backup and restore
 

@@ -34,8 +34,9 @@ WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.key = sqlc.arg(custodian
   AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
   AND pm.id > sqlc.arg(after_payment_method_id)::uuid
   AND EXISTS (SELECT 1 FROM billing.subscriptions s
+      LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
       WHERE s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
-        AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = pm.id
+        AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
         AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
         AND s.current_period_ends_at IS NOT NULL)
 ORDER BY pm.id

@@ -13,7 +13,7 @@ import (
 )
 
 const addUsageTotals = `-- name: AddUsageTotals :exec
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, lease_id,
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, stream_id,
     quantity, stated, requests, amount, updated_at)
 SELECT $1::uuid, m.customer_id, m.currency, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell, m.print, m.lapse_at,
        $2::uuid, m.quantity, m.stated, m.requests, m.amount, $3::timestamptz
@@ -22,14 +22,14 @@ FROM unnest($4::uuid[], $5::text[], $6::timestamptz[], $7::timestamptz[],
     $13::bigint[], $14::bigint[], $15::bigint[])
     AS m(customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, quantity, stated, requests, amount)
 ORDER BY m.customer_id, m.currency, m.period_starts_at, m.meter_key, m.cell, m.print, m.lapse_at
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, lease_id) DO UPDATE SET
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, stream_id) DO UPDATE SET
     quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated, requests = t.requests + EXCLUDED.requests,
     amount = t.amount + EXCLUDED.amount, updated_at = EXCLUDED.updated_at
 `
 
 type AddUsageTotalsParams struct {
 	MerchantID      uuid.UUID
-	LeaseID         uuid.UUID
+	StreamID        uuid.UUID
 	Now             time.Time
 	CustomerIds     []uuid.UUID
 	Currencies      []string
@@ -45,13 +45,13 @@ type AddUsageTotalsParams struct {
 	Amounts         []int64
 }
 
-// Intake adds what one lease settled, per customer, currency, pricing period,
-// meter cell, card print and lapse segment, in key order. Only that lease's
+// Intake adds what one stream settled, per customer, currency, pricing period,
+// meter cell, card print and lapse segment, in key order. Only that stream's
 // syncs write its rows; the caller sums each key once.
 func (q *Queries) AddUsageTotals(ctx context.Context, arg AddUsageTotalsParams) error {
 	_, err := q.db.Exec(ctx, addUsageTotals,
 		arg.MerchantID,
-		arg.LeaseID,
+		arg.StreamID,
 		arg.Now,
 		arg.CustomerIds,
 		arg.Currencies,
@@ -73,18 +73,18 @@ const foldUsageTotals = `-- name: FoldUsageTotals :exec
 WITH taken AS (
     DELETE FROM billing.usage_totals
     WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
-      AND lease_id <> '00000000-0000-0000-0000-000000000000'::uuid
+      AND stream_id <> '00000000-0000-0000-0000-000000000000'::uuid
       AND ($5::timestamptz IS NULL OR lapse_at < $5::timestamptz AND period_starts_at < $5::timestamptz)
     RETURNING merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, quantity, stated, requests
 )
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, lease_id,
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, stream_id,
     quantity, stated, requests, amount, updated_at)
 SELECT merchant_id, customer_id, currency, period_starts_at, max(period_ends_at), meter_key, cell, print, period_starts_at,
        '00000000-0000-0000-0000-000000000000'::uuid, sum(quantity)::bigint, sum(stated)::bigint, sum(requests)::bigint, 0, $1::timestamptz
 FROM taken
 GROUP BY merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print
 ORDER BY period_starts_at, meter_key, cell, print
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, lease_id) DO UPDATE SET
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, stream_id) DO UPDATE SET
     quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated, requests = t.requests + EXCLUDED.requests,
     updated_at = EXCLUDED.updated_at
 `
@@ -402,7 +402,7 @@ type ListUsagePositionsRow struct {
 }
 
 // Where customers stand in each meter cell of their pricing periods from one
-// start on, every lease's settled usage and what posted: the tier position
+// start on, every stream's settled usage and what posted: the tier position
 // intake prices the next items at.
 func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositionsParams) ([]ListUsagePositionsRow, error) {
 	rows, err := q.db.Query(ctx, listUsagePositions, arg.MerchantID, arg.CustomerIds, arg.PeriodStartsAt)
@@ -476,9 +476,9 @@ func (q *Queries) ListUsageReceiptsByIDs(ctx context.Context, arg ListUsageRecei
 }
 
 const listUsageTotals = `-- name: ListUsageTotals :many
-SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, lease_id, quantity, stated, requests, amount, updated_at FROM billing.usage_totals
+SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, stream_id, quantity, stated, requests, amount, updated_at FROM billing.usage_totals
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-ORDER BY period_starts_at, meter_key, cell, print, lapse_at, lease_id
+ORDER BY period_starts_at, meter_key, cell, print, lapse_at, stream_id
 `
 
 type ListUsageTotalsParams struct {
@@ -507,7 +507,7 @@ func (q *Queries) ListUsageTotals(ctx context.Context, arg ListUsageTotalsParams
 			&i.Cell,
 			&i.Print,
 			&i.LapseAt,
-			&i.LeaseID,
+			&i.StreamID,
 			&i.Quantity,
 			&i.Stated,
 			&i.Requests,
