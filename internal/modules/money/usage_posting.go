@@ -254,11 +254,11 @@ func (s *MoneyService) draftPeriod(ctx context.Context, q *gen.Queries, a *usage
 			return start, end, false, err
 		}
 	}
-	last, err := q.LatestIssuedUsageInvoiceEnd(ctx, gen.LatestIssuedUsageInvoiceEndParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+	last, err := lastIssuedUsageEnd(ctx, q, a)
 	if err != nil {
 		return start, end, false, err
 	}
-	start = later(start, last.UTC())
+	start = later(start, last)
 	if _, end, err = s.PricingPeriod(ctx, q, a.merchant, a.customer, a.currency, start); err != nil {
 		return start, end, false, err
 	}
@@ -679,7 +679,7 @@ func (s *MoneyService) bill(ctx context.Context, q *gen.Queries, a *usageAccount
 	var due int64
 	switch {
 	case net > 0:
-		billed, err := q.LatestIssuedUsageInvoiceEnd(ctx, gen.LatestIssuedUsageInvoiceEndParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+		billed, err := lastIssuedUsageEnd(ctx, q, a)
 		if err != nil {
 			return err
 		}
@@ -721,6 +721,16 @@ func (s *MoneyService) bill(ctx context.Context, q *gen.Queries, a *usageAccount
 }
 
 func meteredSource(meter string) string { return "metered:" + meter }
+
+// lastIssuedUsageEnd is where the account's last issued usage invoice ends;
+// zero with none issued.
+func lastIssuedUsageEnd(ctx context.Context, q *gen.Queries, a *usageAccount) (time.Time, error) {
+	end, err := q.LatestIssuedUsageInvoiceEnd(ctx, gen.LatestIssuedUsageInvoiceEndParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	return end.UTC(), err
+}
 
 // openDraft opens the account's draft when none is, for the period a new
 // draft takes.

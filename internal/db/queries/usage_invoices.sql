@@ -23,10 +23,13 @@ FOR UPDATE;
 
 -- name: LatestIssuedUsageInvoiceEnd :one
 -- Where the customer's issued usage invoices in the currency end: the next
--- draft starts no earlier, and owed is never dated before it.
-SELECT COALESCE(max(period_ends_at), '-infinity'::timestamptz)::timestamptz AS period_end FROM billing.invoices
+-- draft starts no earlier, and owed is never dated before it. No row with
+-- none issued.
+SELECT period_ends_at::timestamptz AS period_end FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND origin = 'usage' AND status <> 'draft';
+  AND origin = 'usage' AND status <> 'draft'
+ORDER BY period_ends_at DESC
+LIMIT 1;
 
 -- name: CreateUsageDraft :exec
 -- A period's usage invoice, a draft until it is issued: nothing due, nothing
