@@ -464,8 +464,8 @@ router.Use(gin.LoggerWithFormatter(openrailsgin.RedactLog(format)))
 to the page alone, so no app, sign-in or admin route answers there; forwarded
 headers never select it. `RedactLog` logs those requests without query strings
 or error details, and `PaymentRequest(c)` tells your own loggers and panic
-recovery the same. Build the assets from the pinned module with
-`scripts/build-payment-page.sh`. Two apps sharing one billing database: the one
+recovery the same. The assets ship with each release as `openrails-pay-<version>.tar.gz`:
+extract it and pass `os.DirFS` of that directory as `Deps.CheckoutAssets`. Two apps sharing one billing database: the one
 that does not serve the page sets `CheckoutOrigin` with no assets, only to issue
 pay URLs.
 

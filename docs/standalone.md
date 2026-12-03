@@ -584,8 +584,8 @@ SCIM is AuthKit's: the server mounts AuthKit's directory at `/directory/scim/v2`
 A hosted pay link at `/pay/<id>#<secret>` pays one checkout session or issued invoice. Set `checkout_origin` (the engine's `Config.CheckoutOrigin`) and point that origin's DNS and TLS at the server. The payment page runs payment providers' scripts, so its origin must have no path and be distinct from `public_url`, the issuer and the frontend's origin. An installation that uses only its own payment form can leave the origin unset. A request for a hosted URL then receives `400 pay_url_unavailable`.
 
 The page is built from `web/pay` and embedded in the release binary and image.
-A host building its own binary on `server` builds it with
-`scripts/build-payment-page.sh <dir>` and passes it as the engine's
+A host building its own binary on `server` extracts its release's
+`openrails-pay-<version>.tar.gz` and passes `os.DirFS` of it as the engine's
 `Deps.CheckoutAssets`; one that mounts the server's routes on its own
 router sends the checkout origin's requests to `Server.CheckoutPage`. The
 checkout origin also serves Stripe's Apple Pay domain-association file at

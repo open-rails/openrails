@@ -6,7 +6,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 - **Module**: its own `go.mod`, built against the root's source (`replace … => ../`);
   it imports the root's `internal/` packages and the root never imports it.
-  `scripts/release` versions both together.
+  `tools/release` versions both together.
 - **`server.Server`**: what `server.New(ctx, server.Config, server.Deps)` returns.
 - **Control plane**: `controlplane.ControlPlane`, over the server's AuthKit client.
   A merchant is an AuthKit group whose id is the merchant id; teams, API keys and

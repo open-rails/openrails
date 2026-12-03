@@ -39,12 +39,12 @@ tasks:
   admin-build:
     desc: Build the admin console SPA into web/console/dist (gitignored, #754), which the binary go:embeds
     cmds:
-      - bash scripts/build-admin-console.sh
+      - go -C tools run ./web console
 
   payment-page-build:
     desc: Build the payment page into web/pay/dist (gitignored), which the binary go:embeds
     cmds:
-      - bash scripts/build-payment-page.sh
+      - go -C tools run ./web pay
 
   run:
     desc: Build and run the application server

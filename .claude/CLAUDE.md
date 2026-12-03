@@ -22,9 +22,10 @@ through `host-four`; these are placeholders, not customer or repository names.
 - `web/` is the browser code, in the root module: `web/billing-ui` (the npm library
   `@openrails/billing-ui`), and the payment page `web/pay` and admin console `web/console`,
   which each `go:embed` their own `dist/` (only `dist/.gitkeep` is committed).
-- `examples/` and `adapters/authkit` are modules too. Check each on its own (`GOWORK=off`;
-  `scripts/check.sh build` builds all four).
-- `scripts/release` releases root, server and the AuthKit adapter in lockstep: `prepare vX.Y.Z`
+- `examples/`, `adapters/authkit` and `tools/` (the repository's tooling: `lint`, `contracts`,
+  `web`, `release`, `load`) are modules too. Check each on its own (`GOWORK=off`;
+  `scripts/check.sh build` builds them all).
+- `go -C tools run ./release` releases root, server and the AuthKit adapter in lockstep: `prepare vX.Y.Z`
   opens a PR pinning their requires of the root; once it is green, `publish vX.Y.Z` fast-forwards
   master to it and pushes the `vX.Y.Z`, `server/vX.Y.Z` and `adapters/authkit/vX.Y.Z` tags with it.
 
@@ -37,7 +38,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Only pushes to `rc/**` and master save `actions/cache` entries, one per family and branch; pull requests restore their base's.
 - Go jobs share a remote build cache: `.github/actions/go-remote-cache` sets GOCACHEPROG to cacheprog over the R2 bucket `go-build-cache`, with `-trimpath` (`scripts/go-remote-cache.sh`). Pushes to `rc/**` and `master` write (`GO_REMOTE_CACHE_RW`); PRs, merge groups and dispatches read (`GO_REMOTE_CACHE_RO`); a fork's PR, an unreachable bucket or a failed setup falls back to `actions/cache`. Locally: `scripts/go-remote-cache.sh run CMD` (key from Vault `openrails-prod/kv/infra/go-build-cache/read-write`). Off: delete both secrets.
 - No bot opens dependency PRs. Open advisories: `gh api --paginate 'repos/open-rails/openrails/dependabot/alerts?state=open&per_page=100' --jq '.[] | [.security_advisory.severity, .dependency.package.ecosystem, .dependency.package.name, .dependency.manifest_path, .security_advisory.ghsa_id] | @tsv'`; fixes go in one batch per RC.
-- Master takes PRs only from `rc/X.Y.Z` and `scripts/release`'s `chore/release-vX.Y.Z` (`Source branch` check).
+- Master takes PRs only from `rc/X.Y.Z` and `tools/release`'s `chore/release-vX.Y.Z` (`Source branch` check).
   A release is a tag on master; not every master commit is one.
 
 ## v1 is frozen
