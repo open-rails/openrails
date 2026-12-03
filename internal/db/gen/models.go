@@ -1469,10 +1469,11 @@ type BillingSubscription struct {
 	// When the cancel was decided; NULL on a canceled subscription whose source did not record when (an import). ended_at is when its access ends or ended.
 	CanceledAt *time.Time
 	// Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).
-	CancelType      *string
-	GatewayResponse []byte
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	CancelType *string
+	// On an NMI schedule OpenRails enrolled: the order its first sale carried (intents.NMIEnrollmentOrder), by which an NMI event that names the order and not yet the schedule finds it. NULL for every other subscription.
+	ProviderOrderRef *string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 	// Its product's tier group, written with it by every write that moves its product, status or deletion (and by a product's regrouping). Backs subscriptions_customer_id_tier_group_key: one live engine-owned subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
 	TierGroup *string
 	// Set while the provider schedule of a canceled subscription may still bill: from the local cancel until its stop intent verifies the schedule gone. Holds the customer's product and tier-group slot. On NMI it is also when the deferred delete runs.
@@ -1482,9 +1483,9 @@ type BillingSubscription struct {
 	// The PSP account the subscription is on: a provider-run one's, which runs its renewals; an OpenRails-run one's, which its renewals charge through, the account its recurring agreement's references belong to (a card a PSP's own vault holds is that PSP's). Required.
 	PspID uuid.UUID
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
-	DeletedAt    *time.Time
-	LifecycleRev int64
-	RowVersion   int64
+	DeletedAt *time.Time
+	// Moves when a column UpdateSubscriptionAt writes back changes: every such write adds one, and a full-row write and a reconcile proposal (its basis) are refused once it has moved past their read; a staff cancel's command is keyed by it (a re-cancel after a resume is a new command) and runs while the lifecycle staff read stands. The cancel and expiry notices are keyed by the version their decision wrote. The pending change and the terms are not written back and their readers re-check them under the row lock; provider_read_at, checkout_session_id, rail_state, tier_change_receipt and a respelling of the same provider id decide nothing: those writes leave it.
+	RowVersion int64
 	// Access duration accepted for the current paid phase in hours; NULL means no scheduled expiry. Retained independently of repricing.
 	AccessDurationHoursSnapshot *int32
 	// Seats of a per-seat price: renewals bill the unit price times this. NULL unless the price is sold per seat; only an engine-owned NMI or Stripe subscription has seats.
@@ -1518,14 +1519,16 @@ type BillingSubscription struct {
 	PendingQuantity    *int32
 	PendingEffectiveAt *time.Time
 	PendingAt          *time.Time
+	// On a Solana subscription a confirmed plan change replaced: the change's transaction signature, target price, new subscription and the answer the customer got (models.SolanaTierChangeReceipt), answered again to a retried confirmation of the same transaction. NULL otherwise.
+	TierChangeReceipt []byte
 }
 
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), a change of the card it renews on (kind card_selection: its own card; default_card: the customer's default it follows), price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
 	SubscriptionID uuid.UUID
-	// When the change was made: a subscription write's by its writer's clock (the subscription's updated_at), an import's at the instant it records; a default-card or card-version change when recorded.
+	// When the change was made: a subscription write's by its writer's clock (the subscription's updated_at), an import's at the instant it records; a default-card change when recorded.
 	OccurredAt time.Time
 	Kind       string
 	Decision   *string

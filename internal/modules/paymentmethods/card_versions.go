@@ -308,11 +308,6 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 			next.ContactCardholderAt = nil
 		}
 	}
-	// Log the change on the subscriptions the card pays before closing it
-	// releases its default.
-	if err := subscriptionlog.CardVersion(ctx, q, m.MerchantID, m.CustomerID, m.ID, string(out.Change), string(ev.Source), subscriptionlog.By(ctx, string(out.Change))); err != nil {
-		return out, err
-	}
 	n, err := q.SetPaymentMethodCard(ctx, gen.SetPaymentMethodCardParams{
 		MerchantID: ev.MerchantID, ID: m.ID,
 		RailCustomerRef: next.RailCustomerRef, RailMethodRef: next.RailMethodRef,

@@ -57,8 +57,8 @@ A card saved through a PSP lands in the vault the PSP names (its `custodian`): i
 `paymentmethods.ApplyCardLifecycle` is the one writer, for every source: Stripe
 `payment_method.automatically_updated` and `.updated`, NMI Account Updater
 notices, Basis Theory token events, reconcile and customer edits. Each change
-updates the row and its `version` and is recorded on the subscriptions the card
-pays (`subscription_changes` kind `card_version`). A report of what the card
+updates the row and its `version`, `card_changed_at` and `card_change_source`; the
+subscriptions it pays log nothing (their card did not change). A report of what the card
 already holds changes nothing, so a replayed notice is harmless. An update-card
 proposal, and an NMI recurring confirmation, freeze the version they were
 computed on and are refused once it moves.

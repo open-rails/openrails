@@ -130,7 +130,7 @@ func termsOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent) (froze
 		if err != nil || sub.CurrentPeriodEndsAt == nil {
 			return frozenTerms{}, nil
 		}
-		terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, in.NextAttemptAt, nil)
+		terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, in.NextAttemptAt)
 		if err != nil {
 			return frozenTerms{}, nil
 		}

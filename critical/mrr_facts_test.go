@@ -175,7 +175,7 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", lifecycle_rev = lifecycle_rev + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+			if _, err := tx.Exec(ctx, "UPDATE billing.subscriptions SET "+set+", row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
 				append([]any{a.alpha.MerchantID().UUID(), sub.ID.UUID(), at}, args...)...); err != nil {
 				return err
 			}
@@ -305,7 +305,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 	}, nil)
 	tracked(func(tx pgx.Tx) []uuid.UUID {
 		_, err := tx.Exec(t.Context(), "UPDATE billing.subscriptions SET status = 'canceled', cancel_type = 'user', canceled_at = $3, ended_at = $4,"+
-			" lifecycle_rev = lifecycle_rev + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2", mid, member, decided, ends)
+			" row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2", mid, member, decided, ends)
 		require.NoError(t, err)
 		return []uuid.UUID{member}
 	}, []uuid.UUID{member})

@@ -249,10 +249,9 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
 		ProviderEndedAt:       s.ProviderEndedAt,
-		Metadata:              s.GatewayResponse,
+		ProviderOrderRef:      DerefStr(s.ProviderOrderRef),
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,
-		LifecycleRev:          s.LifecycleRev,
 		RowVersion:            s.RowVersion,
 	}
 	if s.CancelType != nil {
@@ -260,6 +259,9 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		m.CancelType = &ct
 	}
 	m.UnverifiedReason = s.UnverifiedReason
+	if err := FromJSONB(s.TierChangeReceipt, &m.TierChangeReceipt, "subscriptions.tier_change_receipt"); err != nil {
+		return nil, err
+	}
 	if s.TermsSource != nil {
 		// Its CHECK sets every terms column or none.
 		m.ProviderTerms = &ProviderTerms{Source: *s.TermsSource, PriceID: *s.TermsPriceID, Amount: *s.TermsAmount, Currency: *s.TermsCurrency,

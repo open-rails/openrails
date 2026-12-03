@@ -471,9 +471,9 @@ var jsonRules = map[string]jsonRule{
 		"move":   object(map[string]jsonRule{"price_id": textValue, "archived": booleanValue}),
 		"keys":   array(textValue), "from": textValue, "to": textValue, "price_id": textValue, "archived": booleanValue}),
 	"catalog_applications.result": object(map[string]jsonRule{"application_id": textValue, "catalog_id": textValue, "base_revision": integerValue, "applied_revision": integerValue, "replayed": booleanValue, "products_changed": integerValue, "prices_changed": integerValue}),
-	// The model's legacy gateway_response column stores arbitrary subscription metadata.
-	"subscriptions.gateway_response": metadataJSON,
-	"subscriptions.rail_state":       nullable(object(map[string]jsonRule{"subscriber_wallet": solanaAddress, "plan_created_at": unsignedText})),
+	"subscriptions.tier_change_receipt": nullable(object(map[string]jsonRule{"signature": textValue, "price_id": uuidValue, "subscription_id": uuidValue, "amount_due_now": integerValue,
+		"currency": textValue, "next_charge_amount": integerValue, "next_charge_date": textValue, "is_upgrade": booleanValue})),
+	"subscriptions.rail_state": nullable(object(map[string]jsonRule{"subscriber_wallet": solanaAddress, "plan_created_at": unsignedText})),
 
 	"checkout_sessions.last_payment_error": object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
 	"checkout_session_lines.credit_grant":  nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),

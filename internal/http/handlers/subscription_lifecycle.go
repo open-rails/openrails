@@ -153,12 +153,14 @@ func AdminCancelSubscription(r *httprequest.Request) {
 		return
 	}
 	cancel := func() error {
-		return r.State.AdminSubscriptionService.CancelSubscription(r.Request.Context(), id, strings.TrimSpace(req.Reason), req.RevokeAccess, req.AccountDeletion)
-	}
-	if req.StopDunning {
-		cancel = func() error {
-			return r.State.AdminSubscriptionService.StopDunning(r.Request.Context(), id, strings.TrimSpace(req.Reason))
+		sub, err := r.State.AdminSubscriptionService.Subscription(r.Request.Context(), id)
+		if err != nil {
+			return err
 		}
+		if req.StopDunning {
+			return r.State.AdminSubscriptionService.StopDunning(r.Request.Context(), sub, strings.TrimSpace(req.Reason))
+		}
+		return r.State.AdminSubscriptionService.CancelSubscription(r.Request.Context(), sub, strings.TrimSpace(req.Reason), req.RevokeAccess, req.AccountDeletion)
 	}
 	if err := cancel(); err != nil {
 		writeRefusal(r, err, "failed to cancel subscription")

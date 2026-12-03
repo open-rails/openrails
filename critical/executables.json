@@ -267,7 +267,7 @@
       "TestProcessRecovery/OR-J14-S05/settled-renewal-survives-death-before-queue-ack"
     ],
     "OR-J14-S06": [
-      "TestRenewalAgreements/OR-J14-S06/each-paid-agreement-renews-once-and-two-refuse"
+      "TestRenewalAgreements/OR-J14-S06/each-paid-period-renews-once-from-its-subscription"
     ],
     "OR-J14-S07": [
       "TestCalendarSubscription/OR-J14-S07/calendar-anchor-survives-short-month-restart-and-archive"
@@ -459,6 +459,9 @@
     ],
     "OR-J17-S24": [
       "TestSubscriptions/OR-J17-S24/a-customers-cancel-stores-none-of-their-words"
+    ],
+    "OR-J17-S25": [
+      "TestCancellationRecoveryContracts/OR-J17-S25/a-staff-cancel-runs-on-the-lifecycle-it-was-decided-on"
     ],
     "OR-J18-S01": [
       "TestSubscriptionChangeContracts/OR-J18-S01/staff-preview-and-scheduled-change-agree-at-renewal"

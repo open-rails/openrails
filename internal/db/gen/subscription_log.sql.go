@@ -213,7 +213,7 @@ func (q *Queries) ListPendingImportEnds(ctx context.Context, arg ListPendingImpo
 
 const lockSubscriptionsForChange = `-- name: LockSubscriptionsForChange :many
 
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY id
 FOR NO KEY UPDATE
@@ -253,7 +253,7 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.EndedAt,
 			&i.CanceledAt,
 			&i.CancelType,
-			&i.GatewayResponse,
+			&i.ProviderOrderRef,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TierGroup,
@@ -262,7 +262,6 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.CustomerID,
 			&i.PspID,
 			&i.DeletedAt,
-			&i.LifecycleRev,
 			&i.RowVersion,
 			&i.AccessDurationHoursSnapshot,
 			&i.Quantity,
@@ -286,6 +285,7 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.PendingQuantity,
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
+			&i.TierChangeReceipt,
 		); err != nil {
 			return nil, err
 		}
@@ -314,45 +314,6 @@ type MarkStoredCardCheckParams struct {
 // due at once.
 func (q *Queries) MarkStoredCardCheck(ctx context.Context, arg MarkStoredCardCheckParams) error {
 	_, err := q.db.Exec(ctx, markStoredCardCheck, arg.MerchantID, arg.PaymentMethodID)
-	return err
-}
-
-const recordCardVersionChanges = `-- name: RecordCardVersionChanges :exec
-INSERT INTO billing.subscription_changes
-    (merchant_id, subscription_id, kind, decision, from_payment_method_id, to_payment_method_id, origin, actor, executor, operation_id)
-SELECT s.merchant_id, s.id, 'card_version', $1::text, $2::uuid, $2::uuid,
-       $3::text, $4::text, $5::text, $6::uuid
-FROM billing.subscriptions s
-LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
-WHERE s.merchant_id = $7::uuid AND s.customer_id = $8::uuid
-  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = $2::uuid
-  AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
-`
-
-type RecordCardVersionChangesParams struct {
-	Kind            string
-	PaymentMethodID uuid.UUID
-	Origin          *string
-	Actor           *string
-	Executor        *string
-	OperationID     *uuid.UUID
-	MerchantID      uuid.UUID
-	CustomerID      uuid.UUID
-}
-
-// A new version of a card is a change of every live subscription renewing on
-// it.
-func (q *Queries) RecordCardVersionChanges(ctx context.Context, arg RecordCardVersionChangesParams) error {
-	_, err := q.db.Exec(ctx, recordCardVersionChanges,
-		arg.Kind,
-		arg.PaymentMethodID,
-		arg.Origin,
-		arg.Actor,
-		arg.Executor,
-		arg.OperationID,
-		arg.MerchantID,
-		arg.CustomerID,
-	)
 	return err
 }
 

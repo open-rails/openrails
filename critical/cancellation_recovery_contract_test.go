@@ -481,6 +481,52 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, false, stripe.Subscription(remote)["cancel_at_period_end"], "Stripe ends resumed, as the member last asked")
 		subscriptionState(t, a, sub.ID, "active")
 	})
+	t.Run("OR-J17-S25/a-staff-cancel-runs-on-the-lifecycle-it-was-decided-on", func(t *testing.T) {
+		a, _, sub := purchasedMembership(t)
+		path := "/v1/me/subscriptions/" + sub.ID.String()
+		paused, resume := make(chan struct{}), make(chan struct{})
+		var pause sync.Once
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.BeforeLock && site.Kind == "cancel_subscription" && site.Subscription == sub.ID.UUID() {
+				pause.Do(func() {
+					close(paused)
+					<-resume
+				})
+			}
+			return nil
+		}))
+		var once sync.Once
+		release := func() { once.Do(func() { close(resume) }) }
+		t.Cleanup(release)
+		staff := make(chan error, 1)
+		go func() {
+			_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
+			staff <- err
+		}()
+		select {
+		case <-paused:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the staff cancel never reached its run")
+		}
+		// Between the staff member's read and the cancel's run, the customer
+		// cancels and resumes: two decisions, and the lifecycle staff saw.
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		resumed, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, resumed.Status)
+		require.Equal(t, *sub.CurrentPeriodEndsAt, *resumed.CurrentPeriodEndsAt)
+		require.Nil(t, resumed.CanceledAt)
+		release()
+		require.NoError(t, <-staff, "the cancel acts on the lifecycle staff saw, not on a count of decisions")
+		canceled, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.NotNil(t, canceled.CancelType)
+		require.EqualValues(t, "merchant", *canceled.CancelType)
+	})
 	t.Run("OR-J17-S22/a-customers-cancel-of-a-past-due-stripe-subscription-ends-it-at-stripe-and-is-not-resumable", func(t *testing.T) {
 		tw, sub, remote, end, _ := pastDueStripeMember(t)
 		path := "/v1/me/subscriptions/" + sub.String()

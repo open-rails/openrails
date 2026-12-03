@@ -224,7 +224,7 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if customer {
 		initiator = charge.InitiatorCustomer
 	}
-	terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, now, nil)
+	terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, now)
 	if err != nil {
 		return quote, err
 	}
