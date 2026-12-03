@@ -385,6 +385,8 @@ func concurrentStoreMigrations(t *testing.T) {
 		require.NoError(t, errs[i], "engine %d", i)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 	}
+	catalogsFromDashboard(t, w.pool, fresh)
+
 	migrations, err := eventstore.Migrations()
 	require.NoError(t, err)
 	var recorded, stores uint64
