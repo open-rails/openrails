@@ -257,6 +257,44 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	}
 }
 
+// wireValid makes a filled value encodable: a price id of its form, a
+// catalog field set without a null.
+func wireValid(v reflect.Value, depth int) {
+	if depth == 0 {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			wireValid(v.Elem(), depth-1)
+		}
+	case reflect.Struct:
+		if strings.HasPrefix(v.Type().Name(), "Field[") && v.Type().PkgPath() == "github.com/open-rails/openrails/catalog" {
+			v.FieldByName("Null").SetBool(false)
+		}
+		for i := range v.NumField() {
+			if v.Type().Field(i).IsExported() {
+				wireValid(v.Field(i), depth-1)
+			}
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			wireValid(v.Index(i), depth-1)
+		}
+	case reflect.Map:
+		for _, k := range v.MapKeys() {
+			e := reflect.New(v.Type().Elem()).Elem()
+			e.Set(v.MapIndex(k))
+			wireValid(e, depth-1)
+			v.SetMapIndex(k, e)
+		}
+	case reflect.String:
+		if v.Type() == reflect.TypeFor[billing.PriceID]() {
+			v.SetString("product:price:v1")
+		}
+	}
+}
+
 func routeIndex() map[string]bool {
 	out := map[string]bool{}
 	for _, r := range routes.Catalog() {
@@ -297,6 +335,7 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 	} {
 		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
 			mirror.Fill(v)
+			wireValid(reflect.ValueOf(v), 8)
 			raw, err := json.Marshal(v)
 			if err != nil {
 				t.Skipf("filled values do not encode: %v", err)
