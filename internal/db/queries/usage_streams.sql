@@ -27,10 +27,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 SELECT (EXTRACT(EPOCH FROM clock_timestamp() - transaction_timestamp()) * 1000000)::bigint AS elapsed_micros;
 
 -- name: SettleUsageStream :exec
--- A committing sync records how far the stream settled and when, by the
--- database's clock: the event store's stamps are compared with it.
+-- A committing sync records how far the stream settled and, when it moved,
+-- when, by the database's clock: the event store's stamps are compared with
+-- it.
 UPDATE billing.usage_streams
-SET settled_through_n = sqlc.arg(settled_through_n)::bigint, settled_at = GREATEST(settled_at, now())
+SET settled_at = CASE WHEN sqlc.arg(settled_through_n)::bigint > settled_through_n THEN GREATEST(settled_at, now()) ELSE settled_at END,
+    settled_through_n = sqlc.arg(settled_through_n)::bigint
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- name: CloseUsageStream :exec

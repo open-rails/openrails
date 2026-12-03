@@ -2,6 +2,7 @@ package openrails
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -396,7 +397,10 @@ type usageQueue struct {
 // carrying it asks for, the sync count when it was captured, how many syncs
 // carried it, and whether its ticket was reported as a usage hold.
 type queued struct {
-	item  billing.UsageItem
+	item billing.UsageItem
+	// size is the item's JSON length: a sync carries at most
+	// billing.MaxSyncUsageBytes of them.
+	size  int
 	view  *custView
 	takes []take
 	attrs string
@@ -621,12 +625,36 @@ func (g *gateState) recover() {
 	g.recovered = true
 }
 
-// headLocked is a queue's first items, up to limit.
+// headLocked is a queue's first items, up to limit and, but for the first,
+// up to billing.MaxSyncUsageBytes. The queue changes only by settling its
+// head and adding at its tail, so a sync carries every item an earlier,
+// unsettled one did: the server finds an earlier attempt's copies by that.
 func headLocked(q *usageQueue, limit int) []*queued {
 	if q == nil {
 		return nil
 	}
-	return q.items[:min(len(q.items), limit)]
+	n, bytes := 0, 0
+	for n < min(len(q.items), limit) {
+		e := q.items[n]
+		if e.size == 0 {
+			e.size = itemSize(e.item)
+		}
+		if n > 0 && bytes+e.size > billing.MaxSyncUsageBytes {
+			break
+		}
+		bytes += e.size
+		n++
+	}
+	return q.items[:n]
+}
+
+// itemSize is an item's length as JSON.
+func itemSize(item billing.UsageItem) int {
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return billing.MaxSyncUsageBytes
+	}
+	return len(raw)
 }
 
 // holdsLocked is the gate's usage holds: the takes of tickets open since
