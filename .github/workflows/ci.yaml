@@ -51,10 +51,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - env:
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        run: bash scripts/ci-source-branch.sh "$GITHUB_REPOSITORY" "$HEAD_REPOSITORY" "$HEAD_REF"
+        run: go -C tools run ./ci source "$GITHUB_REPOSITORY" "$HEAD_REPOSITORY" "$HEAD_REF"
 
   scope:
     name: Scope
@@ -77,6 +81,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # For the source-branch check of a pull request into master.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'master' }}
+        with:
+          go-version-file: go.mod
+          cache: false
       # The tier, and the verified base the light, queue and push tiers compare
       # against; a push without one (a new branch or a force push) selects
       # every suite.
@@ -115,7 +125,7 @@ jobs:
                 tier=light base="$BASE_SHA"
               else
                 # Nothing heavy starts for a pull request master will refuse.
-                bash scripts/ci-source-branch.sh "$GITHUB_REPOSITORY" "$HEAD_REPOSITORY" "$HEAD_REF"
+                go -C tools run ./ci source "$GITHUB_REPOSITORY" "$HEAD_REPOSITORY" "$HEAD_REF"
                 tier=full
               fi
               ;;
@@ -286,7 +296,8 @@ jobs:
       - uses: ./.github/actions/go-cache
         with:
           family: plain
-      - run: python3 scripts/check-ci-policy.py
+      - name: CI policy and the critical shards
+        run: go -C tools test ./ci ./critical
       - run: bash scripts/check.sh guards
       - name: Released migrations are unchanged
         run: go -C tools run ./contracts released
@@ -687,15 +698,15 @@ jobs:
           args=()
           if [[ "$SHARD" == selected ]]; then
             for item in $SELECTION; do
-              if [[ "$item" == J* ]]; then args+=(--journey "$item"); else args+=(--case "$item"); fi
+              if [[ "$item" == J* ]]; then args+=(-journey "$item"); else args+=(-case "$item"); fi
             done
             # Never the whole suite: a focused run with no selection fails.
             ((${#args[@]})) || exit 1
           else
             [[ "$SELECTION" == all ]]
-            args=(--shard "$SHARD")
+            args=(-shard "$SHARD")
           fi
-          bash scripts/critical-tests.sh "${args[@]}"
+          go -C tools run ./critical "${args[@]}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
@@ -720,15 +731,14 @@ jobs:
         with:
           pattern: critical-results-*
           path: ${{ runner.temp }}/critical
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Every scenario ran once across the shards
         env:
           SHARDS: ${{ needs.scope.outputs.shards }}
-        run: |
-          set -euo pipefail
-          reports=("$RUNNER_TEMP"/critical/*/events.jsonl)
-          expected="$(python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "$SHARDS")"
-          ((${#reports[@]} == expected)) || { echo "${#reports[@]} shard reports; expected $expected" >&2; exit 1; }
-          python3 scripts/critical-results.py critical/coverage.json "${reports[@]}"
+        run: go -C tools run ./critical prove -want "$(jq length <<<"$SHARDS")" "$RUNNER_TEMP"/critical/*/events.jsonl
 
   # A push saves the critical build cache the shards of dispatches on the RC
   # (and merge groups) restore.

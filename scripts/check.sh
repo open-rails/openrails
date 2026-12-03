@@ -12,7 +12,6 @@ in_modules() {
 }
 # Static guards: one command each.
 guards() {
-  bash scripts/check-image-digests.sh
   go -C tools run ./contracts lint
   go -C tools run ./contracts docs
   go -C server test -run '^TestExamples$' ./internal/hostconfig
@@ -84,7 +83,7 @@ case "${1:-all}" in
   all)
     : "${OPENRAILS_CRITICAL_DSN:?Set an owned disposable PostgreSQL URL}"
     guards; build; vet; unit; browser; chart
-    bash scripts/critical-tests.sh
+    go -C tools run ./critical
     ;;
   *) echo 'usage: scripts/check.sh [guards|build|vet|unit|browser|browser-build|chart|all]' >&2; exit 2 ;;
 esac

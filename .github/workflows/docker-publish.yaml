@@ -42,7 +42,7 @@ env:
   # The smoke database, binfmt and BuildKit come from Google's Docker Hub
   # mirror, as do the Dockerfile's digest-pinned official base images.
   # BASE_REGISTRY remains overrideable without changing any digest.
-  # Every image a job pulls is pinned by digest (scripts/check-image-digests.sh).
+  # Every image a job pulls is pinned by digest (tools/ci's policy test).
   BINFMT_IMAGE: mirror.gcr.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 # latest
   BUILDKIT_IMAGE: mirror.gcr.io/moby/buildkit@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c # buildx-stable-1
 
