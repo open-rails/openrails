@@ -345,7 +345,12 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		return "", errors.Join(ErrNotDispatched, ErrProviderReadOnly)
 	}
 
-	body = c.tagged(ctx, requestType, body)
+	tagged := c.tagged(ctx, requestType, body)
+	if cap(tagged) != cap(body) {
+		// The tag moved the body to a new array; the caller wipes only its own.
+		defer clear(tagged[:cap(tagged)])
+	}
+	body = tagged
 	// Local validation and arming precede pacing; pacing precedes the
 	// request's own deadline.
 	if err := c.requireArmed(ctx, c.DirectPostURL); err != nil {
@@ -417,7 +422,7 @@ var createsObject = map[string]bool{"sale": true, "auth": true, "credit": true, 
 
 // tagged appends the book id to a request that creates an object. The result
 // may share body's array, which a caller holding a card wipes whole; one that
-// had to grow is wiped here.
+// had to grow is sendDirectBody's to wipe.
 func (c *NMIClient) tagged(ctx context.Context, requestType string, body []byte) []byte {
 	if !createsObject[requestType] || bytes.Contains(body, []byte(booktag.NMIField+"=")) {
 		return body
