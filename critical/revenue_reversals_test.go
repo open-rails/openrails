@@ -613,6 +613,10 @@ func (c declaredConfig) MerchantNotifications(_ context.Context, id billing.Merc
 	return c.declaration(id).Notifications, nil
 }
 
+func (c declaredConfig) MerchantEventNotices(_ context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error) {
+	return c.declaration(id).EventNotices, nil
+}
+
 // worldStripePSP is the payment world's Stripe PSP.
 func worldStripePSP(t *testing.T, a *authorityWorld) uuid.UUID {
 	t.Helper()

@@ -108,6 +108,9 @@ type MerchantConfig interface {
 	// MerchantNotifications is where the merchant document sends its
 	// customers' notices; nil when it names nowhere.
 	MerchantNotifications(ctx context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error)
+	// MerchantEventNotices is where the merchant document tells its host of
+	// new events; nil when it names nowhere.
+	MerchantEventNotices(ctx context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error)
 }
 
 // SetMerchantConfig binds the merchant configuration every handle derived

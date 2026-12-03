@@ -254,6 +254,15 @@ notifications:
     signing_secret: whsec_eW91ci0yNC10by02NC1yYW5kb20tYnl0ZXM= # whsec_ and the base64 of 24-64 random bytes
 ```
 
+It may also name where your app is told that the merchant's event log has new facts ([event notices](#events)):
+
+```yaml guide:event-notices
+event_notices:
+  url: https://shop.example/openrails/events # https, or http on loopback
+  secrets:
+    signing_secret: whsec_eW91ci0yNC10by02NC1yYW5kb20tYnl0ZXM= # whsec_ and the base64 of 24-64 random bytes
+```
+
 `openrails.ParseMerchantDocument` reads one, with its required `slug`, and returns the stale or retired fields it ignored for you to log. A field that nearly spells a key ("did you mean"), duplicate fields, several documents, anchors and tags are refused. Keep secrets out of the committed file: Vault, or a file mounted from a secret, supplies them ([standalone.md](standalone.md#configuration-reference)).
 
 **Environments.** Each PSP declares whether it moves real money; omitted, it is the rail's real-money one, so production declares none. NMI: `live`, `test` (an account in test mode), `sandbox` (sandbox.nmi.com). Stripe: `live`, `test` (key prefixes must agree). CCBill: `live`, `sandbox`. Solana: `mainnet`, `devnet`, `testnet`. A merchant may mix them. OpenRails asks the provider when a PSP's credentials are given or change and when it is armed: NMI's `test_mode_status`, Solana's genesis hash on every RPC endpoint, and Stripe's `api.stripe.com/v1/account` against `account_id`, plus `api.stripe.com/v1/balance` for a test key. The answer stands until then, so an account switched to another environment afterwards keeps its old verdict: give test and live their own accounts. A PSP whose answer disagrees stays disarmed: reads work, writes fail before any byte is sent, and the `openrails_psp_posture` probe reports it. CCBill's sandbox has no signal, so its writes are always refused.
@@ -1012,6 +1021,8 @@ after its first fact was pruned returns under the same id, so keep the ids
 you dedupe by for as long as their effects last, not only 90 days.
 `EventReader()` adapts the client to the helpers module's
 `eventlog.Reader`, so one consumer runs in process and remote.
+
+**Event notices.** Instead of polling on a timer, a merchant's document may name where OpenRails tells your app that its log moved (`event_notices`, [merchant configuration](#merchant-configuration-and-psps)). Each notice is a `POST` signed per [Standard Webhooks](https://www.standardwebhooks.com), whose body names the merchant and the log's position, never an event: `{"type": "event_log.updated", "data": {"merchant_id": "…", "position": 42}}`. Verify it with `openrails.VerifyEventNotice(r.Header, body, secret)`, answer `2xx`, then run the loop above from your cursor. Facts committed before a notice is sent, or while it is being sent, are told by one notice of the newest position (a follow-up waits a second); a failed delivery is retried for about a day, with backoff capped at an hour, each attempt naming the position then (one position keeps its `webhook-id`). Notices may repeat or arrive out of order, and one may be lost when its retries run out, so read on start and now and then as well. A merchant whose writes are readonly (a copied or restored book not yet armed) sends none: its notice waits and, once writes return, tells the latest position.
 
 The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`,
 `recorded_at`, `subject` and `data`, money as decimal strings. Host events are

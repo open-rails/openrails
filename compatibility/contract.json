@@ -208,6 +208,7 @@
       "func NewRemote(baseURL string, opts RemoteOptions) (*Remote, error)",
       "func Notifications(publisher notify.Publisher, merchant billing.MerchantID, issuers ...string) *NotificationChannel",
       "func ParseMerchantDocument(raw []byte) (merchant billing.MerchantDocument, ignored []string, err error)",
+      "func VerifyEventNotice(header http.Header, body []byte, secret string) (billing.EventNotice, error)",
       "func WithRiverClient(fleet *river.Client[pgx.Tx]) StartOption",
       "type AssertionKey struct {\n\tIssuer string\n\n\tKeyID string\n\n\tSigner crypto.Signer\n\n\tTokenURL string\n}",
       "type BoundMerchantError struct {\n\tMerchant billing.MerchantID\n\n\tBound billing.MerchantID\n}",
@@ -416,6 +417,7 @@
       "const CodeProductInUse ErrorCode = \"product_in_use\"",
       "const CodeRevisionMismatch ErrorCode = \"revision_mismatch\"",
       "const CodeTrustTierPending ErrorCode = \"trust_tier_pending\"",
+      "const EventLogUpdated EventNoticeType = \"event_log.updated\"",
       "const MaxBatchItems = 100",
       "const MaxCartLines = MaxLines",
       "const MaxEntitlementChecks = 100",
@@ -897,6 +899,10 @@
       "type ErrorType string",
       "type Event struct {\n\tID         string          `json:\"id\"`\n\tMerchantID MerchantID      `json:\"merchant_id\"`\n\tSource     string          `json:\"source\"`\n\tType       string          `json:\"type\"`\n\tVersion    int             `json:\"version\"`\n\tRecordedAt time.Time       `json:\"recorded_at\"`\n\tOccurredAt time.Time       `json:\"occurred_at\"`\n\tSubject    EventSubject    `json:\"subject\"`\n\tData       json.RawMessage `json:\"data\"`\n}",
       "type EventListParams struct {\n\tAfter string   `form:\"after\"`\n\tLimit int      `form:\"limit\"`\n\tTypes []string `form:\"type\"`\n}",
+      "type EventNotice struct {\n\tType EventNoticeType `json:\"type\"`\n\tData EventNoticeData `json:\"data\"`\n}",
+      "type EventNoticeData struct {\n\tMerchantID MerchantID `json:\"merchant_id\"`\n\n\tPosition int64 `json:\"position\"`\n}",
+      "type EventNoticeType string",
+      "type EventNoticesConfig struct {\n\tURL string `yaml:\"url\" json:\"url\"`\n\n\tSecrets NotificationsSecrets `yaml:\"secrets\" json:\"secrets\"`\n}",
       "type EventPage struct {\n\tEvents           []Event `json:\"events\"`\n\tNextCursor       string  `json:\"next_cursor\"`\n\tHasMore          bool    `json:\"has_more\"`\n\tRetentionSeconds int64   `json:\"retention_seconds\"`\n}",
       "type EventSubject struct {\n\tType string `json:\"type\"`\n\tID   string `json:\"id\"`\n}",
       "type Finding struct {\n\tID       FindingID    `json:\"id\"`\n\tType     string       `json:\"finding_type\"`\n\tLabel    string       `json:\"label\"`\n\tClass    FindingClass `json:\"class\"`\n\tProvider *string      `json:\"provider\"`\n\tPSPID    *PSPID       `json:\"psp_id\"`\n\n\tCauseKey string `json:\"cause_key\"`\n\n\tSubjectKey string        `json:\"subject_key\"`\n\tSeverity   string        `json:\"severity\"`\n\tStatus     FindingStatus `json:\"status\"`\n\n\tSubjectCount int64 `json:\"subject_count\"`\n\n\tEpisode           int32          `json:\"episode\"`\n\tOpenedAt          time.Time      `json:\"opened_at\"`\n\tNotifiedAt        *time.Time     `json:\"notified_at\"`\n\tAcknowledgedAt    *time.Time     `json:\"acknowledged_at\"`\n\tAcknowledgedBy    *string        `json:\"acknowledged_by\"`\n\tSnoozedUntil      *time.Time     `json:\"snoozed_until\"`\n\tRecommendedAction *string        `json:\"recommended_action\"`\n\tEvidence          map[string]any `json:\"evidence\"`\n\n\tRecommendation *FindingRecommendation `json:\"recommendation\"`\n\tLastSeenAt     time.Time              `json:\"last_seen_at\"`\n\tResolvedAt     *time.Time             `json:\"resolved_at\"`\n\tResolution     *string                `json:\"resolution\"`\n\tResolvedBy     *string                `json:\"resolved_by\"`\n\tNotes          *string                `json:\"operator_notes\"`\n\n\tSource        *ProposalSource `json:\"source\"`\n\tImport        *PSPImportID    `json:\"import_id\"`\n\tChange        *FindingChange  `json:\"change\"`\n\tApprovalRunID *RunID          `json:\"approval_run_id\"`\n\tCreatedAt     time.Time       `json:\"created_at\"`\n\tUpdatedAt     time.Time       `json:\"updated_at\"`\n}",
@@ -994,7 +1000,7 @@
       "type MerchantControls struct {\n\tWrites ProviderWrites `json:\"writes\"`\n\n\tRebillsHeld bool `json:\"rebills_held\"`\n\n\tDestructiveArmed bool `json:\"destructive_armed\"`\n\n\tBookArmed bool `json:\"book_armed\"`\n\n\tFirstPullCompletedAt *time.Time `json:\"first_pull_completed_at\"`\n\n\tChangedBy *string    `json:\"changed_by\"`\n\tReason    *string    `json:\"reason\"`\n\tChangedAt *time.Time `json:\"changed_at\"`\n}",
       "type MerchantCurrency struct {\n\tCode catalog.Currency `json:\"code\"`\n\n\tName string `json:\"name\"`\n\n\tSymbol string `json:\"symbol,omitempty\"`\n\n\tScale int `json:\"scale\"`\n}",
       "type MerchantDeclaration struct {\n\tMerchantDocument `yaml:\",inline\"`\n\n\tIssuer string `yaml:\"-\"`\n\n\tBinding *MerchantBinding `yaml:\"-\"`\n}",
-      "type MerchantDocument struct {\n\tSlug string `yaml:\"slug,omitempty\"`\n\n\tDisplayName string `yaml:\"display_name\"`\n\n\tPSPs PSPs `yaml:\"psps,omitempty\"`\n\n\tCustodians Custodians `yaml:\"custodians,omitempty\"`\n\n\tMerchantSettings `yaml:\",inline\"`\n\n\tAlertWebhooks []AlertWebhookConfig `yaml:\"alert_webhooks,omitempty\"`\n\n\tMessages *MessageSettings `yaml:\"messages,omitempty\"`\n\n\tNotifications *NotificationsConfig `yaml:\"notifications,omitempty\"`\n\n\tSecrets MerchantSecrets `yaml:\"secrets,omitempty\"`\n}",
+      "type MerchantDocument struct {\n\tSlug string `yaml:\"slug,omitempty\"`\n\n\tDisplayName string `yaml:\"display_name\"`\n\n\tPSPs PSPs `yaml:\"psps,omitempty\"`\n\n\tCustodians Custodians `yaml:\"custodians,omitempty\"`\n\n\tMerchantSettings `yaml:\",inline\"`\n\n\tAlertWebhooks []AlertWebhookConfig `yaml:\"alert_webhooks,omitempty\"`\n\n\tMessages *MessageSettings `yaml:\"messages,omitempty\"`\n\n\tNotifications *NotificationsConfig `yaml:\"notifications,omitempty\"`\n\n\tEventNotices *EventNoticesConfig `yaml:\"event_notices,omitempty\"`\n\n\tSecrets MerchantSecrets `yaml:\"secrets,omitempty\"`\n}",
       "type MerchantGroup struct {\n\tID       string\n\tTenantID string\n\tPersona  string\n\tDeleted  bool\n}",
       "type MerchantGroupReader interface {\n\tLookupMerchantGroup(context.Context, MerchantBinding) (MerchantGroup, error)\n}",
       "type MerchantID uuid.UUID",
@@ -1733,6 +1739,9 @@
       "type MonitorArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n\tAfter      int64     `json:\"after,omitempty\" river:\"unique\"`\n}",
       "type ResponseArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tID         uuid.UUID `json:\"id\" river:\"unique\"`\n\tAfter      int64     `json:\"after,omitempty\" river:\"unique\"`\n}"
     ],
+    "internal/eventnotice": [
+      "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n}"
+    ],
     "internal/eventstore": [
       "type UsageCharge struct {\n\tMeter    string `json:\"meter\"`\n\tCell     string `json:\"cell\"`\n\tPrint    string `json:\"print\"`\n\tQuantity int64  `json:\"quantity\"`\n\tStated   int64  `json:\"stated\"`\n\tAmount   int64  `json:\"amount\"`\n\tDiscount int64  `json:\"discount\"`\n}",
       "type archivedEvent struct {\n\tEventID        uuid.UUID        `json:\"event_id\"`\n\tCustomerID     uuid.UUID        `json:\"customer_id\"`\n\tCurrency       string           `json:\"currency\"`\n\tEventType      string           `json:\"event_type\"`\n\tInvoker        string           `json:\"invoker\"`\n\tInvokerType    string           `json:\"invoker_type\"`\n\tOutcome        string           `json:\"outcome\"`\n\tSource         string           `json:\"source\"`\n\tSourceID       string           `json:\"source_id\"`\n\tLeaseID        uuid.UUID        `json:\"lease_id\"`\n\tN              uint64           `json:\"n\"`\n\tOccurredAt     time.Time        `json:\"occurred_at\"`\n\tAdmittedAt     time.Time        `json:\"admitted_at\"`\n\tIngestedAt     time.Time        `json:\"ingested_at\"`\n\tPeriodStartsAt time.Time        `json:\"period_starts_at\"`\n\tDimensions     map[string]int64 `json:\"dimensions\"`\n\tMetadata       string           `json:\"metadata\"`\n\tStated         *int64           `json:\"stated\"`\n\tCharged        int64            `json:\"charged\"`\n\tForgiven       int64            `json:\"forgiven\"`\n\tCharges        []UsageCharge    `json:\"charges\"`\n}"
@@ -1872,7 +1881,7 @@
       "func (p *PSP) UnmarshalJSON(raw []byte) error {\n\tvar fields map[string]any\n\tif err := json.Unmarshal(raw, \u0026fields); err != nil {\n\t\treturn err\n\t}\n\td, err := config.DecodePSPDocument(fields)\n\tif err != nil {\n\t\treturn err\n\t}\n\t*p = PSP(d)\n\treturn nil\n}",
       "func (p PSP) MarshalJSON() ([]byte, error) {\n\treturn json.Marshal(config.PSPDocument(p).Fields())\n}",
       "type AlertWebhook struct {\n\tID        billing.AlertWebhookID     `json:\"id\"`\n\tName      string                     `json:\"name,omitempty\"`\n\tURL       string                     `json:\"url\"`\n\tFormat    billing.AlertWebhookFormat `json:\"format\"`\n\tEnabled   bool                       `json:\"enabled\"`\n\tCreatedAt time.Time                  `json:\"created_at\"`\n\tUpdatedAt time.Time                  `json:\"updated_at\"`\n}",
-      "type Merchant struct {\n\tDisplayName string `json:\"display_name,omitempty\"`\n\n\tbilling.MerchantSettings\n\tAlertWebhooks []AlertWebhook `json:\"alert_webhooks,omitempty\"`\n\n\tNotifications *billing.NotificationsConfig `json:\"notifications,omitempty\"`\n\tSecrets       MerchantSecrets              `json:\"secrets,omitzero\"`\n}",
+      "type Merchant struct {\n\tDisplayName string `json:\"display_name,omitempty\"`\n\n\tbilling.MerchantSettings\n\tAlertWebhooks []AlertWebhook `json:\"alert_webhooks,omitempty\"`\n\n\tNotifications *billing.NotificationsConfig `json:\"notifications,omitempty\"`\n\n\tEventNotices *billing.EventNoticesConfig `json:\"event_notices,omitempty\"`\n\tSecrets      MerchantSecrets             `json:\"secrets,omitzero\"`\n}",
       "type MerchantSecrets struct {\n\tSCIMToken string `json:\"scim_token,omitempty\"`\n}",
       "type configurationChange struct {\n\tTarget string `json:\"target\"`\n\tBefore string `json:\"before\"`\n\tAfter  string `json:\"after\"`\n}"
     ],
@@ -2688,6 +2697,14 @@
       "utf8": "unicode/utf8",
       "v9": "github.com/redis/go-redis/v9"
     },
+    "event_notices.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "fmt": "fmt",
+      "http": "net/http",
+      "json": "encoding/json",
+      "time": "time",
+      "webhook": "github.com/open-rails/user-intelligence/notify/webhook"
+    },
     "gate.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "catalog": "github.com/open-rails/openrails/catalog",
@@ -2780,6 +2797,7 @@
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
+      "eventnotice": "github.com/open-rails/openrails/internal/eventnotice",
       "findings": "github.com/open-rails/openrails/internal/findings",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
@@ -2978,6 +2996,29 @@
       "rivertype": "github.com/riverqueue/river/rivertype",
       "time": "time",
       "uuid": "github.com/google/uuid"
+    },
+    "internal/eventnotice/eventnotice.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "bytes": "bytes",
+      "config": "github.com/open-rails/openrails/internal/config",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "http": "net/http",
+      "io": "io",
+      "json": "encoding/json",
+      "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "river": "github.com/riverqueue/river",
+      "riverpgxv5": "github.com/riverqueue/river/riverdriver/riverpgxv5",
+      "rivertype": "github.com/riverqueue/river/rivertype",
+      "strconv": "strconv",
+      "strings": "strings",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5",
+      "webhook": "github.com/open-rails/user-intelligence/notify/webhook"
     },
     "internal/eventstore/archive.go": {
       "context": "context",

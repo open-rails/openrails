@@ -6711,6 +6711,31 @@
       "id": "OR-J28-S25",
       "journey": "J28",
       "name": "A paid Stripe Checkout Session naming no collection OpenRails holds grants nothing, raises one refund repair across a replay, and is refused for good"
+    },
+    {
+      "id": "OR-J39-S63",
+      "journey": "J39",
+      "name": "A fact appended to a merchant's log, its document naming an event notice destination, posts one Standard Webhooks-signed notice naming the merchant and the log's position and no event; the host reads the fact from its cursor"
+    },
+    {
+      "id": "OR-J39-S64",
+      "journey": "J39",
+      "name": "Facts committed before the notice job runs are told by one notice of the last position, and facts committed while a notice is posted queue no second job and are told by one follow-up of the new head"
+    },
+    {
+      "id": "OR-J39-S65",
+      "journey": "J39",
+      "name": "A destination answering 503 is retried with backoff under the same Standard Webhooks id and position until it accepts, by one job"
+    },
+    {
+      "id": "OR-J39-S66",
+      "journey": "J39",
+      "name": "A merchant whose document names no event notice destination queues no notice job and sends nothing, while another merchant's facts are told"
+    },
+    {
+      "id": "OR-J39-S67",
+      "journey": "J39",
+      "name": "A readonly merchant's facts send no event notice: its job is held and a later fact joins it; raising its writes wakes the job at once, which sends one notice of the latest position"
     }
   ]
 }

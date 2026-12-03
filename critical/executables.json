@@ -4306,6 +4306,21 @@
     ],
     "OR-J28-S25": [
       "TestOneOperationsTable/OR-J28-S25/a-paid-stripe-page-that-names-no-collection-raises-a-refund-repair-once"
+    ],
+    "OR-J39-S63": [
+      "TestEventNotices/OR-J39-S63/a-fact-appended-posts-one-signed-notice-of-its-position"
+    ],
+    "OR-J39-S64": [
+      "TestEventNotices/OR-J39-S64/a-burst-is-told-once-and-facts-committed-during-a-post-by-one-follow-up"
+    ],
+    "OR-J39-S65": [
+      "TestEventNotices/OR-J39-S65/a-failing-destination-is-retried-with-the-same-notice"
+    ],
+    "OR-J39-S66": [
+      "TestEventNotices/OR-J39-S66/a-merchant-without-a-destination-queues-and-sends-nothing"
+    ],
+    "OR-J39-S67": [
+      "TestEventNotices/OR-J39-S67/a-readonly-merchant-tells-nothing-until-writes-return-then-the-latest-position"
     ]
   }
 }

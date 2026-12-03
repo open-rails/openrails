@@ -42,3 +42,28 @@ type EventPage struct {
 	HasMore          bool    `json:"has_more"`
 	RetentionSeconds int64   `json:"retention_seconds"`
 }
+
+// EventNoticeType is what an EventNotice tells.
+type EventNoticeType string
+
+// EventLogUpdated: the merchant's event log has new facts.
+const EventLogUpdated EventNoticeType = "event_log.updated"
+
+// EventNotice is the body OpenRails posts to a merchant's event_notices URL
+// when its event log has new facts, signed per Standard Webhooks
+// (openrails.VerifyEventNotice). It carries no event data: read on from your
+// cursor (ListEvents). Notices are coalesced and retried, and may arrive more
+// than once or out of order; one whose position you have read past says
+// nothing new.
+type EventNotice struct {
+	Type EventNoticeType `json:"type"`
+	Data EventNoticeData `json:"data"`
+}
+
+// EventNoticeData names the merchant and its log's head when sent.
+type EventNoticeData struct {
+	MerchantID MerchantID `json:"merchant_id"`
+	// Position counts the facts ever appended to the merchant's log; it only
+	// grows.
+	Position int64 `json:"position"`
+}
