@@ -288,7 +288,7 @@ function areaOf(
       name: "customer support",
       allowed: access.admin === "read" || access.admin === "update",
     }
-  // The inbox is the pending actions' own, without the configuration.
+  // The forecast is the pending actions' own, without the configuration.
   if (under("/ops/pending-actions"))
     return {
       name: "pending actions",

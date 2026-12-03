@@ -62,9 +62,9 @@ An OpenRails-run subscription renews through its `psp_id`, the account holding i
 notices, Basis Theory token events, reconcile and customer edits. Each change
 updates the row and its `version`, `card_changed_at` and `card_change_source`; the
 subscriptions it pays log nothing (their card did not change). A report of what the card
-already holds changes nothing, so a replayed notice is harmless. An update-card
-proposal, and an NMI recurring confirmation, freeze the version they were
-computed on and are refused once it moves.
+already holds changes nothing, so a replayed notice is harmless. An NMI
+recurring confirmation freezes the version it was computed on and is refused
+once it moves.
 
 - A same-brand reissue updates the card and keeps its mandates; waiting
   memberships retry on it.
@@ -154,7 +154,6 @@ Checks:
 - OR-J12-S13: each Stripe account charges and saves on its own customer.
 - OR-J12-S08, S203: an updater answer changes the card; OR-J12-S204: a throttled vault marks nothing checked.
 - OR-J12-S86: an updater's change sets the card, `card_changed_at`, its source and `version`; the same notice again changes nothing.
-- OR-J12-S87: an update-card proposal computed before a card change is superseded after it.
 - OR-J12-S88: a renewal collected after its card was updated is recovered by the updated card.
 - OR-J12-S20 to S22: NMI's updater summaries, by vault or schedule: a reissue resumes a schedule waiting after an expired-card decline; closed-account and contact-customer advice ask for a card and never cancel, and the schedule NMI paused for it waits for another card.
 - OR-J12-S06: changing new-card custody keeps existing mandates, and the renewal uses the original vault and mandate.

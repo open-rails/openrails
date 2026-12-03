@@ -3,7 +3,7 @@ import type { AdminAPI } from "./api"
 import { keepPreviousData, queryOptions } from "@tanstack/react-query"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 
-import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
+import type { ListPage } from "#orck/client/generated/wire"
 import {
   PAGE_MAX,
   type AttemptFilters,
@@ -11,7 +11,6 @@ import {
   type CycleFilters,
   type IncidentFilter,
   type PaymentFilters,
-  type ProposalFilter,
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
 import {
@@ -93,8 +92,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listIncidents,
     listIncidentItems,
     getForecast,
-    listPendingActions,
-    listProposals,
     listPaymentAttempts,
     listPSPs,
     listCustodians,
@@ -542,35 +539,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: [...queryKeys.ops(), "forecast"],
         queryFn: ({ signal }) => getForecast(signal),
         meta: { errorAction: "Load the forecast" },
-      }),
-    proposals: (filter: ProposalFilter, limit: number, cursor?: string) =>
-      queryOptions({
-        queryKey: [
-          ...queryKeys.ops(),
-          "pending-actions",
-          "proposals",
-          { filter, limit, cursor },
-        ],
-        queryFn: ({ signal }) =>
-          listProposals(filter, filter.ids ? {} : { limit, cursor }, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load proposed changes" },
-      }),
-    pendingActions: (
-      filter: PendingActionFilter,
-      limit: number,
-      cursor?: string
-    ) =>
-      queryOptions({
-        queryKey: [
-          ...queryKeys.ops(),
-          "pending-actions",
-          { filter, limit, cursor },
-        ],
-        queryFn: ({ signal }) =>
-          listPendingActions(filter, { limit, cursor }, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load pending actions" },
       }),
     incidentGauges: () =>
       queryOptions({

@@ -87,7 +87,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   groups (`Routes.RouteGroups`: `Admin`, `Catalog`, `MerchantConfig`, `Metrics`) are off
   unless the host turns them on; `Programmatic` (`/v1/app`) admits applications.
   Customer support uses `/v1/admin`, Metrics uses `/v1/metrics`, Catalog uses `/v1/catalog`,
-  MerchantConfig uses `/v1/merchant`, including incidents, proposals and PSP imports.
+  MerchantConfig uses `/v1/merchant`, including incidents (and their actions) and PSP imports.
   No public route reads the catalog: a host's server reads it with the Go client and puts products in its
   own pages (`billing.BuyerPrices`). Customer-support permissions
   are `merchant:customer:read` and `merchant:customer:manage` (or their `root:` twins); catalog, config
@@ -266,6 +266,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 ## Incidents
 - Every problem OpenRails sees is an `incidents` row (merchant, or deployment when `merchant_id` is NULL) with its `incident_items`; `internal/incidents` registers every type with its severity, who resolves it and its fix. Raise with `incidents.Raise`, clear items with `incidents.Clear*`; no other writer touches the tables.
 - Operators hear of incidents only as notices through `notify.Publisher` (`incidents.Inbox`); OpenRails sends no alert email or webhook. Add a type only when someone acts on it, and merge types that differ only in label.
+- A person acts on an incident only through its type's actions (`POST /v1/merchant/incidents/{id}/actions/{action}`, `incidents.Spec` names each one's permission pair): each re-checks its facts at the provider first (`incident_facts_moved`), runs its provider work through `provider_intents`, and records who approved it on the item, which clears when that work completes. A correction that adopts what a provider states is applied where it is found and raises no incident; there are no proposals.
 
 ## Engineering rules
 - Background work scales with activity, not records: watermarks, indexed due work and

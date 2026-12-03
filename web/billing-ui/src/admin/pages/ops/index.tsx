@@ -48,6 +48,7 @@ import {
   useMerchantConfigUpdates,
   useMetrics,
   usePendingActions,
+  usePendingActionsUpdates,
 } from "#orck/admin/lib/capabilities"
 
 // Ops lands on the incidents; one who holds only pending actions lands there.
@@ -86,8 +87,6 @@ const STATES: [Incident["state"], string][] = [
 // ORPHANS is the incident of provider facts kept until their cause is fixed:
 // only an item's dismissal discards one.
 const ORPHANS = "orphan.unplaced"
-
-const isProposal = (f: Incident) => f.type.startsWith("pull.")
 
 function IncidentsTab({
   linked,
@@ -492,15 +491,6 @@ function IncidentActions({
     )
 
   const decide = () => {
-    if (isProposal(f))
-      return (
-        <Link
-          className="text-sm underline"
-          to={`/ops/pending-actions?proposals=${encodeURIComponent(f.id)}`}
-        >
-          <AdminMessage id={"Review"} />
-        </Link>
-      )
     if (f.type === ORPHANS)
       return (
         <>
@@ -714,6 +704,10 @@ function DismissIncidentDialog({
   )
 }
 
+// The actions the pending actions' permission approves; customer support's
+// approves the rest.
+const PENDING_ACTIONS = ["release_held", "discard_held", "cancel_operation"]
+
 function ResolveIncidentDialog({
   incident,
   onClose,
@@ -727,29 +721,45 @@ function ResolveIncidentDialog({
 
   const queryClient = useQueryClient()
   const resolution = useMutation(adminMutations.resolveIncident(queryClient))
+  const acting = useMutation(adminMutations.actOnIncident(queryClient))
   const [reason, setReason] = React.useState("")
   // Resolving a hold releases what it held: it says why.
   const needsReason = Boolean(incident.hold) && !reason.trim()
-  // Every recommendation but a plain resume revokes, grants, cancels or
-  // refunds, which also needs customer support's manage.
+  // A hold's release and discard are the pending actions'; every other
+  // action refunds, cancels, revokes or grants: customer support's.
   const customerWrites = useAdminUpdates()
-  const canApprove =
-    Boolean(incident.recommendation) &&
-    (incident.recommendation?.action === "ack_resume" || customerWrites)
+  const pendingWrites = usePendingActionsUpdates()
+  const actions = incident.actions.filter((action) =>
+    PENDING_ACTIONS.includes(action) ? pendingWrites : customerWrites
+  )
+  const busy = resolution.isPending || acting.isPending
 
-  const resolve = async (approve: boolean) => {
+  const resolve = async () => {
     try {
       await resolution.mutateAsync({
         id: incident.id,
         reason: reason.trim() || undefined,
-        approve: approve || undefined,
       })
-      toast.success(
-        text(approve ? "Recommendation executed" : "Incident resolved")
-      )
+      toast.success(text("Incident resolved"))
       onClose()
     } catch (err) {
       toastApiError(err, text("Resolve incident"))
+    }
+  }
+
+  // An action acts on the incident's one open item (or, for a hold, every
+  // operation it holds) and says why.
+  const act = async (action: string) => {
+    try {
+      await acting.mutateAsync({
+        id: incident.id,
+        action,
+        reason: reason.trim() || action,
+      })
+      toast.success(text("Action approved"))
+      onClose()
+    } catch (err) {
+      toastApiError(err, text("Approve action"))
     }
   }
 
@@ -765,27 +775,13 @@ function ResolveIncidentDialog({
             <AdminMessage id={"affected"} />
           </DialogDescription>
         </DialogHeader>
-        {incident.recommendation ? (
-          <div className="rounded-md bg-muted p-3 text-sm">
-            <p className="font-medium">
-              <AdminMessage id={"Recommended: "} />
-              {incident.recommendation.action}
-            </p>
-            {incident.recommendation.params && (
-              <pre className="mt-1 overflow-auto text-xs">
-                {JSON.stringify(incident.recommendation.params, null, 2)}
-              </pre>
-            )}
-          </div>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage
-              id={
-                "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and is told again."
-              }
-            />
-          </p>
-        )}
+        <p className="text-sm text-muted-foreground">
+          <AdminMessage
+            id={
+              "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and is told again."
+            }
+          />
+        </p>
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("resolve-reason")}>
             <AdminMessage id={"Reason"} />
@@ -798,30 +794,25 @@ function ResolveIncidentDialog({
           />
         </div>
         <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={resolution.isPending}
-            onClick={onClose}
-          >
+          <Button variant="outline" disabled={busy} onClick={onClose}>
             <AdminMessage id={"Cancel"} />
           </Button>
           <Button
             variant="outline"
-            disabled={resolution.isPending || needsReason}
-            onClick={() => resolve(false)}
+            disabled={busy || needsReason}
+            onClick={() => void resolve()}
           >
             <AdminMessage id={"Mark resolved"} />
           </Button>
-          {canApprove && (
+          {actions.map((action) => (
             <Button
-              disabled={resolution.isPending}
-              onClick={() => resolve(true)}
+              key={action}
+              disabled={busy}
+              onClick={() => void act(action)}
             >
-              {text(
-                resolution.isPending ? "Working…" : "Approve recommendation"
-              )}
+              {acting.isPending ? text("Working…") : action}
             </Button>
-          )}
+          ))}
         </DialogFooter>
       </DialogContent>
     </Dialog>

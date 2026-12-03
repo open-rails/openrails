@@ -23,8 +23,8 @@ import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import { formatDay, formatNativeAmount, shortId } from "#orck/admin/lib/format"
 import type {
   Incident,
+  IncidentActionDone,
   IncidentItem,
-  IncidentResolution,
   MerchantControls,
 } from "#orck/client/generated/wire"
 
@@ -83,7 +83,7 @@ function totalText(totals: Record<string, string>): string {
 
 // outcomeText says what an approval did: the cancel, and each refund
 // completed, queued (held while writes are) or refused by its provider.
-function outcomeText(execution: IncidentResolution["execution"]) {
+function outcomeText(execution: IncidentActionDone["execution"]) {
   const refunds = Array.isArray(execution?.refunds)
     ? (execution.refunds as { refund?: string; error?: string }[])
     : []
@@ -115,7 +115,7 @@ function writesNote(controls?: MerchantControls): string {
 }
 
 // DuplicateRecords pages a duplicate incident's open items, each with its
-// two actions: cancel the duplicate and refund it (resolve approving it), or
+// two actions: cancel the duplicate and refund it (cancel_and_refund), or
 // dismiss the item. canUpdate (merchant configuration's manage) dismisses;
 // approving cancels and refunds, which also need customer support's manage.
 export function DuplicateRecords({
@@ -204,9 +204,9 @@ function DuplicateRecord({
   const { adminMutations, toast, toastApiError } = useAdminServices()
   const queryClient = useQueryClient()
   const confirm = useConfirm()
-  const resolve = useMutation(adminMutations.resolveIncident(queryClient))
+  const acting = useMutation(adminMutations.actOnIncident(queryClient))
   const dismissal = useMutation(adminMutations.dismissIncident(queryClient))
-  const busy = resolve.isPending || dismissal.isPending
+  const busy = acting.isPending || dismissal.isPending
   const refundTotal = totalText(d.refundable_totals)
   const unrefundable = d.charge_count - d.refundable_count
 
@@ -244,12 +244,13 @@ function DuplicateRecord({
     })
     if (!ok) return
     try {
-      const result = await resolve.mutateAsync({
+      const result = await acting.mutateAsync({
         id: incident.id,
-        item: item.key,
-        approve: true,
+        action: "cancel_and_refund",
+        items: [item.key],
+        reason: "billed twice",
       })
-      const outcome = outcomeText(result.execution)
+      const outcome = outcomeText(result.done[0]?.execution ?? null)
       if (outcome.refused)
         toast.warning(text(outcome.title), { description: outcome.refused })
       else toast.success(text(outcome.title))

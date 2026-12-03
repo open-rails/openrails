@@ -541,52 +541,6 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   ).toBeVisible()
 })
 
-// The one inbox: a person holding only the pending actions' permissions
-// pages every proposed change on the server and decides it there; the
-// Proposals page is gone.
-test("console-pending-actions-decides-every-proposal", async ({ page }) => {
-  await open(page, "/ops/pending-actions")
-  const proposed = page.getByTestId("proposed-changes")
-  const rows = proposed.locator("tr[data-proposal]")
-  await expect(rows).toHaveCount(25)
-  await expect(proposed).toContainText("Showing 1–25")
-  await proposed.getByRole("button", { name: "Next page" }).click()
-  await expect(rows).toHaveCount(6)
-  await expect(proposed).toContainText("Showing 26–31")
-
-  // A link to one proposal opens it alone, with the way back to every one.
-  const linked = await rows.first().getAttribute("data-proposal")
-  expect(linked).toBeTruthy()
-  await open(page, `/ops/pending-actions?proposals=${linked}`)
-  await expect(rows).toHaveCount(1)
-  await expect(rows).toHaveAttribute("data-proposal", linked!)
-  await expect(proposed).not.toContainText("Showing")
-  await proposed
-    .getByRole("link", { name: "Show every proposed change" })
-    .click()
-  await expect(rows).toHaveCount(25)
-
-  // Narrowed to the change that ends access, it is denied with a reason.
-  await proposed
-    .getByLabel("Change", { exact: true })
-    .selectOption({ label: "End the subscription" })
-  await expect(rows).toHaveCount(1)
-  await expect(rows).toContainText("Ends access")
-  await rows.getByRole("button", { name: "Deny", exact: true }).click()
-  const dialog = page.getByRole("dialog")
-  const deny = dialog.getByRole("button", { name: "Deny", exact: true })
-  await expect(deny).toBeDisabled()
-  await dialog.getByLabel("Reason (required)").fill("kept: the member paid us")
-  await deny.click()
-  await expect(page.getByText("Denied 1")).toBeVisible()
-  await expect(proposed).toContainText("No change is proposed.")
-
-  await open(page, "/ops/proposals")
-  await expect(
-    page.getByText("This billing page does not exist.")
-  ).toBeVisible()
-})
-
 // Connections: each payment account's link to its provider in the
 // merchant's words; Signals is gone.
 test("console-connections-say-what-holds-each-account", async ({ page }) => {

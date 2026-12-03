@@ -15,8 +15,9 @@ import type {
   CustomerSettingsResult,
   Forecast,
   Incident,
+  IncidentActionParams,
+  IncidentActionResult,
   IncidentItem,
-  IncidentResolution,
   ListPage,
   MerchantConfigurationState,
   MerchantControls,
@@ -25,14 +26,9 @@ import type {
   Payment,
   PaymentAttempt,
   PaymentMethod,
-  PendingAction,
-  PendingActionDecision,
-  PendingActionDecisionParams,
-  PendingActionFilter,
   Price,
   PriceKeyMovement,
   Product,
-  ProposalChange,
   PublicConfig,
   Renewal,
   RefundPaymentParams,
@@ -78,12 +74,10 @@ export interface IncidentFilter {
   include_snoozed?: boolean
 }
 
-// ResolveIncident resolves an incident, or one item of it; approve first runs
-// the recommendation.
+// ResolveIncident resolves an incident, or one item of it.
 export interface ResolveIncident {
   reason?: string
   item?: string
-  approve?: boolean
 }
 
 // --- Customers ---
@@ -182,13 +176,6 @@ export const CYCLE_FILTERS = [
 ] as const
 
 // filtersFrom reads the named filters from a console URL.
-// ProposalFilter narrows the proposals: ids alone names up to 100.
-export interface ProposalFilter {
-  ids?: string
-  kind?: ProposalChange["kind"]
-  psp_id?: string
-}
-
 export function filtersFrom<K extends string>(
   params: URLSearchParams,
   keys: readonly K[]
@@ -680,51 +667,30 @@ export function createEndpoints(client: AdminClient) {
     })
 
   const resolveIncident = (id: string, body: ResolveIncident) =>
-    api<IncidentResolution>(
-      `/merchant/incidents/${encodeURIComponent(id)}/resolve`,
+    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/resolve`, {
+      method: "POST",
+      body,
+    })
+
+  // actOnIncident approves one of the incident's actions, saying why: it
+  // re-checks the facts it acts on first (incident_facts_moved when they
+  // moved). A person only.
+  const actOnIncident = (
+    id: string,
+    action: string,
+    body: IncidentActionParams
+  ) =>
+    api<IncidentActionResult>(
+      `/merchant/incidents/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`,
       { method: "POST", body }
     )
 
-  // --- Forecast and pending actions ---
+  // --- Forecast ---
 
   // getForecast is what the merchant's controls hold now, computed as if they
   // were open; it writes nothing.
   const getForecast = (signal?: AbortSignal) =>
     api<Forecast>("/merchant/forecast", { signal })
-
-  const listPendingActions = (
-    filter: PendingActionFilter,
-    page: PageRequest,
-    signal?: AbortSignal
-  ) =>
-    api<ListPage<PendingAction>>("/merchant/pending-actions", {
-      query: { ...filter, approved: filter.approved ?? undefined, ...page },
-      signal,
-    })
-
-  // decidePendingActions approves or denies the ids, or a filter's set with
-  // the count it expects (409 expected_count_mismatch otherwise). A person
-  // only; a dry run decides nothing.
-  const decidePendingActions = (
-    decision: "approve" | "deny",
-    body: PendingActionDecisionParams
-  ) =>
-    api<PendingActionDecision>(`/merchant/pending-actions/${decision}`, {
-      method: "POST",
-      body,
-    })
-
-  // listProposals pages the changes OpenRails will not make without a
-  // person: open ones, most severe first, then oldest.
-  const listProposals = (
-    filter: ProposalFilter,
-    page: PageRequest,
-    signal?: AbortSignal
-  ) =>
-    api<ListPage<Incident>>("/merchant/pending-actions/proposals", {
-      query: { ...filter, ...page },
-      signal,
-    })
 
   // --- Settings ---
 
@@ -870,10 +836,8 @@ export function createEndpoints(client: AdminClient) {
     snoozeIncident,
     dismissIncident,
     resolveIncident,
+    actOnIncident,
     getForecast,
-    listPendingActions,
-    decidePendingActions,
-    listProposals,
     getMerchantConfiguration,
     updateMerchantConfiguration,
     getMerchantControls,

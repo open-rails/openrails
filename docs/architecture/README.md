@@ -26,7 +26,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | History | Configuration history (`merchant_config_changes`), append-only, and a subscription's history | [history.md](history.md) |
 | Events | The event log and host events | [events.md](events.md) |
 | Customer messages | Messages to customers through `Deps.Email`, their keyed fields, per-event settings, the account inbox | [customer-messages.md](customer-messages.md) |
-| Incidents | Every problem OpenRails sees (proposals, orphans, holds) and the notices that tell operators | [incidents.md](incidents.md) |
+| Incidents | Every problem OpenRails sees (orphans, holds, actions) and the notices that tell operators | [incidents.md](incidents.md) |
 | Reporting | The metrics engine and its measures, the dashboard and its health overview | [reporting.md](reporting.md) |
 | UI library | `@openrails/billing-ui`: admin pages and customer self-service | [billing-ui.md](billing-ui.md) |
 | Standalone server | The `openrails` binary, CLI, configuration, the AuthKit control plane, the console | [standalone-server.md](standalone-server.md) |

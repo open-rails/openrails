@@ -6,7 +6,7 @@ import { ApiError, collectCursorPages } from "#orck/admin/lib/api/client"
 import type {
   CreatePSPParams,
   CreatePriceParams,
-  PendingActionDecisionParams,
+  IncidentActionParams,
   UpdateMerchantConfigurationParams,
   UpdateMerchantControlsParams,
   UpdatePSPParams,
@@ -111,10 +111,10 @@ export function createMutations(
     refundPayment,
     createPriceMigration,
     resolveIncident,
+    actOnIncident,
     acknowledgeIncident,
     snoozeIncident,
     dismissIncident,
-    decidePendingActions,
     resumeSubscription,
     revokeProductAccess,
     updateCustomer,
@@ -215,22 +215,36 @@ export function createMutations(
           ),
       })
     },
-    // An approved recommendation may also have changed subscriptions and
-    // payments.
     resolveIncident: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
       return mutationOptions({
         mutationKey: [...keys.ops(), "incidents", "resolve"],
         mutationFn: ({ id, ...body }: { id: string } & ResolveIncident) =>
           resolveIncident(id, body),
-        onSuccess: (_, { approve }) =>
+        onSuccess: incidentsChanged(queryClient, keys),
+      })
+    },
+    // An approved action may also have changed subscriptions, payments and
+    // what the forecast holds.
+    actOnIncident: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.ops(), "incidents", "act"],
+        mutationFn: ({
+          id,
+          action,
+          ...body
+        }: { id: string; action: string } & IncidentActionParams) =>
+          actOnIncident(id, action, body),
+        onSuccess: () =>
           Promise.all([
             incidentsChanged(queryClient, keys)(),
-            ...(approve
-              ? [keys.subscriptions(), keys.payments(), keys.customers()].map(
-                  (queryKey) => queryClient.invalidateQueries({ queryKey })
-                )
-              : []),
+            ...[
+              keys.subscriptions(),
+              keys.payments(),
+              keys.customers(),
+              [...keys.ops(), "forecast"],
+            ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
           ]),
       })
     },
@@ -269,32 +283,6 @@ export function createMutations(
           item?: string
         }) => dismissIncident(id, reason, item),
         onSuccess: incidentsChanged(queryClient, keys),
-      })
-    },
-    // A decision changes the forecast, the queue and its proposals; a count
-    // that moved reloads them so the person sees the set as it is now.
-    decidePendingActions: (queryClient: QueryClient) => {
-      const opsKey = merchantQueryKeys().ops()
-      const reload = () =>
-        Promise.all(
-          ["forecast", "pending-actions"].map((name) =>
-            queryClient.invalidateQueries({ queryKey: [...opsKey, name] })
-          )
-        )
-      return mutationOptions({
-        mutationKey: [...opsKey, "pending-actions", "decide"],
-        mutationFn: ({
-          decision,
-          params,
-        }: {
-          decision: "approve" | "deny"
-          params: PendingActionDecisionParams
-        }) => decidePendingActions(decision, params),
-        onSuccess: (_, { params }) => (params.dry_run ? undefined : reload()),
-        onError: (err) => {
-          if (err instanceof ApiError && err.code === "expected_count_mismatch")
-            void reload()
-        },
       })
     },
     refundPayment: (
