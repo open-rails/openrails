@@ -185,7 +185,7 @@ func TestIncidentScopes(t *testing.T) {
 		root := signIn(t, a.auth, user).AccessToken
 		staff := consoleStaff(t, a, "incident-reader", billing.MerchantConfigRead)
 		list := func(token, query string) (int, []byte) {
-			return a.request(t, http.MethodGet, "/v1/merchant/incidents?limit=100"+query, token, nil)
+			return a.request(t, http.MethodGet, incidentListURL(query), token, nil)
 		}
 
 		// The route's root: permission in the root scope reads the
@@ -254,7 +254,7 @@ func TestIncidentScopes(t *testing.T) {
 			require.Contains(t, string(raw), `"code":"resource_not_found"`)
 		}
 		for _, query := range []string{"", "&state=resolved", "&state=dismissed", "&include_snoozed=true", "&type=" + incidents.OperationUnsettled, "&ids=" + incident.ID.String()} {
-			status, raw := a.request(t, http.MethodGet, "/v1/merchant/incidents?limit=100"+query, betaStaff, nil)
+			status, raw := a.request(t, http.MethodGet, incidentListURL(query), betaStaff, nil)
 			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
 			require.NotContains(t, string(raw), incident.ID.String(), "beta's list never names alpha's incident: %s", query)
 		}
@@ -368,4 +368,13 @@ func TestRefundApprovals(t *testing.T) {
 			require.EqualValues(t, 1000, p.refundedTotal(t))
 		})
 	})
+}
+
+// incidentListURL pages the incident list; ids names records and takes no
+// other parameter, limit included.
+func incidentListURL(query string) string {
+	if ids, ok := strings.CutPrefix(query, "&ids="); ok {
+		return "/v1/merchant/incidents?ids=" + ids
+	}
+	return "/v1/merchant/incidents?limit=100" + query
 }
