@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // TestTimeConsistency: one clock, read in UTC at the microsecond PostgreSQL
@@ -124,11 +125,12 @@ func TestTimeConsistency(t *testing.T) {
 
 	t.Run("OR-J64-S06/a-restored-payment-dated-ahead-of-the-business-clock-is-refused", func(t *testing.T) {
 		source, _ := newPaymentWorld(t)
-		// The source's clock runs a day ahead of the destination's.
+		// The destination starts at the source's clock; the source then runs a day ahead.
+		target, client := archiveTarget(t, source.world)
 		source.clock.Advance(24 * time.Hour)
 		paidExternally(t, source, customerOf(source.alice), messageSale(t, source), "ahead")
 		archive := archiveBytes(t, source.alpha)
-		_, client := archiveTarget(t, source.world)
+		require.True(t, source.clock.Now().After(target.clock.Now().Add(payments.FutureSkew)), "the payment is past the destination's skew")
 		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused)
