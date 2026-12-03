@@ -283,7 +283,6 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 		return middleware.WithRoutePath(entry.Path)(s.wrapHandler(entry.Handler, func(*http.Request) bool { return entry.Browser }))
 	})
 
-	logger.Info("Billing service initialized successfully")
 	return s, nil
 }
 
