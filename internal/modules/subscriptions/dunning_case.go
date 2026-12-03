@@ -126,6 +126,19 @@ func regrantDunningAccess(ctx context.Context, d *db.DB, subscriptionID uuid.UUI
 	return dunningAccess(ctx, d, ent, sub, now)
 }
 
+// CaseInvoiceFor is the open renewal invoice of sub's current due, its
+// dunning case's, read without a lock; false when it has none.
+func CaseInvoiceFor(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingInvoice, bool, error) {
+	if sub == nil {
+		return gen.BillingInvoice{}, false, nil
+	}
+	rows, err := d.Gen(ctx).ListSubscriptionCases(ctx, gen.ListSubscriptionCasesParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
+	if err != nil || len(rows) == 0 {
+		return gen.BillingInvoice{}, false, err
+	}
+	return rows[0], true, nil
+}
+
 // CaseFor is sub's dunning case, read without a lock (a quote, a view);
 // false when its due has no open renewal invoice.
 func CaseFor(ctx context.Context, d *db.DB, sub *models.Subscription) (collection.Case, bool, error) {

@@ -228,6 +228,14 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
+	// The retry pays the cycle's own invoice, the case's: its total is the
+	// terms in force for that cycle, what NMI's schedule charges, never the
+	// catalog's price now.
+	if inv, ok, err := subscriptions.CaseInvoiceFor(ctx, d, sub); err != nil {
+		return quote, err
+	} else if ok {
+		terms.Amount, terms.Currency = inv.Total, inv.Currency
+	}
 	if customer && terms.PeriodEnd.Sub(terms.PeriodStart)%(24*time.Hour) != 0 {
 		return quote, ErrRebillUnsupported
 	}
