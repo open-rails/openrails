@@ -63,7 +63,7 @@ func trail(iw *importWorld) *trailWorld {
 func settle(t *testing.T, fleet *river.Client[pgx.Tx], kinds ...string) []*rivertype.JobRow {
 	t.Helper()
 	var jobs []*rivertype.JobRow
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		res, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kinds...).First(200))
 		if err != nil {
 			return false
@@ -112,7 +112,7 @@ func lastJob(t *testing.T, fleet *river.Client[pgx.Tx], kinds ...string) int64 {
 func failing(t *testing.T, fleet *river.Client[pgx.Tx], after int64, kinds ...string) *rivertype.JobRow {
 	t.Helper()
 	var ran *rivertype.JobRow
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		res, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kinds...).First(200))
 		if err != nil {
 			return false
@@ -288,7 +288,7 @@ func awaitActive(t *testing.T, tw *trailWorld, customer billing.CustomerID) {
 	t.Helper()
 	queued := "SELECT count(*) FROM " + pgx.Identifier{tw.schema, "psp_reads"}.Sanitize() + " r JOIN " + pgx.Identifier{tw.schema, "subscriptions"}.Sanitize() +
 		" s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id WHERE s.customer_id = $1"
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var reads int
 		if err := tw.pool.QueryRow(t.Context(), queued, customer.UUID()).Scan(&reads); err != nil || reads > 0 {
 			return false
@@ -847,7 +847,7 @@ func TestProviderTrailing(t *testing.T) {
 		tw.nmi.ClearIntercepts()
 		tw.nmi.DeleteSchedule(sub)
 		nmiNotice(t, tw.server.URL, "evt_deleted", "recurring.subscription.delete", map[string]any{"subscription_id": sub})
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := tw.alpha.Subscriptions().Get(t.Context(), held.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
 		}, 20*time.Second, 20*time.Millisecond, "its tombstone ends it")

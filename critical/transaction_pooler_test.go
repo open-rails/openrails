@@ -276,7 +276,7 @@ func TestTransactionPooler(t *testing.T) {
 			return pids
 		}
 		var listeners []int32
-		require.Eventually(t, func() bool { listeners = listening(); return len(listeners) == 1+len(workerChannels) }, 15*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { listeners = listening(); return len(listeners) == 1+len(workerChannels) }, 15*time.Second, 100*time.Millisecond,
 			"River and each worker listen on a direct session")
 		awaitChore := func(id int64) {
 			t.Helper()
@@ -298,7 +298,7 @@ func TestTransactionPooler(t *testing.T) {
 			_, err := w.pool.Exec(t.Context(), "SELECT pg_terminate_backend($1)", pid)
 			require.NoError(t, err)
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			now := listening()
 			if len(now) != len(listeners) {
 				return false
@@ -317,7 +317,7 @@ func TestTransactionPooler(t *testing.T) {
 		// OpenRails' own jobs run through the pooler: the periodic passes
 		// River starts with complete.
 		for _, kind := range []string{"openrails.cleanup_expired_data", "openrails.billing_pass"} {
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kind))
 				require.NoError(t, err)
 				for _, j := range jobs.Jobs {

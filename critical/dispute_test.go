@@ -220,7 +220,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.ElementsMatch(t, []string{"sub-ann", "sub-ann-extra"}, res.Imported, "%v", res.Reasons)
 	fleet := quietFleet(t, c.a.world)
 	wakeJobs(t, fleet, "openrails.psp_reads")
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return c.stored(t, ann).Read != nil && c.stored(t, extra).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 	}, 3*time.Minute, 100*time.Millisecond, "the schedules' first reads finish")
 	customer := ann.customer.UUID()
@@ -258,7 +258,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.Contains(t, cardStatuses(t, c.a, ann.customer), "disputed", "the card is never charged again")
 	// A succeeded operation keeps no payload; its origin and reason say why,
 	// and sent_attempt that the destructive-action breaker counted it.
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'nmi_delete_subscription' AND status = 'succeeded' AND origin = 'provider' AND strpos(origin_reason, $3) > 0 AND sent_attempt IS NOT NULL",
 			charged.ID.UUID(), cases.Items[0].ID.String()) == 1
@@ -284,7 +284,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.False(t, stopped.Resumable)
 
 	// NMI's schedule is deleted, so it never renews.
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		return !c.p.core.ScheduleLive(extra.schedule)
 	}, time.Minute, 200*time.Millisecond, "NMI deletes the other schedule")
@@ -426,21 +426,21 @@ func disputeInquiry(t *testing.T) {
 
 	t.Run("reconcile-pull", func(t *testing.T) {
 		iw, _ := pulledChargeback(t)
-		require.Eventually(t, func() bool { return waiting(t, iw.authorityWorld) != nil }, 20*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return waiting(t, iw.authorityWorld) != nil }, 20*time.Second, 50*time.Millisecond,
 			"an advisory pull's chargeback waits for the merchant to be armed")
 		require.False(t, responded(t, iw.authorityWorld, "dp_pulled"))
 		armMerchant(t, iw.authorityWorld)
-		require.Eventually(t, func() bool { return responded(t, iw.authorityWorld, "dp_pulled") }, 20*time.Second, 50*time.Millisecond, "arming wakes it")
+		eventually(t, func() bool { return responded(t, iw.authorityWorld, "dp_pulled") }, 20*time.Second, 50*time.Millisecond, "arming wakes it")
 	})
 	t.Run("a-notice-releases-a-pulled-case", func(t *testing.T) {
 		iw, sub := pulledChargeback(t)
-		require.Eventually(t, func() bool { return waiting(t, iw.authorityWorld) != nil }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { return waiting(t, iw.authorityWorld) != nil }, 20*time.Second, 50*time.Millisecond)
 		trail(iw).send(t, "charge.dispute.updated", iw.stripe.Dispute("dp_pulled", sub, "under_review", "chargeback", "fraudulent"))
-		require.Eventually(t, func() bool { return responded(t, iw.authorityWorld, "dp_pulled") }, 20*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return responded(t, iw.authorityWorld, "dp_pulled") }, 20*time.Second, 50*time.Millisecond,
 			"a provider's notice is no advisory pull's: the response runs unarmed")
 		// The notice's chargeback ends the subscription: its provider cancel
 		// runs on the fleet, after the response.
-		require.Eventually(t, func() bool { return len(iw.stripe.Mutations("")) == 1 }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { return len(iw.stripe.Mutations("")) == 1 }, 20*time.Second, 50*time.Millisecond)
 		iw.stripeWrites = iw.stripe.Mutations("")
 		require.Equal(t, "/v1/subscriptions/"+sub, iw.stripeWrites[0].Path)
 		require.Equal(t, "true", iw.stripeWrites[0].Form.Get("cancel_at_period_end"), "Stripe stops billing it at its period end")
@@ -781,7 +781,7 @@ func waitDisputeJobs(t *testing.T, a *authorityWorld, keep ...rivertype.JobState
 			waiting = append(waiting, string(state))
 		}
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var n int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
 			" WHERE kind IN ('openrails.dispute_monitor', 'openrails.dispute_response') AND state::text = ANY($1)", waiting).Scan(&n))
@@ -806,7 +806,7 @@ func disputeFraudWarning(t *testing.T) {
 		m.fraudWarning(t, "evt_efw_created", "radar.early_fraud_warning.created", "issfr_refund", true)
 		m.fraudWarning(t, "evt_efw_again", "radar.early_fraud_warning.created", "issfr_refund", true)
 		m.fraudWarning(t, "evt_efw_updated", "radar.early_fraud_warning.updated", "issfr_refund", true)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			reversals := m.reversals(t)
 			return len(reversals) == 1 && reversals[0].Status == billing.PaymentSucceeded
 		}, 20*time.Second, 50*time.Millisecond, "one refund, settled at the provider")
@@ -845,7 +845,7 @@ func disputeFraudWarning(t *testing.T) {
 		})
 
 		var refund billing.Payment
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			read, err := s.a.alpha.Payments().Get(t.Context(), payment)
 			require.NoError(t, err)
 			if len(read.Refunds) != 1 || read.Refunds[0].Status != billing.PaymentSucceeded {
@@ -897,7 +897,7 @@ func disputeFraudWarning(t *testing.T) {
 		m.fraudWarning(t, "evt_efw_limited", "radar.early_fraud_warning.created", "issfr_limited", true)
 		// The finding commits before its alert is claimed.
 		var held *billing.Finding
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			held = waiting(t, m.a)
 			return held != nil && notifiedAt(t, m.a, held.ID) == "high"
 		}, 20*time.Second, 50*time.Millisecond, "a held response is a finding that alerts")
@@ -907,12 +907,12 @@ func disputeFraudWarning(t *testing.T) {
 		require.True(t, m.entitled(t), "access stays while the refund cannot be sent")
 		require.NotContains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
 		changePosture(t, m.a, billing.ProviderWritesFull)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			reversals := m.reversals(t)
 			return len(reversals) == 1 && reversals[0].Status == billing.PaymentSucceeded
 		}, 20*time.Second, 50*time.Millisecond, "a full posture wakes it")
 		require.False(t, m.entitled(t))
-		require.Eventually(t, func() bool { return waiting(t, m.a) == nil }, 20*time.Second, 50*time.Millisecond, "and resolves the finding")
+		eventually(t, func() bool { return waiting(t, m.a) == nil }, 20*time.Second, 50*time.Millisecond, "and resolves the finding")
 	})
 	t.Run("nothing-to-refund-still-ends", func(t *testing.T) {
 		m := newDisputedMembership(t)
@@ -1130,7 +1130,7 @@ func disputeMonitor(t *testing.T) {
 
 	s.chargeback(t, paid[4].ID, "dp_monitor_4")
 	var warning *billing.Finding
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		warning = thresholdFinding(t, s.a, psp, billing.ProgramAcquirer)
 		return warning != nil && notifiedAt(t, s.a, warning.ID) == "high"
 	}, 20*time.Second, 50*time.Millisecond, "5 of 10 is past two thirds of 60%%: a high finding that alerts")
@@ -1141,7 +1141,7 @@ func disputeMonitor(t *testing.T) {
 	require.EqualValues(t, 10, acquirer.Denominator)
 
 	s.chargeback(t, paid[5].ID, "dp_monitor_5")
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		f := thresholdFinding(t, s.a, psp, billing.ProgramAcquirer)
 		return f != nil && f.Severity == "critical" && notifiedAt(t, s.a, f.ID) == "critical"
 	}, 20*time.Second, 50*time.Millisecond, "6 of 10 is the limit: the finding escalates and alerts again")
@@ -1151,7 +1151,7 @@ func disputeMonitor(t *testing.T) {
 	for i := 10; i < 30; i++ {
 		s.buy(t, fmt.Sprintf("monitor-sale-%d", i))
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return thresholdFinding(t, s.a, psp, billing.ProgramAcquirer) == nil
 	}, 20*time.Second, 50*time.Millisecond, "6 of 30 is under the warning: the settled sales resolve the finding")
 }
@@ -1337,7 +1337,7 @@ func disputeBlockedCard(t *testing.T) {
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	subscriptionState(t, m.a, onA, "awaiting_method")
 	// The renewal's charge runs after the pass, on the provider worker.
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		renewed, err := m.a.alpha.Subscriptions().Get(t.Context(), onB)
 		return err == nil && string(renewed.Status) == "active" && renewed.CurrentPeriodEndsAt != nil && renewed.CurrentPeriodEndsAt.After(*current.CurrentPeriodEndsAt)
 	}, 20*time.Second, 20*time.Millisecond, "the other card renews")
@@ -1999,7 +1999,7 @@ func disputeNMINotByNearness(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.advanceTo(due)
 		runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond)

@@ -340,7 +340,7 @@ products:
 			require.Equal(t, want.ref, *subs[0].RailSubscriptionID)
 			require.Equal(t, want.price, *subs[0].PriceID)
 			// Landed awaiting NMI's read, which the running fleet makes.
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current := iw.subscriptions(t, want.customer)
 				return len(current) == 1 && current[0].Status == billing.SubscriptionActive
 			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles %s", want.ref)
@@ -349,7 +349,7 @@ products:
 		records := iw.records(t, imp.ID)
 		require.Equal(t, billing.PSPImportCustomer, records[vault].Kind, "the vault's record is its staged customer")
 		require.Equal(t, "manual", deref(records[vault].LinkedVia))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return iw.records(t, imp.ID)[legacy].State == billing.PSPImportRead
 		}, time.Minute, 100*time.Millisecond, "the landed schedule is read")
 		require.Len(t, iw.nmi.Sales(), 3, "the seeded sales only: nothing was charged")
@@ -756,7 +756,7 @@ products:
 		require.Equal(t, billing.RefundKeyInProgress, reusedRefundKey(t, a, id, "s129-abandoned", "1000000").State)
 		abandon()
 		require.Error(t, <-done)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return refundAdmission(t, a, id, "s129-abandoned") == string(destructive.StateNoEffect)
 		}, 30*time.Second, 100*time.Millisecond, "the abandoned try ends with no effect")
 		require.NoError(t, lock.release(t.Context()))
@@ -806,7 +806,7 @@ products:
 		stored, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
 		require.NoError(t, err)
 		require.NotNil(t, stored.Items[0].ClearedAt)
-		require.Eventually(t, func() bool { return state(users[1]) == "succeeded" }, 30*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { return state(users[1]) == "succeeded" }, 30*time.Second, 100*time.Millisecond,
 			"the waiting erasure runs once the hold is cleared")
 	})
 
@@ -903,7 +903,7 @@ products:
 		// Read from NMI: what the schedule bills, a week, over a month.
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", uuid.MustParse(strings.TrimPrefix(held["id"].(string), "sub_"))) == 1
 		}, 20*time.Second, 20*time.Millisecond)
 		terms, _ := one("customer_id=" + unpriced.customer.String())["terms"].(map[string]any)

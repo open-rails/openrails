@@ -48,7 +48,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		a.clock.Advance(2 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "canceled")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			invoice, err = a.alpha.Invoices().Get(t.Context(), *waiting.Dunning.InvoiceID)
 			return err == nil && invoice.Status == billing.InvoiceVoid
 		}, 20*time.Second, 20*time.Millisecond, "the ended renewal is owed no more")
@@ -85,7 +85,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		var next *time.Time
 		var declines int
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT next_collection_attempt_at, dunning_declines FROM "+invoices+" WHERE id = $1", invoice.ID.UUID()).Scan(&next, &declines))
 			return declines == 1 && next != nil
 		}, 20*time.Second, 20*time.Millisecond, "the decline schedules a retry")
@@ -103,7 +103,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		p.core.SetDecline("4242", "")
 		a.clock.advanceTo(*next)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err = a.alpha.Invoices().Get(t.Context(), invoice.ID)
 			return err == nil && current.Status == billing.InvoicePaid
 		}, 20*time.Second, 20*time.Millisecond, "the retry pays it")
@@ -147,7 +147,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		sameInstant(t, issued.Usage.DueAt, followed.Usage.DueAt)
 		require.Equal(t, issued.Usage.PONumber, followed.Usage.PONumber, "the profile's document fields stay as issued")
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			paid, err := a.alpha.Invoices().Get(t.Context(), issued.ID)
 			return err == nil && paid.Status == billing.InvoicePaid
 		}, 20*time.Second, 20*time.Millisecond, "the next pass charges it")

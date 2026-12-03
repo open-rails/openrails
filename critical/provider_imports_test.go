@@ -60,7 +60,7 @@ func TestProviderImports(t *testing.T) {
 		require.Equal(t, int64(2), nmi.CatchUp.Total)
 		require.Zero(t, nmi.CatchUp.Queued)
 		require.Nil(t, nmi.CatchUp.FinishesAt, "nothing is left to read")
-		require.Eventually(t, func() bool { return readOf(t, c, "nmi").DailyRead.Through != nil }, 2*time.Minute, 100*time.Millisecond,
+		eventually(t, func() bool { return readOf(t, c, "nmi").DailyRead.Through != nil }, 2*time.Minute, 100*time.Millisecond,
 			"the history read marks where the daily read begins")
 
 		select {
@@ -78,7 +78,7 @@ func TestProviderImports(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, queued.Subscriptions)
 		catchUp.Release()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			read := c.stored(t, one).Read
 			return read != nil && read.After(first)
 		}, 2*time.Minute, 100*time.Millisecond, "the named customer's subscription is read again")

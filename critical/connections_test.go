@@ -71,7 +71,7 @@ func TestConnections(t *testing.T) {
 		// Its security key gone: not configured, naming what is missing.
 		h.putPSP(t, false)
 		h.announce(t)
-		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond)
 		p = psp()
 		require.Equal(t, billing.PSPStatusNotConfigured, p.Status)
 		require.NotNil(t, p.StatusReason)

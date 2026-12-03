@@ -31,6 +31,44 @@ func sameInstant(t testing.TB, want, got time.Time, msgAndArgs ...any) {
 	}
 }
 
+// await checks cond on the caller's goroutine every tick until it holds or
+// waitFor has passed, and reports whether it held. Unlike testify's
+// Eventually and Never, no check runs on after the wait, past the test and
+// its context.
+func await(cond func() bool, waitFor, tick time.Duration) bool {
+	for deadline := time.Now().Add(waitFor); ; time.Sleep(tick) {
+		if cond() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
+// eventually fails the test unless cond holds within waitFor, checked every
+// tick on the test's goroutine.
+func eventually(t testing.TB, cond func() bool, waitFor, tick time.Duration, msgAndArgs ...any) {
+	t.Helper()
+	if !await(cond, waitFor, tick) {
+		require.Fail(t, fmt.Sprintf("condition unmet after %s", waitFor), msgAndArgs...)
+	}
+}
+
+// holds fails the test unless cond holds at every check, every tick for d,
+// on the test's goroutine.
+func holds(t testing.TB, cond func() bool, d, tick time.Duration, msgAndArgs ...any) {
+	t.Helper()
+	for deadline := time.Now().Add(d); ; time.Sleep(tick) {
+		if !cond() {
+			require.Fail(t, "condition broke within "+d.String(), msgAndArgs...)
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+	}
+}
+
 // sameMoney asserts an amount: want micros of currency, against got in
 // micros or as the wire's decimal string.
 func sameMoney[C ~string](t testing.TB, currency C, want int64, gotCurrency C, got any, msgAndArgs ...any) {

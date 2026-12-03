@@ -213,7 +213,7 @@ func TestDefaultCard(t *testing.T) {
 		// default, which the subscription keeps following.
 		status, raw := payMyRenewal(t, v.authorityWorld, renewalInvoice(t, v.authorityWorld, sub.ID, due), second.ID, "pay-with-another-card")
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return renewalInvoice(t, v.authorityWorld, sub.ID, due).Status == billing.InvoicePaid
 		}, 20*time.Second, 20*time.Millisecond, "the renewal is paid")
 		require.Equal(t, &second.ID, defaultCard(t, v.alpha, first.CustomerID))

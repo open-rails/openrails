@@ -337,7 +337,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		// Alice's delete comes due while tripped: it waits on the trip.
 		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(deleteAt.Add(time.Minute))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			held := nmiDeletes(t, a.world)
 			return allBlocked(t, a.world, "nmi_delete_subscription", 1, tripCause(hold)) && strings.Contains(*held[0].Reason, "quota")
@@ -360,7 +360,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		// delete runs once.
 		a.clock.advanceTo(hold.OpenedAt.Add(24 * time.Hour))
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return !p.core.ScheduleLive(schedule)
 		}, 20*time.Second, 100*time.Millisecond, "the held delete runs once the trip ends")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))

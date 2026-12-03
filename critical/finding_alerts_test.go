@@ -42,7 +42,7 @@ func TestFindingAlerts(t *testing.T) {
 		database := incidentDB(t, a.world)
 		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "subscription"})
 		sweepAlerts(t, a.world, database)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job := emailDelivery(t, fleet)
 			return job != nil && job.State == rivertype.JobStateScheduled && job.ScheduledAt.After(time.Now().Add(30*time.Minute))
 		}, 20*time.Second, 20*time.Millisecond, "email without a sender waits for one: neither canceled nor retried at once")
@@ -61,9 +61,9 @@ func TestFindingAlerts(t *testing.T) {
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		wakeJobs(t, fleet, alertjob.DeliveryKind)
-		require.Eventually(t, func() bool { return mail.count("life.due_pass.refused") == 1 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return mail.count("life.due_pass.refused") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the alert claimed while the channel was down is delivered")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", undeliverable)
 			require.NoError(t, err)
 			return !findings.IsOpen(string(f.Status))
@@ -194,7 +194,7 @@ func TestFindingAlerts(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool { return mail.count("Payment page unreachable: 2 affected") == 1 }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return mail.count("Payment page unreachable: 2 affected") == 1 }, 20*time.Second, 20*time.Millisecond)
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("Payment page unreachable"), "closed records' alerts send nothing")
 		for _, msg := range mail.all() {
@@ -220,7 +220,7 @@ func TestFindingAlerts(t *testing.T) {
 		for i, severity := range []string{findings.SeverityHigh, findings.SeverityCritical} {
 			raise(t, a.world, database, findings.Observation{FindingType: kind, SubjectKey: "subscription", Severity: severity})
 			sweepAlerts(t, a.world, database)
-			require.Eventually(t, func() bool { return mail.count(kind) == i+1 }, 20*time.Second, 20*time.Millisecond)
+			eventually(t, func() bool { return mail.count(kind) == i+1 }, 20*time.Second, 20*time.Millisecond)
 			var sent []message.Message
 			for _, msg := range mail.all() {
 				if strings.Contains(mailText(msg), kind) {
@@ -254,7 +254,7 @@ func TestFindingAlerts(t *testing.T) {
 		unbooked, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 		require.NoError(t, err)
 		require.Len(t, unbooked.Items, 1)
-		require.Eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 1 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the critical finding alerts its operator")
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("consistency.ledger.unbooked"), "once")
@@ -289,7 +289,7 @@ func TestFindingAlerts(t *testing.T) {
 		records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), a.alpha, "ListFindingSubjects", unbooked.Items[0].ID, billing.FindingSubjectListParams{})
 		require.NoError(t, err)
 		require.Len(t, records.Items, 2)
-		require.Eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 1 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the finding alerts its operator")
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("consistency.ledger.unbooked"), "once, naming both records")
@@ -305,11 +305,11 @@ func TestFindingAlerts(t *testing.T) {
 		settleOperations(t, fleet)
 		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			low, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.solana.cranker_low_gas"})
 			return err == nil && len(low.Items) == 1
 		}, 20*time.Second, 20*time.Millisecond, "a pull signed with a low cranker raises its finding")
-		require.Eventually(t, func() bool { return mail.count("life.solana.cranker_low_gas") == 1 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return mail.count("life.solana.cranker_low_gas") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the high finding alerts its operator")
 		settleOperations(t, fleet)
 		alertsSettled(t, fleet)
@@ -328,7 +328,7 @@ func TestFindingAlerts(t *testing.T) {
 			paidExternally(t, a, alice, lines, fmt.Sprintf("alert-capped-%02d", i))
 		}
 		fleet := startFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
 			return err == nil && len(jobs.Jobs) == 2
 		}, 30*time.Second, 20*time.Millisecond, "both messages past the cap wait")
@@ -465,7 +465,7 @@ func TestFindingAlerts(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// It waits on the merchant's destructive arming, under that cause's
 		// finding.
-		require.Eventually(t, func() bool { return mail.count("life.block.destructive") == 1 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return mail.count("life.block.destructive") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the held outcome alerts its operator")
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.Advance(time.Hour)
@@ -518,7 +518,7 @@ func emailDelivery(t *testing.T, fleet *river.Client[pgx.Tx]) *rivertype.JobRow 
 func undeliverableChannels(t *testing.T, w *world, channels ...string) billing.FindingID {
 	t.Helper()
 	var id billing.FindingID
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "life.alerts.undeliverable"})
 		require.NoError(t, err)
 		if len(page.Items) != 1 {

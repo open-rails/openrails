@@ -466,7 +466,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			var settled *billing.CheckoutSession
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				var err error
 				settled, err = a.alpha.Checkouts().Get(t.Context(), pending.ID)
 				return err == nil && settled.Status == billing.CheckoutSessionComplete
@@ -496,7 +496,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
 			a.clock.advanceTo(due)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 			}, 15*time.Second, 20*time.Millisecond, "the engine renews with this merchant's own vault and original mandate")

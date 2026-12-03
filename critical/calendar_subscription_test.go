@@ -127,7 +127,7 @@ products:
 		require.Len(t, provider.effects(t), 1, "no early calendar charge")
 		a.clock.Advance(time.Microsecond)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 			return err == nil && s.CurrentPeriodEndsAt.Equal(march)
 		}, 20*time.Second, 20*time.Millisecond)
@@ -146,7 +146,7 @@ products:
 		provider.core.SetDecline("4242", "insufficient_funds")
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		var declined *billing.Subscription
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var err error
 			declined, err = a.alpha.Subscriptions().Get(t.Context(), subID)
 			return err == nil && declined.Status == billing.SubscriptionStatus("past_due") &&
@@ -157,7 +157,7 @@ products:
 		provider.core.SetDecline("4242", "")
 		a.clock.advanceTo(*declined.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 			return err == nil && s.CurrentPeriodStartsAt.Equal(march) && s.CurrentPeriodEndsAt.Equal(april)
 		}, 20*time.Second, 20*time.Millisecond)

@@ -108,7 +108,7 @@ func TestBackgroundJobs(t *testing.T) {
 		case <-time.After(60 * time.Second):
 			t.Fatal("River's rescuer never returned the host's crashed job to work")
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := fleet.JobGet(t.Context(), short.Job.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 60*time.Second, 50*time.Millisecond, "River's rescuer returns a crashed OpenRails job to work after ten minutes")
@@ -170,7 +170,7 @@ func TestBackgroundJobs(t *testing.T) {
 
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			err := progress(t.Context())
 			return err != nil && strings.Contains(err.Error(), "openrails.usage_invoices: 1 running past its 10m0s timeout")
 		}, 20*time.Second, 50*time.Millisecond, "the probe names the job running past its timeout")
@@ -285,7 +285,7 @@ func TestBackgroundJobs(t *testing.T) {
 		}
 		require.Equal(t, 201, expired())
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		require.Eventually(t, func() bool { return expired() == 0 }, 30*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return expired() == 0 }, 30*time.Second, 50*time.Millisecond,
 			"the pass continues in a new job after its first 200 merchants")
 		rows, err := w.pool.Query(t.Context(), "SELECT max_attempts FROM "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+" WHERE kind = 'openrails.cleanup_expired_data' AND args ? 'after'")
 		require.NoError(t, err)
@@ -328,7 +328,7 @@ func TestBackgroundJobs(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		down.Store(true)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			n, failed := verificationRead(t, a, sub.ID)
 			return n == 1 && failed != ""
 		}, 20*time.Second, 20*time.Millisecond, "a failed read leaves the verification queued")
@@ -338,12 +338,12 @@ func TestBackgroundJobs(t *testing.T) {
 			a.clock.Advance(wait)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			require.Never(t, func() bool { return reads.Load() != failed }, time.Second, 20*time.Millisecond, "a failed read waits for the hourly retry")
+			holds(t, func() bool { return reads.Load() == failed }, time.Second, 20*time.Millisecond, "a failed read waits for the hourly retry")
 		}
 		down.Store(false)
 		a.clock.Advance(time.Minute)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.rebill.missed"})
 			return err == nil && len(findings.Items) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the hourly retry reads NMI and records the missed cycle")
@@ -447,7 +447,7 @@ func refreshMerchant(t *testing.T, fleet *river.Client[pgx.Tx], merchant uuid.UU
 // read what was due and sleeps until its next row is. It wakes none.
 func readsIdle(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool { return readsQuiet(t, fleet) }, time.Minute, 50*time.Millisecond, "each PSP's reads job reads what is due")
+	eventually(t, func() bool { return readsQuiet(t, fleet) }, time.Minute, 50*time.Millisecond, "each PSP's reads job reads what is due")
 }
 
 // readsQuiet reports that no PSP's reads job runs or is about to.

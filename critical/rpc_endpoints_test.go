@@ -187,7 +187,7 @@ func TestSolanaEndpoints(t *testing.T) {
 		front.withholdFinalized(sig)
 		startFleet(t, s.world)
 		s.confirm(t, invoice, sig)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 			return err == nil && current.Status == billing.InvoicePaid

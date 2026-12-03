@@ -23,7 +23,7 @@ func renewedAt(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], sub
 	t.Helper()
 	a.clock.advanceTo(at)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond, "the renewal at %s settles", due)

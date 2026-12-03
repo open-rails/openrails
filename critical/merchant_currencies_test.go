@@ -150,7 +150,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "SELECT pg_notify($1, $2)", merchantdocs.Channel(a.schema), a.alpha.MerchantID().UUID().String())
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
 			if err != nil {
 				return false
@@ -265,7 +265,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		alpha.Currencies = []billing.MerchantCurrency{{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 2}, creditsUnit}
 		setCfgMerchant(&a.cfg, "alpha", alpha)
 		a.restart(t)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
 			if err != nil {
 				return false

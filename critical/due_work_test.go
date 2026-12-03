@@ -155,9 +155,9 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		remote := *sub.RailSubscriptionID
-		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from the provider is a question to it, by id")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status != billing.SubscriptionStatus("past_due")
 		}, 20*time.Second, 20*time.Millisecond, "the due pass moved it out of dunning")
@@ -224,7 +224,7 @@ func TestDueWork(t *testing.T) {
 			a.clock.Advance(2 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			subscriptionState(t, a, sub.ID, "unverified")
-			require.Eventually(t, func() bool { return accounts.count("sk_test_old", remote) > asked }, 20*time.Second, 20*time.Millisecond, "the verifier reads it by id")
+			eventually(t, func() bool { return accounts.count("sk_test_old", remote) > asked }, 20*time.Second, 20*time.Millisecond, "the verifier reads it by id")
 			require.True(t, entitled(t, a.alpha, sub.CustomerID, "stripe:member"), "unverified keeps access")
 		})
 		t.Run("ccbill", func(t *testing.T) {
@@ -301,10 +301,10 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// Stripe's record names only its latest invoice; the verifier reads
 		// the subscription's history with it.
-		require.Eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
 			"each invoice Stripe collected is recorded, the older ones too")
 		// Its receipts land before its decision commits.
-		require.Eventually(t, func() bool { return onlySubscription(t, a.alpha, customer).Status == billing.SubscriptionActive }, 30*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return onlySubscription(t, a.alpha, customer).Status == billing.SubscriptionActive }, 30*time.Second, 50*time.Millisecond,
 			"Stripe's latest period makes it active")
 		require.True(t, entitled(t, a.alpha, customer, "stripe:member"))
 	})
@@ -347,7 +347,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "comp withdrawn"}))
-		require.Eventually(t, func() bool { return accessEndedNotices(t, w, customer) == 1 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return accessEndedNotices(t, w, customer) == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the revoke's own convergence tells the customer their access ended")
 	})
 	t.Run("OR-J29-S72/a-timed-window-that-lapses-is-told-by-the-health-pass", func(t *testing.T) {
@@ -621,7 +621,7 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Len(t, held(), 1, "an engine renewal past its allowance with no outcome is held")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond)

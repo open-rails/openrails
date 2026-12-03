@@ -105,7 +105,7 @@ func renewalInvoice(t *testing.T, a *authorityWorld, sub billing.SubscriptionID,
 // renewedPast waits for sub's period to end after end.
 func renewedPast(t *testing.T, a *authorityWorld, sub billing.SubscriptionID, end time.Time) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub)
 		return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(end)
 	}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")
@@ -343,7 +343,7 @@ func TestPreferredPSP(t *testing.T) {
 		replacement := v.saveCard(t, v.aliceToken, "4242424242424242", "visa", "4242")
 		status, raw := payMyRenewal(t, v.authorityWorld, open, replacement.ID, "pay-on-the-preferred-account")
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return renewalInvoice(t, v.authorityWorld, sub.ID, due).Status == billing.InvoicePaid
 		}, 20*time.Second, 20*time.Millisecond, "the renewal is paid")
 		require.Equal(t, &backup, renewalInvoice(t, v.authorityWorld, sub.ID, due).CollectionPSPID)

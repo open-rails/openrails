@@ -119,7 +119,7 @@ func dunToEnd(t *testing.T, n *nmiEnds, fleet *river.Client[pgx.Tx]) {
 		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			next, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 			return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
 		}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
@@ -266,9 +266,9 @@ func TestForecast(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
-		require.Eventually(t, func() bool { return !p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "the queued delete is sent")
+		eventually(t, func() bool { return !p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "the queued delete is sent")
 		subscriptionState(t, a, wait.ID, "canceled")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return approvedSales(p, "1111") == renewals+1 && approvedSales(p, "2222") == retries+1
 		}, 20*time.Second, 20*time.Millisecond, "each forecast charge is made once")
 
@@ -402,7 +402,7 @@ func TestPendingActions(t *testing.T) {
 		require.True(t, strings.HasPrefix(by, "staff:"), by)
 		require.Equal(t, "reviewed: the customer renews", why, "the intent records who approved it and why")
 		wakeOperations(t, w.fleet)
-		require.Eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "under limited writes the approved renewal runs at once")
+		eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "under limited writes the approved renewal runs at once")
 		subscriptionState(t, w.a, w.alice.ID, "active")
 		settleOperations(t, w.fleet)
 		require.Equal(t, bobs, approvedSales(w.p, "2222"), "bob's renewal, not approved, still waits")
@@ -491,7 +491,7 @@ func TestPendingActions(t *testing.T) {
 		setPosture(t, w.a, "limited")
 		w.a.clock.Advance(10 * time.Minute)
 		wakeOperations(t, w.fleet)
-		require.Eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "writes above readonly run the approved renewal")
+		eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "writes above readonly run the approved renewal")
 		settleOperations(t, w.fleet)
 		require.Contains(t, w.waiting(t, w.a.aliceToken), w.bob.ID, "the unapproved one still waits under limited")
 	})

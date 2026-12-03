@@ -702,7 +702,7 @@ func TestClientModes(t *testing.T) {
 			raised, err := md.controls.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "review done " + md.name})
 			require.NoError(t, err)
 			require.Equal(t, billing.ProviderWritesFull, raised.Writes)
-			require.Eventually(t, func() bool { return refunds() == before+1 }, 20*time.Second, 50*time.Millisecond, "full: the parked refund runs (%s)", md.name)
+			eventually(t, func() bool { return refunds() == before+1 }, 20*time.Second, 50*time.Millisecond, "full: the parked refund runs (%s)", md.name)
 		}
 	})
 }

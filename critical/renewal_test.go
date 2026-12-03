@@ -64,7 +64,7 @@ func runRegistered(t *testing.T, fleet *river.Client[pgx.Tx], kind string, copie
 
 func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *billing.Subscription, due time.Time) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond, "the accepted renewal must settle through the registered provider worker")
@@ -109,7 +109,7 @@ func TestRenewal(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
 		var id uuid.UUID
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return a.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND status='unknown_needs_verify' AND lease_expires_at IS NULL", sub.ID.UUID()).Scan(&id) == nil
 		}, 20*time.Second, 20*time.Millisecond)
 		require.NoError(t, fleet.StopAndCancel(t.Context()))

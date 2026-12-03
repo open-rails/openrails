@@ -76,7 +76,7 @@ func runOnce(t *testing.T, fleet *river.Client[pgx.Tx], args river.JobArgs) bool
 // waiting for the run before it.
 func dueWorkDone(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		list, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.merchant_due").
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(100))
 		require.NoError(t, err)
@@ -292,7 +292,7 @@ func TestBillingPass(t *testing.T) {
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
 		a.clock.advanceTo(nextHour(missed))
 		require.False(t, runPass(t, fleet), "the due pass asks NMI about the overdue renewal")
-		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
 			"the verifier hands the skipped period to collection")
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "access holds while the retry waits")
 		a.clock.advanceTo(nextHour(a.clock.Now()))
@@ -397,7 +397,7 @@ func TestBillingPass(t *testing.T) {
 		defer unsubscribe()
 		first, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond)
 		second, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
 		require.True(t, second.UniqueSkippedAsDuplicate, "a pass queued while one runs is not queued")
@@ -427,7 +427,7 @@ func TestBillingPass(t *testing.T) {
 		queued.Wait()
 		require.NoError(t, errors.Join(errs[:]...))
 		require.Equal(t, passes[0].Job.ID, passes[1].Job.ID, "one pass")
-		require.Eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "it scans")
+		eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "it scans")
 		require.Equal(t, 1, blockedBy(t, a.world, holder))
 		require.Zero(t, heldSessions(t, a.world), "the running pass holds no session")
 		unlock()
@@ -453,7 +453,7 @@ func TestBillingPass(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, queued.UniqueSkippedAsDuplicate, "while it runs no other pass is queued")
 		require.Equal(t, 1, openCheckoutSessions(t, a.world))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := fleet.JobGet(t.Context(), dead.Job.ID)
 			require.NoError(t, err)
 			return job.State == rivertype.JobStateDiscarded
@@ -504,7 +504,7 @@ func TestBillingPass(t *testing.T) {
 			}
 		}
 		fleet := quietFleet(t, w)
-		require.Eventually(t, func() bool { return progress(t.Context()) == nil }, 20*time.Second, 50*time.Millisecond, "a fresh leader")
+		eventually(t, func() bool { return progress(t.Context()) == nil }, 20*time.Second, 50*time.Millisecond, "a fresh leader")
 		restore := storageFault(t, w, w.schema, "balance_transactions", "NEW.type = 'expire'")
 		w.clock.advanceTo(nextHour(lapse))
 		require.True(t, runPass(t, fleet))

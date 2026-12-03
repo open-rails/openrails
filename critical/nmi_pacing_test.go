@@ -86,7 +86,7 @@ func TestNMIPacing(t *testing.T) {
 		b := importNMIBookAttributing(t, a, p, "nmi", 150, 3*24*time.Hour, 10*24*time.Hour)
 		fleet := quietFleet(t, a.world)
 		cause := "psp.credentials:" + pspIDOf(t, a.alpha, "nmi").UUID().String()
-		require.Eventually(t, func() bool { return blockedReads(t, a.world, cause) == len(b.subs) && len(recoveryJobs(t, fleet)) == 0 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return blockedReads(t, a.world, cause) == len(b.subs) && len(recoveryJobs(t, fleet)) == 0 }, 20*time.Second, 20*time.Millisecond,
 			"the import's reads wait for credentials, with no job polling them")
 		a.clock.Advance(24 * 24 * time.Hour)
 		p.core.RunDue()
@@ -108,7 +108,7 @@ func TestNMIPacing(t *testing.T) {
 				a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return pspFreshness(t, a.alpha, "nmi").Current && waiting() == 0
 		}, 60*time.Second, 50*time.Millisecond, "the catch-up and the import's reads both finish")
 		catchUpsSettled(t, fleet)
@@ -136,7 +136,7 @@ func TestNMIPacing(t *testing.T) {
 		mark := len(p.core.Arrivals())
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond,
 			"the catch-up's read waits out the 429 and the PSP is current in the same pass")
 		catchUpsSettled(t, fleet)
 		f := pspFreshness(t, a.alpha, "nmi")
@@ -176,7 +176,7 @@ func TestNMIPacing(t *testing.T) {
 		// The renewal is sent again at once: NMI hears nothing until the
 		// account's backoff ends.
 		executeEngineRenewal(t, a, sub)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the second sale renews the subscription")
@@ -223,7 +223,7 @@ func TestNMIPacing(t *testing.T) {
 			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
 			return err
 		}))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")

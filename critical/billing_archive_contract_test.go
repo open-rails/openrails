@@ -238,7 +238,7 @@ func TestBillingArchive(t *testing.T) {
 		fleet := quietFleet(t, target)
 
 		cutoff := start.Add(10 * time.Hour)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			charge, chargeErr := findBalanceDeadline(t, fleet, running, cutoff)
 			credit, creditErr := findBalanceDeadline(t, fleet, expiring, lapse)
 			return chargeErr == nil && creditErr == nil && charge != nil && credit != nil
@@ -519,7 +519,7 @@ func TestBillingArchive(t *testing.T) {
 			" + (SELECT count(*) FROM " + table("payments") + " WHERE status = 'pending')" +
 			" + (SELECT count(*) FROM " + table("webhook_events") + " WHERE completed_at IS NULL)" +
 			" + (SELECT count(*) FROM " + table("destructive_actions") + " WHERE state IN ('reserved','started','uncertain'))"
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var n int64
 			return a.pool.QueryRow(t.Context(), inFlight).Scan(&n) == nil && n == 0
 		}, 20*time.Second, 50*time.Millisecond, "the refund and its operation finish")
@@ -700,7 +700,7 @@ func TestBillingArchive(t *testing.T) {
 		oneUsage(t, source.alpha, usageInput(customer, "archived-work", 3))
 		source.clock.Advance(time.Second)
 		runUsageDue(t, startFleet(t, source.world))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), source.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
@@ -743,7 +743,7 @@ func TestBillingArchive(t *testing.T) {
 		_, err := provider.core.CompleteCheckoutSession(t.Context(), strings.TrimPrefix(*session.Payment.NextAction.URL, stripemock.CheckoutURL))
 		require.NoError(t, err)
 		var complete *billing.CheckoutSession
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			complete, err = source.alpha.Checkouts().Get(t.Context(), session.ID)
 			return err == nil && complete.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 20*time.Millisecond)
@@ -778,7 +778,7 @@ func TestBillingArchive(t *testing.T) {
 		// its watch: a pending one stays with the deployment that watches the
 		// chain.
 		quietFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
@@ -796,7 +796,7 @@ func TestBillingArchive(t *testing.T) {
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
 		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var reason string
 			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND blocked_by = 'merchant.readonly'").Scan(&reason)
 			return err == nil && strings.Contains(reason, "writes are readonly")
@@ -811,7 +811,7 @@ func TestBillingArchive(t *testing.T) {
 		// A restored merchant's rebills are held as a new one's: they wait for their own release.
 		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := client.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(armedAt.Add(168*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond, "the restored pull renews the period once the writes are raised")
@@ -827,7 +827,7 @@ func TestBillingArchive(t *testing.T) {
 		_, sub := s.subscribe(t)
 		merchant := s.alpha.MerchantID()
 		fleet := quietFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
@@ -889,7 +889,7 @@ func TestBillingArchive(t *testing.T) {
 		nextAt := target.clock.Now()
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := client.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(nextAt.Add(168*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond, "the restored subscription's next pull renews it")

@@ -72,7 +72,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 				// run once the fleet's start-up pass ends, and the invoice is
 				// open again once none of their collections is running.
 				operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					passes, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.billing_pass").States(rivertype.JobStateCompleted, rivertype.JobStateDiscarded).First(1))
 					if err != nil || len(passes.Jobs) == 0 {
 						return false
@@ -99,7 +99,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 					_, err := a.pool.Exec(t.Context(), "DROP TRIGGER refuse_collection_finish ON "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize())
 					require.NoError(t, err)
 					a.clock.Advance(time.Hour)
-					require.Eventually(t, func() bool {
+					eventually(t, func() bool {
 						wakeJobs(t, fleet, "openrails.provider_operation")
 						err := a.pool.QueryRow(t.Context(), "SELECT status,result_evidence FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND intent_type=$2 ORDER BY created_at,id LIMIT 1", a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection).Scan(&state, &evidence)
 						return err == nil && state == intents.StatusFailedTerminal
@@ -116,7 +116,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 				require.EqualValues(t, 30_000_000, invoice.Usage.AmountDue)
 				restore()
 				runUsageDue(t, fleet)
-				require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
+				eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 				runUsageDue(t, fleet)
 				p.money(t, 1, 3000)
 			})
@@ -400,7 +400,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Equal(t, 1, subscriptionCollections(t, a, sub.ID), "the next pass waits for the backoff")
 			a.clock.Advance(time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Status == "active" && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt) && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 			}, 20*time.Second, 20*time.Millisecond)
@@ -500,7 +500,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		// After its backoff the renewal is sent again, and refused again.
 		a.clock.advanceTo(due.Add(intents.MerchantRefusalBackoff.Base + time.Second))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var settled int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND status=$2", sub.ID.UUID(), intents.StatusFailedTerminal).Scan(&settled))
 			return settled == 2
@@ -721,7 +721,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 				}, 20*time.Second, 20*time.Millisecond)

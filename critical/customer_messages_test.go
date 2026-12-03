@@ -463,7 +463,7 @@ func TestCustomerMessages(t *testing.T) {
 		}
 		fleet := startFleet(t, a.world)
 		var waiting []*rivertype.JobRow
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
 			waiting = jobs.Jobs
 			return err == nil && len(waiting) == 1 && len(mail.to(a.alice.Email)) == 10
@@ -644,7 +644,7 @@ func TestCustomerMessages(t *testing.T) {
 			// The collection's message is held until the PSP is live.
 			fleet, held := heldFleet(t, a.world)
 			runUsageDue(t, fleet)
-			require.Eventually(t, func() bool { return factEmitted(t, a.alpha, "invoice_collection_stopped", customer) },
+			eventually(t, func() bool { return factEmitted(t, a.alpha, "invoice_collection_stopped", customer) },
 				30*time.Second, 20*time.Millisecond, "the stopped collection records its fact")
 			liveMoney(t, a.world)
 			held.send(t, fleet)
@@ -781,7 +781,7 @@ func TestCustomerMessages(t *testing.T) {
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
 		require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
-		require.Eventually(t, func() bool { return factEmitted(t, a.alpha, "premium_ended", alice) },
+		eventually(t, func() bool { return factEmitted(t, a.alpha, "premium_ended", alice) },
 			20*time.Second, 50*time.Millisecond, "the refunded period's access end is recorded")
 		messageJobsSettled(t, a.world, -1)
 		require.Empty(t, ofCategory(mail.to(a.alice.Email), "premium_ended"), "a refund's access end confirms nothing by default")
@@ -935,7 +935,7 @@ func TestCustomerMessages(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 10_000_000
 		}, 30*time.Second, 20*time.Millisecond, "recovery completes the staff refund")
@@ -1039,7 +1039,7 @@ func liveMoney(t *testing.T, w *world) {
 // title, and returns it.
 func sentAbout(t *testing.T, a *authorityWorld, mail *alertMailbox, eventType, title string) message.Message {
 	t.Helper()
-	require.Eventually(t, func() bool { return len(ofCategory(mail.to(a.alice.Email), eventType)) > 0 },
+	eventually(t, func() bool { return len(ofCategory(mail.to(a.alice.Email), eventType)) > 0 },
 		30*time.Second, 20*time.Millisecond, "a %s message is sent", eventType)
 	messageJobsSettled(t, a.world, -1)
 	about := ofCategory(mail.to(a.alice.Email), eventType)
@@ -1115,7 +1115,7 @@ func messageArgs(t *testing.T, w *world) []billingfact.SendArgs {
 func messageJobsSettled(t *testing.T, w *world, n int) []messageJobRow {
 	t.Helper()
 	var jobs []messageJobRow
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs = messageJobs(t, w)
 		if n >= 0 && len(jobs) != n {
 			return false
@@ -1184,7 +1184,7 @@ func (h *heldMessages) send(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	h.mu.Lock()
 	h.open = true
 	h.mu.Unlock()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateAvailable,
 			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
 		if err != nil {
@@ -1205,7 +1205,7 @@ func (h *heldMessages) send(t *testing.T, fleet *river.Client[pgx.Tx]) {
 // messagesSettled waits until no customer message job is outstanding.
 func messagesSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateAvailable,
 			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
 		return err == nil && len(jobs.Jobs) == 0

@@ -51,7 +51,7 @@ func TestExpiringCard(t *testing.T) {
 			require.Zero(t, noticeCount(t, a, "payment_method_update_required"), "eight days out the updaters still have their turn")
 			a.clock.Advance(24 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond,
+			eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond,
 				"a week before the renewal the card still expires before it: its member is asked")
 			a.clock.Advance(24 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)

@@ -33,7 +33,7 @@ func runUsageDue(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	for range 2 {
 		job, err := fleet.Insert(t.Context(), usageDueJob{}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			row, err := fleet.JobGet(t.Context(), job.Job.ID)
 			return err == nil && row.State == rivertype.JobStateCompleted
 		}, 15*time.Second, 20*time.Millisecond)
@@ -296,7 +296,7 @@ func TestUsageBillingContracts(t *testing.T) {
 					a.clock.Advance(12 * time.Hour)
 				}
 				runUsageDue(t, fleet)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 					return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 				}, 15*time.Second, 20*time.Millisecond)
@@ -355,7 +355,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				state.UsageBilling.Currencies[0].CollectionThreshold = tc.loweredCollectionThreshold
 				_, err = a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &state.MerchantSettings})
 				require.NoError(t, err)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					var due bool
 					err := a.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM `+pgx.Identifier{a.schema, "money_accounts"}.Sanitize()+`
 					WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' AND usage_due_at <= $3)`,
@@ -541,7 +541,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		postUsageMonth(t, a.world, fleet)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/agreements/"+unscheduledAgreement(t, a).ID.String()+"/revoke", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceOpen }, 15*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoiceOpen }, 15*time.Second, 50*time.Millisecond,
 			"the declined collection leaves the invoice open")
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -565,11 +565,11 @@ func TestUsageBillingContracts(t *testing.T) {
 		oneUsage(t, a.alpha, usageInput(customer, "past-the-first-page", 3))
 		fleet := startFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 30*time.Second, 50*time.Millisecond, "the pass continues past its first page")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.usage_invoices").States(rivertype.JobStateCompleted).First(100))
 			require.NoError(t, err)
 			for _, job := range jobs.Jobs {
@@ -592,7 +592,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		a.clock.Advance(12 * time.Hour)
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
@@ -750,11 +750,11 @@ func TestUsageBillingContracts(t *testing.T) {
 			require.NoError(t, err)
 			return len(jobs.Jobs)
 		}
-		require.Eventually(t, func() bool { return running("openrails.usage_invoices") == 0 }, 10*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return running("openrails.usage_invoices") == 0 }, 10*time.Second, 50*time.Millisecond,
 			"no usage pass waits on the gateway")
 		require.Equal(t, 1, running("openrails.provider_operation"), "the collection's own operation job charges")
 		hold.Release()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
@@ -903,7 +903,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		declinedAt := a.clock.Now()
 		runUsageDue(t, fleet)
 		var invoice billing.Invoice
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			if err != nil || len(rows.Items) != 1 || rows.Items[0].Usage == nil {
 				return false
@@ -955,7 +955,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a.clock.Advance(time.Second)
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond, "the dollar threshold collects")
@@ -998,7 +998,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
 		var invoice billing.Invoice
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			if err != nil || len(rows.Items) != 1 {
 				return false
@@ -1088,7 +1088,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			a.clock.Advance(time.Second)
 			runUsageDue(t, fleet)
 			var invoice billing.Invoice
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				rows := usageInvoices(t, a.alpha, customer)
 				if len(rows) != n {
 					return false
@@ -1107,7 +1107,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// no collection agreement.
 		status, raw = payMyRenewal(t, a, first, *agreement.PaymentMethodID, "pays-itself")
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			invoice, err := a.alpha.Invoices().Get(t.Context(), first.ID)
 			return err == nil && invoice.Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)

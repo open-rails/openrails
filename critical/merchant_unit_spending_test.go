@@ -335,7 +335,7 @@ func unitAllowanceAndGift(t *testing.T) {
 	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond)
@@ -865,7 +865,7 @@ func unitReversalsAsSettled(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		return err == nil && read.AmountRefunded == 30_000_000
 	}, 20*time.Second, 20*time.Millisecond, "R2's $15 and R1's")

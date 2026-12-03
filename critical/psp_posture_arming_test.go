@@ -111,7 +111,7 @@ func TestPSPPostureArming(t *testing.T) {
 			})
 			probes := func() int { return journal.core.Reads()["query:test_mode_status"] }
 			// The start-up verification, with no PSP yet, has finished.
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				for _, probe := range a.engine.Probes() {
 					if probe.Name == "openrails_psp_posture" {
 						return probe.Check(t.Context()) == nil
@@ -126,11 +126,11 @@ func TestPSPPostureArming(t *testing.T) {
 			})
 			require.NoError(t, err)
 			// Arming proves the account, and so does the replica as it loads the new PSP.
-			require.Eventually(t, func() bool { return probes() == 2 }, 10*time.Second, 10*time.Millisecond)
+			eventually(t, func() bool { return probes() == 2 }, 10*time.Second, 10*time.Millisecond)
 			// A changed declaration is proven again as it loads.
 			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
 			require.NoError(t, err)
-			require.Eventually(t, func() bool { return probes() == 3 }, 10*time.Second, 10*time.Millisecond)
+			eventually(t, func() bool { return probes() == 3 }, 10*time.Second, 10*time.Millisecond)
 
 			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "posture-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 			require.NoError(t, err)

@@ -82,7 +82,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 			t.Helper()
 			nmi.clock.Advance(6 * time.Minute)
 			var current *billing.CheckoutSession
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				var err error
 				current, err = nmi.alpha.Checkouts().Get(t.Context(), waiting.ID)

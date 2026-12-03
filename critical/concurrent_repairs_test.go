@@ -241,7 +241,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// finishes or waits on the case's locks.
 		refundDone := deliverStripe(m.a, refundBody)
 		var refund *stripeAnswer
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			select {
 			case answer := <-refundDone:
 				refund = &answer

@@ -292,7 +292,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - A behaviour change gets a scenario that fails first, and sweeps `critical/` for the codes,
   constants and statuses it changed. Green-in-my-package is not green.
 - A world's clock starts at the wall and only moves forward (`advanceTo`, `nextMonthStart`, `nextLocalMidnight`, `nextZoneShift`); a scenario about the past passes past times through the API that takes them. `behindWall(by, reason)` is the one escape, for a store that judges on its own clock. Its fakes read the world's clock.
-- Compare meanings: `same` (instants inside values compare as instants), `sameInstant`, `sameMoney`; the `testequal` analyzer refuses testify's `Equal`/`NotEqual`/`Exactly` on a value holding a `time.Time` or on two types, and `go -C tools run ./lint -fix -testequal` rewrites them.
+- Compare meanings: `same` (instants inside values compare as instants), `sameInstant`, `sameMoney`; the `testequal` analyzer refuses testify's `Equal`/`NotEqual`/`Exactly` on a value holding a `time.Time` or on two types, and `go -C tools run ./lint -fix -testequal` rewrites them. Wait with `eventually`, `holds` and `await`, which check on the test's own goroutine: testify's `Eventually` and `Never` return while a check may still run past the test, and the `eventually` analyzer refuses them in `critical/`.
 - A test that needs PostgreSQL, Redis, Vault or a fixture process is tagged `integration`, like
   `critical/`; every other test needs nothing outside its process. Every PR with a Go change runs
   `task check:vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,

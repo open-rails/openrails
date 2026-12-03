@@ -78,7 +78,7 @@ func (p *nmiJournal) refundedTotal(t *testing.T) int64 {
 func refundsRun(t *testing.T, a *authorityWorld, p *nmiJournal, cents int64) {
 	t.Helper()
 	fleet := startFleet(t, a.world)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		return p.refundedTotal(t) == cents
 	}, time.Minute, 50*time.Millisecond, "NMI refunds %d cents", cents)

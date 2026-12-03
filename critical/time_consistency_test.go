@@ -116,7 +116,7 @@ func TestTimeConsistency(t *testing.T) {
 		job, err := fleet.Insert(t.Context(), registeredJob{KindName: "openrails.merchant_health"}, &river.InsertOpts{Queue: queueBilling, ScheduledAt: due})
 		require.NoError(t, err)
 		w.clock.Advance(24*time.Hour + time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			row, err := fleet.JobGet(t.Context(), job.Job.ID)
 			return err == nil && row.AttemptedAt != nil
 		}, 30*time.Second, 100*time.Millisecond, "River wakes it on the test clock, a day before the wall clock would")

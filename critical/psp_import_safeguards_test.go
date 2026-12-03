@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river/rivertype"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,10 +48,15 @@ func TestPSPImportSafeguards(t *testing.T) {
 		t.Cleanup(remove)
 		_, err = invoke[*billing.PSPImport](t.Context(), iw.alpha, "ApplyPSPImport", id)
 		require.NoError(t, err)
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var last string
+		if !await(func() bool {
 			imp, err := invoke[*billing.PSPImport](t.Context(), iw.api, "GetPSPImport", id)
-			if !assert.NoError(c, err) || imp.Status == billing.PSPImportFailed {
-				return
+			if err != nil {
+				last = err.Error()
+				return false
+			}
+			if imp.Status == billing.PSPImportFailed {
+				return true
 			}
 			var jobs []string
 			for _, job := range iw.jobs(t, id) {
@@ -65,8 +69,11 @@ func TestPSPImportSafeguards(t *testing.T) {
 					_, _ = iw.fleet.JobRetry(t.Context(), job.ID)
 				}
 			}
-			assert.Equal(c, billing.PSPImportFailed, imp.Status, "error %v; jobs %v", deref(imp.Error), jobs)
-		}, 60*time.Second, 50*time.Millisecond, "the apply fails")
+			last = fmt.Sprintf("status %s, error %v; jobs %v", imp.Status, deref(imp.Error), jobs)
+			return false
+		}, 60*time.Second, 50*time.Millisecond) {
+			t.Fatalf("the apply fails: %s", last)
+		}
 		remove()
 
 		_, err = invoke[*billing.PSPImport](t.Context(), iw.alpha, "ApplyPSPImport", id)

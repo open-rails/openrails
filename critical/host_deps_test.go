@@ -87,7 +87,7 @@ func TestHostDeps(t *testing.T) {
 		t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
 		serverURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 		client := &http.Client{Timeout: 5 * time.Second}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			response, err := client.Get(serverURL + "/health/live")
 			if err != nil {
 				return false
@@ -113,7 +113,7 @@ func TestHostDeps(t *testing.T) {
 			require.NoError(t, json.Unmarshal(body, &envelope))
 			same(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return strings.Contains(log.String(), "redis: connection pool: failed to dial after")
 		}, 15*time.Second, 100*time.Millisecond, "unreachable Redis emits an internal pool log: %s", log)
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
@@ -196,20 +196,20 @@ func TestHostDeps(t *testing.T) {
 			status, _ := get(serverURL + "/health/ready")
 			return status == http.StatusOK
 		}
-		require.Eventually(t, ready, 90*time.Second, 200*time.Millisecond, "the server becomes ready: %s", log)
+		eventually(t, ready, 90*time.Second, 200*time.Millisecond, "the server becomes ready: %s", log)
 		metric := func(value int) bool {
 			status, body := get(fmt.Sprintf("http://127.0.0.1:%d/metrics", metricsPort))
 			return status == http.StatusOK && strings.Contains(body, fmt.Sprintf("openrails_dependency_up{dependency=\"clickhouse\",class=\"optional\"} %d\n", value))
 		}
-		require.Eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
+		eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
 		proxy.cut()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			assert.True(t, ready(), "an event store outage never fails readiness: %s", log)
 			return metric(0)
 		}, 30*time.Second, 200*time.Millisecond, "the event store is reported down: %s", log)
 		require.True(t, ready(), "the server stays ready while the event store is down: %s", log)
 		newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"), address)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			assert.True(t, ready(), "the server stays ready during recovery: %s", log)
 			return metric(1)
 		}, 45*time.Second, 200*time.Millisecond, "the event store is reported up again: %s", log)
@@ -490,10 +490,10 @@ func TestHostDeps(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
 			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
 		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
-		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
+		eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
 	})
 }

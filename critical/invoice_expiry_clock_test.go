@@ -95,7 +95,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			Reference: waiting.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})
 		require.NoError(t, err)
 		var review *billing.Finding
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.checkout_session.late_payment"})
 			require.NoError(t, err)
@@ -170,7 +170,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		_, err := p.core.CompleteCheckoutSession(t.Context(), providerSession(paidLate)["id"].(string))
 		require.NoError(t, err)
 		var settled *billing.CheckoutSession
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			settled, err = a.alpha.Checkouts().Get(t.Context(), paidLate.ID)
 			return err == nil && settled.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 50*time.Millisecond)

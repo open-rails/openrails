@@ -35,7 +35,7 @@ func declinedRenewal(t *testing.T, code string) (*authorityWorld, *providerLedge
 			require.NotNil(t, cur.Dunning.NextRetryAt)
 			a.clock.advanceTo(*cur.Dunning.NextRetryAt)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				next, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && (next.Status != billing.SubscriptionPastDue || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
 			}, 20*time.Second, 20*time.Millisecond, "the retry is counted")

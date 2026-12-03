@@ -556,7 +556,7 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	v.vendor.setThrottle(true)
 	fleet := startVaultFleet(t, v)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.Eventually(t, func() bool { return v.vendor.throttledCalls() == 1 && operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+	eventually(t, func() bool { return v.vendor.throttledCalls() == 1 && operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
 	var request uuid.UUID
 	require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = 'account_updater' ORDER BY created_at LIMIT 1", v.alpha.MerchantID().UUID()).Scan(&request))
@@ -565,13 +565,13 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	setWritePosture(t, v.world, "readonly", v.alpha.MerchantID())
 	v.clock.Advance(3 * time.Hour)
 	driveOperations(t, fleet)
-	require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+	eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
 	require.Equal(t, 1, v.vendor.throttledAt(request.String()), "a held attempt sends nothing")
 
 	v.clock.Advance(25 * time.Hour)
 	setWritePosture(t, v.world, "full", v.alpha.MerchantID())
 	var state string
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		driveOperations(t, fleet)
 		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = $2", v.alpha.MerchantID().UUID(), request).Scan(&state))
@@ -669,12 +669,12 @@ func resumeWaitsForPause(t *testing.T) {
 	wakeOperations(t, fleet)
 	held.Release()
 	n.paused(t, true, "the held pause lands")
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		n.a.clock.Advance(intents.ParkRetryInterval)
 		wakeOperations(t, fleet)
 		return !n.p.core.Schedule(n.schedule).Paused
 	}, 20*time.Second, 100*time.Millisecond, "the resume, run after the pause, unpauses the schedule")
-	require.Eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 2 }, 20*time.Second, 20*time.Millisecond)
+	eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 2 }, 20*time.Second, 20*time.Millisecond)
 }
 
 // A renewal collection is claimed and fenced (submitted_at) by A, which
@@ -693,7 +693,7 @@ func lapsedProofNeverCloses(t *testing.T) {
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var collection uuid.UUID
 	var stale gen.BillingProviderIntent
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var status string
 		if a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' AND lease_expires_at IS NULL",
@@ -760,7 +760,7 @@ func resumedBudgetAcrossRuns(t *testing.T) {
 		require.NoError(t, err)
 		runs = append(runs, job.Job.ID)
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		for _, id := range runs {
 			job, err := fleet.JobGet(t.Context(), id)
 			if err != nil || job.State != rivertype.JobStateCompleted {

@@ -204,9 +204,9 @@ func (iw *importWorld) started(t *testing.T, key string) *billing.PSPImport {
 // itself.
 func (iw *importWorld) noImports(t *testing.T) {
 	t.Helper()
-	require.Never(t, func() bool {
+	holds(t, func() bool {
 		page, err := invoke[*billing.ListPage[billing.PSPImport]](t.Context(), iw.api, "ListPSPImports", billing.PSPImportListParams{})
-		return err != nil || len(page.Items) > 0
+		return err == nil && len(page.Items) == 0
 	}, 2*time.Second, 100*time.Millisecond, "no PSP is pulled by itself")
 }
 
@@ -244,7 +244,7 @@ func (iw *importWorld) jobs(t *testing.T, id billing.PSPImportID) []*rivertype.J
 func (iw *importWorld) await(t *testing.T, id billing.PSPImportID, status billing.PSPImportStatus) *billing.PSPImport {
 	t.Helper()
 	var got *billing.PSPImport
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		imp, err := invoke[*billing.PSPImport](t.Context(), iw.api, "GetPSPImport", id)
 		if err != nil {
 			return false
@@ -313,7 +313,7 @@ func (iw *importWorld) records(t *testing.T, id billing.PSPImportID) map[string]
 func (iw *importWorld) settled(t *testing.T, id billing.PSPImportID, refs ...string) map[string]billing.PSPImportRecord {
 	t.Helper()
 	var recs map[string]billing.PSPImportRecord
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		recs = iw.records(t, id)
 		for _, ref := range refs {
 			if recs[ref].State != billing.PSPImportRead {
@@ -339,7 +339,7 @@ func (iw *importWorld) converge(t *testing.T, customer billing.CustomerID, sub s
 	body := stripeNotice(t, "evt_converge_"+sub, "customer.subscription.updated", stripemock.Object{"id": sub, "object": "subscription"})
 	status, raw := callback(t, iw.authorityWorld, "acct_import", body, stripeSignature(body, "whsec_import"))
 	require.Equal(t, http.StatusOK, status, raw)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		for _, s := range iw.subscriptions(t, customer) {
 			if s.RailSubscriptionID != nil && *s.RailSubscriptionID == sub {
 				return s.Status == billing.SubscriptionActive
@@ -836,14 +836,14 @@ func TestPSPImport(t *testing.T) {
 		}
 		stays := func(why string) {
 			t.Helper()
-			require.Never(t, func() bool {
+			holds(t, func() bool {
 				for _, imp := range failed {
 					got, err := invoke[*billing.PSPImport](t.Context(), iw.api, "GetPSPImport", imp.ID)
 					if err != nil || got.Status != billing.PSPImportFailed {
-						return true
+						return false
 					}
 				}
-				return false
+				return true
 			}, 2*time.Second, 100*time.Millisecond, why)
 		}
 
@@ -882,7 +882,7 @@ func TestPSPImport(t *testing.T) {
 		failing := func(id billing.PSPImportID, from int) *rivertype.JobRow {
 			t.Helper()
 			var job *rivertype.JobRow
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				jobs, err := iw.fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import").First(1000))
 				if err != nil {
 					return false
@@ -1162,7 +1162,7 @@ func TestPSPImport(t *testing.T) {
 		body := stripeNotice(t, "evt_out_of_band", "customer.subscription.updated", stripemock.Object{"id": oob, "object": "subscription"})
 		status, raw := callback(t, iw.authorityWorld, "acct_import", body, stripeSignature(body, "whsec_import"))
 		require.Equal(t, http.StatusOK, status, raw)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), iw.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customerOf(iw.alice)})
 			return err == nil && len(subs.Items) == 2
 		}, 30*time.Second, 50*time.Millisecond, "the out-of-band subscription is Alice's")
@@ -1236,9 +1236,9 @@ func TestPSPImport(t *testing.T) {
 		p.provider.core.ClearIntercepts()
 		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{ExpectedRevision: &psp.Revision, Credentials: map[string]string{"secret_key": "sk_test_rotated"}})
 		require.NoError(t, err)
-		require.Never(t, func() bool {
+		holds(t, func() bool {
 			got, err := invoke[*billing.PSPImport](t.Context(), a.alphaRemote, "GetPSPImport", imp.ID)
-			return err != nil || got.Status != billing.PSPImportFailed
+			return err == nil && got.Status == billing.PSPImportFailed
 		}, 2*time.Second, 100*time.Millisecond, "rotating restarts nothing")
 		pulled := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
 		require.NotEqual(t, imp.ID, pulled.ID)
@@ -1256,7 +1256,7 @@ func TestPSPImport(t *testing.T) {
 		iw.start(t)
 		id := iw.started(t, "stripe").ID
 		var last *rivertype.JobRow
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			imp, err := invoke[*billing.PSPImport](t.Context(), iw.api, "GetPSPImport", id)
 			if err != nil {
 				return false
@@ -1281,7 +1281,7 @@ func TestPSPImport(t *testing.T) {
 		require.Contains(t, *imp.Error, "stripe customer is unreadable")
 		require.Nil(t, imp.ErrorCode, "no configuration change fixes it")
 		var job *rivertype.JobRow
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			got, err := iw.fleet.JobGet(t.Context(), last.ID)
 			job = got
 			return err == nil && got.State == rivertype.JobStateCancelled

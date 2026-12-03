@@ -287,14 +287,14 @@ func TestStandaloneAuthSurface(t *testing.T) {
 			}, func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }
 		}
 		ready, stop := boot()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status, log := ready()
 			return status == http.StatusServiceUnavailable && strings.Contains(log, missing)
 		}, 90*time.Second, 500*time.Millisecond, "without totp.key staff can enroll no authenticator app")
 		stop()
 		writeTOTPKey(t, keys)
 		ready, _ = boot()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status, _ := ready()
 			return status == http.StatusOK
 		}, 90*time.Second, 500*time.Millisecond, "with its key mounted the server is ready")
@@ -318,7 +318,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 			require.NoError(t, err)
 			return response.StatusCode, response.Header, raw
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status, _, _ := call(http.MethodGet, "/health/ready")
 			return status == http.StatusOK
 		}, 90*time.Second, 500*time.Millisecond, "the server becomes ready: %s", log)
@@ -365,7 +365,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 
 		// A draining server's root says it is not ready, still answering 200.
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status, _, raw := call(http.MethodGet, "/")
 			return status == http.StatusOK && json.Unmarshal(raw, &summary) == nil && summary.Status == "not_ready"
 		}, 5*time.Second, 20*time.Millisecond, "draining: %s", log)

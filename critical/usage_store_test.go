@@ -221,7 +221,7 @@ func TestUsageStore(t *testing.T) {
 		store := engine.Graph(w.engine).Runtime.DB.EventStore()
 		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), envelope.Token(), events))
 		fleet := quietFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var pending int
 			err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
 				" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&pending)

@@ -521,7 +521,7 @@ func TestPublicEntitlements(t *testing.T) {
 			// The next period is charged and grants its own access.
 			a.clock.advanceTo(due)
 			runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && renewed.CurrentPeriodStartsAt.Equal(due)
 			}, 20*time.Second, 20*time.Millisecond)

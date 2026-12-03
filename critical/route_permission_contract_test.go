@@ -418,7 +418,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		customer := keptCustomer(t, a, "kept")
 		paidExternally(t, a, customer, messageSale(t, a), "host-erased-receipt")
 		startFleet(t, a.world)
-		require.Eventually(t, func() bool { return len(mail.to("kept@directory.invalid")) == 1 }, 30*time.Second, 20*time.Millisecond, "its receipt is sent")
+		eventually(t, func() bool { return len(mail.to("kept@directory.invalid")) == 1 }, 30*time.Second, 20*time.Millisecond, "its receipt is sent")
 		before, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, before.Items, 1)
@@ -528,7 +528,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		status, raw = a.request(t, "POST", clear, reviewer, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool { return contact(customers[2]) == nil && contact(customers[3]) == nil }, 30*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { return contact(customers[2]) == nil && contact(customers[3]) == nil }, 30*time.Second, 100*time.Millisecond,
 			"the held erasures run once the hold is cleared")
 	})
 	t.Run("OR-J07-S08/erasures-keep-their-own-budget-and-are-never-lost", func(t *testing.T) {
@@ -646,7 +646,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		status, raw := a.request(t, "POST", clear, reviewer, billing.ClearDestructiveHoldParams{Reason: "the customers asked"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			_, _, second := erasure(users[2])
 			_, _, third := erasure(users[3])
 			return second == "succeeded" && third == "succeeded"
@@ -675,7 +675,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), operator)
 		status, raw = a.request(t, "POST", "/v1/merchant/destructive-holds/"+again.ID.String()+"/clear", signIn(t, a.auth, user).AccessToken, billing.ClearDestructiveHoldParams{Reason: "reviewed by the operator"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			_, _, state := erasure(users[4])
 			return state == "succeeded"
 		}, 30*time.Second, 100*time.Millisecond, "the queue drains once the operator clears the hold")

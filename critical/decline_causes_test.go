@@ -251,7 +251,7 @@ func TestDeclineCauses(t *testing.T) {
 			p.core.SetDecline("4242", "")
 			a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 			}, 20*time.Second, 20*time.Millisecond, "the advised retry collects the renewal")
@@ -277,7 +277,7 @@ func TestDeclineCauses(t *testing.T) {
 			require.True(t, dunned.Dunning.NextRetryAt.Before(renewal))
 			a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				page, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"dunning_retry"}})
 				require.NoError(t, err)
 				return len(page.Items) == retries
@@ -537,7 +537,7 @@ func TestDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclineStolenCard, rebill.Reason)
 			require.Equal(t, "non_recoverable", rebill.Action)
 			require.Equal(t, billing.DeclineCauseFraud, rebill.DeclineCause)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
 			}, 20*time.Second, 20*time.Millisecond, "a stolen card ends dunning, or holds it for the merchant's arming")
@@ -551,7 +551,7 @@ func TestDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclineFraudulent, rebill.Reason)
 			require.Equal(t, "non_recoverable", rebill.Action)
 			require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
 			}, 20*time.Second, 20*time.Millisecond)
@@ -878,7 +878,7 @@ func convergeNMISubscription(t *testing.T, a *authorityWorld, fleet *river.Clien
 func awaitAttempt(t *testing.T, a *authorityWorld, id billing.SubscriptionID, kind string) billing.PaymentAttempt {
 	t.Helper()
 	var found []billing.PaymentAttempt
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		page, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: id, Kind: []string{kind}})
 		require.NoError(t, err)
 		found = page.Items
@@ -911,7 +911,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 	// answered or left its outcome for the verifier, whose first look
 	// waits a few minutes.
 	var status string
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		if recorded() {
 			return true
 		}
@@ -921,7 +921,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 	}, 30*time.Second, 50*time.Millisecond)
 	if len(rebill) == 0 {
 		a.clock.Advance(6 * time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return recorded()
 		}, 30*time.Second, 50*time.Millisecond, "the verifier settles the charge (%s)", status)

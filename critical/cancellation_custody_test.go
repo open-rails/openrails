@@ -127,7 +127,7 @@ func TestCancellationCustody(t *testing.T) {
 
 			// The refund completes: its record clears and the finding closes.
 			fleet := startFleet(t, a.world)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				closed, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", f.ID)
 				require.NoError(t, err)
@@ -250,7 +250,7 @@ func TestCancellationCustody(t *testing.T) {
 		sameInstant(t, due, *pending.CurrentPeriodEndsAt)
 		require.Equal(t, billing.SubscriptionCanceled, pending.Status)
 		gate.unblock()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt.Equal(due.Add(24*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond)
@@ -323,7 +323,7 @@ func TestCancellationCustody(t *testing.T) {
 					}
 					canceled <- err
 				}()
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					var blocked bool
 					err := a.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked)
 					return err == nil && blocked
@@ -507,7 +507,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoiceVoid, oldInvoice.Status)
 				fleet := startFleet(t, a.world)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					wakeJobs(t, fleet, "openrails.provider_operation")
 					var refunded int64
 					err := p.pool.QueryRow(t.Context(), "SELECT refunded FROM "+pgx.Identifier{p.schema, "transactions"}.Sanitize()+" WHERE id=$1", intents.EvidenceString(row, "transaction_id")).Scan(&refunded)
@@ -632,7 +632,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, findings.Items, 1)
 				fleet := startFleet(t, a.world)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					wakeJobs(t, fleet, "openrails.provider_operation")
 					var refunded int64
 					err := p.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(refunded),0) FROM "+pgx.Identifier{p.schema, "transactions"}.Sanitize()).Scan(&refunded)

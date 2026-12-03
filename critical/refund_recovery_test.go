@@ -178,7 +178,7 @@ func TestRefundRecovery(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 10_000_000
 		}, 20*time.Second, 20*time.Millisecond)
@@ -651,7 +651,7 @@ func TestRefundRecovery(t *testing.T) {
 				// The next period is charged and grants its own access.
 				a.clock.advanceTo(due)
 				runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && renewed.CurrentPeriodStartsAt.Equal(due)
 				}, 20*time.Second, 20*time.Millisecond)
@@ -684,7 +684,7 @@ func TestRefundRecovery(t *testing.T) {
 					due := *sub.CurrentPeriodEndsAt
 					a.clock.advanceTo(due)
 					runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
-					require.Eventually(t, func() bool {
+					eventually(t, func() bool {
 						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 						return err == nil && current.CurrentPeriodStartsAt.Equal(due)
 					}, 20*time.Second, 20*time.Millisecond)
