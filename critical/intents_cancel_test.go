@@ -13,8 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -220,6 +222,48 @@ func TestIntentsCancel(t *testing.T) {
 				s.a.alpha.MerchantID().UUID(), id.UUID()).Scan(&status))
 			require.Equal(t, "pending", status, id)
 		}
+	})
+
+	t.Run("OR-J43-S19/a-cancel-leaves-a-price-migration-push-nmi-may-have-applied", func(t *testing.T) {
+		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
+		runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		schedule := *sub.RailSubscriptionID
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "j43-s19-weekly", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 15_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		require.NoError(t, err)
+		_, err = a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		require.NoError(t, err)
+		push := subscriptionOperation(t, a.world, intents.TypePriceMigrationPush, sub.ID)
+
+		// NMI takes the new amount and its answer is lost.
+		p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "transact.php") && r.FormValue("recurring") == "update_subscription"
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			response := serve()
+			response.StatusCode = http.StatusBadGateway
+			return response, nil
+		})
+		waiting, err := runner.ExecuteNowByID(ctx, push)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusFailedRetryable, waiting.Status)
+		require.Equal(t, "15.00", p.core.Schedule(schedule).Amount, "NMI bills the new amount")
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, sub.PriceID, current.PriceID, "the subscription is not moved yet")
+
+		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(push)}, Reason: "set aside"})
+		require.NoError(t, err)
+		require.Empty(t, canceled.Canceled, "a push NMI may have taken is never canceled")
+		require.Len(t, canceled.Skipped, 1)
+
+		// Retried, it moves the subscription to the price NMI bills.
+		p.core.ClearIntercepts()
+		runToEnd(t, a.world, push, intents.StatusSucceeded)
+		current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, target.ID, *current.PriceID)
+		require.Equal(t, "15.00", p.core.Schedule(schedule).Amount)
 	})
 
 	t.Run("OR-J43-S17/a-revive-keeps-a-persons-cancel-and-clears-an-earlier-approval", func(t *testing.T) {
