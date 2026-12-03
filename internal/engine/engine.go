@@ -297,10 +297,12 @@ func validIdentifier(s string) bool {
 }
 
 // validRiverSchema accepts what River and riverhelpers accept: an identifier
-// short enough for River's own derived names.
+// short enough for the notification channels River names after it,
+// <schema>.river_leadership the longest, within PostgreSQL's 63 bytes.
 func validRiverSchema(schema string) error {
-	if !validIdentifier(schema) || len(schema) > 63-len(".river_leadership") {
-		return fmt.Errorf("openrails: River schema %q is not a valid schema name (at most 46 characters); shorten Config.Database.Schema", schema)
+	if !validIdentifier(schema) || len(schema) > config.MaxRiverSchema {
+		return fmt.Errorf("openrails: Config.Database.Schema %q is too long: OpenRails' River queue is %q, and River names its notification channels after it (%q), which PostgreSQL limits to 63 bytes; use a schema of at most %d characters",
+			strings.TrimSuffix(schema, "_river"), schema, schema+".river_leadership", config.MaxRiverSchema-len("_river"))
 	}
 	return nil
 }

@@ -21,6 +21,7 @@ import (
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
 
@@ -102,8 +103,9 @@ func TestPublicLifecycle(t *testing.T) {
 		_, err = w.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{product.Key}})
 		require.NoError(t, err)
 		require.Error(t, w.engine.Ready(t.Context()))
-		fleet := hostFleet(t, w)
-		require.NoError(t, fleet.Start(context.Background()))
+		// The host's own jobs run on its own River, apart from OpenRails'.
+		host, chores := hostRiver(t, w, w.schema+"_host")
+		require.NoError(t, host.Start(context.Background()))
 		ctx, cancel := context.WithCancel(context.Background())
 		require.NoError(t, w.engine.Start(ctx))
 		cancel()
@@ -111,9 +113,17 @@ func TestPublicLifecycle(t *testing.T) {
 		require.NoError(t, w.engine.Close(t.Context()))
 		require.NoError(t, w.pool.Ping(t.Context()))
 		select {
-		case <-fleet.Stopped():
-			t.Fatal("closing OpenRails stopped its host-owned fleet")
+		case <-host.Stopped():
+			t.Fatal("closing OpenRails stopped its host's own River")
 		default:
+		}
+		chore, err := host.Insert(t.Context(), hostChore{}, &river.InsertOpts{Queue: "host"})
+		require.NoError(t, err)
+		select {
+		case id := <-chores.ran:
+			require.Equal(t, chore.Job.ID, id, "the host's River still works its jobs")
+		case <-time.After(20 * time.Second):
+			t.Fatal("the host's River stopped working its jobs when OpenRails closed")
 		}
 		_, readErr := w.alpha.GetProduct(t.Context(), product.ID)
 		_, writeErr := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "after-close", DisplayName: "Must not commit"})

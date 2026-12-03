@@ -657,6 +657,7 @@ func TestSolanaContracts(t *testing.T) {
 		gate.unblock()
 		require.EqualValues(t, 10_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 		s.clock.Advance(20 * time.Minute)
+		lapseClaims(t, s.world)
 		replacement := startWorkerProcess(t, s.world, nil)
 		for _, job := range jobs.Jobs {
 			_, err := queue.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})

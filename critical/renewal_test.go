@@ -47,8 +47,10 @@ func runRegistered(t *testing.T, fleet *river.Client[pgx.Tx], kind string, copie
 	}
 	// River uses wall time while business time is advanced independently. Make
 	// newly accepted work available through River's host API; worker admission
-	// still checks its own persisted eligibility at the controlled clock.
+	// still checks its own persisted eligibility at the controlled clock. A
+	// pass queues each merchant's due work as its own job: it runs first.
 	if kind == "openrails.billing_pass" {
+		dueWorkDone(t, fleet)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		for _, job := range jobs.Jobs {

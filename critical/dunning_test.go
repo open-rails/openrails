@@ -211,16 +211,36 @@ func TestDunning(t *testing.T) {
 			}
 			return job.Kind == "openrails.billing_pass" && json.Unmarshal(job.EncodedArgs, &args) == nil && args.MerchantID == uuid.Nil
 		}
-		pass := func(within time.Duration) *river.Event {
+		dueOf := func(merchant billing.MerchantID) func(*rivertype.JobRow) bool {
+			return func(job *rivertype.JobRow) bool {
+				var args struct {
+					MerchantID uuid.UUID `json:"merchant_id"`
+				}
+				return job.Kind == "openrails.merchant_due" && json.Unmarshal(job.EncodedArgs, &args) == nil && args.MerchantID == merchant.UUID()
+			}
+		}
+		// Events seen while awaiting another wait for their own await.
+		var seen []*river.Event
+		await := func(within time.Duration, what string, match func(*rivertype.JobRow) bool) *river.Event {
+			for i, event := range seen {
+				if match(event.Job) {
+					seen = append(seen[:i], seen[i+1:]...)
+					return event
+				}
+			}
 			deadline := time.After(within)
 			for {
 				select {
 				case event := <-finished:
-					if event != nil && global(event.Job) {
+					if event == nil {
+						continue
+					}
+					if match(event.Job) {
 						return event
 					}
+					seen = append(seen, event)
 				case <-deadline:
-					t.Fatal("no billing pass finished")
+					t.Fatal(what)
 				}
 			}
 		}
@@ -235,21 +255,22 @@ func TestDunning(t *testing.T) {
 			}
 			return waiting
 		}
-		first := pass(30 * time.Second)
-		require.Equal(t, river.EventKindJobFailed, first.Kind, "the pass reports the member it could not finish")
-		job, err := fleet.JobGet(t.Context(), first.Job.ID)
-		require.NoError(t, err)
-		require.Equal(t, rivertype.JobStateDiscarded, job.State, "a failed pass is not retried: the next hour's pass is its retry")
+		// The pass queues each merchant's due work as its own job: alpha's
+		// reports the member it could not finish, and holds back no other.
+		first := await(30*time.Second, "no billing pass finished", global)
+		require.Equal(t, river.EventKindJobCompleted, first.Kind, "the pass queues each merchant's due work")
+		stuckRun := await(30*time.Second, "alpha's due run did not finish", dueOf(a.alpha.MerchantID()))
+		require.Equal(t, river.EventKindJobFailed, stuckRun.Kind, "alpha's due run reports the member it could not finish")
 		require.Empty(t, retrying())
 		a.clock.Advance(memberDue.Sub(a.clock.Now()))
-		_, err = fleet.Insert(t.Context(), billingPass{}, nil)
+		_, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
-		second := pass(90 * time.Second)
+		second := await(90*time.Second, "no billing pass finished", global)
 		require.NotEqual(t, first.Job.ID, second.Job.ID, "the next hour's pass is queued, not absorbed")
 		require.Eventually(t, func() bool {
 			current, err := a.beta.GetSubscription(t.Context(), member.ID)
 			return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(memberDue)
-		}, 30*time.Second, 50*time.Millisecond, "the other merchant's member renews on the next hour's pass")
+		}, 30*time.Second, 50*time.Millisecond, "the other merchant's member renews on its own due run")
 		renewals, err := a.beta.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: member.ID})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)

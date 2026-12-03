@@ -187,11 +187,17 @@ func TestReplicaSet(t *testing.T) {
 
 	t.Run("OR-J04-S106/a-webhook-delivered-to-every-replica-is-applied-once", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
+		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		set := newReplicaSet(t, tw.world, 3, nil)
 		set.mount(t, openrails.Routes{Auth: tw.auth.Authenticator()})
 		set.start(t, true)
+		// A schedule NMI holds on a price no product maps: it lands as one
+		// orphan, however many replicas the notice reaches.
+		vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		tw.ownVault(t, customerOf(tw.alice), vault)
+		sub := tw.nmiSchedule(t, vault, "gold", "20.00")
 		set.atOnce(t, func(_ int, r *replica) {
-			nmiNotice(t, r.url, "evt_every_replica", "recurring.subscription.add", map[string]any{"subscription_id": "sub_every_replica"})
+			nmiNotice(t, r.url, "evt_every_replica", "recurring.subscription.add", map[string]any{"subscription_id": sub})
 		})
 		set.settle(t, kindConverge, kindPlace)
 		var ops, rows int
@@ -345,7 +351,7 @@ func TestReplicaSet(t *testing.T) {
 	})
 
 	t.Run("OR-J04-S112/replicas-of-different-versions-raise-the-finding-hold-nothing-and-leave-a-newer-kind-to-the-newer-build", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, fullWrites)
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, true)
 		// The second replica reports another build, as a host deployed ahead
@@ -382,26 +388,33 @@ func TestReplicaSet(t *testing.T) {
 		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		const otherBase = "https://billing-other-host.example.test"
 		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) { cfg.PublicURL = otherBase })
-		set.start(t, true)
+		first, other := set.replicas[0], set.replicas[1]
+		// The host at the other URL works the queue first and registers the
+		// endpoint at its own callback.
+		other.river = engineRiver(t, other.engine)
+		other.river.PeriodicJobs().Clear()
+		require.NoError(t, other.engine.Start(t.Context()))
 		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
 		require.NoError(t, err)
-		set.settle(t, riverjobs.KindStripeWebhookReconcile)
-		endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
-		require.Len(t, endpoints, 1, "one endpoint for the account")
-		registered := endpoints[0]["url"]
-		require.Contains(t, []any{stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e", otherBase + "/v1/webhooks/stripe/acct_e2e"}, registered,
-			"at the callback of the replica that registered it")
+		otherURL := otherBase + "/v1/webhooks/stripe/acct_e2e"
+		require.Eventually(t, func() bool {
+			endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
+			return len(endpoints) == 1 && endpoints[0]["url"] == otherURL &&
+				len(stripeWebhookPasses(t, other.river, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled)) == 0
+		}, 20*time.Second, 20*time.Millisecond, "one endpoint, at the callback of the replica that registered it")
 		writes := len(p.provider.core.Mutations(""))
-		// Each replica's registration runs again: neither moves it.
-		for _, r := range set.replicas {
-			rt := engine.Graph(r.engine).Runtime
-			worker := riverjobs.StripeWebhookReconcileWorker{StripeClients: rt.StripeClients, DB: rt.DB, Config: rt.Config, Merchants: rt.Merchants, Clock: rt.Clock, Log: slog.Default()}
-			require.NoError(t, worker.Work(t.Context(), &river.Job[riverjobs.StripeWebhookReconcileArgs]{JobRow: &rivertype.JobRow{},
-				Args: riverjobs.StripeWebhookReconcileArgs{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.ID.UUID()}}))
-		}
-		endpoints = p.provider.core.WebhookEndpoints("acct_e2e")
+		// It stops working jobs but still serves, so its URL is a live
+		// replica's; the host at the world's URL runs the registration again.
+		require.NoError(t, other.river.Stop(t.Context()))
+		first.river = engineRiver(t, first.engine)
+		first.river.PeriodicJobs().Clear()
+		require.NoError(t, first.engine.Start(t.Context()))
+		job, err := first.river.Insert(t.Context(), riverjobs.StripeWebhookReconcileArgs{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.ID.UUID()}, nil)
+		require.NoError(t, err)
+		require.Equal(t, rivertype.JobStateCompleted, set.awaitFinal(t, job.Job.ID).State)
+		endpoints := p.provider.core.WebhookEndpoints("acct_e2e")
 		require.Len(t, endpoints, 1)
-		require.Equal(t, registered, endpoints[0]["url"])
+		require.Equal(t, otherURL, endpoints[0]["url"], "the other replica's endpoint is kept")
 		require.Len(t, p.provider.core.Mutations(""), writes, "nothing is written to Stripe")
 	})
 
@@ -412,7 +425,7 @@ func TestReplicaSet(t *testing.T) {
 			return billing.MerchantDeclaration{MerchantDocument: doc}
 		}
 		const shared = "slug: alpha\ndisplay_name: Alpha\n"
-		w := newWorld(t, func(w *world) { setCfgMerchant(&w.cfg, "alpha", declared(shared)) })
+		w := newWorld(t, fullWrites, func(w *world) { setCfgMerchant(&w.cfg, "alpha", declared(shared)) })
 		set := newReplicaSet(t, w, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
 			// Another build reads the same document into what it knows: here
 			// a setting its decoding fills.
@@ -502,8 +515,9 @@ func TestWithoutLeases(t *testing.T) {
 		require.Len(t, receipts.Items, 1)
 		receipt := receipts.Items[0]
 		since, until := sale.At.Add(-time.Hour), sale.At.Add(time.Hour)
-		// NMI no longer lists the sale, and its receipt lands while the prune
-		// reads NMI.
+		// NMI no longer lists the sale, but lists another in the window, and
+		// the sale's receipt lands while the prune reads NMI.
+		p.core.AddSale(nmimock.Sale{Vault: sale.Vault, Amount: "5.00", At: sale.At.Add(-30 * time.Minute)})
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Hidden = true })
 		landed := func(f reconcile.RailFetcher) reconcile.RailFetcher {
 			return duringRead{RailFetcher: f, land: func() {

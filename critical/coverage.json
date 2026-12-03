@@ -120,7 +120,7 @@
     {
       "id": "OR-J04-S05",
       "journey": "J04",
-      "name": "Start close and borrowed-resource ownership preserve host resources"
+      "name": "Start, close and borrowed-resource ownership preserve host resources: the host's pool and its own River keep working after OpenRails closes"
     },
     {
       "id": "OR-J04-S06",
@@ -535,7 +535,7 @@
     {
       "id": "OR-J16-S05",
       "journey": "J16",
-      "name": "A failing due pass makes one attempt and holds back no other merchant's renewal"
+      "name": "A merchant's due run that fails reports its member on its own job, the billing pass completing, and holds back no other merchant's renewal"
     },
     {
       "id": "OR-J17-S01",
