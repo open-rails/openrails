@@ -47,6 +47,8 @@ type commitWork struct {
 	parent  *commitWork
 	stages  map[Stage]CommitStage
 	flushed bool
+	// after runs once the transaction has committed.
+	after []func(context.Context)
 }
 
 func newCommitWork(parent *commitWork) *commitWork {
@@ -114,11 +116,41 @@ func (w *commitWork) lowest() (Stage, CommitStage) {
 	return s, w.stages[s]
 }
 
+// AfterCommit runs fn once the transaction q runs in has committed, outside
+// it; a rollback, or a rolled-back savepoint's, drops it. false where this
+// package does not commit that transaction (a host's) or q holds none: the
+// caller does its work some other way.
+func AfterCommit(q *gen.Queries, fn func(ctx context.Context)) bool {
+	if q == nil {
+		return false
+	}
+	tx, ok := q.DBTX().(schemaTx)
+	if !ok || tx.work == nil {
+		return false
+	}
+	tx.work.after = append(tx.work.after, fn)
+	return true
+}
+
+// committed runs a committed transaction's after-commit work; a savepoint's
+// moved to its parent on release.
+func (w *commitWork) committed(ctx context.Context) {
+	if w == nil || w.parent != nil {
+		return
+	}
+	after := w.after
+	w.after = nil
+	for _, fn := range after {
+		fn(ctx)
+	}
+}
+
 // release moves a released savepoint's work into its parent's.
 func (w *commitWork) release() {
 	if w == nil || w.parent == nil {
 		return
 	}
+	w.parent.after, w.after = append(w.parent.after, w.after...), nil
 	for s, stage := range w.stages {
 		if !stage.Pending() {
 			continue
@@ -136,6 +168,7 @@ func (w *commitWork) release() {
 func (w *commitWork) discard() {
 	if w != nil {
 		clear(w.stages)
+		w.after = nil
 	}
 }
 

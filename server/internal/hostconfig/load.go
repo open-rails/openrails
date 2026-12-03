@@ -47,7 +47,7 @@ func loadConfigIfExists(k *koanf.Koanf, path string, required bool) error {
 		// operator-supplied (CLI flag / env var / built-in default), but cleaning
 		// it removes any "../" traversal segments defensively.
 		cleaned := filepath.Clean(candidate)
-		if _, err := os.Stat(cleaned); err != nil {
+		if _, err := os.Stat(cleaned); err != nil { // #nosec G703 -- operator-supplied, above
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}

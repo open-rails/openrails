@@ -26,7 +26,7 @@ const (
 )
 
 // Rank orders severities, the gravest first.
-func (s Severity) Rank() int {
+func (s Severity) Rank() int32 {
 	switch s {
 	case Critical:
 		return 0

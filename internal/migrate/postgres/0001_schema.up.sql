@@ -1129,6 +1129,7 @@ CREATE TABLE billing.money_accounts (
     usage_minimum_invoice_amount bigint CHECK (usage_minimum_invoice_amount >= 0),
     usage_due_at timestamptz,
     usage_post_due_at timestamptz,
+    usage_post_checked_at timestamptz,
     low_alerted_at timestamptz,
     depleted_alerted_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -1155,7 +1156,8 @@ COMMENT ON COLUMN billing.money_accounts.usage_period_starts_at IS 'Start of the
 COMMENT ON COLUMN billing.money_accounts.usage_due_at IS 'When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.';
 COMMENT ON COLUMN billing.money_accounts.low_alerted_at IS 'When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.';
 COMMENT ON COLUMN billing.money_accounts.depleted_alerted_at IS 'When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.';
-COMMENT ON COLUMN billing.money_accounts.usage_post_due_at IS 'When its usage next posts and its draft usage invoice is issued: the end of the period of its draft, else of its oldest unposted usage or running charge. NULL with neither.';
+COMMENT ON COLUMN billing.money_accounts.usage_post_checked_at IS 'When a posting last found nothing of the account''s to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A delivery clears it, so usage a lagging read missed is posted.';
+COMMENT ON COLUMN billing.money_accounts.usage_post_due_at IS 'When its usage next posts and its draft usage invoice is issued: an hour''s grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a balance read asks the event store only while it is set.';
 
 CREATE INDEX money_accounts_tier_next_at_idx ON billing.money_accounts (merchant_id, tier_next_at)
     WHERE tier_next_at IS NOT NULL;
@@ -3015,9 +3017,13 @@ CREATE TABLE billing.usage_deliveries (
     customer_ids uuid[] NOT NULL CHECK (cardinality(customer_ids) > 0),
     events bytea NOT NULL CHECK (octet_length(events) > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
+    ambiguous_since timestamptz,
+    parked_at timestamptz,
     PRIMARY KEY (merchant_id, id)
 );
 COMMENT ON TABLE billing.usage_deliveries IS 'Accepted stream usage awaiting ClickHouse. The row is deleted on acknowledgment. The stream may be pruned before delivery.';
+COMMENT ON COLUMN billing.usage_deliveries.ambiguous_since IS 'When an attempt that may have reached ClickHouse first began: set, before its insert, by every attempt whose store answered its ping, and never cleared. An attempt refused before anything was sent leaves it.';
+COMMENT ON COLUMN billing.usage_deliveries.parked_at IS 'When it was parked: its first attempt that may have reached ClickHouse is older than the store keeps insert tokens (eventstore.ResendHorizon), so it is never inserted or resent, and stays for an operator.';
 CREATE INDEX usage_deliveries_stream_idx ON billing.usage_deliveries (merchant_id, stream_id, id);
 CREATE INDEX usage_deliveries_customers_idx ON billing.usage_deliveries USING gin (customer_ids);
 CREATE INDEX usage_deliveries_created_at_idx ON billing.usage_deliveries (created_at, merchant_id, id);
@@ -3037,8 +3043,9 @@ COMMENT ON TABLE billing.usage_holds IS 'A gate''s upper-bound claims on a custo
 
 CREATE INDEX usage_holds_stream_id_idx ON billing.usage_holds (merchant_id, stream_id);
 
--- The running totals: what intake settled, per stream until a posting takes
--- it, then one posted row per period, meter cell and price version.
+-- The posted usage positions: how much of the event store's running totals
+-- (usage_periods) postings have taken. Pending usage is those totals less
+-- these, priced.
 CREATE TABLE billing.usage_totals (
     merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
@@ -3048,28 +3055,21 @@ CREATE TABLE billing.usage_totals (
     meter_key text NOT NULL CHECK (btrim(meter_key) <> ''),
     cell text NOT NULL,
     price_id uuid NOT NULL,
-    lapse_at timestamptz NOT NULL,
-    stream_id uuid NOT NULL,
     quantity bigint NOT NULL CHECK (quantity >= 0),
     stated bigint NOT NULL CHECK (stated >= 0),
-    amount bigint NOT NULL CHECK (amount >= 0),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, lapse_at, stream_id),
+    PRIMARY KEY (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id),
     CONSTRAINT usage_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT usage_totals_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id),
-    CONSTRAINT usage_totals_period_check CHECK (period_ends_at > period_starts_at AND lapse_at >= period_starts_at AND lapse_at < period_ends_at),
-    -- A posted row (no stream) is what postings took: nothing of it is pending.
-    CONSTRAINT usage_totals_posted_check CHECK (stream_id <> '00000000-0000-0000-0000-000000000000' OR amount = 0 AND lapse_at = period_starts_at)
+    CONSTRAINT usage_totals_period_check CHECK (period_ends_at > period_starts_at)
 );
-COMMENT ON TABLE billing.usage_totals IS 'Running usage totals per customer, currency, pricing period, meter cell and price version: what is settled but unposted, then what each period posted. Retention: rows are deleted a day after their period''s late usage window closes (36 days after period_ends_at), once none of the period''s rows is unposted.';
+COMMENT ON TABLE billing.usage_totals IS 'Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store''s running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.';
 COMMENT ON COLUMN billing.usage_totals.cell IS 'The meter''s matrix cell; empty without one.';
-COMMENT ON COLUMN billing.usage_totals.price_id IS 'The immutable price version that priced the usage: posting prices the period''s quantity with its terms, so a later version never re-rates it.';
-COMMENT ON COLUMN billing.usage_totals.lapse_at IS 'The latest lapse of a held credit lot at or before the usage, else the period''s start.';
-COMMENT ON COLUMN billing.usage_totals.stream_id IS 'The settling usage stream; the nil UUID once posted.';
-COMMENT ON COLUMN billing.usage_totals.amount IS 'Pending: the settled usage at intake''s provisional prices; zero once posted.';
+COMMENT ON COLUMN billing.usage_totals.price_id IS 'The immutable price version in force for the usage: posting prices the period''s quantity with its terms, so a later version never re-rates it.';
+COMMENT ON COLUMN billing.usage_totals.quantity IS 'The running total the postings took: the next takes the event store''s total less it.';
+COMMENT ON COLUMN billing.usage_totals.period_ends_at IS 'The period''s end as the last posting billed it, from the account; a period is named by its start.';
 
-CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_ends_at)
-    WHERE stream_id = '00000000-0000-0000-0000-000000000000';
+CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_starts_at);
 
 
 -- ---------------------------------------------------------------------------

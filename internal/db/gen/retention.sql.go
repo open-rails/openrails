@@ -65,15 +65,11 @@ func (q *Queries) DeleteAbandonedCollectionsBefore(ctx context.Context, arg Dele
 
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.lapse_at, t.stream_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.lapse_at, e.stream_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = $1::uuid AND e.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-      AND e.period_ends_at < $2::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.usage_totals u
-          WHERE u.merchant_id = e.merchant_id AND u.customer_id = e.customer_id AND u.currency = e.currency
-            AND u.period_starts_at = e.period_starts_at AND u.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid)
-    ORDER BY e.period_ends_at
+    WHERE e.merchant_id = $1::uuid AND e.period_starts_at < $2::timestamptz
+    ORDER BY e.period_starts_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
@@ -85,8 +81,8 @@ type DeleteClosedUsageTotalsParams struct {
 	RowLimit   int32
 }
 
-// A period's running totals once its late usage window closed: its posted
-// rows, unless a row of it is still unposted (its posting waits).
+// A period's posted positions two days after it is last read
+// (retention.UsageTotals after its start).
 func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedUsageTotalsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteClosedUsageTotals, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -484,8 +480,7 @@ FROM (
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
-        AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < $14::timestamptz
+        AND ut.period_starts_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q
 ORDER BY q.mid

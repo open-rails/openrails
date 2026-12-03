@@ -108,6 +108,12 @@ type versionQuantity struct {
 	quantity, stated int64
 }
 
+// dynamic reports a version priced by its stated amounts.
+func (p priceVersions) dynamic(version uuid.UUID) bool {
+	pc, ok := p[version]
+	return ok && pc.card.Price.Model == catalog.ModelDynamic
+}
+
 // cellPrice prices a period's quantities of one meter cell, by version, in
 // place: qs is sorted into version order and the amounts are aligned with it.
 // A version not loaded is an error.

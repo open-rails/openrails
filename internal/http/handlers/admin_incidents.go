@@ -196,7 +196,7 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 			return
 		}
 		page := pagination.Cut(rows, limit, func(f gen.BillingIncident) any {
-			return incidentPosition{Rank: int32(incidents.Severity(f.Severity).Rank()), At: f.CreatedAt, ID: f.ID}
+			return incidentPosition{Rank: incidents.Severity(f.Severity).Rank(), At: f.CreatedAt, ID: f.ID}
 		})
 		out, err := views(ctx, q, page.Items, now)
 		if err != nil {

@@ -115,12 +115,21 @@ type Store struct {
 // (Config.ClickHouse.EventsKeptDays).
 const DefaultEventsKeptDays = 7
 
-// Every table the store inserts into keeps the deduplication tokens of its
-// last DedupWindow inserts, and replicated for DedupSeconds at most: a
-// resend within them adds nothing. Open refuses a table that keeps fewer.
+// An insert is resent for at most ResendHorizon after its first send (a
+// delivery older than it is parked, never inserted), so every table the
+// store inserts into keeps the deduplication tokens of at least that long:
+// ClickHouse keeps a table's last N block hashes (a non-replicated table's
+// non_replicated_deduplication_window, a replicated one's
+// replicated_deduplication_window, which async inserts use too) and, when
+// replicated, none older than replicated_deduplication_window_seconds
+// counted from its newest. At InsertRate inserts a second, the most a table
+// takes, DedupWindow hashes span ResendHorizon; the migration keeps them
+// DedupSeconds. Open refuses a table that keeps fewer.
 const (
-	DedupWindow  = 100_000
-	DedupSeconds = 7 * 24 * 60 * 60
+	ResendHorizon = time.Hour
+	InsertRate    = 100
+	DedupWindow   = InsertRate * uint64(ResendHorizon/time.Second)
+	DedupSeconds  = 7 * 24 * 60 * 60
 )
 
 // Options is how Open prepares the database.

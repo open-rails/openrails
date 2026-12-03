@@ -65,13 +65,9 @@ func (a *Admitter) Check(ctx context.Context, customer billing.CustomerID, invok
 // Balance gives a view's available funds, remaining credit line and the
 // corresponding refusal code if a request cannot afford its estimated cost.
 func Balance(c money.AdmissionCapacity) (available, creditLine int64, deny billing.DenyCode) {
-	available = c.Balance - c.Unposted()
+	creditLine = c.CreditLine()
+	available = c.Standing() - creditLine - c.Pending
 	deny = billing.DenyInsufficientBalance
-	if c.BillingMode == money.BillingModeArrears {
-		creditLine = max(c.CreditLimit-c.OutstandingOwed, 0)
-	} else {
-		available -= c.OutstandingOwed
-	}
 	if creditLine > 0 {
 		deny = billing.DenyInsufficientCredit
 	} else if available <= 0 && c.OutstandingOwed > 0 {

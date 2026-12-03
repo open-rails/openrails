@@ -47,6 +47,7 @@ var kinds = map[string]time.Duration{
 	usagedelivery.Kind:                   DefaultTimeout,
 	usageerasure.Kind:                    DefaultTimeout,
 	money.KindUsageInvoices:              DefaultTimeout,
+	money.KindUsageBalances:              DefaultTimeout,
 	KindSubscriptionConverge:             DefaultTimeout,
 	KindProviderObjectObserve:            DefaultTimeout,
 	convergejob.Kind:                     DefaultTimeout,

@@ -188,10 +188,32 @@ func (v balanceView) project(line lowBalanceLine) balanceProjection {
 	return p
 }
 
-// ApplyBalanceAction evaluates the spendable balance after the transaction's writes
-// and records eligible alerts together with those writes.
+// ApplyBalanceAction evaluates the spendable balance after the transaction's
+// writes and records eligible alerts together with those writes. An account
+// with usage awaiting posting, or awaiting delivery, has pending usage in the
+// event store, or not there yet, which no commit reads: its check runs once
+// the transaction has committed (CheckUsageBalances).
 func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, change db.BalanceChange) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(change.MerchantID))
+	later := UsageBalancesArgs{MerchantID: change.MerchantID, Expired: change.Expired, Accounts: []UsageAccount{{Customer: change.CustomerID, Currency: change.Currency}}}
+	switch _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency}); {
+	case err == nil:
+		return checkAfterCommit(ctx, q, later)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	if waiting, err := awaitingDelivery(ctx, q, change.MerchantID, []uuid.UUID{change.CustomerID}); err != nil || len(waiting) > 0 {
+		if err != nil {
+			return err
+		}
+		return checkAfterCommit(ctx, q, later)
+	}
+	return s.applyBalanceAction(ctx, q, change)
+}
+
+// applyBalanceAction is ApplyBalanceAction's check, pending usage read
+// through the store when the account has any.
+func (s *MoneyService) applyBalanceAction(ctx context.Context, q *gen.Queries, change db.BalanceChange) error {
 	svc := s.WithDatabase(s.db.InTx(q))
 	bal, err := svc.deriveBalance(ctx, q, change.MerchantID, change.CustomerID, change.Currency)
 	if err != nil {

@@ -841,8 +841,10 @@ type BillingMoneyAccount struct {
 	UsageMinimumInvoiceAmount *int64
 	// When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.
 	UsageDueAt *time.Time
-	// When its usage next posts and its draft usage invoice is issued: the end of the period of its draft, else of its oldest unposted usage or running charge. NULL with neither.
+	// When its usage next posts and its draft usage invoice is issued: an hour's grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a balance read asks the event store only while it is set.
 	UsagePostDueAt *time.Time
+	// When a posting last found nothing of the account's to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A delivery clears it, so usage a lagging read missed is posted.
+	UsagePostCheckedAt *time.Time
 	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
 	LowAlertedAt *time.Time
 	// When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.
@@ -1531,6 +1533,10 @@ type BillingUsageDelivery struct {
 	CustomerIds []uuid.UUID
 	Events      []byte
 	CreatedAt   time.Time
+	// When an attempt that may have reached ClickHouse first began: set, before its insert, by every attempt whose store answered its ping, and never cleared. An attempt refused before anything was sent leaves it.
+	AmbiguousSince *time.Time
+	// When it was parked: its first attempt that may have reached ClickHouse is older than the store keeps insert tokens (eventstore.ResendHorizon), so it is never inserted or resent, and stays for an operator.
+	ParkedAt *time.Time
 }
 
 // A gate's upper-bound claims on a customer's balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per usage stream; other gates count them against what is left. Retention: rows; each sync replaces its stream's rows, close clears them, and they go with the stream.
@@ -1559,26 +1565,22 @@ type BillingUsageStream struct {
 	Receipts []byte
 }
 
-// Running usage totals per customer, currency, pricing period, meter cell and price version: what is settled but unposted, then what each period posted. Retention: rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted.
+// Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store's running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.
 type BillingUsageTotal struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
 	Currency       string
 	PeriodStartsAt time.Time
-	PeriodEndsAt   time.Time
-	MeterKey       string
+	// The period's end as the last posting billed it, from the account; a period is named by its start.
+	PeriodEndsAt time.Time
+	MeterKey     string
 	// The meter's matrix cell; empty without one.
 	Cell string
-	// The immutable price version that priced the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
+	// The immutable price version in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
 	PriceID uuid.UUID
-	// The latest lapse of a held credit lot at or before the usage, else the period's start.
-	LapseAt time.Time
-	// The settling usage stream; the nil UUID once posted.
-	StreamID uuid.UUID
-	Quantity int64
-	Stated   int64
-	// Pending: the settled usage at intake's provisional prices; zero once posted.
-	Amount    int64
+	// The running total the postings took: the next takes the event store's total less it.
+	Quantity  int64
+	Stated    int64
 	UpdatedAt time.Time
 }
 

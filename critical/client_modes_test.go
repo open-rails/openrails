@@ -219,9 +219,14 @@ func TestClientModes(t *testing.T) {
 			return md.c.Catalog().Migrate(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.legacy[md.name], ToPriceID: m.yearly})
 		})
 
-		// Access.
+		// Access. Alice holds the plan, so each comp queues after her paid month.
+		comps := map[string]billing.ProductAccessID{}
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Access().Grant(ctx, "comp-"+md.name, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+			out, err := md.c.Access().Grant(ctx, "comp-"+md.name, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+			if err == nil && len(out) == 1 {
+				comps[md.name] = out[0].ID
+			}
+			return out, err
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
@@ -229,19 +234,15 @@ func TestClientModes(t *testing.T) {
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return collect(t, md.c.Access().List(ctx, billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})), nil
 		})
-		grants := collect(t, a.alpha.Access().ListGrants(ctx, billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true}))
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return collect(t, md.c.Access().ListGrants(ctx, billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true})), nil
 		})
-		var comps []billing.ProductAccessGrant
-		for _, g := range grants {
-			if g.SourceType == billing.ProductAccessSourceType("grant") {
-				comps = append(comps, g)
-			}
-		}
 		require.Len(t, comps, 2, "one comp from each mode")
-		for i, md := range clientModes(a) {
-			require.NoError(t, md.c.Access().Revoke(ctx, comps[i].ID, billing.RevokeProductAccessParams{Reason: "mode check"}))
+		alike(t, a, false, func(md clientMode) (any, error) {
+			return collect(t, md.c.Access().ListGrants(ctx, billing.ProductAccessListParams{IDs: []billing.ProductAccessID{comps["embedded"], comps["remote"]}})), nil
+		})
+		for _, md := range clientModes(a) {
+			require.NoError(t, md.c.Access().Revoke(ctx, comps[md.name], billing.RevokeProductAccessParams{Reason: "mode check"}))
 		}
 
 		// Customers.

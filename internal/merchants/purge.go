@@ -1,6 +1,7 @@
 package merchants
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // DestructiveRunKindMerchantPurge is the merchant purge's kind in the general
@@ -557,12 +559,16 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 
 // postUsage posts the merchant's usage and running charges the balances have
 // not taken, whose money the purge keeps, issues each customer's draft usage
-// invoice, and answers the event store its usage is deleted from.
+// invoice, and answers the event store its usage is deleted from. Usage
+// awaiting delivery is not in the store yet: the purge waits for it.
 func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*eventstore.Store, error) {
 	var store *eventstore.Store
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		store = db.EventStoreOf(q)
+		if pending, err := q.HasPendingUsageDeliveries(ctx, id.UUID()); err != nil || pending {
+			return cmp.Or(err, error(usagedelivery.ErrPending))
+		}
 		rows, err := q.ListMerchantUsagePostings(ctx, id.UUID())
 		if err != nil || len(rows) == 0 {
 			return err
