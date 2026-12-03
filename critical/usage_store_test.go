@@ -457,7 +457,7 @@ func TestUsageStore(t *testing.T) {
 		deductions = usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 2)
 		require.EqualValues(t, -15, deductions[0].Amount)
-		require.Equal(t, []meteredLine{{meter: "compute", quantity: 3, amount: 15}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])),
+		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 15}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])),
 			"on the next invoice, its line naming its period")
 		_, quantity = positions()
 		require.EqualValues(t, 15, quantity)
