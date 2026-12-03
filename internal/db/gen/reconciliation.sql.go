@@ -184,7 +184,7 @@ func (q *Queries) ListAbandonedProviderIntents(ctx context.Context, arg ListAban
 
 const listActionableProposalsForPSP = `-- name: ListActionableProposalsForPSP :many
 
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
   AND type LIKE 'pull.%' AND state <> 'resolved'
 ORDER BY type, subject
@@ -226,6 +226,7 @@ func (q *Queries) ListActionableProposalsForPSP(ctx context.Context, arg ListAct
 			&i.ResolvedAt,
 			&i.ResolvedBy,
 			&i.Reason,
+			&i.ExpiresAt,
 			&i.AcknowledgedAt,
 			&i.AcknowledgedBy,
 			&i.SnoozedUntil,
@@ -714,7 +715,7 @@ func (q *Queries) ListOverdueRenewals(ctx context.Context, arg ListOverdueRenewa
 }
 
 const listProposals = `-- name: ListProposals :many
-SELECT f.id, f.merchant_id, f.type, f.rail, f.psp_id, f.subject, f.severity, f.state, f.needs_person, f.episode, f.action, f.evidence, f.items_dropped, f.opened_at, f.last_seen_at, f.resolved_at, f.resolved_by, f.reason, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_by, f.last_seen_run, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.created_at, f.updated_at
+SELECT f.id, f.merchant_id, f.type, f.rail, f.psp_id, f.subject, f.severity, f.state, f.needs_person, f.episode, f.action, f.evidence, f.items_dropped, f.opened_at, f.last_seen_at, f.resolved_at, f.resolved_by, f.reason, f.expires_at, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_by, f.last_seen_run, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.created_at, f.updated_at
 FROM billing.incidents f
 WHERE f.merchant_id = $1::uuid
   AND f.type LIKE 'pull.%'
@@ -782,6 +783,7 @@ func (q *Queries) ListProposals(ctx context.Context, arg ListProposalsParams) ([
 			&i.ResolvedAt,
 			&i.ResolvedBy,
 			&i.Reason,
+			&i.ExpiresAt,
 			&i.AcknowledgedAt,
 			&i.AcknowledgedBy,
 			&i.SnoozedUntil,
@@ -1282,7 +1284,7 @@ func (q *Queries) ListUnverifiedSubscriptions(ctx context.Context, arg ListUnver
 
 const lockProposal = `-- name: LockProposal :one
 
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND type LIKE 'pull.%'
 FOR UPDATE
 `
@@ -1316,6 +1318,7 @@ func (q *Queries) LockProposal(ctx context.Context, arg LockProposalParams) (Bil
 		&i.ResolvedAt,
 		&i.ResolvedBy,
 		&i.Reason,
+		&i.ExpiresAt,
 		&i.AcknowledgedAt,
 		&i.AcknowledgedBy,
 		&i.SnoozedUntil,
@@ -2131,7 +2134,7 @@ SET state = 'resolved', reason = $1, resolved_by = $2,
     resolved_at = now(),
     updated_at = now()
 WHERE id = $4::uuid AND merchant_id = $5::uuid AND state = 'open'
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
+RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
 `
 
 type ResolveIncidentApprovedParams struct {
@@ -2178,6 +2181,7 @@ func (q *Queries) ResolveIncidentApproved(ctx context.Context, arg ResolveIncide
 			&i.ResolvedAt,
 			&i.ResolvedBy,
 			&i.Reason,
+			&i.ExpiresAt,
 			&i.AcknowledgedAt,
 			&i.AcknowledgedBy,
 			&i.SnoozedUntil,
@@ -2208,7 +2212,7 @@ SET state = 'resolved',
     resolved_at = now(),
     updated_at = now()
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND state = 'open'
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
+RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
 `
 
 type ResolveIncidentRepairedParams struct {
@@ -2247,6 +2251,7 @@ func (q *Queries) ResolveIncidentRepaired(ctx context.Context, arg ResolveIncide
 			&i.ResolvedAt,
 			&i.ResolvedBy,
 			&i.Reason,
+			&i.ExpiresAt,
 			&i.AcknowledgedAt,
 			&i.AcknowledgedBy,
 			&i.SnoozedUntil,
@@ -2286,7 +2291,7 @@ FROM (SELECT id, state FROM billing.incidents WHERE merchant_id = $7::uuid AND i
 WHERE n.id = o.id AND n.merchant_id = $7::uuid
   AND n.type LIKE 'pull.%'
   AND (n.state = 'open' OR ($8::boolean AND n.state = 'dismissed' AND n.resolved_by IS NOT NULL))
-RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
+RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
 `
 
 type ResolveProposalParams struct {
@@ -2344,6 +2349,7 @@ func (q *Queries) ResolveProposal(ctx context.Context, arg ResolveProposalParams
 		&i.BillingIncident.ResolvedAt,
 		&i.BillingIncident.ResolvedBy,
 		&i.BillingIncident.Reason,
+		&i.BillingIncident.ExpiresAt,
 		&i.BillingIncident.AcknowledgedAt,
 		&i.BillingIncident.AcknowledgedBy,
 		&i.BillingIncident.SnoozedUntil,
@@ -2376,7 +2382,7 @@ FROM (
     FOR UPDATE
 ) o
 WHERE n.id = o.id
-RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
+RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
 `
 
 type ResolveVanishedProposalsParams struct {
@@ -2429,6 +2435,7 @@ func (q *Queries) ResolveVanishedProposals(ctx context.Context, arg ResolveVanis
 			&i.BillingIncident.ResolvedAt,
 			&i.BillingIncident.ResolvedBy,
 			&i.BillingIncident.Reason,
+			&i.BillingIncident.ExpiresAt,
 			&i.BillingIncident.AcknowledgedAt,
 			&i.BillingIncident.AcknowledgedBy,
 			&i.BillingIncident.SnoozedUntil,
