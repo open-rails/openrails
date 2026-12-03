@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -602,6 +603,13 @@ func unitOverrun(t *testing.T) {
 	unitBalance(t, a.alpha, s.alice, "GOLD", -8, 28, 20)
 	fleet := quietFleet(t, a.world)
 	a.clock.Advance(time.Since(a.clock.Now()) + time.Second)
+	// A posting knows no invoker: each invoker's usage is what it charged,
+	// read from the raw events while they are kept (a week).
+	settle(t, fleet, "openrails.usage_delivery")
+	byInvoker := map[string]int64{s.alice.String() + "/charged": 20, "alice-phone/charged": 8}
+	require.Equal(t, byInvoker, usageChargedBetween(t, a, s.alice, used, a.clock.Now(), "invoker"))
+	usedOn := a.clock.Now().UTC().Format(time.DateOnly)
+	_, end := monthOf(a.clock.Now())
 	nextMonth(a.world)
 	require.False(t, runPass(t, fleet))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
@@ -618,10 +626,14 @@ func unitOverrun(t *testing.T) {
 	require.Zero(t, owed, "nothing is owed in a unit")
 
 	require.Equal(t, map[string]int64{"charged": 20, "forgiven": 8}, usageChargedBetween(t, a, s.alice, used, a.clock.Now()), "the overrun shows as forgiven usage")
-	// A posting knows no invoker: each invoker's usage is what it charged,
-	// and the forgiveness moves out of charged with none.
-	require.Equal(t, map[string]int64{s.alice.String() + "/charged": 20, "alice-phone/charged": 8, "/charged": -8, "/forgiven": 8},
-		usageChargedBetween(t, a, s.alice, used, a.clock.Now(), "invoker"))
+	// The forgiveness moves out of charged with no invoker, on the period's
+	// last day: that day's raw usage, if the usage fell on it, beside it.
+	last := end.Add(-time.Microsecond)
+	want := map[string]int64{"/charged": -8, "/forgiven": 8}
+	if usedOn == last.Format(time.DateOnly) {
+		maps.Copy(want, byInvoker)
+	}
+	require.Equal(t, want, usageChargedBetween(t, a, s.alice, last, a.clock.Now(), "invoker"))
 
 	status, raw := a.request(t, http.MethodGet, "/v1/me/usage?currency=GOLD", a.aliceToken, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
