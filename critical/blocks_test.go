@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -19,9 +20,11 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 // waitingOp is one provider operation as its ledger row stands.
@@ -445,6 +448,52 @@ func TestBlocks(t *testing.T) {
 		runRegistered(t, fleet, "openrails.hold_recheck", 1)
 		require.True(t, incidentClosed(t, a.alpha, f.ID), "with nothing waiting on it, the incident closes")
 		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()), "the control itself still holds")
+	})
+
+	t.Run("OR-J62-S10/a-stale-psp-holds-the-rebill-it-would-run-and-never-a-customers-purchase", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t, 7*24)
+		due := *sub.CurrentPeriodEndsAt
+		database := incidentDB(t, a.world)
+		psp := pspIDOf(t, a.alpha, "stripe").UUID()
+		// OpenRails' record of the PSP is out of date, as a failed read past its
+		// renewal deadline leaves it.
+		raise(t, a.world, database, incidents.Incident{Type: incidents.PSPStale, PSP: &psp, Severity: incidents.Critical,
+			Action: "OpenRails' record of stripe is out of date."})
+		stale := openIncidentAbout(t, a.alpha, incidents.PSPStale, "")
+
+		// The renewal comes due: OpenRails' rebill waits on the stale PSP,
+		// charging nothing.
+		a.clock.advanceTo(due)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			return heldOn(t, a.world, "subscription_collection", 1) == stale.ID
+		}, 20*time.Second, 50*time.Millisecond, "the stale PSP holds the rebill")
+		settleOperations(t, fleet)
+		require.Len(t, p.effects(t), 1, "the rebill charges nothing")
+
+		// Alice buys something else meanwhile: her own purchase charges at once.
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "stale-pack", DisplayName: "Pack"})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "stale-pack", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+		require.NoError(t, err)
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(5_000_000)),
+			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "stale-psp-purchase"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.Equal(t, billing.InvoicePaid, paidCheckoutInvoiceOf(t, a.alpha, raw).Status)
+		require.Len(t, p.effects(t), 2, "the purchase charged")
+		require.Equal(t, stale.ID, heldOn(t, a.world, "subscription_collection", 1), "the rebill still waits")
+
+		// The PSP is caught up: its incident resolves and the rebill runs.
+		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			_, err := incidents.Resolve(ctx, database.Gen(ctx), a.alpha.MerchantID().UUID(), incidents.PSPStale, &psp, "")
+			return err
+		}))
+		eventually(t, func() bool { return len(p.effects(t)) == 3 }, 20*time.Second, 50*time.Millisecond, "the released rebill charges")
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, stale.ID).State)
 	})
 
 	t.Run("OR-J62-S09/a-psps-hold-leaves-another-psps-writes-alone", func(t *testing.T) {

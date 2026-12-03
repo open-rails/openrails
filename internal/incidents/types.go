@@ -41,7 +41,8 @@ const (
 	// registered, or a signed delivery was refused as a replay.
 	PSPWebhooks = "psp.webhooks"
 	// PSPStale: OpenRails cannot read a PSP, past its renewal deadline or with
-	// refused credentials. One per PSP.
+	// refused credentials. One per PSP: the writes that act on its stale view
+	// wait (HoldsPSPActing).
 	PSPStale = "psp.stale"
 	// ReplicasDisagree: the processes running OpenRails on this database
 	// disagree: for the deployment, on its version or shared services; for a
@@ -156,7 +157,7 @@ var registry = []Type{
 		Fix: operator + "top the cranker up with SOL; pulls resume once a pass finds it funded."},
 	{Name: PSPWebhooks, Label: "A PSP's webhooks are not arriving or not trusted", Severity: High, Resolver: ByCondition,
 		Fix: operator + "register the PSP's webhook endpoint and check its delivery; rotate its signing secret when a replay was refused."},
-	{Name: PSPStale, Label: "PSP data is out of date", Severity: High, Resolver: ByCondition, Hold: HoldsPSP,
+	{Name: PSPStale, Label: "PSP data is out of date", Severity: High, Resolver: ByCondition, Hold: HoldsPSPActing,
 		Fix: operator + "fix what the incident names (credentials, connection); it resolves once the PSP is read again and its gap caught up."},
 	{Name: ReplicasDisagree, Label: "Replicas disagree", Severity: High, Resolver: ByCondition, Deployment: true, Hold: HoldsWrites,
 		Fix: deployment + "run one version and one configuration on every process sharing this database; it resolves when they agree."},

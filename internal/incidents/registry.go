@@ -71,6 +71,10 @@ const (
 	HoldsWrites Hold = "writes"
 	// HoldsPSP: every provider write to its PSP.
 	HoldsPSP Hold = "psp"
+	// HoldsPSPActing: the writes to its PSP that act on OpenRails' view of
+	// it: those OpenRails initiates and the destructive ones. A customer's
+	// purchase, or a person's other write, runs.
+	HoldsPSPActing Hold = "psp_acting"
 	// HoldsDestructive: new destructive actions and irreversible provider
 	// writes of the breaker class its subject names.
 	HoldsDestructive Hold = "destructive"

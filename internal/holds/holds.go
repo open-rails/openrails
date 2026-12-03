@@ -196,6 +196,11 @@ func open(ctx context.Context, q *gen.Queries, merchant uuid.UUID) ([]gen.Billin
 	return rows, nil
 }
 
+// onPSP reports w a write to the incident's PSP.
+func onPSP(f gen.BillingIncident, w Work) bool {
+	return w.PSP != nil && f.PspID != nil && *f.PspID == *w.PSP
+}
+
 // holds reports an open incident that holds w. A control's hold is read
 // from the control itself (Controls), a Solana plan's owner by its pull.
 func holds(f gen.BillingIncident, w Work) bool {
@@ -204,7 +209,9 @@ func holds(f gen.BillingIncident, w Work) bool {
 	case incidents.HoldsWrites:
 		return w.Write
 	case incidents.HoldsPSP:
-		return w.Write && w.PSP != nil && f.PspID != nil && *f.PspID == *w.PSP
+		return w.Write && onPSP(f, w)
+	case incidents.HoldsPSPActing:
+		return w.Write && onPSP(f, w) && (w.System || w.Breaker != "")
 	case incidents.HoldsDestructive:
 		return w.Breaker != "" && (f.Subject == BreakerActions || f.Subject == w.Breaker)
 	case incidents.HoldsErasures:
