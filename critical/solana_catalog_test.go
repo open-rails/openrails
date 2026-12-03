@@ -103,4 +103,28 @@ products:
 		require.Equal(t, before, after, "a refused application sends nothing on chain")
 		require.Empty(t, collect(t, s.alpha.Catalog().ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"chain-held"}})))
 	})
+
+	t.Run("OR-J37-S89/a-plan-no-cranker-can-publish-spends-no-budget", func(t *testing.T) {
+		s := newSolanaWorld(t, false, solanaFixtureOptions{hourly: 1})
+		grants := destructiveAccesses(t, s.authorityWorld, 1, "spent-budget")
+		require.NoError(t, s.alphaRemote.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+products:
+  chain-uncranked:
+    display_name: Chain uncranked
+    prices:
+      weekly:
+        kind: fixed
+        fixed:
+          amount: 10 USD
+          billing_interval: 7 days
+          sell_via: [solana]
+`))
+		require.NoError(t, err)
+		receipt, err := s.alpha.Catalog().Apply(t.Context(), document)
+		require.NoError(t, err, "a plan that cannot be published is no destructive change")
+		require.Len(t, receipt.Warnings, 1)
+		require.True(t, receipt.Warnings[0].Refused)
+		require.Contains(t, receipt.Warnings[0].Message, "solana.crankers")
+	})
 }
