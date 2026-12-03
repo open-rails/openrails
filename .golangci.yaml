@@ -31,8 +31,8 @@
 #
 # Runtime authority and money invariants are exercised by the critical suite.
 # tools/lint enforces the repository's own rules (the business clock, borrowed
-# connections, session state, logging, the AuthKit boundary); scripts/check.sh
-# guards enforces formatting and the generated contracts.
+# connections, session state, logging, the AuthKit boundary); `task check:guards`
+# enforces formatting and the generated contracts.
 version: "2"
 
 run:

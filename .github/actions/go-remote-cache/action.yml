@@ -1,7 +1,7 @@
 name: Remote Go build cache
 description: >-
   Before go-cache (which then keeps only modules): Go's build cache in the shared R2 bucket, through
-  GOCACHEPROG and -trimpath (scripts/go-remote-cache.sh). Pushes to rc/** and
+  GOCACHEPROG and -trimpath (tools/go-remote-cache.sh). Pushes to rc/** and
   master write to it; pull requests, merge groups and dispatches read it. A run
   without credentials (a fork's pull request), an unreachable bucket or a failed
   setup keeps Go's own cache. To turn it off, delete the GO_REMOTE_CACHE_RW and
@@ -24,4 +24,4 @@ runs:
       env:
         GO_REMOTE_CACHE_CREDENTIALS: ${{ inputs.credentials }}
         CACHEPROG: ${{ steps.cacheprog.outputs.path }}
-      run: bash scripts/go-remote-cache.sh ci
+      run: bash tools/go-remote-cache.sh ci

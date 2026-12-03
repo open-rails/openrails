@@ -24,7 +24,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   which each `go:embed` their own `dist/` (only `dist/.gitkeep` is committed).
 - `examples/`, `adapters/authkit` and `tools/` (the repository's tooling: `lint`, `contracts`,
   `web`, `release`, `load`) are modules too. Check each on its own (`GOWORK=off`;
-  `scripts/check.sh build` builds them all).
+  `task check:build` builds them all).
 - `go -C tools run ./release` releases root, server and the AuthKit adapter in lockstep: `prepare vX.Y.Z`
   opens a PR pinning their requires of the root; once it is green, `publish vX.Y.Z` fast-forwards
   master to it and pushes the `vX.Y.Z`, `server/vX.Y.Z` and `adapters/authkit/vX.Y.Z` tags with it.
@@ -36,7 +36,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Integration (owner, 2026-12-01): review each branch's diff yourself, merge it into the RC (`git merge --no-ff`, or `gh pr merge N --merge --admin` for a PR), then run one full dispatch on the merged RC and fix forward on it. No merge queue (the `RC merge queue` ruleset is disabled) and no per-branch CI; a ready PR into the RC runs the light tier, a draft nothing.
 - The RC → master PR and an unselected dispatch run everything: every suite, gosec, and the critical suite on `CRITICAL_SHARDS` runners balanced by `critical/durations.json`; `Critical coverage` proves every scenario ran once. `CI Gate` needs every selected job.
 - Only pushes to `rc/**` and master save `actions/cache` entries, one per family and branch; pull requests restore their base's.
-- Go jobs share a remote build cache: `.github/actions/go-remote-cache` sets GOCACHEPROG to cacheprog over the R2 bucket `go-build-cache`, with `-trimpath` (`scripts/go-remote-cache.sh`). Pushes to `rc/**` and `master` write (`GO_REMOTE_CACHE_RW`); PRs, merge groups and dispatches read (`GO_REMOTE_CACHE_RO`); a fork's PR, an unreachable bucket or a failed setup falls back to `actions/cache`. Locally: `scripts/go-remote-cache.sh run CMD` (key from Vault `openrails-prod/kv/infra/go-build-cache/read-write`). Off: delete both secrets.
+- Go jobs share a remote build cache: `.github/actions/go-remote-cache` sets GOCACHEPROG to cacheprog over the R2 bucket `go-build-cache`, with `-trimpath` (`tools/go-remote-cache.sh`). Pushes to `rc/**` and `master` write (`GO_REMOTE_CACHE_RW`); PRs, merge groups and dispatches read (`GO_REMOTE_CACHE_RO`); a fork's PR, an unreachable bucket or a failed setup falls back to `actions/cache`. Locally: `tools/go-remote-cache.sh run CMD` (key from Vault `openrails-prod/kv/infra/go-build-cache/read-write`). Off: delete both secrets.
 - No bot opens dependency PRs. Open advisories: `gh api --paginate 'repos/open-rails/openrails/dependabot/alerts?state=open&per_page=100' --jq '.[] | [.security_advisory.severity, .dependency.package.ecosystem, .dependency.package.name, .dependency.manifest_path, .security_advisory.ghsa_id] | @tsv'`; fixes go in one batch per RC.
 - Master takes PRs only from `rc/X.Y.Z` and `tools/release`'s `chore/release-vX.Y.Z` (`Source branch` check).
   A release is a tag on master; not every master commit is one.
@@ -291,7 +291,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   constants and statuses it changed. Green-in-my-package is not green.
 - A test that needs PostgreSQL, Redis, Vault or a fixture process is tagged `integration`, like
   `critical/`; every other test needs nothing outside its process. Every PR with a Go change runs
-  `scripts/check.sh vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,
-  every build tag) and `unit` (each module's untagged tests).
+  `task check:vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,
+  every build tag) and `task check:unit` (each module's untagged tests).
 - CI also runs the shared injected-code scan, `open-rails/helpers`' `injection-scan.yml` pinned by commit; it has no local copy.
-- Static checks: `scripts/check.sh guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.
+- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.

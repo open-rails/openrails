@@ -109,7 +109,7 @@ ships at OpenRails' version.
 
 Checks:
 - Each generated file's first line says "Do not edit", and `tools/internal/contract/contract.go` lists it.
-- `scripts/check.sh browser` runs `contract:check` and builds the console and `web/pay` against this package.
+- `task check:browser` runs `contract:check` and builds the console and `web/pay` against this package.
 - OR-J04-S01: the built client and real HTTP return the same outcomes.
 - `src/admin/lib/api/metrics.ts` duplicates generated types; compare it to `wire.ts`.
 

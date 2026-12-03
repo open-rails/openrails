@@ -202,7 +202,7 @@ Checks:
 - **Image smoke** (`smoke-image` in `.github/workflows/docker-publish.yaml`): CVE scan,
   arm64 build, `version`, `migrate pg`, then `run-server` from environment only until
   `/health/ready` passes and `/admin/` serves the console.
-- **Chart.** `scripts/check.sh chart` lints and renders it with `values.yaml` and
+- **Chart.** `task check:chart` lints and renders it with `values.yaml` and
   `ci/full-values.yaml`.
 - Gaps: no test runs the `openrails run-server` binary with a merchant manifest (OR-J04-S121 runs its composition), or
   `hostconfig.Load` beyond the smoke's environment; the console's browser case covers

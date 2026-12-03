@@ -181,14 +181,12 @@ jobs:
               - .goreleaser.yaml
             artifacts:
               - ".github/**"
-              - "scripts/**"
               - "tools/**"
               - "**/{go.mod,go.sum,package.json,pnpm-lock.yaml,package-lock.json,yarn.lock,Chart.lock}"
             # Dependencies, generated API, schema, CI and the shared SDK client
             # cross every boundary.
             shared:
               - ".github/**"
-              - "scripts/**"
               - "tools/**"
               - "api/**"
               - "docs/api/**"
@@ -298,7 +296,10 @@ jobs:
           family: plain
       - name: CI policy and the critical shards
         run: go -C tools test ./ci ./critical
-      - run: bash scripts/check.sh guards
+      - uses: ./.github/actions/tool
+        with:
+          name: task
+      - run: task check:guards
       - name: Released migrations are unchanged
         run: go -C tools run ./contracts released
       - uses: ./.github/actions/tool
@@ -334,14 +335,17 @@ jobs:
           family: plain
       # The package tests compile every untagged package; linking every binary
       # is left to pushes and the full tier.
+      - uses: ./.github/actions/tool
+        with:
+          name: task
       - name: Build and link every module
         if: ${{ needs.scope.outputs.tier == 'push' || needs.scope.outputs.tier == 'full' }}
-        run: bash scripts/check.sh build
+        run: task check:build
       - name: The embedded library links no AuthKit runtime
         if: ${{ needs.scope.outputs.tier != 'push' && needs.scope.outputs.tier != 'full' }}
         run: go -C tools run ./lint -authboundary
-      - run: bash scripts/check.sh vet
-      - run: bash scripts/check.sh unit
+      - run: task check:vet
+      - run: task check:unit
       - uses: ./.github/actions/go-cache
         if: ${{ !cancelled() }}
         with:
@@ -420,7 +424,10 @@ jobs:
       - uses: ./.github/actions/tool
         with:
           name: helm
-      - run: bash scripts/check.sh chart
+      - uses: ./.github/actions/tool
+        with:
+          name: task
+      - run: task check:chart
 
   sql:
     name: SQL bindings and query audit
@@ -544,7 +551,10 @@ jobs:
             web/billing-ui/pnpm-lock.yaml
             web/console/pnpm-lock.yaml
             web/pay/pnpm-lock.yaml
-      - run: bash scripts/check.sh browser
+      - uses: ./.github/actions/tool
+        with:
+          name: task
+      - run: task check:browser
 
   # The whole suite on CRITICAL_SHARDS runners (the Scope job), or a
   # focused selection on one.
@@ -641,8 +651,11 @@ jobs:
             web/console/pnpm-lock.yaml
             web/pay/pnpm-lock.yaml
       # The browser job checks them; the journeys load the builds.
+      - uses: ./.github/actions/tool
+        with:
+          name: task
       - name: Build the browser artifacts
-        run: bash scripts/check.sh browser-build
+        run: task check:browser-build
       # PgBouncer in transaction mode before PostgreSQL, as production runs
       # it: server-side prepared statements off, four server connections for
       # the critical database (OPENRAILS_CRITICAL_PGBOUNCER_DSN), so its
@@ -837,7 +850,7 @@ jobs:
       - name: Helm release security
         env:
           TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
-        run: bash scripts/ci/security-chart.sh
+        run: go -C tools run ./ci chart
 
   # release.yaml and docker-publish.yaml publish on a push event, so a push
   # never calls them.
@@ -882,6 +895,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Require every selected suite
         env:
           RESULTS: ${{ toJSON(needs) }}
@@ -889,54 +909,4 @@ jobs:
           EVENT_BASE_REF: ${{ github.event.pull_request.base.ref }}
           EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSHED_FROM: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          python3 - <<'CHECK'
-          import json, os
-          result = json.loads(os.environ['RESULTS'])
-          if os.environ['EVENT_NAME'] == 'push':
-              # Red on the RC: whoever pushed the range fixes it first.
-              failed = [f"{job}: {need['result']}" for job, need in result.items() if need['result'] not in ('success', 'skipped')]
-              pushed = f"{os.environ['PUSHED_FROM'][:9]}..{os.environ['GITHUB_SHA'][:9]}"
-              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-                  summary.write(f"## Push check of {os.environ['GITHUB_REF_NAME']} {pushed}: " + ("failed\n\n" + "\n".join(f"- {line}" for line in failed) if failed else "passed") + "\n")
-              for line in failed:
-                  print(f"::error title=Push check {pushed} is red::{line}")
-          event, target = os.environ['EVENT_NAME'], os.environ['EVENT_BASE_REF']
-          if result['source']['result'] == 'failure':
-              raise SystemExit('master takes pull requests only from rc/X.Y.Z and chore/release-vX.Y.Z; see the Source branch job')
-          if result['scope']['result'] != 'success':
-              raise SystemExit('Scope verification failed or did not run')
-          plan = result['scope']['outputs']
-          if event == 'pull_request':
-              tier = 'light' if target.startswith('rc/') else 'full' if target == 'master' else None
-          else:
-              tier = {'merge_group': 'queue', 'push': 'push', 'workflow_dispatch': 'full'}.get(event)
-          if tier is None or plan.get('tier') != tier:
-              raise SystemExit(f"tier: {plan.get('tier')}; expected {tier} for {event} {target}")
-          suites = ('core', 'runtime', 'browser', 'chart', 'security', 'artifacts')
-          if any(plan.get(suite) not in ('true', 'false') for suite in suites):
-              raise SystemExit('Missing suite selection')
-          on = {suite: plan[suite] == 'true' for suite in suites}
-          critical = plan.get('critical', '')
-          if tier == 'full' and not (all(on.values()) and critical == 'all'):
-              raise SystemExit('A full run skips no suite and runs every critical scenario')
-          if critical not in ('', 'all') or (critical and tier not in ('full', 'queue')):
-              raise SystemExit(f'Unexpected critical selection for the {tier} tier: {critical}')
-          if tier == 'push' and on['artifacts']:
-              raise SystemExit('A push never calls the publishing workflows')
-          expected = {
-              'source': event == 'pull_request' and target == 'master',
-              'injection-scan': True, 'guards': True, 'go': on['core'], 'lint': on['core'], 'chart': on['chart'],
-              'sql': on['runtime'], 'browser': on['browser'], 'security': on['security'],
-              'artifact-release': on['artifacts'], 'artifact-image': on['artifacts'],
-              'critical': critical == 'all', 'critical-coverage': critical == 'all',
-              'critical-cache': tier == 'push' and (on['core'] or on['runtime']),
-          }
-          for job, selected in expected.items():
-              want = 'success' if selected else 'skipped'
-              if result[job]['result'] != want:
-                  raise SystemExit(f"{job}: {result[job]['result']}; expected {want}")
-          if event == 'pull_request' and plan.get('base_sha') != os.environ['EVENT_BASE_SHA']:
-              raise SystemExit('Tested base differs from the PR event')
-          CHECK
+        run: go -C tools run ./ci gate

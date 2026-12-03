@@ -25,11 +25,6 @@ tasks:
     cmds:
       - task -l
 
-  ci-local:
-    desc: Run critical behavioral and static checks against owned disposable services
-    cmds:
-      - bash scripts/check.sh all
-
   build:
     desc: Build the binary locally (embeds web/console/dist when `task admin-build` has run; Go stamps the version from git)
     cmds:
@@ -224,9 +219,97 @@ tasks:
       - cd adapters/authkit && golangci-lint run --timeout=15m --config ../../.golangci.yaml ./...
 
   test:
-    desc: Run tests
+    desc: Every check CI runs, then the critical suite against owned disposable services (OPENRAILS_CRITICAL_*)
+    preconditions:
+      - sh: test -n "${OPENRAILS_CRITICAL_DSN:-}"
+        msg: Set OPENRAILS_CRITICAL_DSN to an owned disposable PostgreSQL URL
     cmds:
-      - bash scripts/check.sh all
+      - task: check:guards
+      - task: check:build
+      - task: check:vet
+      - task: check:unit
+      - task: check:browser
+      - task: check:chart
+      - go -C tools run ./critical
+
+  # The checks CI runs, one task each; every Go one in each module.
+  check:guards:
+    desc: The source guards, the Go API's conventions, the documentation, the configuration examples and gofmt
+    env: &check-env
+      GOWORK: "off"
+      GOMAXPROCS:
+        sh: echo "${GOMAXPROCS:-2}"
+    cmds:
+      - go -C tools run ./contracts lint
+      - go -C tools run ./contracts docs
+      - go -C server test -run '^TestExamples$' ./internal/hostconfig
+      - cmd: |
+          bash <<'BASH'
+          set -euo pipefail
+          files=()
+          while IFS= read -r -d '' file; do if [[ -e "$file" ]]; then files+=("$file"); fi; done < <(git ls-files -z '*.go')
+          unformatted="$(printf '%s\0' "${files[@]}" | xargs -0 --no-run-if-empty gofmt -l)"
+          [[ -z "$unformatted" ]] || { printf 'Run gofmt on:\n%s\n' "$unformatted" >&2; exit 1; }
+          BASH
+
+  check:build:
+    desc: Build and link every module
+    env: *check-env
+    cmds:
+      - cmd: |
+          bash <<'BASH'
+          set -euo pipefail
+          for mod in $(git ls-files go.mod '*/go.mod'); do (cd "$(dirname "$mod")" && go build -o /dev/null ./...); done
+          BASH
+
+  check:vet:
+    desc: go vet and OpenRails' analyzers over every module, with every build tag (tools/lint)
+    env: *check-env
+    cmds:
+      - go -C tools run ./lint
+
+  check:unit:
+    desc: Every module's package tests; a test that needs PostgreSQL, Redis, Vault or a fixture process is tagged integration
+    env: *check-env
+    cmds:
+      - cmd: |
+          bash <<'BASH'
+          set -euo pipefail
+          for mod in $(git ls-files go.mod '*/go.mod'); do
+            # A module of only tagged tests (critical/server-fixture) has none.
+            dir="$(dirname "$mod")"
+            [[ -z "$(cd "$dir" && go list ./...)" ]] || (cd "$dir" && go test ./...)
+          done
+          BASH
+
+  check:browser-build:
+    desc: Build billing-ui once and the console and payment page from it; E2E behaviour runs only in critical/public_sdk_test.go
+    cmds:
+      - pnpm --dir web/billing-ui install --frozen-lockfile --ignore-scripts
+      - pnpm --dir web/billing-ui critical:build
+      - pnpm --dir web/console install --frozen-lockfile --ignore-scripts
+      - pnpm --dir web/console build
+      - test -f web/console/dist/index.html
+      - pnpm --dir web/pay install --frozen-lockfile --ignore-scripts
+      - pnpm --dir web/pay build
+      - test -f web/pay/dist/index.html
+
+  check:browser:
+    desc: The browser build, billing-ui's static checks and wire contract, and the console's lint
+    cmds:
+      - task: check:browser-build
+      - pnpm --dir web/billing-ui critical:static
+      - pnpm --dir web/billing-ui contract:check
+      - git diff --exit-code -- web/console/dist/.gitkeep web/pay/dist/.gitkeep
+      - pnpm --dir web/console lint
+
+  check:chart:
+    desc: Lint and render the Helm chart with its default and full values; a checkout's appVersion is latest, which renders only with a tag
+    cmds:
+      - for: [values.yaml, ci/full-values.yaml]
+        cmd: |
+          helm lint --strict deploy/helm/openrails -f deploy/helm/openrails/{{.ITEM}} --set-string image.tag=v0.0.0
+          helm template openrails deploy/helm/openrails -f deploy/helm/openrails/{{.ITEM}} --set-string image.tag=v0.0.0 >/dev/null
 
   fmt:
     desc: Format code
