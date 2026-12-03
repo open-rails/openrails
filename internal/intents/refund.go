@@ -17,6 +17,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -417,16 +418,26 @@ func (h *NMIRefundHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	if intent.Attempts > 1 {
 		return h.recoverReceipt(ctx, intent, p)
 	}
-	if err := h.fenceSend(ctx, intent, p, h.Clock.Now()); err != nil {
-		return h.refusedSend(ctx, intent, p, err)
+	// Every gate that can hold the refund runs before its send fence: a held
+	// refund stays unsent, so a chargeback releases it.
+	if err := client.RequireWrite(ctx); err != nil {
+		switch {
+		case errors.Is(err, nmi.ErrProviderReadOnly):
+			return parkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, providerposture.ErrDisarmed):
+			return unprovenBeforeEffect(intent, "nmi refund held by sandbox posture gate: "+err.Error())
+		}
+		return parkedBeforeEffect("nmi refund not ready: " + err.Error())
 	}
-
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
 	}
 	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID); err != nil {
 		return Ambiguous("nothing sent: " + err.Error())
+	}
+	if err := h.fenceSend(ctx, intent, p, h.Clock.Now()); err != nil {
+		return h.refusedSend(ctx, intent, p, err)
 	}
 	result, err := client.Refund(ctx, nmi.RefundParams{TransactionID: p.ProviderTarget, Amount: p.AmountCents, Currency: p.Currency})
 	if err != nil {
@@ -589,13 +600,18 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 	if intent.Attempts > 1 && !h.replaySafe(intent) {
 		return h.Verify(ctx, intent)
 	}
-	if _, _, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails); err != nil {
+	_, secretKey, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
+	if err != nil {
 		return parkedBeforeEffect("stripe not configured: " + err.Error())
 	}
-	if err := h.fenceSend(ctx, intent, p, h.Clock.Now()); err != nil {
-		return h.refusedSend(ctx, intent, p, err)
+	// Every gate that can hold the refund runs before its send fence: a held
+	// refund stays unsent, so a chargeback releases it.
+	if (controls.View{DB: h.DB}).Posture(ctx, intent.MerchantID).ReadOnly() {
+		return parkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
 	}
-
+	if err := h.Stripe.StripeClients.WriteDisarmed(ctx, secretKey); err != nil {
+		return unprovenBeforeEffect(intent, "stripe refund held by sandbox posture gate: "+err.Error())
+	}
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
@@ -604,6 +620,9 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 	// sends, with its lease to spare for the call.
 	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID); err != nil {
 		return Ambiguous("nothing sent: " + err.Error())
+	}
+	if err := h.fenceSend(ctx, intent, p, h.Clock.Now()); err != nil {
+		return h.refusedSend(ctx, intent, p, err)
 	}
 	result, err := h.Stripe.CreateRefund(ctx, subscriptions.RefundParams{
 		ChargeID:       p.ProviderTarget,
