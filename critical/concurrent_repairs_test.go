@@ -187,6 +187,8 @@ func TestConcurrentRepairs(t *testing.T) {
 	})
 	t.Run("OR-J15-S302/a-stripe-signup-canceled-before-its-first-converge-keeps-its-paid-charge", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")
+		// Stripe's own end is applied, not held for review.
+		armWorldDestructive(t, tw.world, true)
 		tw.stripe.AddProduct("prod_gold", "Gold")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
 		tw.mapStripe(t, tw.stripeProduct(t, "gold", "member:gold"), "stripe-gold", "price_gold")
