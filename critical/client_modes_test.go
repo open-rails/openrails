@@ -334,12 +334,14 @@ func TestClientModes(t *testing.T) {
 			require.Equal(t, "Alpha "+md.name, edited.DisplayName, md.name)
 		}
 
-		// The subscription ends the same way in either mode.
+		// The subscription ends the same way in either mode: at once, since a
+		// plan canceled at its period's end is still owned and is not bought
+		// again.
 		alike(t, a, true, func(md clientMode) (any, error) {
 			if md.name == "remote" {
 				sub = m.subscribe(t, "modes-plan-again")
 			}
-			return md.c.Subscriptions().Cancel(ctx, sub, billing.CancelSubscriptionParams{Reason: "mode check"})
+			return md.c.Subscriptions().Cancel(ctx, sub, billing.CancelSubscriptionParams{Reason: "mode check", RevokeAccess: true})
 		})
 
 		// A charged-back payment nests its chargeback, read alone and in a

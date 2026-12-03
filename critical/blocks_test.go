@@ -450,7 +450,7 @@ func TestBlocks(t *testing.T) {
 		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()), "the control itself still holds")
 	})
 
-	t.Run("OR-J62-S10/a-stale-psp-holds-the-rebill-it-would-run-and-never-a-customers-purchase", func(t *testing.T) {
+	t.Run("OR-J62-S20/a-stale-psp-holds-the-rebill-it-would-run-and-never-a-customers-purchase", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		database := incidentDB(t, a.world)
@@ -496,7 +496,7 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, stale.ID).State)
 	})
 
-	t.Run("OR-J62-S09/a-psps-hold-leaves-another-psps-writes-alone", func(t *testing.T) {
+	t.Run("OR-J62-S19/a-psps-hold-leaves-another-psps-writes-alone", func(t *testing.T) {
 		h, fleet, schedules, held, _ := credentialsGone(t)
 		c := h.claimWorld
 		h.putSparePSP(t)

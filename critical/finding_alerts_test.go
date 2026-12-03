@@ -160,7 +160,9 @@ func TestFindingAlerts(t *testing.T) {
 	})
 
 	t.Run("OR-J06-S69/a-rate-limited-customer-tells-the-operator-once", func(t *testing.T) {
-		a, _ := newPaymentWorld(t)
+		// Messages are capped only when they would be sent.
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := customerOf(a.alice)
 		lines := messageSale(t, a)
 		for i := range 12 {
