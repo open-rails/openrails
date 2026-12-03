@@ -47,7 +47,7 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			}
 		}
 	}
-	ctx = GateCancelPass(ctx, database, mid, provider, psp, cancels)
+	ctx = GateCancelPass(ctx, database, mid, provider, psp, cancels, now)
 	var overdue []*models.Subscription
 	for _, sub := range subs {
 		snap := snaps[sub.ID]

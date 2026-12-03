@@ -286,6 +286,27 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.False(t, changed)
 		require.Len(t, m.reversals(t), 1)
 	})
+	t.Run("OR-J34-S301/read-batches-on-two-replicas-in-one-hour-share-the-merchants-cancellation-cap", func(t *testing.T) {
+		w := newWorld(t, fullWrites)
+		armWorldDestructive(t, w, true)
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		psp := uuid.New()
+		gate := func(planned int) bool {
+			t.Helper()
+			return reconcile.CancelsHeld(reconcile.GateCancelPass(ctx, database, w.alpha.MerchantID(), reconcile.ProviderNMI, psp, planned, w.clock.Now()))
+		}
+		// Each batch plans three cancellations, within one pass's cap; two
+		// batches in one hour would apply six.
+		require.False(t, gate(3), "the first batch's cancellations apply")
+		require.True(t, gate(3), "the hour's cap holds the second batch's")
+		capped, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.cancellation.capped"})
+		require.NoError(t, err)
+		require.Len(t, capped.Items, 1, "the held batch raises the cancellation cap")
+		w.clock.Advance(reconcile.CancelWindow + time.Second)
+		require.False(t, gate(3), "the next hour admits them")
+	})
 }
 
 type stripeAnswer struct {

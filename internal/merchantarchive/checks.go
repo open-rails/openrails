@@ -61,7 +61,7 @@ var excludedColumns = map[string]string{
 	"maintenance_runs":         "merchant_id id kind actor psp_id started_at finished_at status coverage expected_rows affected note summary inventory_manifest inventory_total_rows",
 	"book_identity":            "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
 	"replicas":                 "id version redis redis_since event_store merchant_configs merchant_config_default public_url started_at seen_at",
-	"merchants":                "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at manifest_bound_at",
+	"merchants":                "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at manifest_bound_at cancel_window_started_at cancels_in_window",
 	"psp_sync_state":           "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":     "merchant_id psp_id custodian_id day_at rejected drift",
 	"usage_deliveries":         "merchant_id id lease_id customer_ids events created_at",

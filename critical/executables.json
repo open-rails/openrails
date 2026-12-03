@@ -4467,6 +4467,9 @@
     ],
     "OR-J46-S301": [
       "TestConcurrentRepairs/OR-J46-S301/an-rdr-case-and-its-refund-on-two-replicas-book-one-return-and-a-read-of-the-refund-books-none"
+    ],
+    "OR-J34-S301": [
+      "TestConcurrentRepairs/OR-J34-S301/read-batches-on-two-replicas-in-one-hour-share-the-merchants-cancellation-cap"
     ]
   }
 }

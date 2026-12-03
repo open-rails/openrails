@@ -754,6 +754,10 @@ type BillingMerchant struct {
 	FirstPullCompletedAt *time.Time
 	// When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.
 	ManifestBoundAt *time.Time
+	// When the hour began that the merchant's convergence cancellations are counted in; NULL before its first.
+	CancelWindowStartedAt *time.Time
+	// The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant's book applies none.
+	CancelsInWindow int32
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.

@@ -6976,6 +6976,11 @@
       "id": "OR-J46-S301",
       "journey": "J46",
       "name": "A Stripe RDR case and its refund noticed on two replicas at once book one return of the money, the case taking Stripe's refund; a provider read listing that refund then books nothing and is not refused"
+    },
+    {
+      "id": "OR-J34-S301",
+      "journey": "J34",
+      "name": "Read batches on two replicas within one hour, each within one pass's cancellation cap, share the merchant's hourly cap: the second is held with pull.cancellation.capped and the next hour admits it"
     }
   ]
 }
