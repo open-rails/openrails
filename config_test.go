@@ -63,9 +63,10 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, MerchantGroups: stub{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
 		Email: emailCapture{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
-		Notifications:   Notifications(stub{}, merchant, "https://accounts.example"),
-		CheckoutAssets:  fstest.MapFS{"index.html": {}},
-		StripeTransport: http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
+		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
+		DeploymentNotifications: &DeploymentNotifications{Publisher: stub{}, Operators: []string{"operator"}},
+		CheckoutAssets:          fstest.MapFS{"index.html": {}},
+		StripeTransport:         http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
 		Clock: clockwork.NewFakeClock(),
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",
 			CCBillDataLinkURL: "http://127.0.0.1:4", CCBillWebhookSources: []string{"127.0.0.1/32"}},
