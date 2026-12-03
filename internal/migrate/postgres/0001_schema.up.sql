@@ -2793,7 +2793,7 @@ CREATE TABLE billing.import_records (
     provider_ref text CHECK (provider_ref <> '' AND octet_length(provider_ref) <= 256),
     customer_id uuid,
     object_id uuid,
-    state text NOT NULL CHECK (state IN ('unmatched', 'linked', 'conflict', 'landed', 'awaiting_schedule', 'awaiting_read', 'read', 'unresolved', 'blocked')),
+    state text NOT NULL CHECK (state IN ('unmatched', 'linked', 'conflict', 'landed', 'awaiting_schedule', 'awaiting_read', 'read', 'unresolved', 'blocked', 'ended')),
     reason text CHECK (reason <> ''),
     customer_ref text CHECK (customer_ref <> ''),
     subscription_ref text CHECK (subscription_ref <> ''),
@@ -2820,6 +2820,7 @@ CREATE TABLE billing.import_records (
         WHEN 'blocked' THEN object_id IS NULL
         ELSE customer_id IS NOT NULL AND object_id IS NOT NULL END),
     CONSTRAINT import_records_read_check CHECK (state NOT IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved') OR kind = 'subscription'),
+    CONSTRAINT import_records_ended_check CHECK (state <> 'ended' OR kind = 'grant'),
     CONSTRAINT import_records_pending_end_subscription_check CHECK (pending_end IS NULL OR (kind = 'subscription' AND object_id IS NOT NULL))
 );
 COMMENT ON TABLE billing.import_records IS 'One row per imported source record (customer, subscription, card, grant...): what it became in OpenRails and its state, kept across import runs.';

@@ -965,4 +965,94 @@ func TestImportedAdminGrants(t *testing.T) {
 		require.Equal(t, 5, windows, "one window a grant that grants")
 		require.Equal(t, 4, bounded, "each replaced or ended window ends when the book lands")
 	})
+	t.Run("OR-J27-S25/comp-declared-again-after-its-end", func(t *testing.T) {
+		w := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "member-comp", DisplayName: "Member comp", Entitlements: []string{"comp:read"}})
+		require.NoError(t, err)
+		start := w.clock.Now().UTC().Truncate(time.Microsecond)
+		member := billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: "member-role", StartsAt: start}
+		now := func() time.Time { return w.clock.Now().UTC().Truncate(time.Microsecond) }
+		windows := func() string {
+			t.Helper()
+			var state string
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(jsonb_agg(jsonb_build_array(id, source_id, starts_at, ends_at, granted_ends_at, revoked_at, deleted_at) ORDER BY id), '[]')::text FROM "+
+				pgx.Identifier{w.schema, "product_access"}.Sanitize()+" WHERE customer_id = $1", customer.UUID()).Scan(&state))
+			return state
+		}
+		land := func(decl billing.DeclaredAdminGrant) *billing.BillingImportResult {
+			t.Helper()
+			result, err := w.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), AdminGrants: []billing.DeclaredAdminGrant{decl}})
+			require.NoError(t, err)
+			require.Empty(t, result.Blocked, "%v", result.Reasons)
+			return result
+		}
+		// The same book again lands nothing.
+		replay := func(decl billing.DeclaredAdminGrant) {
+			t.Helper()
+			before := windows()
+			result := land(decl)
+			require.Equal(t, []string{decl.SourceID}, result.Skipped)
+			require.Empty(t, result.Imported)
+			require.Empty(t, result.Updated)
+			require.Equal(t, before, windows(), "a replay changes no window")
+		}
+		check := func(at time.Time, allowed bool) {
+			t.Helper()
+			got, err := w.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"comp:read"}, At: at})
+			require.NoError(t, err)
+			require.Equal(t, allowed, got.Entitlements["comp:read"], at.String())
+		}
+		require.Equal(t, []string{member.SourceID}, land(member).Imported)
+		check(start, true)
+		replay(member)
+		// The role is removed: its comp ends.
+		w.clock.Advance(time.Hour)
+		removed := now()
+		end := billing.DeclaredAdminGrant{SourceID: member.SourceID, EndsAt: &removed}
+		require.Equal(t, []string{member.SourceID}, land(end).Updated)
+		check(removed.Add(-time.Microsecond), true)
+		check(removed, false)
+		replay(end)
+		// The role is added again: the same window grants again from now.
+		w.clock.Advance(time.Hour)
+		back := now()
+		require.Equal(t, []string{member.SourceID}, land(member).Updated)
+		check(removed.Add(30*time.Minute), false)
+		check(back, true)
+		check(back.Add(1000*time.Hour), true)
+		replay(member)
+		// A replay leaves a revocation standing.
+		w.clock.Advance(time.Hour)
+		var live uuid.UUID
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()+
+			" WHERE customer_id = $1 AND ends_at IS NULL AND revoked_at IS NULL AND deleted_at IS NULL", customer.UUID()).Scan(&live))
+		require.NoError(t, w.alpha.Access().Revoke(t.Context(), billing.ProductAccessID(live), billing.RevokeProductAccessParams{Reason: "comp withdrawn"}))
+		replay(member)
+		check(now(), false)
+		// A manual expiry set back to an end it had before grants to that end.
+		w.clock.Advance(time.Hour)
+		first := now().Add(10 * 24 * time.Hour)
+		expiry := member
+		expiry.EndsAt = &first
+		require.Equal(t, []string{member.SourceID}, land(expiry).Updated)
+		w.clock.Advance(time.Hour)
+		second := now().Add(20 * 24 * time.Hour)
+		expiry.EndsAt = &second
+		require.Equal(t, []string{member.SourceID}, land(expiry).Updated)
+		w.clock.Advance(time.Hour)
+		expiry.EndsAt = &first
+		require.Equal(t, []string{member.SourceID}, land(expiry).Updated)
+		check(first.Add(-time.Hour), true)
+		check(first, false)
+		replay(expiry)
+		// An end still ahead, sent again, lands nothing.
+		w.clock.Advance(time.Hour)
+		leaving := now().Add(5 * 24 * time.Hour)
+		end = billing.DeclaredAdminGrant{SourceID: member.SourceID, EndsAt: &leaving}
+		require.Equal(t, []string{member.SourceID}, land(end).Updated)
+		check(leaving.Add(-time.Hour), true)
+		check(leaving, false)
+		replay(end)
+	})
 }
