@@ -23,8 +23,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/open-rails/openrails/internal/migrate"
-	"github.com/open-rails/openrails/internal/schemasnapshot"
 	"github.com/open-rails/openrails/internal/sqlschema"
+	"github.com/open-rails/openrails/tools/internal/schemasnapshot"
 )
 
 // migrations is the PostgreSQL migration chain's directory.

@@ -12,10 +12,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/open-rails/openrails/internal/apisurface"
-	"github.com/open-rails/openrails/internal/contract"
 	"github.com/open-rails/openrails/internal/merchantarchive"
-	"github.com/open-rails/openrails/internal/schemasnapshot"
+	"github.com/open-rails/openrails/tools/internal/apisurface"
+	"github.com/open-rails/openrails/tools/internal/contract"
+	"github.com/open-rails/openrails/tools/internal/schemasnapshot"
 )
 
 // contracts checks, or rewrites, the Go API list, the schema lists and the

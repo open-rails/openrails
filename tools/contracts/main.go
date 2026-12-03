@@ -23,7 +23,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/open-rails/openrails/internal/schemasnapshot"
+	"github.com/open-rails/openrails/tools/internal/schemasnapshot"
 )
 
 func main() {

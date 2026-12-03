@@ -121,7 +121,7 @@ func Capture(ctx context.Context, dsn string) ([]byte, error) {
 
 	cfg.ConnConfig.Database = name
 	cfg.MaxConns = 4
-	pool, err := pgxpool.NewWithConfig(ctx, cfg) //openrails:connection tooling: a scratch database on a disposable server
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("schema snapshot: %w", err)
 	}

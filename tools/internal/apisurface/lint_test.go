@@ -18,7 +18,7 @@ import (
 )
 
 var tree = sync.OnceValues(func() (*Surface, error) {
-	return Load(context.Background(), filepath.Join("..", ".."))
+	return Load(context.Background(), filepath.Join("..", "..", ".."))
 })
 
 // lintTree returns the repository's findings and baseline; none once every
@@ -33,7 +33,7 @@ func lintTree(t *testing.T) (*Surface, []string, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline, err := os.ReadFile(filepath.Join("..", "..", BaselineFile))
+	baseline, err := os.ReadFile(filepath.Join("..", "..", "..", BaselineFile))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}

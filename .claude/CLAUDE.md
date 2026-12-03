@@ -58,7 +58,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   (workers, routes, every declared merchant), and `engine.Merchant(id)` the `*Client` bound
   to one merchant; over HTTP, `openrails.NewRemote` (a credential per merchant id) and
   `Remote.Merchant(id)` return the same `*Client`. Methods use the verbs of the closed
-  list in `internal/apisurface/lint.go`, `ctx` first, request structs, typed IDs
+  list in `tools/internal/apisurface/lint.go`, `ctx` first, request structs, typed IDs
   (`billing.CustomerID`, `billing.PSPID`, …), typed enums and `catalog.Currency`. A positional `string` is only a host-chosen `key`, `reference`,
   `requestID(s)` or `idempotencyKey`. Types live in `billing`; the catalog document in `catalog`. Everything
   else is `internal/`. `Config` is plain data; anything that reaches outside the process
