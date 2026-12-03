@@ -155,11 +155,13 @@ func (w *DunningWorker) due(ctx context.Context) error {
 	}
 
 	// Each merchant's due work is its own job, one at a time per merchant
-	// across every replica: one already queued or running takes it.
+	// across every replica: one queued takes it, and one running, which may
+	// have read before this pass, gets one after it.
 	return w.DB.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := w.DB.NewWithPgxTx(tx).Gen(ctx)
 		for _, mid := range merchantIDs {
-			if _, err := w.DB.InsertRiverJobTx(ctx, tx, controls.DueArgs{MerchantID: mid}, nil); err != nil {
-				return fmt.Errorf("queue merchant %s's due work: %w", mid, err)
+			if err := controls.QueueDue(ctx, q, mid); err != nil {
+				return fmt.Errorf("merchant %s: %w", mid, err)
 			}
 		}
 		return nil

@@ -68,8 +68,8 @@ func (w HoldRecheckWorker) Work(ctx context.Context, _ *river.Job[HoldRecheckArg
 // MerchantDueWorker runs one merchant's due work (controls.DueArgs), queued by
 // the hourly pass or a change of its controls. One merchant's runs go one at
 // a time across every replica: a run waits while an earlier-started one of
-// its merchant still runs (one queued behind it after a change, which may
-// have read before the change).
+// its merchant still runs (one queued behind it by a pass or a change that
+// the earlier run may have read before).
 type MerchantDueWorker struct {
 	WorkerDefaults[controls.DueArgs]
 	Dunning *DunningWorker
