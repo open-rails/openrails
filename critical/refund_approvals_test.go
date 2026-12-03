@@ -14,6 +14,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/authkit"
+	"github.com/open-rails/authkit/authtest"
+	"github.com/open-rails/authkit/iam"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -161,6 +164,57 @@ func TestFindingTenancy(t *testing.T) {
 		require.Zero(t, queued, "no refund is queued")
 		require.Zero(t, sent, "no refund reaches NMI")
 		require.Zero(t, p.refundedTotal(t))
+	})
+}
+
+func TestIncidentScopes(t *testing.T) {
+	t.Run("OR-J01-S64/the-deployments-incidents-need-the-routes-root-permission", func(t *testing.T) {
+		var reader iam.Role
+		a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
+			reader = c.Roles.Root.Role("incident-reader", mustPermission(t, string(billing.RootConfigRead)))
+		})
+		database := incidentDB(t, a.world)
+		row, err := incidents.Raise(t.Context(), database.GenDirectory(), incidents.Incident{Type: incidents.ReplicasDisagree, Merchant: uuid.Nil,
+			Action: "run one version on every process", Evidence: []byte(`{"disagree_on":"OpenRails version"}`)})
+		require.NoError(t, err)
+		id := billing.IncidentID(row.ID)
+		user := authtest.NewUser(t, a.auth)
+		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), reader)
+		root := signIn(t, a.auth, user).AccessToken
+		staff := consoleStaff(t, a, "incident-reader", billing.MerchantConfigRead)
+		list := func(token, query string) (int, []byte) {
+			return a.request(t, http.MethodGet, "/v1/merchant/incidents?limit=100"+query, token, nil)
+		}
+
+		// The route's root: permission in the root scope reads the
+		// deployment's incidents, and one by its id.
+		status, raw := list(root, "&scope=deployment")
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var page billing.ListPage[billing.Incident]
+		require.NoError(t, json.Unmarshal(raw, &page))
+		require.Len(t, page.Items, 1)
+		require.Equal(t, id, page.Items[0].ID)
+		require.True(t, page.Items[0].Deployment)
+		status, raw = a.request(t, http.MethodGet, "/v1/merchant/incidents/"+id.String(), root, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = list(root, "")
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NotContains(t, string(raw), id.String(), "the merchant's list holds only the merchant's")
+
+		// The merchant: permission alone reaches none of it.
+		status, raw = list(staff, "&scope=deployment")
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"permission_required"`)
+		for _, query := range []string{"", "&state=resolved", "&include_snoozed=true", "&type=" + incidents.ReplicasDisagree, "&ids=" + id.String()} {
+			status, raw = list(staff, query)
+			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
+			require.NotContains(t, string(raw), id.String(), "a merchant's list never names the deployment's: %s", query)
+		}
+		for _, path := range []string{"/v1/merchant/incidents/" + id.String(), "/v1/merchant/incidents/" + id.String() + "/items"} {
+			status, raw = a.request(t, http.MethodGet, path, staff, nil)
+			require.Equal(t, http.StatusNotFound, status, "%s: %s", path, raw)
+			require.Contains(t, string(raw), `"code":"resource_not_found"`)
+		}
 	})
 }
 
