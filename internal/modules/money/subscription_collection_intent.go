@@ -200,7 +200,7 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 	if err := h.hit(ctx, in, failpoint.BeforeProvider); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if err := intents.NewStore(h.DB).RequireClaim(ctx, in.ID, h.now()); err != nil {
+	if err := intents.NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
 		return h.completeNotExecuted(ctx, in, p, "not_dispatched", "execution claim unavailable before provider call: "+err.Error(), proof)
 	}
 	result, refusal, err := execute(ctx, charge.Request{

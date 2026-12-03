@@ -40,13 +40,27 @@ func withClaim(ctx context.Context, in gen.BillingProviderIntent) (context.Conte
 // executor can claim the row until the call has returned or timed out.
 const ProviderCallHold = 30 * time.Second
 
+// LeaseLeft is how long id's lease still holds on the database's clock; zero
+// when it holds none.
+func (s *Store) LeaseLeft(ctx context.Context, id uuid.UUID) (time.Duration, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return 0, err
+	}
+	seconds, err := s.db.Gen(ctx).ProviderIntentLeaseLeft(ctx, gen.ProviderIntentLeaseLeftParams{MerchantID: mid.UUID(), ID: id})
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(seconds * float64(time.Second)), nil
+}
+
 // RequireClaim re-reads the row on its own connection immediately before a
 // provider charge: the run must hold an executor claim (verification never
 // charges), its heartbeat must not have lost it, and the row must still carry
 // it with a lease past now + ProviderCallHold, so the lease cannot lapse
 // while the call is in flight. The provider has no remote fence; this is the
 // bound on a stalled executor.
-func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID, now time.Time) error {
+func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID) error {
 	c, ok := ctx.Value(claimKey{}).(*claim)
 	if !ok || c.id != id || c.status != StatusInFlight || c.lost.Load() {
 		return ErrClaimLost
@@ -61,7 +75,7 @@ func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID, now time.Time) e
 		return err
 	}
 	held, err := s.db.Gen(ctx).ProviderIntentClaimHeld(ctx, gen.ProviderIntentClaimHeldParams{
-		MerchantID: mid.UUID(), ID: id, Status: c.status, Attempts: c.attempts, HeldUntil: now.UTC().Add(ProviderCallHold),
+		MerchantID: mid.UUID(), ID: id, Status: c.status, Attempts: c.attempts, HoldSeconds: ProviderCallHold.Seconds(),
 	})
 	if err != nil {
 		return err

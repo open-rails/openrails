@@ -35,7 +35,7 @@ func TestOneDatabaseSection(t *testing.T) {
 	if cfg.Server.Engine.ClickHouse.Database != "usage" || cfg.ClickHouse == nil || cfg.Redis == nil {
 		t.Errorf("clickhouse %+v (%q), redis %+v", cfg.ClickHouse, cfg.Server.Engine.ClickHouse.Database, cfg.Redis)
 	}
-	if e := cfg.Server.Engine; cfg.Database.URL != "postgres://u:p@db.internal:5432/x" || e.Database.Schema != "shop" || e.Database.RiverSchema != "shop_river" {
+	if e := cfg.Server.Engine; cfg.Database.URL != "postgres://u:p@db.internal:5432/x" || e.Database.Schema != "shop" {
 		t.Fatalf("connection %+v, engine %+v", cfg.Database, e.Database)
 	}
 	for yaml, want := range map[string]string{

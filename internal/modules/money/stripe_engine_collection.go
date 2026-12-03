@@ -79,7 +79,7 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if err := intents.NewStore(h.DB).RequireClaim(ctx, in.ID, h.now()); err != nil {
+	if err := intents.NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
 		return intents.Ambiguous("nothing sent: " + err.Error())
 	}
 	if !history.StripeReplaySafe(h.now()) {

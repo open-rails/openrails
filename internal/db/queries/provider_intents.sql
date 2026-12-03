@@ -11,7 +11,8 @@
 -- terms it saw: a revive, or a refresh that changes the origin, PSP or
 -- payload, clears it; a person's cancel (canceled_*) is kept.
 -- lease_expires_at, when set, is the producer's hold on the first attempt it
--- runs inline. created_at is
+-- runs inline, hold_seconds on the database's clock: every lease is on it, so
+-- replicas' clocks never decide whose claim is live. created_at is
 -- the insert's own instant, not its transaction's start: an operation inserted
 -- under a row lock is later than every one committed before it took the lock.
 -- name: EnqueueProviderIntent :one
@@ -27,7 +28,7 @@ INSERT INTO billing.provider_intents (
     sqlc.arg(next_attempt_at)::timestamptz, sqlc.arg(origin),
     sqlc.narg(origin_reason), sqlc.narg(actor), sqlc.narg(subject), sqlc.narg(credential), sqlc.narg(expires_at),
     sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid, sqlc.narg(destructive_action_id)::uuid,
-    sqlc.narg(lease_expires_at)::timestamptz, clock_timestamp()
+    clock_timestamp() + make_interval(secs => sqlc.narg(hold_seconds)::float8), clock_timestamp()
 )
 ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
     status = CASE
@@ -117,21 +118,21 @@ RETURNING *;
 -- name: ClaimProviderIntentByID :one
 UPDATE billing.provider_intents pi
 SET status = 'in_flight',
-    lease_expires_at = sqlc.arg(lease_expires_at)::timestamptz,
+    lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
     attempts = pi.attempts + 1,
     blocked_by = NULL,
     updated_at = now()
 WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
   AND (
         pi.status IN ('pending', 'failed_retryable')
-        OR (pi.status = 'in_flight' AND pi.lease_expires_at IS NOT NULL AND pi.lease_expires_at <= sqlc.arg(now)::timestamptz)
+        OR (pi.status = 'in_flight' AND pi.lease_expires_at IS NOT NULL AND pi.lease_expires_at <= now())
       )
   AND (pi.intent_type = 'subscription_collection' OR pi.status = 'in_flight' OR (pi.status = 'pending' AND pi.attempts > 0) OR pi.expires_at IS NULL OR pi.expires_at > sqlc.arg(now)::timestamptz)
   AND CASE sqlc.arg(claim)::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
         WHEN 'due' THEN pi.status = 'in_flight'
              OR (pi.next_attempt_at <= sqlc.arg(now)::timestamptz AND pi.blocked_by IS NULL
-                 AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= sqlc.arg(now)::timestamptz))
+                 AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= now()))
         WHEN 'now' THEN true
         ELSE false
       END
@@ -142,11 +143,11 @@ RETURNING pi.*;
 -- verifier or resolver.
 -- name: ClaimUnknownProviderIntentByID :one
 UPDATE billing.provider_intents
-SET lease_expires_at = sqlc.arg(lease_expires_at)::timestamptz,
+SET lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
   AND status = 'unknown_needs_verify'
-  AND (lease_expires_at IS NULL OR lease_expires_at <= sqlc.arg(now)::timestamptz)
+  AND (lease_expires_at IS NULL OR lease_expires_at <= now())
 RETURNING *;
 
 -- Releases a resolver lease after rejected evidence, leaving the operation
@@ -165,13 +166,13 @@ RETURNING next_attempt_at;
 -- only the claim's own (status, attempts) fencing token renews. 0 rows = lost.
 -- name: RenewProviderIntentClaim :execrows
 UPDATE billing.provider_intents
-SET lease_expires_at = sqlc.arg(lease_expires_at)::timestamptz,
+SET lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
   AND status = sqlc.arg(status)::text
   AND attempts = sqlc.arg(attempts)::int
   AND lease_expires_at IS NOT NULL
-  AND lease_expires_at > sqlc.arg(now)::timestamptz;
+  AND lease_expires_at > now();
 
 -- Outcome transitions; each releases the lease.
 -- name: MarkProviderIntentSucceeded :execrows
@@ -738,7 +739,7 @@ UPDATE billing.provider_intents
 SET status = 'unknown_needs_verify', lease_expires_at = NULL, next_attempt_at = sqlc.arg(now)::timestamptz,
     last_failure_reason = 'executor lease expired; verify before retry', updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND status = 'in_flight' AND (lease_expires_at IS NULL OR lease_expires_at <= sqlc.arg(now)::timestamptz);
+  AND status = 'in_flight' AND (lease_expires_at IS NULL OR lease_expires_at <= now());
 
 -- A qualified provider notification may advance a readback, never a write or
 -- another executor's live lease. Admission and retry authorization are untouched.
@@ -807,8 +808,15 @@ SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
       AND status = sqlc.arg(status)::text AND attempts = sqlc.arg(attempts)::int
-      AND lease_expires_at > sqlc.arg(held_until)::timestamptz
+      AND lease_expires_at > now() + make_interval(secs => sqlc.arg(hold_seconds)::float8)
 );
+
+-- name: ProviderIntentLeaseLeft :one
+-- How long the operation's lease still holds on the database's clock; zero
+-- when it holds none.
+SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM lease_expires_at - now()), 0), 0)::float8 AS seconds
+FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- The current claim clears a prior proven-unsent marker before any new wire
 -- call. A crash after this fence is uncertain and must verify before retrying.
@@ -818,7 +826,7 @@ SET result_evidence=coalesce(result_evidence,'{}'::jsonb)-'destructive_before_ef
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid
  AND destructive_action_id=sqlc.arg(destructive_action_id)::uuid
  AND status='in_flight' AND attempts=sqlc.arg(attempts)::int
- AND lease_expires_at>sqlc.arg(now)::timestamptz;
+ AND lease_expires_at>now();
 
 -- The subscription row is locked by cancellation and the pull's pre-submit
 -- fence. A signed transaction remains an unresolved charge until reconciled.
@@ -852,7 +860,7 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type = 'solana_pull' AND status = 'in_flight'
-  AND attempts = sqlc.arg(attempts)::int AND lease_expires_at > sqlc.arg(now)::timestamptz;
+  AND attempts = sqlc.arg(attempts)::int AND lease_expires_at > now();
 
 -- A pull with nothing signed, or whose signed transaction reverted, freezes
 -- what it pulls under the subscription lock and its current claim, before
@@ -862,7 +870,7 @@ UPDATE billing.provider_intents
 SET payload = jsonb_set(payload, '{agreement}', sqlc.arg(agreement)::jsonb), updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type='solana_pull' AND status='in_flight' AND attempts=sqlc.arg(attempts)::int
-  AND lease_expires_at > sqlc.arg(now)::timestamptz
+  AND lease_expires_at > now()
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'transaction_id')
        OR result_evidence->>'transaction_id' = result_evidence->>'reverted_transaction_id');
 

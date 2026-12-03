@@ -9,10 +9,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -258,6 +264,46 @@ func TestReplicaSet(t *testing.T) {
 		advanceTo(a.world, nextHour(due))
 		passOnEveryReplica(t, set)
 		require.Len(t, p.effects(t), charged, "no renewal is charged")
+	})
+
+	t.Run("OR-J04-S109/replicas-whose-clocks-differ-by-five-minutes-never-take-each-others-live-claim", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		ahead := clockwork.NewFakeClockAt(a.clock.Now().Add(5 * time.Minute))
+		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Clock = ahead })
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		var id uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id) VALUES ($1, 'stripe', 'critical_operation', $2, 'pending', $3, 'system', $4) RETURNING id",
+			a.alpha.MerchantID().UUID(), "skewed-"+uuid.NewString(), a.clock.Now(), psps.Items[0].ID.UUID()).Scan(&id))
+		behind := intents.NewStore(engine.Graph(set.replicas[0].engine).Runtime.DB)
+		early := intents.NewStore(engine.Graph(set.replicas[1].engine).Runtime.DB)
+
+		// The replica behind claims it: its lease holds two minutes on the
+		// database's clock, whatever either replica's clock says.
+		claimed, ok, err := behind.ClaimNowByID(ctx, id, a.clock.Now(), intents.DefaultLease)
+		require.NoError(t, err)
+		require.True(t, ok)
+		got, err := early.PrepareDispatch(ctx, id, ahead.Now())
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusInFlight, got.Status, "the replica five minutes ahead finds the claim live")
+		for _, claim := range []func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingProviderIntent, bool, error){early.ClaimDueByID, early.ClaimNowByID} {
+			_, ok, err := claim(ctx, id, ahead.Now(), intents.DefaultLease)
+			require.NoError(t, err)
+			require.False(t, ok, "and cannot take it")
+		}
+		renewed, err := behind.RenewClaim(ctx, id, claimed.Status, claimed.Attempts, intents.DefaultLease)
+		require.NoError(t, err)
+		require.True(t, renewed, "its holder still renews it")
+
+		// Its holder stops renewing: once the lease lapses on the database's
+		// clock, the replica ahead recovers it to verify, never to resend.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET lease_expires_at = now() - interval '1 second' WHERE id = $1", id)
+		require.NoError(t, err)
+		got, err = early.PrepareDispatch(ctx, id, ahead.Now())
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, got.Status)
 	})
 
 	t.Run("OR-J04-S108/a-replica-running-openrails-alone-joins-the-set-and-agrees", func(t *testing.T) {

@@ -363,10 +363,10 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	if actor != "" {
 		actorPtr = &actor
 	}
-	var held *time.Time
+	var held *float64
 	if p.Inline {
-		until := p.NextAttemptAt.Add(DefaultLease).UTC()
-		held = &until
+		hold := DefaultLease.Seconds()
+		held = &hold
 	}
 	// psp_id is stamped only when the producer already has observed
 	// provenance (for example an existing subscription pinned to an account).
@@ -400,7 +400,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			ExpiresAt:           p.ExpiresAt,
 			PspID:               uuidPtrOrNil(p.PspID),
 			CustodianID:         uuidPtrOrNil(p.CustodianID),
-			LeaseExpiresAt:      held,
+			HoldSeconds:         held,
 		})
 		if err != nil {
 			return err
@@ -436,34 +436,36 @@ func (s *Store) SupersedeBySubject(ctx context.Context, intentType string, subsc
 // ClaimFirstByID leases ONE specific intent for its producer's first attempt.
 // ok=false means the row is not claimable (attempted already, terminal,
 // expired, or leased by a live executor): its retries belong to its scheduled
-// wake, and the caller inspects the canonical row instead.
-func (s *Store) ClaimFirstByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time) (gen.BillingProviderIntent, bool, error) {
-	return s.claimByID(ctx, id, now, leaseUntil, "first")
+// wake, and the caller inspects the canonical row instead. now is business
+// time (the next attempt, the relevance window); the lease runs for lease on
+// the database's clock, as every lease does.
+func (s *Store) ClaimFirstByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+	return s.claimByID(ctx, id, now, lease, "first")
 }
 
 // ClaimDueByID leases ONE specific intent for its scheduled wake: ok=false also
 // when the next attempt or a producer's hold is not yet due.
-func (s *Store) ClaimDueByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time) (gen.BillingProviderIntent, bool, error) {
-	return s.claimByID(ctx, id, now, leaseUntil, "due")
+func (s *Store) ClaimDueByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+	return s.claimByID(ctx, id, now, lease, "due")
 }
 
 // ClaimNowByID leases ONE specific intent whatever its backoff, for an
 // explicit retry by its owner or an operator.
-func (s *Store) ClaimNowByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time) (gen.BillingProviderIntent, bool, error) {
-	return s.claimByID(ctx, id, now, leaseUntil, "now")
+func (s *Store) ClaimNowByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+	return s.claimByID(ctx, id, now, lease, "now")
 }
 
-func (s *Store) claimByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time, claim string) (gen.BillingProviderIntent, bool, error) {
+func (s *Store) claimByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration, claim string) (gen.BillingProviderIntent, bool, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return gen.BillingProviderIntent{}, false, scopeErr
 	}
 	row, err := s.db.Gen(ctx).ClaimProviderIntentByID(ctx, gen.ClaimProviderIntentByIDParams{
-		MerchantID:     scopeMerchantID.UUID(),
-		ID:             id,
-		Now:            now.UTC(),
-		LeaseExpiresAt: leaseUntil.UTC(),
-		Claim:          claim,
+		MerchantID:   scopeMerchantID.UUID(),
+		ID:           id,
+		Now:          now.UTC(),
+		LeaseSeconds: lease.Seconds(),
+		Claim:        claim,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -483,10 +485,11 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (gen.BillingProviderInten
 	return s.db.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: scopeMerchantID.UUID(), ID: id})
 }
 
-// RenewClaim extends a live lease the caller still owns: the row must still
-// carry the claim's status and attempts. false means the lease lapsed or
-// another executor claimed the row; this one must send nothing more.
-func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, attempts int32, now, leaseUntil time.Time) (bool, error) {
+// RenewClaim extends a live lease the caller still owns by lease on the
+// database's clock: the row must still carry the claim's status and attempts.
+// false means the lease lapsed or another executor claimed the row; this one
+// must send nothing more.
+func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, attempts int32, lease time.Duration) (bool, error) {
 	ctx, release, err := s.db.WithIndependentMerchantConn(ctx)
 	if err != nil {
 		return false, err
@@ -498,7 +501,7 @@ func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, att
 	}
 	n, err := s.db.Gen(ctx).RenewProviderIntentClaim(ctx, gen.RenewProviderIntentClaimParams{
 		MerchantID: scopeMerchantID.UUID(),
-		ID:         id, Status: status, Attempts: attempts, Now: now.UTC(), LeaseExpiresAt: leaseUntil.UTC(),
+		ID:         id, Status: status, Attempts: attempts, LeaseSeconds: lease.Seconds(),
 	})
 	if err != nil {
 		return false, err
@@ -506,16 +509,17 @@ func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, att
 	return n > 0, nil
 }
 
-// ClaimUnknownByID leases one unknown operation for operator resolution.
-// ok=false means it is not unknown or another worker holds its lease.
-func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time) (gen.BillingProviderIntent, bool, error) {
+// ClaimUnknownByID leases one unknown operation for operator resolution, for
+// lease on the database's clock. ok=false means it is not unknown or another
+// worker holds its lease.
+func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return gen.BillingProviderIntent{}, false, scopeErr
 	}
 	row, err := s.db.Gen(ctx).ClaimUnknownProviderIntentByID(ctx, gen.ClaimUnknownProviderIntentByIDParams{
 		MerchantID: scopeMerchantID.UUID(),
-		ID:         id, Now: now.UTC(), LeaseExpiresAt: leaseUntil.UTC(),
+		ID:         id, LeaseSeconds: lease.Seconds(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gen.BillingProviderIntent{}, false, nil

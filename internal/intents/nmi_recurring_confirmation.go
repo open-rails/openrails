@@ -116,7 +116,7 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 		if EvidenceString(stored, confirmationSubmitted) != "" {
 			return nil
 		}
-		if err := NewStore(h.DB).RequireClaim(ctx, in.ID, h.Clock.Now()); err != nil {
+		if err := NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
 			return err
 		}
 		current, eligible, err := confirmationSnapshot(ctx, d, sub)
@@ -143,7 +143,7 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 	if !first {
 		return h.Verify(ctx, in)
 	}
-	if err := NewStore(h.DB).RequireClaim(ctx, in.ID, h.Clock.Now()); err != nil {
+	if err := NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
 		return Ambiguous(err.Error())
 	}
 	ref, err := client.VerifyStoredCredential(ctx, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef, p.OrderReference, true)

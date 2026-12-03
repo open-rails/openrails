@@ -350,7 +350,7 @@ func publicPriceIDs(ctx context.Context, q *gen.Queries, merchantID billing.Merc
 	return out, nil
 }
 
-func (l *PGLocalStateLoader) ExecutingOperations(ctx context.Context, pspID uuid.UUID, ids []uuid.UUID, now time.Time) (map[uuid.UUID]bool, error) {
+func (l *PGLocalStateLoader) ExecutingOperations(ctx context.Context, pspID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
 	scope, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -358,13 +358,13 @@ func (l *PGLocalStateLoader) ExecutingOperations(ctx context.Context, pspID uuid
 	q := l.DB.Gen(ctx)
 	out := map[uuid.UUID]bool{}
 	if len(ids) == 0 {
-		busy, err := q.ReconcilePSPHasExecutingOperations(ctx, gen.ReconcilePSPHasExecutingOperationsParams{MerchantID: scope.UUID(), PspID: pspID, Now: now})
+		busy, err := q.ReconcilePSPHasExecutingOperations(ctx, gen.ReconcilePSPHasExecutingOperationsParams{MerchantID: scope.UUID(), PspID: pspID})
 		if busy {
 			out[uuid.Nil] = true
 		}
 		return out, err
 	}
-	rows, err := q.ReconcileExecutingOperations(ctx, gen.ReconcileExecutingOperationsParams{MerchantID: scope.UUID(), PspID: pspID, Ids: ids, Now: now})
+	rows, err := q.ReconcileExecutingOperations(ctx, gen.ReconcileExecutingOperationsParams{MerchantID: scope.UUID(), PspID: pspID, Ids: ids})
 	for _, id := range rows {
 		out[id] = true
 	}
