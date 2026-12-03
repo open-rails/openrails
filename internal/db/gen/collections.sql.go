@@ -16,7 +16,8 @@ const bindCollection = `-- name: BindCollection :execrows
 UPDATE billing.provider_intents
 SET customer_id = $1::uuid, invoice_id = $2::uuid,
     checkout_session_id = $3::uuid, amount = $4::bigint,
-    currency = $5::text, updated_at = $6::timestamptz
+    currency = $5::text, bound_at = COALESCE(bound_at, $6::timestamptz),
+    updated_at = $6::timestamptz
 WHERE merchant_id = $7::uuid AND id = $8::uuid
   AND (num_nonnulls(invoice_id, checkout_session_id) = 0
        OR (customer_id = $1::uuid AND invoice_id IS NOT DISTINCT FROM $2::uuid
@@ -36,8 +37,8 @@ type BindCollectionParams struct {
 }
 
 // Makes an operation written in this transaction the collection of an
-// invoice or checkout session; the live-collection index refuses a second
-// live one. Binding it again to the same payable changes nothing.
+// invoice or checkout session, from now; the live-collection index refuses a
+// second live one. Binding it again to the same payable changes nothing.
 func (q *Queries) BindCollection(ctx context.Context, arg BindCollectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, bindCollection,
 		arg.CustomerID,
@@ -189,14 +190,14 @@ const createCollection = `-- name: CreateCollection :exec
 INSERT INTO billing.provider_intents (
     id, merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, origin_reason, actor,
     psp_id, customer_id, invoice_id, checkout_session_id, amount, currency, reference, expires_at, rail_state,
-    created_at, updated_at
+    bound_at, created_at, updated_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
     $4::text || ':' || $1::uuid::text, 'requires_action', $5::timestamptz,
     'user', 'purchase payment', $6::uuid::text,
     $7::uuid, $6::uuid, $8::uuid, $9::uuid,
     $10::bigint, $11::text, $12::text, $13::timestamptz,
-    $14::jsonb, $5::timestamptz, $5::timestamptz
+    $14::jsonb, $5::timestamptz, $5::timestamptz, $5::timestamptz
 )
 `
 
@@ -321,7 +322,7 @@ func (q *Queries) GetCardCaptureAccountsForShare(ctx context.Context, arg GetCar
 
 const getCollection = `-- name: GetCollection :one
 
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND id = $2::uuid
   AND num_nonnulls(invoice_id, checkout_session_id) = 1
 `
@@ -383,6 +384,7 @@ func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (B
 		&i.Reference,
 		&i.TransactionID,
 		&i.RailState,
+		&i.BoundAt,
 	)
 	return i, err
 }

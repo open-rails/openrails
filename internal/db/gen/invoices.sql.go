@@ -998,19 +998,20 @@ WHERE a.merchant_id = $1::uuid AND a.customer_id = $2::uuid
 UNION ALL
 SELECT 'checkout_session'::text, ca.checkout_session_id, l.product_id, NULL::text, l.claim_key, ca.status
 FROM billing.provider_intents ca
+JOIN billing.checkout_sessions cs ON cs.merchant_id = ca.merchant_id AND cs.id = ca.checkout_session_id AND cs.status = 'open'
 JOIN billing.checkout_session_lines l ON l.merchant_id = ca.merchant_id AND l.checkout_session_id = ca.checkout_session_id
 WHERE ca.merchant_id = $1::uuid AND ca.customer_id = $2::uuid
   AND ca.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable')
-  AND ca.created_at > $6::timestamptz AND ca.checkout_session_id <> $7::uuid
+  AND ca.bound_at > $6::timestamptz AND ca.checkout_session_id <> $7::uuid
   AND l.claim_key = ANY($8::text[])
 UNION ALL
 SELECT 'invoice'::text, ca.invoice_id, l.product_id, NULL::text, l.claim_key, ca.status
 FROM billing.provider_intents ca
-JOIN billing.invoices i ON i.merchant_id = ca.merchant_id AND i.id = ca.invoice_id AND i.origin = 'merchant'
+JOIN billing.invoices i ON i.merchant_id = ca.merchant_id AND i.id = ca.invoice_id AND i.origin = 'merchant' AND i.status = 'open'
 JOIN billing.invoice_lines l ON l.merchant_id = ca.merchant_id AND l.invoice_id = ca.invoice_id
 WHERE ca.merchant_id = $1::uuid AND ca.customer_id = $2::uuid
   AND ca.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable')
-  AND ca.created_at > $6::timestamptz AND ca.invoice_id <> $7::uuid
+  AND ca.bound_at > $6::timestamptz AND ca.invoice_id <> $7::uuid
   AND l.claim_key = ANY($8::text[])
 `
 
@@ -1037,7 +1038,7 @@ type ListOwnershipHoldersRow struct {
 // What holds the given products or tier groups for a customer: a live
 // subscription (a canceled one while paid through or while its provider may
 // still bill), purchased access until it ends, a grant that never ends, and a
-// payment in progress (a live collection started after since) of another
+// payment in progress (a live collection bound after since) of another open
 // checkout session or bill buying one of the claim keys. Under the customer
 // lock it is current.
 func (q *Queries) ListOwnershipHolders(ctx context.Context, arg ListOwnershipHoldersParams) ([]ListOwnershipHoldersRow, error) {

@@ -858,8 +858,7 @@ func TestNoticesFollowState(t *testing.T) {
 			return len(items) == 1 && retriesLeftOf(t, items[0]) == *last.Data.RetriesLeft && items[0].ReadAt == nil
 		}, 20*time.Second, 20*time.Millisecond, "the last update shows")
 		gate.allow(updates[0].Sequence, failed[0].Sequence)
-		retryNotices(t, fleet, a.world)
-		noticesDelivered(t, a.world)
+		noticesRedelivered(t, fleet, a.world)
 		items := accountNotices(t, inbox, a.alice.ID)
 		require.Len(t, items, 1)
 		require.Equal(t, *last.Data.RetriesLeft, retriesLeftOf(t, items[0]), "older changes delivered late are ignored")
@@ -1115,13 +1114,15 @@ func authenticationNoticeClosed(t *testing.T, lost bool) {
 	key := "invoice:" + invoiceID.String() + ":payment_authentication_required"
 	require.Equal(t, key, item.Origin.ID)
 
-	// The customer never authenticates: past the window the runner cancels
-	// the challenged payment at Stripe and the renewal's collection ends
-	// unpaid, which returns the invoice to the customer.
+	// The customer never authenticates: past the renewal's grace the runner
+	// cancels the challenged payment at Stripe and the renewal's collection
+	// ends unpaid, which returns the invoice to the customer.
 	var awaited uuid.UUID
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT operation_id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE id = $1", invoiceID).Scan(&awaited))
 	p.core.SetDecline("4242", "")
-	a.clock.Advance(subscriptions.EngineAuthenticationWindow + time.Minute)
+	grace, err := subscriptions.EngineRenewalGrace(sub.CurrentPeriodEndsAt.Sub(*sub.CurrentPeriodStartsAt))
+	require.NoError(t, err)
+	a.clock.Advance(grace + time.Minute)
 	runToEnd(t, a.world, awaited, "failed_terminal")
 	noticesDelivered(t, a.world)
 	require.Contains(t, noticeIDs(t, inbox, a.alice.ID), key, "an abandoned challenge resolves nothing")
@@ -1189,6 +1190,23 @@ func retryNotices(t *testing.T, fleet *river.Client[pgx.Tx], w *world) {
 		_, err := fleet.JobRetry(t.Context(), job.ID)
 		require.NoError(t, err)
 	}
+}
+
+// noticesRedelivered retries held notice jobs until every one is delivered:
+// a job still running an attempt the gate held when retried goes back to
+// River's backoff, past any wait.
+func noticesRedelivered(t *testing.T, fleet *river.Client[pgx.Tx], w *world) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		retryNotices(t, fleet, w)
+		for _, job := range customerNoticeJobs(t, w) {
+			require.NotContains(t, []rivertype.JobState{rivertype.JobStateCancelled, rivertype.JobStateDiscarded}, job.State, "notice job %d: %v", job.ID, job.Errors)
+			if job.State != rivertype.JobStateCompleted {
+				return false
+			}
+		}
+		return true
+	}, 30*time.Second, 100*time.Millisecond, "every held notice job completes once allowed")
 }
 
 // loggedFact is one fact of the merchant's log: recorded_at in microseconds
