@@ -391,11 +391,8 @@ func (s *Server) run(ctx context.Context, workers bool) (err error) {
 		defer cancel()
 		err = errors.Join(err, s.Close(closeCtx))
 	}()
-	// Job producers bind before HTTP accepts work, also when another process
-	// runs the workers.
-	if err := s.graph.Runtime.InitRiver(ctx); err != nil {
-		return fmt.Errorf("server: bind job producers: %w", err)
-	}
+	// New bound the job producer, so a process that only serves queues
+	// through it; Start binds and runs the workers.
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.cfg.Addr())
 	if err != nil {
 		return err
