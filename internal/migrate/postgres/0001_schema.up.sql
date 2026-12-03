@@ -3173,7 +3173,7 @@ CREATE TABLE billing.incidents (
     CONSTRAINT incidents_approval_run_id_fkey FOREIGN KEY (merchant_id, approval_run_id) REFERENCES billing.maintenance_runs (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT incidents_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE SET NULL (import_id),
     CONSTRAINT incidents_psp_check CHECK ((rail IS NULL) = (psp_id IS NULL) AND (psp_id IS NULL OR merchant_id IS NOT NULL)),
-    CONSTRAINT incidents_state_check CHECK ((state = 'open') = (resolved_at IS NULL)),
+    CONSTRAINT incidents_resolved_check CHECK ((state = 'open') = (resolved_at IS NULL)),
     CONSTRAINT incidents_acknowledged_check CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
     CONSTRAINT incidents_snoozed_check CHECK ((snoozed_until IS NULL) = (snoozed_by IS NULL)),
     CONSTRAINT incidents_proposal_check CHECK ((type LIKE 'pull.%') = (source IS NOT NULL)
