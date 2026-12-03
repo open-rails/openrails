@@ -85,6 +85,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J17-S201/a-resume-waits-out-an-nmi-delete-already-underway", resumeWaitsOutDelete)
 	t.Run("OR-J12-S201/an-account-update-held-past-the-vaults-key-window-is-never-sent-again", accountUpdateHeldPastWindow)
 	t.Run("OR-J12-S202/a-second-card-change-waits-for-the-first-to-reach-nmi", cardSwapsOneAtATime)
+	t.Run("OR-J16-S201/a-resume-after-a-new-card-waits-for-the-pause-still-being-written", resumeWaitsForPause)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -635,4 +636,37 @@ func cardSwapsOneAtATime(t *testing.T) {
 	require.Equal(t, &cardB.ID, current.PaymentMethodID, "and so does the subscription")
 	require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("recurring") == "update_subscription" }), 1,
 		"one schedule update reached NMI")
+}
+
+// A renewal declined for a card to replace pauses the NMI schedule, and NMI
+// holds the pause's write. The customer puts a new card on the subscription
+// meanwhile, which queues the resume: it waits for the pause still being
+// written rather than reading the flag before it lands, then resumes the
+// schedule, which NMI bills again.
+func resumeWaitsForPause(t *testing.T) {
+	n := newNMIEnds(t)
+	fleet := startFleet(t, n.a.world)
+	held := n.p.core.Hold(func(r *http.Request) bool {
+		return r.Method == http.MethodPost && r.FormValue("recurring") == "update_subscription" && r.FormValue("paused_subscription") == "true"
+	}, nmimock.HoldRequest)
+	n.declineRenewal(t, fleet, "222")
+	subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
+	wakeOperations(t, fleet)
+	select {
+	case <-held.Arrived():
+	case <-time.After(15 * time.Second):
+		t.Fatal("the pause never reached NMI")
+	}
+
+	n.newCard(t)
+	require.NotEqual(t, n.vault, n.p.core.Schedule(n.schedule).Vault, "the schedule moves to the new card first")
+	wakeOperations(t, fleet)
+	held.Release()
+	n.paused(t, true, "the held pause lands")
+	require.Eventually(t, func() bool {
+		n.a.clock.Advance(intents.ParkRetryInterval)
+		wakeOperations(t, fleet)
+		return !n.p.core.Schedule(n.schedule).Paused
+	}, 20*time.Second, 100*time.Millisecond, "the resume, run after the pause, unpauses the schedule")
+	require.Eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 2 }, 20*time.Second, 20*time.Millisecond)
 }

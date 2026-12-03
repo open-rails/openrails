@@ -4476,6 +4476,9 @@
     ],
     "OR-J12-S202": [
       "TestConcurrency/OR-J12-S202/a-second-card-change-waits-for-the-first-to-reach-nmi"
+    ],
+    "OR-J16-S201": [
+      "TestConcurrency/OR-J16-S201/a-resume-after-a-new-card-waits-for-the-pause-still-being-written"
     ]
   }
 }

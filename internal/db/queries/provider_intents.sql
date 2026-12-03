@@ -859,6 +859,17 @@ SELECT EXISTS (
       AND payload->>'rail_subscription_id' = sqlc.arg(rail_subscription_id)::text
 )::boolean;
 
+-- A pause or resume of the subscription's NMI schedule ordered before
+-- before_id that may be writing its flag now: claimed, or lapsed and not yet
+-- read back. A later one waits for it.
+-- name: SubscriptionSchedulePauseUnderway :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND intent_type = 'nmi_schedule_pause' AND status IN ('in_flight', 'unknown_needs_verify')
+      AND id < sqlc.arg(before_id)::uuid
+)::boolean;
+
 -- name: ProviderIntentClaimHeld :one
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents

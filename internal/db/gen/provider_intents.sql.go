@@ -3472,6 +3472,31 @@ func (q *Queries) SubscriptionNMIDeleteUnderway(ctx context.Context, arg Subscri
 	return column_1, err
 }
 
+const subscriptionSchedulePauseUnderway = `-- name: SubscriptionSchedulePauseUnderway :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+      AND intent_type = 'nmi_schedule_pause' AND status IN ('in_flight', 'unknown_needs_verify')
+      AND id < $3::uuid
+)::boolean
+`
+
+type SubscriptionSchedulePauseUnderwayParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	BeforeID       uuid.UUID
+}
+
+// A pause or resume of the subscription's NMI schedule ordered before
+// before_id that may be writing its flag now: claimed, or lapsed and not yet
+// read back. A later one waits for it.
+func (q *Queries) SubscriptionSchedulePauseUnderway(ctx context.Context, arg SubscriptionSchedulePauseUnderwayParams) (bool, error) {
+	row := q.db.QueryRow(ctx, subscriptionSchedulePauseUnderway, arg.MerchantID, arg.SubscriptionID, arg.BeforeID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const subscriptionSchedulePushInFlight = `-- name: SubscriptionSchedulePushInFlight :one
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents
