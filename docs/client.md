@@ -145,7 +145,7 @@ return nil
 
 Start an edit with `GET /v1/catalog/document`. Each product, price key, meter and limit carries its current `expected_revision`. With a matching revision, its requested changes apply together. Omit the revision or use zero to create an absent object. An equal declaration changes nothing, so a bootstrap file can safely repeat an unchanged entry.
 
-A stale declaration appears in the receipt's `Conflicts` with the expected and current revisions. Other valid entries still apply. Read the current catalog and reapply the intended changes with its revisions. A completed document replays its original receipt by content hash without repeating any changes. A partial application reports what it did and can be retried.
+A stale declaration appears in the receipt's `Conflicts` with the expected and current revisions. Other valid entries still apply. Read the current catalog and reapply the intended changes with its revisions. Applying a document again reconciles it with the catalog as it is then, so a retry never repeats a change. Over HTTP, a retry with the first request's `Idempotency-Key` answers its receipt.
 
 Omitted objects and fields stay unchanged. To retire a product or price, set `archived: true` with its current revision. `DELETE /v1/catalog/products/{id}` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one. `expected_revision` refers to the price key's revision. The `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
 

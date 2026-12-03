@@ -504,7 +504,8 @@ export function createMutations(
       const keys = merchantQueryKeys()
       return mutationOptions({
         mutationKey: [...keys.catalog(), "apply"],
-        mutationFn: (document: string) => applyCatalog(document),
+        mutationFn: (request: { document: string; idempotencyKey: string }) =>
+          applyCatalog(request.document, request.idempotencyKey),
         onSuccess: invalidateTreeOnSuccess(queryClient, keys.catalog()),
       })
     },

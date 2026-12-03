@@ -11,7 +11,6 @@ var ownedTables = []string{
 	"carts",
 	"checkout_sessions",
 	"checkout_session_lines",
-	"catalog_applications",
 	"catalog_meters",
 	"catalog_limits",
 	"catalog_grants",

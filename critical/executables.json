@@ -130,6 +130,12 @@
     "OR-J05-S21": [
       "TestPriceKeyEdits/OR-J05-S21/a-psp-link-states-its-rail-and-only-its-ids"
     ],
+    "OR-J05-S22": [
+      "TestPublicCatalog/OR-J05-S22/a-reapplied-document-reconciles-with-the-catalog"
+    ],
+    "OR-J05-S23": [
+      "TestPublicCatalog/OR-J05-S23/a-retried-http-apply-answers-its-first-receipt"
+    ],
     "OR-J06-S01": [
       "TestPSPControls/OR-J06-S01/routing-binds-the-verified-account-and-currency"
     ],

@@ -609,13 +609,16 @@ export function createEndpoints(client: AdminClient) {
     })
 
   // JSON is valid YAML too. Keep the reviewed document byte-for-byte unchanged
-  // instead of parsing/re-encoding money in the browser. The server deduplicates
-  // batches by their canonical content.
-  const applyCatalog = (document: string) =>
+  // instead of parsing/re-encoding money in the browser. A retry reuses the
+  // key: it answers the first apply's receipt.
+  const applyCatalog = (document: string, idempotencyKey: string) =>
     api<CatalogApplicationReceipt>("/catalog/apply", {
       method: "POST",
       rawBody: document,
-      headers: { "Content-Type": "application/yaml" },
+      headers: {
+        "Content-Type": "application/yaml",
+        "Idempotency-Key": idempotencyKey,
+      },
     })
 
   // getCatalogDocument reads the catalog as the document applyCatalog

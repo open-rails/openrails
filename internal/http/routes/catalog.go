@@ -18,12 +18,13 @@ var (
 
 // catalogRoutes is what a merchant sells: products, fixed and metered prices, and meters. A document compares object revisions before changing them.
 var catalogRoutes = []Route{
-	{Method: POST, Path: "/v1/catalog/apply", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ApplyCatalog", Level: LevelUpdate,
+	{Method: POST, Path: "/v1/catalog/apply", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ApplyCatalog", Level: LevelUpdate, IdempotencyKey: true,
 		Doc: "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. " +
 			"Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. " +
 			"Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. " +
-			"Completed changes replay by their content hash. Applying a catalog is an operator action.",
-		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes(append([]billing.ErrorCode{"catalog_revision_conflict", "currency_unsupported", "event_store_required", "meter_in_use", "meter_price_conflict", "price_not_sellable", "usage_meter_not_found"}, productErrors...)...), Handler: h(handlers.ApplyCatalog)},
+			"Applying a document again reconciles it with the catalog as it is then. Over HTTP, a retry with the first " +
+			"request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
+		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes(append([]billing.ErrorCode{"catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "meter_in_use", "meter_price_conflict", "price_not_sellable", "service_unavailable", "usage_meter_not_found"}, productErrors...)...), Handler: h(handlers.ApplyCatalog)},
 	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
 		Doc: "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it " +
 			"changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a " +

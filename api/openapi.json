@@ -2556,7 +2556,7 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Completed changes replay by their content hash. Applying a catalog is an operator action.",
+        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Applying a document again reconciles it with the catalog as it is then. Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2565,6 +2565,13 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -2608,6 +2615,8 @@
           "catalog_revision_conflict",
           "currency_unsupported",
           "event_store_required",
+          "idempotency_key_in_use",
+          "idempotency_key_reused",
           "meter_in_use",
           "meter_price_conflict",
           "price_not_sellable",
@@ -2616,6 +2625,7 @@
           "product_tier_group_in_use",
           "resource_conflict",
           "revision_mismatch",
+          "service_unavailable",
           "usage_meter_not_found"
         ],
         "x-openrails-error-sets": [
@@ -18133,9 +18143,6 @@
           "applied_revision": {
             "type": "integer"
           },
-          "replayed": {
-            "type": "boolean"
-          },
           "products_changed": {
             "type": "integer"
           },
@@ -18171,7 +18178,6 @@
           "application_id",
           "base_revision",
           "applied_revision",
-          "replayed",
           "products_changed",
           "prices_changed",
           "entitlement_changes",

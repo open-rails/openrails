@@ -351,7 +351,6 @@ export type CatalogApplicationReceipt = {
   application_id: string
   base_revision: number
   applied_revision: number
-  replayed: boolean
   products_changed: number
   prices_changed: number
   entitlement_changes: EntitlementChange[]

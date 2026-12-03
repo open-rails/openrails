@@ -162,7 +162,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [admission_support.sql](../internal/db/queries/admission_support.sql) | 1 | `customers` |
 | [balance.sql](../internal/db/queries/balance.sql) | 5 | `balance_transactions`, `credit_lots`, `money_accounts` |
 | [carts.sql](../internal/db/queries/carts.sql) | 3 | `carts` |
-| [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 2 | `catalog_applications`, `merchants` |
+| [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 1 | `merchants` |
 | [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 1 | `catalog_meters` |
 | [catalog_state.sql](../internal/db/queries/catalog_state.sql) | 4 | `catalog_meters`, `prices`, `products` |
 | [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
@@ -248,7 +248,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
-- `balance_transactions`, `book_identity`, `carts`, `catalog_applications`
+- `balance_transactions`, `book_identity`, `carts`
 - `catalog_meters`, `catalog_limits`, `catalog_grants`, `consumptions`, `merchant_config_changes`, `credit_lots`
 - `customers`, `dashboard_configs`, `delivery_receipts`, `destructive_actions`, `destructive_holds`
 - `disputes`, `eventlog_events`, `eventlog_streams`, `operator_finding_records`

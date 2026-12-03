@@ -470,7 +470,6 @@ var jsonRules = map[string]jsonRule{
 		"fields": historyFields,
 		"move":   object(map[string]jsonRule{"price_id": textValue, "archived": booleanValue}),
 		"keys":   array(textValue), "from": textValue, "to": textValue, "price_id": textValue, "archived": booleanValue}),
-	"catalog_applications.result": object(map[string]jsonRule{"application_id": textValue, "catalog_id": textValue, "base_revision": integerValue, "applied_revision": integerValue, "replayed": booleanValue, "products_changed": integerValue, "prices_changed": integerValue}),
 	"subscriptions.tier_change_receipt": nullable(object(map[string]jsonRule{"signature": textValue, "price_id": uuidValue, "subscription_id": uuidValue, "amount_due_now": integerValue,
 		"currency": textValue, "next_charge_amount": integerValue, "next_charge_date": textValue, "is_upgrade": booleanValue})),
 	"subscriptions.rail_state": nullable(object(map[string]jsonRule{"subscriber_wallet": solanaAddress, "plan_created_at": unsignedText})),

@@ -37,7 +37,7 @@ Every writer of the catalog tables calls `catalogrev` in its transaction: `catal
 
 **Prices are versions.** `writeCatalogPrice` archives the key's current row and creates or revives the row whose id derives from the terms (`RevivePrice`); the key's move is folded into its change's payload in `merchant_config_changes`, while a product's archive makes a standalone `move` entry; a price migration archives its sources with the catalog command, as an edit. `immutable_price_terms` lets only `archived`, `updated_at`, `deleted_at`, `sell_via` and `edits` change, so an invoice keeps its terms. A product's keys are a list on its row (`products.entitlements`) with no history of their own; a change emits `product.entitlements_changed`. `DELETE /v1/catalog/products/{id}` soft-deletes only what nothing refers to (`ProductHoldsReferences`, `PricesHoldReferences`), else `409 product_in_use`.
 
-**Applying a document.** Validate and hash the canonical input, including its preconditions. Under the catalog lock, return a completed receipt if its hash already applied. Otherwise compare each declaration's `expected_revision` against its current product, price key, meter or limit. Stale changes are listed in `Conflicts`. Equal declarations requiring no work preserve the current state. Prepare provider references only for admitted declarations outside the database transaction. Commit if the merchant catalog revision still matches the prepared snapshot, or prepare again. A document with a conflict or warning is retryable. The finding `life.catalog.conflicts` tracks conflicts until a complete apply resolves it.
+**Applying a document.** Validate the input; its canonical hash is the `application_id` its receipt and history entries carry. Under the catalog lock, compare each declaration's `expected_revision` against its current product, price key, meter or limit. Stale changes are listed in `Conflicts`. Equal declarations requiring no work preserve the current state. Prepare provider references only for admitted declarations outside the database transaction. Commit if the merchant catalog revision still matches the prepared snapshot, or prepare again. Nothing records the apply itself: applying the document again reconciles it with the catalog as it is then, so what it declares and the catalog lacks, a product deleted since included, is created again. Over HTTP, a retry under the first request's `Idempotency-Key` answers its receipt (`idempotency_keys`). The finding `life.catalog.conflicts` tracks conflicts until a complete apply resolves it.
 
 Entitlement replacements compare one `expected_catalog_revision` for the entire set of affected products. Replacement runs before product declarations. An explicit entitlement declaration with the product's current revision controls the final entitlement list. The rest of the document preserves omitted objects. A grant list not yet stored is created; changing a stored one also compares `expected_catalog_revision`.
 
@@ -50,7 +50,7 @@ treasury (`solanaPlanID`); `verifySolanaCatalogReference` reads it back. Under a
 
 `internal/catalogrules` validates charge models and rates usage in integer micros ([usage billing](usage-billing.md)); `StripeCatalogService` (webhook endpoints) is [payment providers](payment-providers.md).
 
-Tables: `products` (its entitlement keys in `products.entitlements`), `prices`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_grants`, `catalog_applications`.
+Tables: `products` (its entitlement keys in `products.entitlements`), `prices`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_grants`.
 
 ### Moving subscribers to other prices and products
 
@@ -152,19 +152,18 @@ in-process `Client` reaches the same handlers (`internal/http/inprocess`), and
 
 Checks:
 - `go run ./scripts/contracts` passes with no catalog line removed.
-- A replay answers `replayed: true` with the first `application_id` (OR-J05-S03).
+- Re-applying an unchanged document reports no change, and after a product's delete creates it again (OR-J05-S22); a retry under one `Idempotency-Key` answers the first receipt and applies nothing (OR-J05-S23).
 - `Catalog.PreviewMigration` and `Catalog.Migrate` run their routes' checks and service calls in both modes; the other migration routes are HTTP-only.
 
 ### 6. Data lifecycle
 
-`products`, `prices`, `catalog_applications` and `price_migrations` are permanent, the rest state; none is partitioned. Products and prices soft-delete.
+`products`, `prices` and `price_migrations` are permanent, the rest state; none is partitioned. Products and prices soft-delete.
 
 `merchant_config_changes`, the history of every catalog and configuration change, is permanent and append-only (`immutable_merchant_config_changes`): no update or delete, a merchant purge keeps it, and the merchant archive moves it. A restore does not require it empty (`merchantarchive.freshTables`): a destination records its own configuration's history as soon as that configuration loads, and a restore adds the archive's entries to it, once per merchant (the restore receipt makes a replay a no-op).
 
 Checks:
 - `internal/retention/tables.go` lists every catalog table (`TestTablesMatchSchema`).
-- `no_product_delete`, `immutable_price_terms` and
-  `immutable_catalog_application_receipt` triggers exist.
+- `no_product_delete` and `immutable_price_terms` triggers exist.
 
 ### 7. Work scales with activity
 
@@ -208,7 +207,7 @@ Checks:
 
 Journeys:
 - OR-J05-S01 to OR-J05-S05 (`TestPublicCatalog`): exact amounts, refused terms,
-  replay with ownership and revision conflicts, archive keeps history, accepted
+  revision conflicts, archive keeps history, accepted
   terms survive edits.
 - OR-J08-S01, OR-J08-S03: carts price from the catalog, refuse an archived price.
 - OR-J38-S01, S02, S04, S05, S33, S34, S42: provider-price mapping, retired

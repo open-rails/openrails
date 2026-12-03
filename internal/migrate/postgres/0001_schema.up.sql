@@ -982,31 +982,6 @@ COMMENT ON COLUMN billing.catalog_grants.entitlements IS 'The keys granted, in b
 
 CREATE INDEX catalog_grants_entitlements_idx ON billing.catalog_grants USING gin (entitlements) WITH (fastupdate = off);
 
-CREATE TABLE billing.catalog_applications (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    application_id text NOT NULL CHECK (length(application_id) BETWEEN 1 AND 128),
-    schema_version bigint NOT NULL,
-    request_sha256 bytea NOT NULL CHECK (octet_length(request_sha256) = 32),
-    base_revision bigint NOT NULL CHECK (base_revision >= 0),
-    applied_revision bigint NOT NULL,
-    result jsonb NOT NULL CHECK (octet_length(result::text) <= 16384),
-    applied_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, application_id),
-    CONSTRAINT catalog_applications_applied_revision_check CHECK (applied_revision = (base_revision + 1))
-);
-COMMENT ON TABLE billing.catalog_applications IS 'Receipts of catalog documents applied to a merchant, one per application id, so a resent apply replays its result. Retention: permanent, never pruned.';
-
-CREATE INDEX catalog_applications_merchant_hash_idx ON billing.catalog_applications (merchant_id, request_sha256, applied_revision DESC);
-
-CREATE FUNCTION billing.guard_catalog_application_receipt() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
- RAISE EXCEPTION 'catalog application receipts are immutable' USING ERRCODE='23514';
-END $$;
-
-CREATE TRIGGER immutable_catalog_application_receipt BEFORE DELETE OR UPDATE ON billing.catalog_applications
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_catalog_application_receipt();
-
 -- ---------------------------------------------------------------------------
 -- Payment methods
 -- ---------------------------------------------------------------------------
