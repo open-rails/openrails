@@ -6045,7 +6045,7 @@
     {
       "id": "OR-J61-S22",
       "journey": "J61",
-      "name": "A CCBill end the refresh reads keeps the member's reason from the book: a rebill that simply stopped (unknown) takes the book's user reason, and CCBill's dated member cancel (user) keeps its own"
+      "name": "A CCBill end the refresh reads keeps the member's reason from the book: a rebill that simply stopped (unknown) takes the book's user reason, and CCBill's dated member cancel (user) keeps its own reason and date over the book's merchant end"
     },
     {
       "id": "OR-J04-S99",

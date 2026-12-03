@@ -1254,14 +1254,14 @@ func TestImportBook(t *testing.T) {
 		land(memberRow, memberSale)
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, member).Status, "CCBill's renewal pays her period")
 
-		// The source records why each left. CCBill still bills her, so her
-		// end waits on her record for CCBill to end her.
-		left := func(row billing.DeclaredSubscription, at time.Time) billing.DeclaredSubscription {
-			row.End = &billing.DeclaredEnd{At: at, CancelType: billing.CancelTypeUser}
-			return row
-		}
+		// The source records why each left: the late member her own cancel,
+		// the other a merchant's, days ago. CCBill still bills her, so her end
+		// waits on her record for CCBill to end her.
+		decided := now.Add(-5 * 24 * time.Hour)
+		lateRow.End = &billing.DeclaredEnd{At: lapsed, CancelType: billing.CancelTypeUser}
+		memberRow.End = &billing.DeclaredEnd{At: paid, CanceledAt: &decided, CancelType: billing.CancelTypeMerchant}
 		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
-			Subscriptions: []billing.DeclaredSubscription{left(lateRow, lapsed), left(memberRow, paid)}})
+			Subscriptions: []billing.DeclaredSubscription{lateRow, memberRow}})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.Contains(t, res.Skipped, memberRow.SourceID, "%v", res.Reasons)
@@ -1277,12 +1277,15 @@ func TestImportBook(t *testing.T) {
 		for _, want := range []struct {
 			customer billing.CustomerID
 			why      string
-		}{{late, "the read states no reason: the book's lands"}, {member, "CCBill's member cancel stands"}} {
+		}{{late, "the read states no reason: the book's lands"}, {member, "CCBill's member cancel stands over the book's merchant end"}} {
 			s := onlySubscription(t, a.alpha, want.customer)
 			require.Equal(t, billing.SubscriptionCanceled, s.Status, "the refresh ends it")
 			require.NotNil(t, s.CancelType)
 			require.Equal(t, billing.CancelTypeUser, *s.CancelType, want.why)
 		}
+		kept := onlySubscription(t, a.alpha, member)
+		require.NotNil(t, kept.CanceledAt)
+		require.True(t, kept.CanceledAt.After(decided), "CCBill's dated cancel keeps its date, not the book's: %s", kept.CanceledAt)
 		require.True(t, entitledTo(t, a.alpha, member, "ccbill:member"), "she keeps the time paid for")
 		var pending int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND pending_end IS NOT NULL",

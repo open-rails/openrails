@@ -120,6 +120,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		require.NotNil(t, revoked.Subscription)
 		require.Equal(t, billing.SubscriptionCanceled, revoked.Subscription.Status)
+		require.Equal(t, "payment agreement revoked", cancelReason(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID()), "the revoke's cancel says why on its decision")
 		object := p.core.PaymentIntent(p.effects(t)[0].Operation)
 		body := stripeNotice(t, "evt_late_after_revoke", "payment_intent.succeeded", object)
 		for range 2 {
