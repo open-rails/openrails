@@ -132,7 +132,8 @@ func TestCardGuard(t *testing.T) {
 			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, pan)}, "billing_details."+field)
 			refused("/v1/me/checkout-sessions", checkout(billing.PaymentParams{Token: token, BillingDetails: holding(field, pan)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-" + field})
 		}
-		for _, field := range []string{"name", "email", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
+		// An Amex number behind a + is no phone number, in the phone too.
+		for _, field := range []string{"name", "email", "phone", "address.line1", "address.line2", "address.city", "address.state", "address.postal_code", "address.country"} {
 			const plusPAN = "+378282246310005"
 			token := journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
 			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, plusPAN)}, "billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-save-" + field})
@@ -210,8 +211,8 @@ func TestCardGuard(t *testing.T) {
 		var method billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &method))
 		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp,
-			Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4343", Exp: "1235"}), BillingDetails: &billing.BillingDetails{Phone: ptr("+378282246310005"), Address: legit.Address}})
-		require.Equal(t, http.StatusCreated, status, "an E.164 phone is saved: %s", raw)
+			Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4343", Exp: "1235"}), BillingDetails: &billing.BillingDetails{Phone: ptr("+4915112345678"), Address: legit.Address}})
+		require.Equal(t, http.StatusCreated, status, "an E.164 phone is saved, Luhn-valid or not: %s", raw)
 		refused(http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), billing.UpdatePaymentMethodParams{BillingDetails: &billing.BillingDetails{Phone: ptr("4111 1111 1111 1111")}}, "billing_details.phone")
 		status, raw = a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, billing.UpdatePaymentMethodParams{BillingDetails: legit})
 		passed(status, raw)
@@ -241,10 +242,10 @@ func TestCardGuard(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var tagged billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &tagged))
-		var metadata []byte
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT metadata FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), tagged.ID.UUID()).Scan(&metadata))
-		require.NotContains(t, string(metadata), "4111")
-		require.NotContains(t, string(metadata), "e2e_run_id")
+		var details []byte
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT billing_details FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), tagged.ID.UUID()).Scan(&details))
+		require.NotContains(t, string(details), "4111")
+		require.NotContains(t, string(details), "e2e_run_id")
 	})
 	t.Run("OR-J38-S36/ccbill-references-import-and-export-unchanged", func(t *testing.T) {
 		iw := bootImportWorld(t, "ccbill")
@@ -279,7 +280,7 @@ func TestCardGuard(t *testing.T) {
 		}
 		require.ElementsMatch(t, references, found)
 		require.NotEmpty(t, archiveBytes(t, iw.alphaRemote), "archive validation must accept the same provider references")
-		for _, field := range []string{"typed-reference", "feedback"} {
+		for _, field := range []string{"typed-reference", "cancel-type"} {
 			t.Run(field, func(t *testing.T) {
 				refused := book
 				refused.Subscriptions = []billing.DeclaredSubscription{book.Subscriptions[0]}
@@ -289,8 +290,8 @@ func TestCardGuard(t *testing.T) {
 				switch field {
 				case "typed-reference":
 					refused.Subscriptions[0].RailSubscriptionID = "5100000000000008"
-				case "feedback":
-					refused.Subscriptions[0].End.Feedback = "charge it to 5200-0000-0000-0007 instead"
+				case "cancel-type":
+					refused.Subscriptions[0].End.CancelType = "5200-0000-0000-0007"
 				}
 				_, err := iw.alphaRemote.ImportBilling(t.Context(), refused)
 				require.Error(t, err)

@@ -56,18 +56,6 @@ SELECT count(*) FROM billing.payment_attempts WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsPaymentAttempts :exec
 DELETE FROM billing.payment_attempts WHERE merchant_id = $1;
 
--- name: CountMerchantRowsSolanaPayReceipts :one
-SELECT count(*) FROM billing.solana_pay_receipts WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsSolanaPayReceipts :exec
-DELETE FROM billing.solana_pay_receipts WHERE merchant_id = $1;
-
--- name: CountMerchantRowsSolanaPayReferences :one
-SELECT count(*) FROM billing.solana_pay_references WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsSolanaPayReferences :exec
-DELETE FROM billing.solana_pay_references WHERE merchant_id = $1;
-
 
 
 -- name: CountMerchantRowsRailCustomers :one
@@ -75,18 +63,6 @@ SELECT count(*) FROM billing.psp_customers WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsRailCustomers :exec
 DELETE FROM billing.psp_customers WHERE merchant_id = $1;
-
--- name: CountMerchantRowsCollectionAttempts :one
-SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsCollectionAttempts :exec
-DELETE FROM billing.collection_attempts WHERE merchant_id = $1;
-
--- name: CountMerchantRowsOperationLog :one
-SELECT count(*) FROM billing.operation_log WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsOperationLog :exec
-DELETE FROM billing.operation_log WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsProviderIntents :one
 SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1;
@@ -111,11 +87,14 @@ SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_update
 
 -- name: PurgeMerchantRowsCustomerContacts :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_active = NULL, contact_provisioned_at = NULL, contact_directory_updated_at = NULL, contact_updated_at = NULL
+    contact_directory_updated_at = NULL, contact_updated_at = NULL
 WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL;
 
--- name: CountMerchantRowsProvisioningTokens :one
-SELECT count(*) FROM billing.provisioning_tokens WHERE merchant_id = $1;
+-- name: CountMerchantKeptProviderFacts :one
+SELECT count(*) FROM billing.operator_finding_records WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction');
 
--- name: PurgeMerchantRowsProvisioningTokens :exec
-DELETE FROM billing.provisioning_tokens WHERE merchant_id = $1;
+-- name: PurgeMerchantKeptProviderFacts :exec
+-- A purge drops the provider facts orphan records keep; their findings stay
+-- with the tombstoned merchant.
+UPDATE billing.operator_finding_records SET evidence = evidence - 'event' - 'transaction', updated_at = now()
+WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction');

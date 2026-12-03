@@ -107,7 +107,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		return nil, err
 	}
 	p := &models.Product{
-		// #662: the product id is a pure function of its immutable natural key
+		// The product id is a pure function of its immutable natural key
 		// (merchant_id, key) — same logical product → same id in every DB.
 		ID:           uuidutil.DeterministicID(uuidutil.DeterministicNamespace, tid.UUID().String(), req.Key),
 		MerchantID:   tid.UUID(),
@@ -340,7 +340,7 @@ func productToCatalogProduct(p *models.Product) *billing.Product {
 }
 
 // priceNaturalKeyNull is the canonical encoding of a SQL NULL price field for
-// id derivation (#662). The prices_product_amount_window_key index is
+// id derivation. The prices_product_amount_window_key index is
 // NULLS NOT DISTINCT (a NULL equals another NULL), so every absent value must
 // hash to ONE fixed token — and it carries a NUL byte, which a decimal integer
 // string can never contain, so it can never collide with a present value.
@@ -546,7 +546,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 		}
 	}
 
-	// #662: the price id is a pure function of its immutable financial tuple —
+	// The price id is a pure function of its immutable financial tuple —
 	// exactly the prices_product_amount_window_key columns. A reprice hashes
 	// to a NEW id (the archived old row keeps its own); equal terms always hash
 	// equal, so the id can never violate that unique constraint.
@@ -873,7 +873,7 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 			return apperr.Invalidf("%s must be between 1 and %d hours or null", duration.name, syntax.MaxDurationHours)
 		}
 	}
-	// #622 trial: both-or-neither; non-negative amount (0 = free trial); positive
+	// Trial: both-or-neither; non-negative amount (0 = free trial); positive
 	// period; only on a recurring price (there is a "then recurring" part).
 	if (req.TrialUnitAmount == nil) != (req.TrialDurationHours == nil) {
 		return apperr.Invalidf("trial_unit_amount and trial_duration_hours must be set together")

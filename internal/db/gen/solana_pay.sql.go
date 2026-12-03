@@ -12,55 +12,84 @@ import (
 	"github.com/google/uuid"
 )
 
-const claimDueSolanaPayReferences = `-- name: ClaimDueSolanaPayReferences :many
-UPDATE billing.solana_pay_references r
-SET next_poll_at = $1::timestamptz
+const claimDueSolanaPayWatches = `-- name: ClaimDueSolanaPayWatches :many
+UPDATE billing.provider_intents r
+SET next_attempt_at = $1::timestamptz
 FROM (
-    SELECT d.merchant_id, d.reference FROM billing.solana_pay_references d
-    WHERE d.next_poll_at <= $2::timestamptz
-      AND (d.status = 'pending' OR (d.kind = 'purchase' AND d.watch_ends_at > $2::timestamptz))
-    ORDER BY d.next_poll_at
+    SELECT d.merchant_id, d.id FROM billing.provider_intents d
+    WHERE d.intent_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at' AND d.next_attempt_at <= $2::timestamptz
+    ORDER BY d.next_attempt_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 ) due
-WHERE r.merchant_id = due.merchant_id AND r.reference = due.reference
-RETURNING r.merchant_id, r.reference, r.collection_attempt_id, r.kind, r.status, r.expires_at, r.watch_ends_at, r.next_poll_at, r.signature, r.seen_until, r.scan_stack, r.scan_below, r.built_transaction, r.built_valid_height, r.created_at, r.updated_at
+WHERE r.merchant_id = due.merchant_id AND r.id = due.id
+RETURNING r.id, r.merchant_id, r.rail, r.intent_type, r.subscription_id, r.payment_id, r.price_id, r.payload, r.idempotency_key, r.status, r.attempts, r.next_attempt_at, r.lease_expires_at, r.origin, r.origin_reason, r.actor, r.last_failure_reason, r.expires_at, r.result_evidence, r.created_at, r.executed_at, r.updated_at, r.psp_id, r.custodian_id, r.subject, r.credential, r.destructive_action_id, r.sent_attempt, r.approved_at, r.approved_by, r.approval_reason, r.canceled_at, r.canceled_by, r.cancel_reason, r.admitted_at, r.blocked_by, r.customer_id, r.invoice_id, r.checkout_session_id, r.amount, r.currency, r.reference, r.transaction_id, r.rail_state, r.bound_at, r.claim_token
 `
 
-type ClaimDueSolanaPayReferencesParams struct {
+type ClaimDueSolanaPayWatchesParams struct {
 	LeaseUntil time.Time
 	Now        time.Time
 	Batch      int32
 }
 
-// Cross-merchant poller claim. SKIP LOCKED plus the lease on next_poll_at
-// hands each due reference to one replica per pass.
-func (q *Queries) ClaimDueSolanaPayReferences(ctx context.Context, arg ClaimDueSolanaPayReferencesParams) ([]BillingSolanaPayReference, error) {
-	rows, err := q.db.Query(ctx, claimDueSolanaPayReferences, arg.LeaseUntil, arg.Now, arg.Batch)
+// Cross-merchant poller claim. SKIP LOCKED plus the lease on next_attempt_at
+// hands each due watch to one replica per pass.
+func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSolanaPayWatchesParams) ([]BillingProviderIntent, error) {
+	rows, err := q.db.Query(ctx, claimDueSolanaPayWatches, arg.LeaseUntil, arg.Now, arg.Batch)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingSolanaPayReference
+	var items []BillingProviderIntent
 	for rows.Next() {
-		var i BillingSolanaPayReference
+		var i BillingProviderIntent
 		if err := rows.Scan(
+			&i.ID,
 			&i.MerchantID,
-			&i.Reference,
-			&i.CollectionAttemptID,
-			&i.Kind,
+			&i.Rail,
+			&i.IntentType,
+			&i.SubscriptionID,
+			&i.PaymentID,
+			&i.PriceID,
+			&i.Payload,
+			&i.IdempotencyKey,
 			&i.Status,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LeaseExpiresAt,
+			&i.Origin,
+			&i.OriginReason,
+			&i.Actor,
+			&i.LastFailureReason,
 			&i.ExpiresAt,
-			&i.WatchEndsAt,
-			&i.NextPollAt,
-			&i.Signature,
-			&i.SeenUntil,
-			&i.ScanStack,
-			&i.ScanBelow,
-			&i.BuiltTransaction,
-			&i.BuiltValidHeight,
+			&i.ResultEvidence,
 			&i.CreatedAt,
+			&i.ExecutedAt,
 			&i.UpdatedAt,
+			&i.PspID,
+			&i.CustodianID,
+			&i.Subject,
+			&i.Credential,
+			&i.DestructiveActionID,
+			&i.SentAttempt,
+			&i.ApprovedAt,
+			&i.ApprovedBy,
+			&i.ApprovalReason,
+			&i.CanceledAt,
+			&i.CanceledBy,
+			&i.CancelReason,
+			&i.AdmittedAt,
+			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
+			&i.BoundAt,
+			&i.ClaimToken,
 		); err != nil {
 			return nil, err
 		}
@@ -72,407 +101,195 @@ func (q *Queries) ClaimDueSolanaPayReferences(ctx context.Context, arg ClaimDueS
 	return items, nil
 }
 
-const confirmSolanaPayReference = `-- name: ConfirmSolanaPayReference :execrows
-UPDATE billing.solana_pay_references
-SET status = 'confirmed', signature = $1::text, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND reference = $4::text AND status IN ('pending', 'expired')
+const endSolanaPayWatch = `-- name: EndSolanaPayWatch :exec
+UPDATE billing.provider_intents
+SET rail_state = rail_state - ARRAY['watch_ends_at', 'seen_until', 'scan_stack', 'scan_below', 'built_transaction', 'built_valid_height']::text[],
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND intent_type = 'solana_pay'
 `
 
-type ConfirmSolanaPayReferenceParams struct {
-	Signature  string
+type EndSolanaPayWatchParams struct {
 	Now        time.Time
 	MerchantID uuid.UUID
-	Reference  string
+	ID         uuid.UUID
 }
 
-func (q *Queries) ConfirmSolanaPayReference(ctx context.Context, arg ConfirmSolanaPayReferenceParams) (int64, error) {
-	result, err := q.db.Exec(ctx, confirmSolanaPayReference,
-		arg.Signature,
-		arg.Now,
-		arg.MerchantID,
-		arg.Reference,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// The watch is over: its keys go and the poller reads the reference no more.
+func (q *Queries) EndSolanaPayWatch(ctx context.Context, arg EndSolanaPayWatchParams) error {
+	_, err := q.db.Exec(ctx, endSolanaPayWatch, arg.Now, arg.MerchantID, arg.ID)
+	return err
 }
 
-const deleteSettledSolanaPayReferences = `-- name: DeleteSettledSolanaPayReferences :execrows
-WITH doomed AS (
-    SELECT merchant_id, reference FROM billing.solana_pay_references
-    WHERE status <> 'pending' AND watch_ends_at < $1::timestamptz AND cardinality(scan_stack) = 0
-    ORDER BY watch_ends_at
-    LIMIT $2::int
-    FOR UPDATE SKIP LOCKED
-), ignored AS (
-    DELETE FROM billing.solana_pay_receipts rc USING doomed d
-    WHERE rc.merchant_id = d.merchant_id AND rc.reference = d.reference AND rc.disposition = 'ignored'
-)
-DELETE FROM billing.solana_pay_references r USING doomed d
-WHERE r.merchant_id = d.merchant_id AND r.reference = d.reference
-`
-
-type DeleteSettledSolanaPayReferencesParams struct {
-	Now   time.Time
-	Batch int32
-}
-
-// GC: settled references past their watch window whose history walk is
-// finished, in bounded batches. Their
-// ignored receipts go with them; credited and review receipts are kept.
-func (q *Queries) DeleteSettledSolanaPayReferences(ctx context.Context, arg DeleteSettledSolanaPayReferencesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSettledSolanaPayReferences, arg.Now, arg.Batch)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const expireSolanaPayReference = `-- name: ExpireSolanaPayReference :execrows
-UPDATE billing.solana_pay_references
-SET status = 'expired', updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND reference = $3::text
-  AND status = 'pending' AND expires_at < $1::timestamptz
-`
-
-type ExpireSolanaPayReferenceParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	Reference  string
-}
-
-func (q *Queries) ExpireSolanaPayReference(ctx context.Context, arg ExpireSolanaPayReferenceParams) (int64, error) {
-	result, err := q.db.Exec(ctx, expireSolanaPayReference, arg.Now, arg.MerchantID, arg.Reference)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const getSolanaPayReceipt = `-- name: GetSolanaPayReceipt :one
-SELECT merchant_id, reference, signature, collection_attempt_id, disposition, review_reason, recipient, token_mint, expected_amount, received_amount, payer, landed_at, payment_id, resolved_at, resolution, created_at FROM billing.solana_pay_receipts
-WHERE merchant_id = $1::uuid AND reference = $2::text AND signature = $3::text
-`
-
-type GetSolanaPayReceiptParams struct {
-	MerchantID uuid.UUID
-	Reference  string
-	Signature  string
-}
-
-func (q *Queries) GetSolanaPayReceipt(ctx context.Context, arg GetSolanaPayReceiptParams) (BillingSolanaPayReceipt, error) {
-	row := q.db.QueryRow(ctx, getSolanaPayReceipt, arg.MerchantID, arg.Reference, arg.Signature)
-	var i BillingSolanaPayReceipt
-	err := row.Scan(
-		&i.MerchantID,
-		&i.Reference,
-		&i.Signature,
-		&i.CollectionAttemptID,
-		&i.Disposition,
-		&i.ReviewReason,
-		&i.Recipient,
-		&i.TokenMint,
-		&i.ExpectedAmount,
-		&i.ReceivedAmount,
-		&i.Payer,
-		&i.LandedAt,
-		&i.PaymentID,
-		&i.ResolvedAt,
-		&i.Resolution,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const getSolanaPayReference = `-- name: GetSolanaPayReference :one
-SELECT merchant_id, reference, collection_attempt_id, kind, status, expires_at, watch_ends_at, next_poll_at, signature, seen_until, scan_stack, scan_below, built_transaction, built_valid_height, created_at, updated_at FROM billing.solana_pay_references
-WHERE merchant_id = $1::uuid AND reference = $2::text
-`
-
-type GetSolanaPayReferenceParams struct {
-	MerchantID uuid.UUID
-	Reference  string
-}
-
-func (q *Queries) GetSolanaPayReference(ctx context.Context, arg GetSolanaPayReferenceParams) (BillingSolanaPayReference, error) {
-	row := q.db.QueryRow(ctx, getSolanaPayReference, arg.MerchantID, arg.Reference)
-	var i BillingSolanaPayReference
-	err := row.Scan(
-		&i.MerchantID,
-		&i.Reference,
-		&i.CollectionAttemptID,
-		&i.Kind,
-		&i.Status,
-		&i.ExpiresAt,
-		&i.WatchEndsAt,
-		&i.NextPollAt,
-		&i.Signature,
-		&i.SeenUntil,
-		&i.ScanStack,
-		&i.ScanBelow,
-		&i.BuiltTransaction,
-		&i.BuiltValidHeight,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const insertSolanaPayReceipt = `-- name: InsertSolanaPayReceipt :execrows
-INSERT INTO billing.solana_pay_receipts (merchant_id, reference, signature, collection_attempt_id, disposition, review_reason, recipient, token_mint, expected_amount, received_amount, payer, landed_at, payment_id, created_at)
-VALUES ($1::uuid, $2::text, $3::text, $4::uuid, $5::text,
-        $6::text, $7::text, $8::text, $9::bigint, $10::bigint,
-        $11::text, $12::timestamptz, $13::uuid, $14::timestamptz)
-ON CONFLICT DO NOTHING
-`
-
-type InsertSolanaPayReceiptParams struct {
-	MerchantID          uuid.UUID
-	Reference           string
-	Signature           string
-	CollectionAttemptID uuid.UUID
-	Disposition         string
-	ReviewReason        *string
-	Recipient           string
-	TokenMint           string
-	ExpectedAmount      int64
-	ReceivedAmount      int64
-	Payer               *string
-	LandedAt            *time.Time
-	PaymentID           *uuid.UUID
-	Now                 time.Time
-}
-
-// Conflicts on the reference's own row or on a transfer to the same recipient
-// in the same mint already credited or reviewed on any reference; either way
-// nothing is written.
-func (q *Queries) InsertSolanaPayReceipt(ctx context.Context, arg InsertSolanaPayReceiptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertSolanaPayReceipt,
-		arg.MerchantID,
-		arg.Reference,
-		arg.Signature,
-		arg.CollectionAttemptID,
-		arg.Disposition,
-		arg.ReviewReason,
-		arg.Recipient,
-		arg.TokenMint,
-		arg.ExpectedAmount,
-		arg.ReceivedAmount,
-		arg.Payer,
-		arg.LandedAt,
-		arg.PaymentID,
-		arg.Now,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const listSolanaPayReceiptSignatures = `-- name: ListSolanaPayReceiptSignatures :many
-SELECT signature FROM billing.solana_pay_receipts
-WHERE merchant_id = $1::uuid AND reference = $2::text
-`
-
-type ListSolanaPayReceiptSignaturesParams struct {
-	MerchantID uuid.UUID
-	Reference  string
-}
-
-func (q *Queries) ListSolanaPayReceiptSignatures(ctx context.Context, arg ListSolanaPayReceiptSignaturesParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listSolanaPayReceiptSignatures, arg.MerchantID, arg.Reference)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var signature string
-		if err := rows.Scan(&signature); err != nil {
-			return nil, err
-		}
-		items = append(items, signature)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const lockSolanaPayReference = `-- name: LockSolanaPayReference :one
-SELECT merchant_id, reference, collection_attempt_id, kind, status, expires_at, watch_ends_at, next_poll_at, signature, seen_until, scan_stack, scan_below, built_transaction, built_valid_height, created_at, updated_at FROM billing.solana_pay_references
-WHERE merchant_id = $1::uuid AND reference = $2::text
+const lockSolanaPayCollection = `-- name: LockSolanaPayCollection :one
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND intent_type = 'solana_pay'
 FOR UPDATE
 `
 
-type LockSolanaPayReferenceParams struct {
+type LockSolanaPayCollectionParams struct {
 	MerchantID uuid.UUID
-	Reference  string
+	ID         uuid.UUID
 }
 
-func (q *Queries) LockSolanaPayReference(ctx context.Context, arg LockSolanaPayReferenceParams) (BillingSolanaPayReference, error) {
-	row := q.db.QueryRow(ctx, lockSolanaPayReference, arg.MerchantID, arg.Reference)
-	var i BillingSolanaPayReference
+// Every settlement of one collection's reference is serialized behind it.
+func (q *Queries) LockSolanaPayCollection(ctx context.Context, arg LockSolanaPayCollectionParams) (BillingProviderIntent, error) {
+	row := q.db.QueryRow(ctx, lockSolanaPayCollection, arg.MerchantID, arg.ID)
+	var i BillingProviderIntent
 	err := row.Scan(
+		&i.ID,
 		&i.MerchantID,
-		&i.Reference,
-		&i.CollectionAttemptID,
-		&i.Kind,
+		&i.Rail,
+		&i.IntentType,
+		&i.SubscriptionID,
+		&i.PaymentID,
+		&i.PriceID,
+		&i.Payload,
+		&i.IdempotencyKey,
 		&i.Status,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LeaseExpiresAt,
+		&i.Origin,
+		&i.OriginReason,
+		&i.Actor,
+		&i.LastFailureReason,
 		&i.ExpiresAt,
-		&i.WatchEndsAt,
-		&i.NextPollAt,
-		&i.Signature,
-		&i.SeenUntil,
-		&i.ScanStack,
-		&i.ScanBelow,
-		&i.BuiltTransaction,
-		&i.BuiltValidHeight,
+		&i.ResultEvidence,
 		&i.CreatedAt,
+		&i.ExecutedAt,
 		&i.UpdatedAt,
+		&i.PspID,
+		&i.CustodianID,
+		&i.Subject,
+		&i.Credential,
+		&i.DestructiveActionID,
+		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.ApprovalReason,
+		&i.CanceledAt,
+		&i.CanceledBy,
+		&i.CancelReason,
+		&i.AdmittedAt,
+		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
+		&i.BoundAt,
+		&i.ClaimToken,
 	)
 	return i, err
 }
 
-const nextSolanaPayPoll = `-- name: NextSolanaPayPoll :one
-SELECT d.next_poll_at FROM billing.solana_pay_references d
-WHERE d.status = 'pending' OR (d.kind = 'purchase' AND d.watch_ends_at > $1::timestamptz)
-ORDER BY d.next_poll_at
+const nextSolanaPayWatch = `-- name: NextSolanaPayWatch :one
+SELECT d.next_attempt_at FROM billing.provider_intents d
+WHERE d.intent_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at'
+ORDER BY d.next_attempt_at
 LIMIT 1
 `
 
-// When the poller next has a watched reference to read: the earliest next_poll_at. No row: none.
-func (q *Queries) NextSolanaPayPoll(ctx context.Context, now time.Time) (time.Time, error) {
-	row := q.db.QueryRow(ctx, nextSolanaPayPoll, now)
-	var next_poll_at time.Time
-	err := row.Scan(&next_poll_at)
-	return next_poll_at, err
-}
-
-const registerSolanaPayReference = `-- name: RegisterSolanaPayReference :one
-INSERT INTO billing.solana_pay_references (merchant_id, reference, collection_attempt_id, kind, status, expires_at, watch_ends_at, next_poll_at, created_at, updated_at)
-VALUES ($1::uuid, $2::text, $3::uuid, $4::text, 'pending',
-        $5::timestamptz, $6::timestamptz, $7::timestamptz, $7::timestamptz, $7::timestamptz)
-ON CONFLICT (merchant_id, collection_attempt_id) DO UPDATE SET updated_at = billing.solana_pay_references.updated_at
-RETURNING merchant_id, reference, collection_attempt_id, kind, status, expires_at, watch_ends_at, next_poll_at, signature, seen_until, scan_stack, scan_below, built_transaction, built_valid_height, created_at, updated_at
-`
-
-type RegisterSolanaPayReferenceParams struct {
-	MerchantID          uuid.UUID
-	Reference           string
-	CollectionAttemptID uuid.UUID
-	Kind                string
-	ExpiresAt           time.Time
-	WatchEndsAt         time.Time
-	Now                 time.Time
-}
-
-func (q *Queries) RegisterSolanaPayReference(ctx context.Context, arg RegisterSolanaPayReferenceParams) (BillingSolanaPayReference, error) {
-	row := q.db.QueryRow(ctx, registerSolanaPayReference,
-		arg.MerchantID,
-		arg.Reference,
-		arg.CollectionAttemptID,
-		arg.Kind,
-		arg.ExpiresAt,
-		arg.WatchEndsAt,
-		arg.Now,
-	)
-	var i BillingSolanaPayReference
-	err := row.Scan(
-		&i.MerchantID,
-		&i.Reference,
-		&i.CollectionAttemptID,
-		&i.Kind,
-		&i.Status,
-		&i.ExpiresAt,
-		&i.WatchEndsAt,
-		&i.NextPollAt,
-		&i.Signature,
-		&i.SeenUntil,
-		&i.ScanStack,
-		&i.ScanBelow,
-		&i.BuiltTransaction,
-		&i.BuiltValidHeight,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const resolveSolanaPayReview = `-- name: ResolveSolanaPayReview :execrows
-UPDATE billing.solana_pay_receipts
-SET resolved_at = $1::timestamptz, resolution = $2::text
-WHERE merchant_id = $3::uuid AND signature = $4::text
-  AND review_reason IS NOT NULL AND disposition <> 'duplicate' AND resolved_at IS NULL
-`
-
-type ResolveSolanaPayReviewParams struct {
-	Now        time.Time
-	Resolution string
-	MerchantID uuid.UUID
-	Signature  string
-}
-
-func (q *Queries) ResolveSolanaPayReview(ctx context.Context, arg ResolveSolanaPayReviewParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resolveSolanaPayReview,
-		arg.Now,
-		arg.Resolution,
-		arg.MerchantID,
-		arg.Signature,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// When the poller next has a watched reference to read. No row: none.
+func (q *Queries) NextSolanaPayWatch(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, nextSolanaPayWatch)
+	var next_attempt_at time.Time
+	err := row.Scan(&next_attempt_at)
+	return next_attempt_at, err
 }
 
 const saveSolanaPayScan = `-- name: SaveSolanaPayScan :exec
-UPDATE billing.solana_pay_references
-SET seen_until = $1::text, scan_stack = $2::text[], scan_below = $3::text
-WHERE merchant_id = $4::uuid AND reference = $5::text
+UPDATE billing.provider_intents
+SET rail_state = (rail_state - ARRAY['seen_until', 'scan_stack', 'scan_below']::text[]) || $1::jsonb
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
 `
 
 type SaveSolanaPayScanParams struct {
-	SeenUntil  *string
-	ScanStack  []string
-	ScanBelow  *string
+	Scan       []byte
 	MerchantID uuid.UUID
-	Reference  string
+	ID         uuid.UUID
 }
 
+// How far the reference's history is read: scan holds whichever of
+// seen_until, scan_stack and scan_below are set.
 func (q *Queries) SaveSolanaPayScan(ctx context.Context, arg SaveSolanaPayScanParams) error {
-	_, err := q.db.Exec(ctx, saveSolanaPayScan,
-		arg.SeenUntil,
-		arg.ScanStack,
-		arg.ScanBelow,
-		arg.MerchantID,
-		arg.Reference,
-	)
+	_, err := q.db.Exec(ctx, saveSolanaPayScan, arg.Scan, arg.MerchantID, arg.ID)
 	return err
 }
 
-const scheduleSolanaPayPoll = `-- name: ScheduleSolanaPayPoll :exec
-UPDATE billing.solana_pay_references SET next_poll_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND reference = $3::text
+const scheduleSolanaPayWatch = `-- name: ScheduleSolanaPayWatch :exec
+UPDATE billing.provider_intents SET next_attempt_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
 `
 
-type ScheduleSolanaPayPollParams struct {
-	NextPollAt time.Time
-	MerchantID uuid.UUID
-	Reference  string
+type ScheduleSolanaPayWatchParams struct {
+	NextAttemptAt time.Time
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
 }
 
-func (q *Queries) ScheduleSolanaPayPoll(ctx context.Context, arg ScheduleSolanaPayPollParams) error {
-	_, err := q.db.Exec(ctx, scheduleSolanaPayPoll, arg.NextPollAt, arg.MerchantID, arg.Reference)
+func (q *Queries) ScheduleSolanaPayWatch(ctx context.Context, arg ScheduleSolanaPayWatchParams) error {
+	_, err := q.db.Exec(ctx, scheduleSolanaPayWatch, arg.NextAttemptAt, arg.MerchantID, arg.ID)
 	return err
+}
+
+const solanaTransferRecorded = `-- name: SolanaTransferRecorded :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.operator_findings f
+    JOIN billing.operator_finding_records r ON r.merchant_id = f.merchant_id AND r.finding_id = f.id
+    WHERE f.merchant_id = $1::uuid AND f.finding_type = $2::text
+      AND f.psp_id IS NULL AND f.cause_key = '' AND r.subject_key = $3::text
+)::boolean AS recorded
+`
+
+type SolanaTransferRecordedParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	SubjectKey  string
+}
+
+// Whether a transfer is already a record of the merchant's finding of
+// finding_type (one finding per type), in any state.
+func (q *Queries) SolanaTransferRecorded(ctx context.Context, arg SolanaTransferRecordedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, solanaTransferRecorded, arg.MerchantID, arg.FindingType, arg.SubjectKey)
+	var recorded bool
+	err := row.Scan(&recorded)
+	return recorded, err
+}
+
+const solanaTransferSettledElsewhere = `-- name: SolanaTransferSettledElsewhere :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = $1::uuid AND rail = 'solana' AND transaction_id = $2::text AND id <> $3::uuid
+)::boolean AS settled
+`
+
+type SolanaTransferSettledElsewhereParams struct {
+	MerchantID uuid.UUID
+	Signature  string
+	ID         uuid.UUID
+}
+
+// Whether the transfer settled another of the merchant's collections.
+func (q *Queries) SolanaTransferSettledElsewhere(ctx context.Context, arg SolanaTransferSettledElsewhereParams) (bool, error) {
+	row := q.db.QueryRow(ctx, solanaTransferSettledElsewhere, arg.MerchantID, arg.Signature, arg.ID)
+	var settled bool
+	err := row.Scan(&settled)
+	return settled, err
 }
 
 const storeSolanaPayBuiltTransaction = `-- name: StoreSolanaPayBuiltTransaction :execrows
-UPDATE billing.solana_pay_references
-SET built_transaction = $1::text, built_valid_height = $2::bigint, updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND reference = $5::text AND status = 'pending'
-  AND built_valid_height IS NOT DISTINCT FROM $6::bigint
+UPDATE billing.provider_intents
+SET rail_state = rail_state || jsonb_build_object('built_transaction', $1::text, 'built_valid_height', $2::bigint::text),
+    updated_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND id = $5::uuid
+  AND intent_type = 'solana_pay' AND status = 'requires_action' AND transaction_id IS NULL AND rail_state ? 'watch_ends_at'
+  AND (rail_state ->> 'built_valid_height')::bigint IS NOT DISTINCT FROM $6::bigint
 `
 
 type StoreSolanaPayBuiltTransactionParams struct {
@@ -480,7 +297,7 @@ type StoreSolanaPayBuiltTransactionParams struct {
 	BuiltValidHeight    int64
 	Now                 time.Time
 	MerchantID          uuid.UUID
-	Reference           string
+	ID                  uuid.UUID
 	PreviousValidHeight *int64
 }
 
@@ -492,8 +309,46 @@ func (q *Queries) StoreSolanaPayBuiltTransaction(ctx context.Context, arg StoreS
 		arg.BuiltValidHeight,
 		arg.Now,
 		arg.MerchantID,
-		arg.Reference,
+		arg.ID,
 		arg.PreviousValidHeight,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const watchSolanaPayCollection = `-- name: WatchSolanaPayCollection :execrows
+
+UPDATE billing.provider_intents
+SET rail_state = COALESCE(rail_state, '{}'::jsonb) || jsonb_build_object('watch_ends_at', $1::text),
+    next_attempt_at = $2::timestamptz, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid
+  AND intent_type = 'solana_pay' AND reference = $5::text
+  AND NOT COALESCE(rail_state ? 'watch_ends_at', false)
+`
+
+type WatchSolanaPayCollectionParams struct {
+	WatchEndsAt string
+	Now         time.Time
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	Reference   string
+}
+
+// A Solana Pay collection's chain watch lives on its collection
+// (provider_intents): its reference, its credit deadline (expires_at), its
+// next read (next_attempt_at) and the signature that settled it
+// (transaction_id); rail_state holds the watch's end and scan position.
+// Puts the collection's reference under the poller's watch until
+// watch_ends_at; one already watched keeps its watch.
+func (q *Queries) WatchSolanaPayCollection(ctx context.Context, arg WatchSolanaPayCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, watchSolanaPayCollection,
+		arg.WatchEndsAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.Reference,
 	)
 	if err != nil {
 		return 0, err

@@ -20,14 +20,15 @@ var opsRoutes = []Route{
 		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; " +
 			"a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the " +
-			"merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:provisioning:manage, " +
+			"merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage too, " +
 			"for any root:admin-rate-limits:unlock, which alone resets a deployment trip, from any merchant while it is open. Over HTTP a self-acting human's own " +
 			"credential; in process the handle ActingFor names them, once the host has authenticated them."},
-	{Method: POST, Path: "/v1/merchant/erasure-holds/{id}/clear", Group: MerchantConfig, Permission: needProvisioning, Auth: AuthMerchant, Name: "ClearErasureHold", Level: LevelUpdate, Person: true,
+	{Method: POST, Path: "/v1/merchant/erasure-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearErasureHold", Level: LevelUpdate, Person: true,
 		Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: erasureClear,
 		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearErasureHold clears the merchant's contact-erasure hold after review, recording who and why; " +
-			"its waiting erasures then run. It needs a person holding merchant:provisioning:manage: over HTTP a " +
+			"its waiting erasures then run. It needs a person other than the one whose erasure opened it, holding " +
+			"merchant:config:manage and merchant:customer:manage: over HTTP a " +
 			"self-acting human's own credential; in process the handle ActingFor names them."},
 
 	{Method: GET, Path: "/v1/admin/access", Group: Access, Auth: AuthSignedIn, Name: "GetAdminAccess",
@@ -94,15 +95,17 @@ var opsRoutes = []Route{
 	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +
 			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +
-			"past its submission is left and reported as skipped. Each cancel records who and why in the operations " +
-			"history; DryRun reports what would be canceled and changes nothing. Only a person signed in, or the " +
-			"in-process host, cancels.",
+			"past its submission is left and reported as skipped. Each canceled operation's reason names who and why; " +
+			"DryRun reports what would be canceled and changes nothing. Only a person signed in, or the in-process host, " +
+			"cancels.",
 		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
 	{Method: POST, Path: "/v1/merchant/findings/{id}/resolve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ResolveFinding", Level: LevelUpdate,
 		Args: []any{billing.FindingID{}},
 		Doc: "ResolveFinding approves the recommendation of one open finding, or of one of its records " +
 			"(params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a " +
 			"refund, cancellation or product-access recommendation also needs what that action's own route " +
-			"needs: merchant:customer:manage.",
+			"needs: merchant:customer:manage. A finding of kept provider facts (an orphan cause) is never " +
+			"resolved whole: fixing its cause places them, and one is discarded only by dismissing its record " +
+			"with notes saying why.",
 		Request: billing.ResolveFindingParams{}, Responses: []Reply{{200, billing.FindingResolution{}}}, Errors: codes("finding_action_failed", "finding_not_actionable", "finding_requires_merchant_config", "idempotency_key_reused", "invalid_param", "payment_not_found", "payment_not_refundable", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.AdminResolveFinding(e.staffCan)) }},
 }

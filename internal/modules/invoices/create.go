@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
@@ -348,10 +349,13 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 			return errors.Join(err, ErrNotVoidable)
 		}
 		if invoice.AwaitsCustomer() {
-			awaiting = invoice.AttemptID
+			awaiting = invoice.OperationID
 		}
-		if invoice.AttemptID != nil {
-			if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: *invoice.AttemptID, Status: "canceled", Now: now}); err != nil {
+		// A page or wallet waiting on the customer closes with the bill; a
+		// challenged card payment is closed by its verifier (Abandon).
+		if invoice.OperationID != nil {
+			reason := "the invoice was voided"
+			if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: invoice.MerchantID, ID: *invoice.OperationID, Status: models.OperationExpired, Reason: &reason, Now: now}); err != nil {
 				return err
 			}
 		}
@@ -360,7 +364,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
 			return err
 		}
-		return notificationinbox.WithdrawInvoice(ctx, d, before)
+		return notificationinbox.ResolveInvoice(ctx, d, before)
 	})
 	if err != nil {
 		return nil, err
@@ -385,7 +389,7 @@ func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoi
 }
 
 // ExpiryMerchants lists merchants after the cursor with an open checkout
-// session, or an invoice's collection attempt waiting on its customer, past
+// session, or an invoice's collection waiting on its customer, past
 // its expiry.
 func ExpiryMerchants(ctx context.Context, database *db.DB, now time.Time, after uuid.UUID, limit int32) ([]uuid.UUID, error) {
 	return database.GenDirectory().ListCheckoutExpiryMerchants(ctx, gen.ListCheckoutExpiryMerchantsParams{Now: now, AfterMerchantID: after, MerchantLimit: limit})

@@ -13,7 +13,7 @@ import (
 )
 
 const getConflictingInitialEnrollmentOperation = `-- name: GetConflictingInitialEnrollmentOperation :one
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.admitted_at, i.blocked_by FROM billing.provider_intents i
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.customer_id, i.invoice_id, i.checkout_session_id, i.amount, i.currency, i.reference, i.transaction_id, i.rail_state, i.bound_at, i.claim_token FROM billing.provider_intents i
 JOIN billing.products accepted ON accepted.merchant_id=i.merchant_id AND accepted.id=$1::uuid
 JOIN billing.products existing ON existing.merchant_id=i.merchant_id AND existing.id::text=i.payload->'terms'->>'product_id'
 WHERE i.merchant_id=$2::uuid AND i.intent_type='initial_membership'
@@ -63,14 +63,28 @@ func (q *Queries) GetConflictingInitialEnrollmentOperation(ctx context.Context, 
 		&i.SentAttempt,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.ApprovalReason,
+		&i.CanceledAt,
+		&i.CanceledBy,
+		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.CheckoutSessionID,
+		&i.Amount,
+		&i.Currency,
+		&i.Reference,
+		&i.TransactionID,
+		&i.RailState,
+		&i.BoundAt,
+		&i.ClaimToken,
 	)
 	return i, err
 }
 
 const getConflictingInitialEnrollmentSubscription = `-- name: GetConflictingInitialEnrollmentSubscription :one
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at FROM billing.subscriptions s
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.lifecycle_rev, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at FROM billing.subscriptions s
 JOIN billing.products accepted ON accepted.merchant_id=s.merchant_id AND accepted.id=$1::uuid
 JOIN billing.products existing ON existing.merchant_id=s.merchant_id AND existing.id=s.product_id
 WHERE s.merchant_id=$2::uuid AND s.customer_id=$3::uuid
@@ -98,19 +112,15 @@ func (q *Queries) GetConflictingInitialEnrollmentSubscription(ctx context.Contex
 		&i.Status,
 		&i.Rail,
 		&i.CollectionPolicy,
+		&i.CardSubscription,
 		&i.RailSubscriptionID,
 		&i.PaymentMethodID,
 		&i.CurrentPeriodStartsAt,
 		&i.CurrentPeriodEndsAt,
 		&i.StartedAt,
 		&i.EndedAt,
-		&i.GraceEndsAt,
-		&i.LastRetryAt,
-		&i.RetryAttempts,
-		&i.NextRetryAt,
 		&i.CanceledAt,
 		&i.CancelType,
-		&i.CancelFeedback,
 		&i.GatewayResponse,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -120,26 +130,36 @@ func (q *Queries) GetConflictingInitialEnrollmentSubscription(ctx context.Contex
 		&i.CustomerID,
 		&i.PspID,
 		&i.DeletedAt,
-		&i.TransientRetries,
 		&i.LifecycleRev,
 		&i.RowVersion,
-		&i.DunningPolicy,
 		&i.AccessDurationHoursSnapshot,
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.RailSubscriptionKey,
-		&i.RetryAdvisedAt,
 		&i.CheckoutSessionID,
 		&i.UnverifiedReason,
 		&i.ProviderEndedAt,
-		&i.ResumedAt,
 		&i.ProviderReadAt,
+		&i.TermsSource,
+		&i.TermsPriceID,
+		&i.TermsAmount,
+		&i.TermsCurrency,
+		&i.TermsCadenceHours,
+		&i.TermsCadenceMonths,
+		&i.TermsAnchorAt,
+		&i.TermsDueAt,
+		&i.RailState,
+		&i.PendingFromPriceID,
+		&i.PendingPriceID,
+		&i.PendingQuantity,
+		&i.PendingEffectiveAt,
+		&i.PendingAt,
 	)
 	return i, err
 }
 
 const getPaidRunwaySubscription = `-- name: GetPaidRunwaySubscription :one
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at FROM billing.subscriptions s
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.lifecycle_rev, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at FROM billing.subscriptions s
 JOIN billing.products accepted ON accepted.merchant_id=s.merchant_id AND accepted.id=$1::uuid
 JOIN billing.products existing ON existing.merchant_id=s.merchant_id AND existing.id=s.product_id
 WHERE s.merchant_id=$2::uuid AND s.customer_id=$3::uuid
@@ -173,19 +193,15 @@ func (q *Queries) GetPaidRunwaySubscription(ctx context.Context, arg GetPaidRunw
 		&i.Status,
 		&i.Rail,
 		&i.CollectionPolicy,
+		&i.CardSubscription,
 		&i.RailSubscriptionID,
 		&i.PaymentMethodID,
 		&i.CurrentPeriodStartsAt,
 		&i.CurrentPeriodEndsAt,
 		&i.StartedAt,
 		&i.EndedAt,
-		&i.GraceEndsAt,
-		&i.LastRetryAt,
-		&i.RetryAttempts,
-		&i.NextRetryAt,
 		&i.CanceledAt,
 		&i.CancelType,
-		&i.CancelFeedback,
 		&i.GatewayResponse,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -195,20 +211,30 @@ func (q *Queries) GetPaidRunwaySubscription(ctx context.Context, arg GetPaidRunw
 		&i.CustomerID,
 		&i.PspID,
 		&i.DeletedAt,
-		&i.TransientRetries,
 		&i.LifecycleRev,
 		&i.RowVersion,
-		&i.DunningPolicy,
 		&i.AccessDurationHoursSnapshot,
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.RailSubscriptionKey,
-		&i.RetryAdvisedAt,
 		&i.CheckoutSessionID,
 		&i.UnverifiedReason,
 		&i.ProviderEndedAt,
-		&i.ResumedAt,
 		&i.ProviderReadAt,
+		&i.TermsSource,
+		&i.TermsPriceID,
+		&i.TermsAmount,
+		&i.TermsCurrency,
+		&i.TermsCadenceHours,
+		&i.TermsCadenceMonths,
+		&i.TermsAnchorAt,
+		&i.TermsDueAt,
+		&i.RailState,
+		&i.PendingFromPriceID,
+		&i.PendingPriceID,
+		&i.PendingQuantity,
+		&i.PendingEffectiveAt,
+		&i.PendingAt,
 	)
 	return i, err
 }

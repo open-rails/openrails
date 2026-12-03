@@ -40,6 +40,10 @@ const TypeAccountUpdater = "account_updater"
 // would be a second billed request, so the intent expires instead.
 const accountUpdaterWindow = 24 * time.Hour
 
+// accountUpdaterSendMargin keeps a send clear of the window's end: the call
+// and its retries take time.
+const accountUpdaterSendMargin = 10 * time.Minute
+
 // Operator findings the account updater raises.
 const (
 	// FindingAccountUpdaterUnauthorized: the vault refused the merchant's
@@ -150,7 +154,7 @@ func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.Billin
 	row, err := w.Intents.Store.Enqueue(ctx, intents.EnqueueParams{
 		MerchantID:  method.MerchantID,
 		Provider:    method.Custodian,
-		CustodianID: *method.CustodianID,
+		CustodianID: method.CustodianID,
 		IntentType:  TypeAccountUpdater,
 		Payload:     accountUpdaterPayload{PaymentMethodID: method.ID, RailMethodRef: ref},
 		// One request per card, handle, last check and day: a retried job, a
@@ -257,6 +261,14 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	p, err := decodeAccountUpdaterPayload(in)
 	if err != nil {
 		return intents.Terminal(err.Error())
+	}
+	// The vault holds the request's key 24 hours from its first send, which
+	// is no earlier than the request (its expiry is the request plus that
+	// window): past it the key is a new, billed request. An attempt held past
+	// it (a hold keeps the attempt, so expiry does not end it) ends unsent;
+	// the card's next request asks again.
+	if in.ExpiresAt != nil && !workerNow(h.Clock).Before(in.ExpiresAt.Add(-accountUpdaterSendMargin)) {
+		return intents.Terminal("the vault's idempotency window for this request has closed; nothing was sent")
 	}
 	m, ok, err := h.method(ctx, p)
 	if err != nil {
@@ -614,10 +626,10 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 			}
 			continue
 		}
-		v, seen := vaults[*m.CustodianID]
+		v, seen := vaults[m.CustodianID]
 		if !seen {
-			v = w.vault(ctx, mid, *m.CustodianID, now)
-			vaults[*m.CustodianID] = v
+			v = w.vault(ctx, mid, m.CustodianID, now)
+			vaults[m.CustodianID] = v
 		}
 		if v.retryAt != nil {
 			if err := plan(id, *v.retryAt); err != nil {

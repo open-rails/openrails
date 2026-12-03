@@ -290,7 +290,7 @@ var Dimensions = []Dimension{
 	{Name: "origin", Description: "who started a checkout: customer | merchant", Values: []string{"customer", "merchant"}},
 	{Name: "purchase_number", Description: "which paid purchase a checkout is for its customer: 1 (their first) | 2 | 3 | 4 | 5+", Values: []string{"1", "2", "3", "4", "5+"}},
 	{Name: "country", Description: "the customer's ISO 3166-1 alpha-2 country: the billing address's, else the card's, else the IP's a Cloudflare proxy reported; empty when none. On cash, the country of the checkout that bought the subscription"},
-	{Name: "country_source", Description: "which evidence gave country: billing_address | card | ip (empty when none)", Values: []string{"", "billing_address", "card", "ip"}},
+	{Name: "country_source", Description: "which evidence gave country: billing_address | ip (empty when none)", Values: []string{"", "billing_address", "ip"}},
 	{Name: "language", Description: "the customer's preferred language as its ISO 639 subtag (en, pt), empty when none"},
 	{Name: "attribution_source", Description: "where the merchant says the checkout came from (utm_source), empty when none"},
 	{Name: "attribution_medium", Description: "the merchant's attribution medium (utm_medium), empty when none"},
@@ -367,10 +367,9 @@ var (
 // checkoutFacts projects a checkout's recorded reporting dimensions.
 func checkoutFacts(o string) map[string]string {
 	return map[string]string{
-		"customer_type": `COALESCE(` + o + `.customer_type, '')`,
-		"country":       `COALESCE(` + o + `.billing_country, ` + o + `.card_country, ` + o + `.ip_country, '')`,
-		"country_source": `CASE WHEN ` + o + `.billing_country IS NOT NULL THEN 'billing_address' WHEN ` + o + `.card_country IS NOT NULL THEN 'card'
-			WHEN ` + o + `.ip_country IS NOT NULL THEN 'ip' ELSE '' END`,
+		"customer_type":         `COALESCE(` + o + `.customer_type, '')`,
+		"country":               `COALESCE(` + o + `.billing_country, ` + o + `.ip_country, '')`,
+		"country_source":        `CASE WHEN ` + o + `.billing_country IS NOT NULL THEN 'billing_address' WHEN ` + o + `.ip_country IS NOT NULL THEN 'ip' ELSE '' END`,
 		"language":              `COALESCE(split_part(` + o + `.language, '-', 1), '')`,
 		"attribution_source":    `COALESCE(` + o + `.attribution_source, '')`,
 		"attribution_medium":    `COALESCE(` + o + `.attribution_medium, '')`,
@@ -386,7 +385,7 @@ const checkoutRows = `(
 	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
 		expired_at, CASE WHEN payment_status <> 'processing' THEN expires_at END AS expires_at,
 		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
-		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
+		ip_country, language, attribution_source, attribution_medium, attribution_campaign,
 		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid
 	FROM billing.checkout_sessions
 ) o`
@@ -1004,7 +1003,7 @@ const (
 // renewal's currency is its first attempt's stated one, else its provider
 // terms' in force at its due, else its price's.
 var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
-		COALESCE(f.owner, s.collection_policy) AS owner, d.due_at, COALESCE(t.currency, v.currency, pr.currency) AS currency,
+		COALESCE(f.owner, s.collection_policy) AS owner, d.due_at, COALESCE(t.currency, v.from_currency, s.terms_currency, pr.currency) AS currency,
 		m.occurred_at AS missed_at, m.decision AS miss_reason
 		FROM (SELECT a.merchant_id, a.subscription_id, a.renewal_due_at AS due_at FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL
 			UNION SELECT c.merchant_id, c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c WHERE c.kind = 'renewal_missed') d
@@ -1016,15 +1015,9 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALES
 		LEFT JOIN LATERAL (SELECT a.currency FROM billing.payment_attempts a
 			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at AND a.currency IS NOT NULL
 			ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
-		LEFT JOIN LATERAL (
-			(SELECT pt.currency, 0 AS pick FROM billing.provider_terms pt
-				WHERE pt.merchant_id = d.merchant_id AND pt.subscription_id = d.subscription_id AND pt.from_due_at <= d.due_at
-				ORDER BY pt.from_due_at DESC, pt.version DESC LIMIT 1)
-			UNION ALL
-			(SELECT pt.currency, 1 AS pick FROM billing.provider_terms pt
-				WHERE pt.merchant_id = d.merchant_id AND pt.subscription_id = d.subscription_id
-				ORDER BY pt.from_due_at, pt.version LIMIT 1)
-			ORDER BY pick LIMIT 1) v ON true
+		LEFT JOIN LATERAL (SELECT c.from_currency FROM billing.subscription_changes c
+			WHERE c.merchant_id = d.merchant_id AND c.subscription_id = d.subscription_id AND c.kind = 'terms' AND c.to_due_at > d.due_at
+			ORDER BY c.to_due_at, c.id LIMIT 1) v ON true
 		LEFT JOIN billing.subscription_changes m ON m.merchant_id = d.merchant_id AND m.subscription_id = d.subscription_id
 			AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
 	UNION ALL
@@ -1180,25 +1173,17 @@ const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 // price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
 // each with the scheduled change, or the price migration's move, in force at
 // it.
-const renewalsFrom = `billing.subscriptions s
+var renewalsFrom = `billing.subscriptions s
 		JOIN mrr_now sm ON sm.subscription_id = s.id
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		CROSS JOIN LATERAL (
-			SELECT COALESCE(NULLIF(mo.n, 0), CASE ho.n WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) AS months, ho.n AS hours
-			FROM (SELECT CASE WHEN pr.provider_snapshot ? 'provider_billing_interval_months'
-			        THEN substring(pr.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
-			        ELSE pr.billing_interval_months END AS n) mo,
-			     (SELECT CASE WHEN pr.provider_snapshot ? 'provider_billing_interval_hours'
-			        THEN substring(pr.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer
-			        ELSE pr.billing_interval_hours END AS n) ho) cy
+		CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("pr") + ` cy
 		CROSS JOIN LATERAL generate_series(0, CASE
 			WHEN cy.months > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.months * 2419200))::integer
 			WHEN cy.hours > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.hours * 3600))::integer
 			ELSE 0 END) AS g(k)
 		CROSS JOIN LATERAL (SELECT g.k, s.current_period_ends_at + CASE WHEN cy.months > 0 THEN make_interval(months => cy.months * g.k)
 			ELSE make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
-		LEFT JOIN billing.scheduled_changes sc ON sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
-			AND sc.status = 'scheduled' AND sc.effective_at <= d.due_at
+		LEFT JOIN LATERAL (SELECT s.pending_price_id AS price_id, s.pending_quantity AS quantity WHERE s.pending_effective_at <= d.due_at) sc ON true
 		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON mv.effective_at <= d.due_at
 		LEFT JOIN billing.prices np ON np.merchant_id = s.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
 

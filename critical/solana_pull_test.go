@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -324,6 +326,78 @@ func TestSolanaPulls(t *testing.T) {
 		s.node.SetSOLBalance(s.cranker.PublicKey(), 10_000_000_000)
 		renew()
 		require.Empty(t, lowGas(), "the next signed pull finds it funded and resolves it")
+	})
+	t.Run("OR-J37-S83/a-renewal-is-pulled-once-from-the-subscription-and-its-prices-plan", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		_, sub := s.subscribe(t)
+		// The subscription is its chain record: its program account and wallet;
+		// its plan, owner and treasury are its price's Solana plan.
+		var pda, wallet, plan, owner, treasury string
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT s.rail_subscription_id, s.rail_state ->> 'subscriber_wallet', b.plan_pda, b.configuration ->> 'merchant_address', b.configuration ->> 'treasury' FROM "+
+			pgx.Identifier{s.schema, "subscriptions"}.Sanitize()+" s JOIN "+pgx.Identifier{s.schema, "price_psp_bindings"}.Sanitize()+
+			" b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id WHERE s.id = $1", sub.ID.UUID()).Scan(&pda, &wallet, &plan, &owner, &treasury))
+		require.Equal(t, s.payer.PublicKey().String(), wallet)
+		require.Equal(t, s.cranker.PublicKey().String(), owner)
+		require.Equal(t, s.treasury.PublicKey().String(), treasury)
+		derived, _, err := subscriptions.DeriveSubscriptionPDA(solanago.MustPublicKeyFromBase58(plan), s.payer.PublicKey())
+		require.NoError(t, err)
+		require.Equal(t, derived.String(), pda)
+
+		due := *sub.CurrentPeriodEndsAt
+		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		sends := s.wire.sends()
+		fleet := startFleet(t, s.world)
+		// Two wakes of the period's pull run at once.
+		for _, job := range operationJobs(t, fleet) {
+			_, err := fleet.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
+			require.NoError(t, err)
+		}
+		wakeOperations(t, fleet)
+		s.renewed(t, sub, due.Add(pullMargin).Add(168*time.Hour))
+		settleOperations(t, fleet)
+		require.Equal(t, sends+1, s.wire.sends(), "one pull for the period")
+		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+		var frozenPlan, frozenOwner string
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT payload -> 'agreement' -> 'row' ->> 'plan_pda', payload -> 'agreement' -> 'row' ->> 'merchant_address' FROM "+operations+
+			" WHERE intent_type = 'solana_pull' AND status = 'succeeded'").Scan(&frozenPlan, &frozenOwner))
+		require.Equal(t, plan, frozenPlan, "the pull froze its price's plan")
+		require.Equal(t, owner, frozenOwner)
+		var next string
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT idempotency_key FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending'").Scan(&next))
+		require.Equal(t, fmt.Sprintf("solana_pull:%s:%d", sub.ID.UUID(), due.Add(pullMargin).Add(168*time.Hour).Unix()), next, "the next pull is the subscription's, due at its period end")
+	})
+	t.Run("OR-J37-S84/a-plan-whose-owner-no-listed-cranker-holds-waits-on-its-finding-unpulled", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		_, sub := s.subscribe(t)
+		// The key that owns the plan is no listed cranker's: rotated away.
+		rotated := solanago.NewWallet().PublicKey().String()
+		tag, err := s.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{s.schema, "price_psp_bindings"}.Sanitize()+
+			" SET configuration = jsonb_set(configuration, '{merchant_address}', to_jsonb($1::text)) WHERE rail = 'solana'", rotated)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		due := *sub.CurrentPeriodEndsAt
+		fleet := startFleet(t, s.world)
+		settleOperations(t, fleet)
+		sends := s.wire.sends()
+		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		wakeOperations(t, fleet)
+		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+		require.Eventually(t, func() bool {
+			var blocked bool
+			err := s.pool.QueryRow(t.Context(), "SELECT blocked_by = $1 FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending'", "solana.plan_owner:"+rotated).Scan(&blocked)
+			return err == nil && blocked
+		}, 20*time.Second, 20*time.Millisecond, "the pull waits on the plan's owner")
+		settleOperations(t, fleet)
+		require.Equal(t, sends, s.wire.sends(), "nothing is signed for a plan no listed cranker owns")
+		var severity string
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT severity FROM "+pgx.Identifier{s.schema, "operator_findings"}.Sanitize()+
+			" WHERE finding_type = 'life.block.solana_plan_owner' AND cause_key = $1 AND resolved_at IS NULL", "solana.plan_owner:"+rotated).Scan(&severity))
+		require.Equal(t, "high", severity)
+		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status, "a renewal no cranker can pull is no cancellation")
+		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		require.True(t, s.entitled(t, sub.CustomerID, "chain:paid"))
 	})
 }
 

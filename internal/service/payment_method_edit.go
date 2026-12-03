@@ -35,7 +35,7 @@ var (
 	ErrPaymentMethodEditRefused = errors.New("the payment provider refused the change")
 )
 
-// EditPaymentMethod edits a customer's saved card in place (#1168): its
+// EditPaymentMethod edits a customer's saved card in place: its
 // expiry and billing details, pushed to its holder first, and whether it is
 // kept for one-click reuse. An expiry edit is a card version; the card number
 // never changes.
@@ -75,15 +75,15 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 		}
 
 		if edit.BillingDetails != nil {
-			var metadata map[string]any
-			if err := models.FromJSONB(locked.Metadata, &metadata, "payment_methods.metadata"); err != nil {
-				return err
-			}
-			raw, err := models.ToJSONB(paymentmethods.MergeBillingDetails(metadata, edit.BillingDetails))
+			current, err := models.BillingDetailsFromColumn(locked.BillingDetails)
 			if err != nil {
 				return err
 			}
-			if _, err := q.SetPaymentMethodMetadata(ctx, gen.SetPaymentMethodMetadataParams{MerchantID: mid.UUID(), ID: methodID, Metadata: raw, UpdatedAt: now}); err != nil {
+			raw, err := models.BillingDetailsColumn(models.MergeBillingDetails(current, edit.BillingDetails))
+			if err != nil {
+				return err
+			}
+			if _, err := q.SetPaymentMethodBillingDetails(ctx, gen.SetPaymentMethodBillingDetailsParams{MerchantID: mid.UUID(), ID: methodID, BillingDetails: raw, UpdatedAt: now}); err != nil {
 				return err
 			}
 		}
@@ -119,7 +119,7 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 func (s *Service) pushCardEdit(ctx context.Context, method gen.BillingPaymentMethod, expMonth, expYear int, details *billing.BillingDetails) error {
 	rt := s.rt
 	switch {
-	case method.Custodian == models.CustodianPSP && method.Rail == string(models.RailNMI):
+	case method.Custodian == models.CustodianNMI:
 		client, ok, err := rt.CollectionResolver.ResolveNMIClient(ctx, method.MerchantID, method.PspID)
 		if err != nil || !ok {
 			return fmt.Errorf("%w: %v", paymentmethods.ErrPaymentMethodProviderUnavailable, err)
@@ -140,7 +140,7 @@ func (s *Service) pushCardEdit(ctx context.Context, method gen.BillingPaymentMet
 			return fmt.Errorf("%w: %v", ErrPaymentMethodEditRefused, err)
 		}
 		return nil
-	case method.Custodian == models.CustodianPSP && method.Rail == string(models.RailStripe):
+	case method.Custodian == models.CustodianStripe:
 		service, err := s.stripeAccount(ctx, method)
 		if err != nil {
 			return err
@@ -242,7 +242,7 @@ func (s *Service) reconsentCard(ctx context.Context, customerID, methodID uuid.U
 func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMethod, recurring, unscheduled bool, requestKey string) (map[charge.Agreement]charge.Mandate, error) {
 	out := map[charge.Agreement]charge.Mandate{}
 	switch {
-	case method.Custodian == models.CustodianPSP && method.Rail == string(models.RailNMI):
+	case method.Custodian == models.CustodianNMI:
 		client, ok, err := s.rt.CollectionResolver.ResolveNMIClient(ctx, method.MerchantID, method.PspID)
 		if err != nil || !ok {
 			return nil, fmt.Errorf("%w: %v", paymentmethods.ErrPaymentMethodProviderUnavailable, err)
@@ -270,7 +270,7 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 			out[charge.AgreementUnscheduled] = charge.Mandate{Kind: charge.AgreementUnscheduled, InitialTransactionID: ref}
 		}
 		return out, nil
-	case method.Custodian == models.CustodianPSP && method.Rail == string(models.RailStripe):
+	case method.Custodian == models.CustodianStripe:
 		service, err := s.stripeAccount(ctx, method)
 		if err != nil {
 			return nil, err
@@ -330,23 +330,14 @@ func (s *Service) stripeAccount(ctx context.Context, method gen.BillingPaymentMe
 	return service, nil
 }
 
-// reusePSP is the account a card's reuse consent belongs to: the PSP holding
-// it, or the one PSP routing reaches a custodian's card through.
+// reusePSP is the account a card's reuse consent belongs to: the one routing
+// picks for it (charge.RoutePSP).
 func reusePSP(ctx context.Context, custody *merchants.Service, method gen.BillingPaymentMethod) (uuid.UUID, error) {
-	if method.PspID != nil {
-		return *method.PspID, nil
-	}
-	if method.CustodianID == nil || custody == nil {
+	psp, err := charge.RoutePSP(ctx, custody, method)
+	if errors.Is(err, charge.ErrNoRoute) {
 		return uuid.Nil, ErrPaymentMethodEditUnsupported
 	}
-	psps, err := custody.CustodianRoutePSPs(ctx, billing.MerchantID(method.MerchantID), method.Rail, *method.CustodianID)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if len(psps) != 1 {
-		return uuid.Nil, ErrPaymentMethodEditUnsupported
-	}
-	return psps[0], nil
+	return psp, err
 }
 
 func trimmedValue(s *string) string {

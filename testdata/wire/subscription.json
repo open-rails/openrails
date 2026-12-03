@@ -69,7 +69,6 @@
   "current_period_ends_at": "2026-09-16T00:00:00.123456789Z",
   "canceled_at": null,
   "cancel_type": null,
-  "cancel_feedback": null,
   "resumable": false,
   "cancel_scheduled": false,
   "cancel_mode": "reversible",

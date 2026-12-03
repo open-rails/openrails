@@ -10,30 +10,30 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
-	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // Every OpenRails-owned table has an explicit decision. These are deployment/operations
 // data or unsupported opaque evidence, not additional archive row profiles.
 var excludedTables = map[string]string{
-	"eventlog_events":       "retained deployment facts; readers resynchronize at the destination",
-	"eventlog_streams":      "deployment cursor identity; never import source cursors",
-	"destructive_actions":   "deployment command admissions; never imported, re-exported or reset by merchant restore",
-	"destructive_holds":     "deployment incident authority and clears; never imported or reset by merchant restore",
-	"maintenance_runs":      "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
-	"notification_versions": "the inbox queue's notice versions, by recipient: the destination's queue numbers past them by its clock",
-	"merchants":             "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
-	"run_leases":            "deployment-wide leases on running work; the destination's runs take their own",
-	"solana_crankers":       "the deployment's Solana cranker pins",
-	"book_identity":         "the deployment's database and event store identity",
-	"psp_sync_state":        "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
+	"eventlog_events":     "retained deployment facts; readers resynchronize at the destination",
+	"eventlog_streams":    "deployment cursor identity; never import source cursors",
+	"destructive_actions": "deployment command admissions; never imported, re-exported or reset by merchant restore",
+	"destructive_holds":   "deployment incident authority and clears; never imported or reset by merchant restore",
+	"maintenance_runs":    "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
+	"merchants":           "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
+	"replicas":            "the processes running OpenRails on this database; the destination's register their own",
+	"book_identity":       "the deployment's database and event store identity",
+	"psp_sync_state":      "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
 	"usage_deliveries":         "outstanding event-store delivery: an archive requires a complete usage snapshot",
 	"leases":                   "gate leases: a live one refuses the archive, and gates sync new ones at the destination",
 	"usage_holds":              "live gates' usage holds: a live lease refuses the archive, and gates hold afresh at the destination",
@@ -41,20 +41,14 @@ var excludedTables = map[string]string{
 	"idempotency_keys":         "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":        "presentation",
 	delivery.Table:             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
-	"provisioning_tokens":      "credentials; the destination mints its own",
 	"carts":                    "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
-	"operation_log":            "the source deployment's record of the provider operations it ran: operator evidence, never moved",
 	"operator_findings":        "operator observations",
 	"operator_finding_records": "operator observations: the records a finding affects",
 	"stored_card_checks":       "derived: re-planned from subscriptions",
 	"psp_reads":                "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
-	"solana_pay_references":    "transient Solana Pay watch state; pending references refuse the archive",
-	"solana_pay_receipts":      "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
-	"imports":                       "import working state: the destination imports its book and pulls its PSPs again",
-	"import_records":                "import working state: what each source id landed as; the destination imports again",
-	"provider_catalog_objects":      "provider observations; the destination observes again",
-	"parked_provider_subscriptions": "converge working state: the next provider event parks again",
+	"imports":        "import working state: the destination imports its book and pulls its PSPs again",
+	"import_records": "import working state: what each source id landed as; the destination imports again",
 }
 
 // Explicit exclusions cover only these reviewed columns. A later column is
@@ -66,9 +60,8 @@ var excludedColumns = map[string]string{
 	"destructive_holds":        "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",
 	"maintenance_runs":         "merchant_id id kind actor psp_id started_at finished_at status coverage expected_rows affected note summary inventory_manifest inventory_total_rows",
 	"book_identity":            "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
-	"run_leases":               "key holder expires_at claimed_at",
-	"solana_crankers":          "name public_key pinned_at",
-	"merchants":                "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at manifest_bound_at",
+	"replicas":                 "id version redis redis_since event_store merchant_configs merchant_config_default public_url started_at seen_at",
+	"merchants":                "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed first_pull_completed_at manifest_bound_at cancel_window_started_at cancels_in_window",
 	"psp_sync_state":           "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"webhook_health_daily":     "merchant_id psp_id custodian_id day_at rejected drift",
 	"usage_deliveries":         "merchant_id id lease_id customer_ids events created_at",
@@ -79,29 +72,21 @@ var excludedColumns = map[string]string{
 	"carts":                    "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":        "merchant_id layout updated_at updated_by",
 	delivery.Table:             "scope_id id subject_id source_id category channel status attempts last_error_code address sent_at created_at updated_at",
-	"provisioning_tokens":      "merchant_id id name declared token_sha256 last_used_at created_at",
-	"notification_versions":    "recipient id version",
-	"operation_log":            "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",
 	"stored_card_checks":       "merchant_id payment_method_id due_at",
-	"psp_reads":                "merchant_id subscription_id psp_id reason due_at attempts last_read_at last_error created_at updated_at",
+	"psp_reads":                "merchant_id subscription_id psp_id reasons due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":                  "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":           "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end applied_as_of created_at updated_at",
-	"solana_pay_references":    "merchant_id reference collection_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
-	"solana_pay_receipts":      "merchant_id reference signature collection_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
 	"operator_findings":        "id merchant_id finding_type rail psp_id cause_key severity requires_review recommended_action last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id episode opened_at previous_resolved_at alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by",
 	"operator_finding_records": "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
-
-	"provider_catalog_objects":      "merchant_id psp_id kind ref product_ref name active deleted_at amount currency billing_interval_hours billing_interval_months observed_at observed_via created_at updated_at",
-	"parked_provider_subscriptions": "merchant_id id psp_id rail subscription_ref reason price_ref customer_ref import_owned evidence parked_at last_seen_at released_at released_by",
 }
 
 // Omitted columns are either reconstructed by PostgreSQL, deployment
 // credential watermarks, or explicitly excluded raw/operational
 // data. A new unclassified column fails closed even when currently empty.
 var omittedColumns = map[string]string{
-	// Sign-ins and the directory's copy belong to the source deployment.
-	// The customer signs in and the directory provisions again at the destination.
-	"customers": "signed_in_at contact_email contact_display_name contact_user_name contact_active contact_provisioned_at contact_directory_updated_at contact_updated_at",
+	// Sign-ins and the kept contacts belong to the source deployment. At the
+	// destination the customer signs in again and an import declares them.
+	"customers": "signed_in_at contact_email contact_display_name contact_user_name contact_directory_updated_at contact_updated_at",
 	// How many transactions a daily read answered is the source's own read;
 	// the destination's first daily read counts its own.
 	"psp_refresh_watermarks": "rows_read",
@@ -110,12 +95,18 @@ var omittedColumns = map[string]string{
 	// live is generated from environment.
 	"psps": "credentials_validated_at webhook_endpoint_id webhook_digest credential_fingerprint credential_duplicate_at live",
 	// unverified_reason is our read evidence: the restored row awaits its
-	// provider until the destination reads it.
-	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason",
+	// provider until the destination reads it. card_subscription follows from
+	// rail and collection_policy.
+	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason card_subscription",
 	// The breaker's sent attempt and admission: the destination's breaker
-	// counts its own. An approval is the source operator's: the destination's
-	// approves anew. A cause is the source's: the destination's gates decide.
-	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by admitted_at blocked_by",
+	// counts its own. An approval or cancel is the source operator's (a
+	// canceled row's reason still names it): the destination's decides anew.
+	// A cause is the source's: the destination's gates decide. A claim
+	// token fences the source's executors only.
+	"provider_intents": "claim_token destructive_action_id sent_attempt approved_at approved_by approval_reason canceled_at canceled_by cancel_reason admitted_at blocked_by",
+	// What a read of the provider last saw of a bound plan or price: the
+	// destination's reads see it again.
+	"price_psp_bindings": "provider_retired_at provider_seen_at",
 	// The earned tier is evaluated from the payments restored
 	// (paymentlog.Rebuild); the destination checks and tells its own alerts.
 	"money_accounts": "earned_tier tier_next_at tier_rules_generation low_alerted_at depleted_alerted_at",
@@ -125,8 +116,8 @@ var omittedColumns = map[string]string{
 
 // derivedColumns are omitted columns a restored row still states, set as
 // their writers set them (derive).
-var derivedColumns = map[string]string{
-	"subscriptions": "unverified_reason",
+var derivedColumns = map[string][]contract.Column{
+	"subscriptions": {{Name: "unverified_reason", Type: "text"}, {Name: "card_subscription", Type: "boolean"}},
 }
 
 func checkSchema(ctx context.Context, tx pgx.Tx) error {
@@ -206,20 +197,24 @@ func CheckColumns(table string, columns []SchemaColumn) error {
 	for _, name := range strings.Fields(excludedColumns[table]) {
 		wanted[name] = ""
 	}
-	omitted, derived := strings.Fields(omittedColumns[table]), strings.Fields(derivedColumns[table])
+	omitted, derived := strings.Fields(omittedColumns[table]), map[string]string{}
+	for _, d := range derivedColumns[table] {
+		derived[d.Name] = d.Type
+	}
 	refuse := func(format string, name string) error {
 		return &Error{Code: "unsupported_state", Table: table, Err: fmt.Errorf(format, name)}
 	}
 	for _, c := range columns {
 		typ, decided := wanted[c.Name]
+		dtyp, derives := derived[c.Name]
 		switch {
-		case decided && typ != "" && typ != c.Type:
+		case decided && typ != "" && typ != c.Type, derives && dtyp != c.Type:
 			return refuse("column type changed: %s", c.Name)
 		case decided:
 			delete(wanted, c.Name)
 		case !slices.Contains(omitted, c.Name):
 			return refuse("unclassified column: %s", c.Name)
-		case c.Required && !slices.Contains(derived, c.Name):
+		case c.Required && !derives:
 			return refuse("required column neither archived nor derived: %s", c.Name)
 		}
 	}
@@ -276,23 +271,34 @@ type rowCheck struct{ table, predicate string }
 
 // preflightChecks are states the archive cannot carry.
 var preflightChecks = []rowCheck{
-	{"collection_attempts", "status NOT IN ('succeeded','failed','expired','canceled')"},
 	// A request still running under a live claim has an outcome the archive
-	// would miss; settled, failed and lapsed claims are not moved (#1099).
+	// would miss; settled, failed and lapsed claims are not moved.
 	{"idempotency_keys", "status='processing' AND lease_expires_at > now()"},
-	// Money awaiting a transfer, or received and not yet refunded or
-	// resolved, stays with the deployment that watches the chain (#1086).
-	{"solana_pay_references", "status='pending'"},
-	{"solana_pay_receipts", "review_reason IS NOT NULL AND disposition <> 'duplicate' AND resolved_at IS NULL"},
+	// Solana Pay money received and not credited, until a person settles it,
+	// stays with the deployment that watches the chain; money awaited is a
+	// waiting collection (below).
+	{"operator_finding_records", "cleared_at IS NULL AND finding_type = 'consistency.ledger.unbooked' AND subject_key LIKE 'solana-pay:%'"},
 	// A Solana pull scheduled ahead and never attempted moves with its
 	// subscription; restore queues its wake.
-	{"provider_intents", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
+	{"provider_intents", "status IN ('pending','in_flight','requires_action','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payments", "status='pending'"},
 	{"usage_deliveries", "TRUE"},
 	// A live gate lease's usage holds claim capacity the archive would drop.
 	{"leases", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.LeaseLifetime/time.Second))},
 	{"webhook_events", "completed_at IS NULL"},
+	// A provider fact kept for its cause (an orphan) is no read's to restore:
+	// the archive refuses until its cause is fixed or a person discards it.
+	{"operator_finding_records", "cleared_at IS NULL AND finding_type = ANY(" + orphanTypes + ")"},
 }
+
+// orphanTypes are the kept provider facts' finding types as an SQL array.
+var orphanTypes = func() string {
+	types := make([]string, 0, len(blocks.OrphanFindingTypes()))
+	for _, t := range blocks.OrphanFindingTypes() {
+		types = append(types, "'"+t+"'")
+	}
+	return "ARRAY[" + strings.Join(types, ",") + "]::text[]"
+}()
 
 func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 	if err := destructiveArchiveBarrier(ctx, tx, id); err != nil {
@@ -372,23 +378,23 @@ var referenceChecks = []rowCheck{
 
 	{"provider_intents", `intent_type='nmi_vault_delete' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
-           (m.custodian='psp' AND m.psp_id=provider_intents.psp_id AND m.rail_customer_ref=provider_intents.payload->>'rail_customer_ref' AND
-            NOT COALESCE(m.park_reason LIKE 'removed:%',false) AND
+           (m.custodian='nmi' AND m.psp_id=provider_intents.psp_id AND m.rail_customer_ref=provider_intents.payload->>'rail_customer_ref' AND
+            NOT EXISTS(SELECT 1 FROM billing.provider_intents e WHERE e.merchant_id=$1 AND e.idempotency_key='payment_method_delete:' || m.id::text AND e.status='succeeded') AND
             (provider_intents.payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR m.rail_method_ref=provider_intents.payload->>'rail_method_ref')))
           AND NOT (m.id::text=provider_intents.payload->>'payment_method_id'
             AND m.customer_id::text=provider_intents.payload->>'user_id'
-            AND m.custodian='psp' AND m.rail='nmi' AND m.psp_id=provider_intents.psp_id
+            AND m.custodian='nmi' AND m.psp_id=provider_intents.psp_id
             AND COALESCE(m.rail_customer_ref,'')=COALESCE(provider_intents.payload->>'rail_customer_ref','')
             AND COALESCE(m.rail_method_ref,'')=COALESCE(provider_intents.payload->>'rail_method_ref','')
             AND m.status IN ('removed','closed','replaced')
-            AND m.park_reason IS NOT DISTINCT FROM ('removed:' || provider_intents.id::text)))`},
+            AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text))`},
 	{"provider_intents", `intent_type='platform_method_delete' AND NOT EXISTS (
  SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1
  AND m.id::text=provider_intents.payload->>'payment_method_id'
  AND m.customer_id::text=provider_intents.payload->>'customer_id'
  AND m.custodian='platform' AND m.custodian_id=provider_intents.custodian_id
  AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
- AND m.park_reason IN ('delete:' || provider_intents.id::text, 'removed:' || provider_intents.id::text)
+ AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text
  AND m.status IN ('removed','closed','replaced'))`},
 	{"provider_intents", `intent_type='hyperswitch_method_delete' AND
           (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=provider_intents.payload->>'customer_id') OR
@@ -401,7 +407,7 @@ var referenceChecks = []rowCheck{
                AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
                AND m.rail_customer_ref=provider_intents.payload->'instrument'->>'rail_customer_ref'
                AND m.status IN ('removed','closed','replaced')
-               AND m.park_reason IS NOT DISTINCT FROM ('removed:' || provider_intents.id::text))))`},
+               AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text)))`},
 	// Restore preserves historical denormalized tiers, but a live subscription
 	// must still agree with its product, as required by the ordinary tier
 	// derivation and product-update guards. Include remaining paid access.
@@ -411,25 +417,25 @@ var referenceChecks = []rowCheck{
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.usage_card_prints p WHERE p.merchant_id=$1 AND p.print=usage_totals.print)`},
 	{"usage_receipts", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_receipts.customer_id)`},
-	{"balance_transactions", `source_id LIKE 'order_collection:%' AND
+	{"balance_transactions", `source_id LIKE 'invoice_collection:%' AND
 	 (source<>'invoice_charge' OR operation<>'invoice_payment' OR type<>'owed_payment' OR
 	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1
 	 AND a.id=balance_transactions.payment_id
 	 AND a.customer_id=balance_transactions.customer_id AND a.invoice_id=balance_transactions.invoice_id
 	 AND a.currency=balance_transactions.currency AND a.reversal_kind IS NULL))`},
-	// A settled Solana pull is one signed transaction: its operation and its
-	// attempt hold the same fenced execution, on the invoice its bill records.
+	// A settled Solana pull is one signed transaction: the operation that
+	// fenced its execution is the collection of the invoice its bill records.
 	{"invoices", `source_kind = 'solana_pull' AND EXISTS (
  SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.result_evidence ? 'execution')
  AND NOT EXISTS (
- SELECT 1 FROM billing.provider_intents i JOIN billing.collection_attempts a ON a.merchant_id=i.merchant_id
- AND a.id::text=i.result_evidence->'execution'->>'attempt_id'
+ SELECT 1 FROM billing.provider_intents i
  WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.intent_type='solana_pull' AND i.psp_id=invoices.psp_id
- AND a.rail_state->'solana_execution'=i.result_evidence->'execution'
- AND a.invoice_id=invoices.id AND a.psp_id=invoices.psp_id)`},
+ AND i.invoice_id=invoices.id AND i.transaction_id=i.result_evidence->'execution'->>'signature')`},
 	{"provider_intents", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=provider_intents.subscription_id))
 	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=provider_intents.payment_id))
-	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))`},
+	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))
+	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=provider_intents.invoice_id))
+	 OR (checkout_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id=$1 AND c.id=provider_intents.checkout_session_id))`},
 }
 
 func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
@@ -445,13 +451,16 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID) e
 	if err := validateSaleReferences(ctx, tx, id); err != nil {
 		return err
 	}
-	// Stored platform cards require a custody export. Erased cards retain their billing history.
-	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", `custodian='platform' AND status<>'removed' AND NOT (
- status IN ('closed','replaced') AND EXISTS (
+	// Stored platform cards require a custody export. A card leaves the vault
+	// only by its removal's confirmed erasure, or as one the vault reported gone
+	// (removed with no removal at all). Erased cards retain their billing history.
+	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", `custodian='platform' AND NOT EXISTS (
  SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
- AND d.idempotency_key IN ('platform_method_delete:' || payment_methods.id::text, 'manual:platform_method_delete:' || payment_methods.id::text)
- AND d.intent_type='platform_method_delete' AND d.status='succeeded'
- AND payment_methods.park_reason IN ('delete:' || d.id::text, 'removed:' || d.id::text)))`); err != nil {
+ AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text
+ AND d.intent_type='platform_method_delete' AND d.status='succeeded')
+ AND NOT (status='removed' AND NOT EXISTS (
+ SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
+ AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text))`); err != nil {
 		return err
 	}
 	cardCaptureInvalid, err := gen.New(tx).CountInvalidPaymentMethodCaptureReferences(ctx, id.UUID())

@@ -71,13 +71,10 @@ var (
 	needEvents           = Pair{billing.MerchantEventsRead, billing.RootEventsRead}
 	needInvoices         = Pair{billing.MerchantInvoicesManage, billing.RootInvoicesManage}
 	needCheckoutSessions = Pair{billing.MerchantCheckoutSessionsManage, billing.RootCheckoutSessionsManage}
-
-	needProvisioningRead = Pair{billing.MerchantProvisioningRead, billing.RootProvisioningRead}
-	needProvisioning     = Pair{billing.MerchantProvisioningManage, billing.RootProvisioningManage}
 )
 
 // Needs is the pair a route checks: a staff route's own, else its group's
-// (and level's); a programmatic or provisioning route's own; none for any
+// (and level's); a programmatic route's own; none for any
 // other route.
 func (r Route) Needs() Pair {
 	if r.Staff() && r.Permission != (Pair{}) {

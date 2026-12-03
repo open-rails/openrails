@@ -74,7 +74,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		require.Equal(t, "refused", refunds[0].(map[string]any)["refund"])
 		require.Contains(t, refunds[0].(map[string]any)["error"], "refund it at CCBill", "the operator refunds it at CCBill")
 		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "intent_type = 'ccbill_cancel_subscription'"))
-		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "transaction_id = '0812233445566778851' AND refunded_payment_id IS NULL"))
+		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "transaction_id = '812233445566778851' AND refunded_payment_id IS NULL"))
 		require.Zero(t, recoveryCount(t, a.world, "payments", "refunded_payment_id IS NOT NULL"), "nothing is refunded here")
 
 		canceled, err := a.alpha.GetSubscription(t.Context(), dup.ID)

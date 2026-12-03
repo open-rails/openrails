@@ -15,33 +15,41 @@ import (
 )
 
 // UsageReader is every read of what usage used that a view makes: the
-// customer's money standing (with its pending usage) and a limit's use in a
-// window. Views read nothing of usage but through it.
+// customer's money standing (with its pending usage), what other gates hold
+// of it, and a limit's use in a window. Views read nothing of usage but
+// through it.
 type UsageReader interface {
 	// Capacity is the customer's money in a currency: its balance, pending
 	// usage and running-charge accrual.
 	Capacity(ctx context.Context, customer uuid.UUID, currency string) (money.AdmissionCapacity, error)
+	// BalanceHeld is what other live gates' usage holds claim of the
+	// customer's balance in a currency.
+	BalanceHeld(customer uuid.UUID, currency string) int64
 	// Limit is where a claim's limit stands in its window and, were it
 	// refused now, when it resets.
 	Limit(ctx context.Context, customer uuid.UUID, c limits.Claim) (limits.Standing, *time.Time, error)
 }
 
 // storeUsage answers a sync's views in batches: every viewed customer's
-// money is read at once (prefetch, PostgreSQL alone), and their limit rows at
-// once on the first limit read (PostgreSQL in the views' snapshot, then the
-// event store).
+// money and balance holds are read at once (prefetch, PostgreSQL alone), and
+// their limit rows at once on the first limit read (PostgreSQL in the views'
+// snapshot, then the event store).
 type storeUsage struct {
 	v       *viewing
 	store   *eventstore.Store
 	caps    map[viewKey]money.AdmissionCapacity
+	held    map[viewKey]int64
 	failed  map[viewKey]error
 	loaded  map[uuid.UUID][]eventstore.LimitRow
 	pending map[uuid.UUID]bool
 }
 
-// prefetch reads the money of every customer and currency the views name.
+// prefetch reads the money of every customer and currency the views name,
+// and what other live gates hold of it, in the views' snapshot: a sync that
+// settles usage drops its hold in the same commit, so the two are never both
+// counted or both missed.
 func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
-	u.caps, u.failed = map[viewKey]money.AdmissionCapacity{}, map[viewKey]error{}
+	u.caps, u.held, u.failed = map[viewKey]money.AdmissionCapacity{}, map[viewKey]int64{}, map[viewKey]error{}
 	ids := make([]uuid.UUID, 0, len(keys))
 	for _, k := range keys {
 		ids = append(ids, k.customer)
@@ -71,6 +79,14 @@ func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
 		}
 		byCurrency[k.currency] = append(byCurrency[k.currency], k.customer)
 	}
+	held, err := v.q.ListBalanceHeld(ctx, gen.ListBalanceHeldParams{MerchantID: v.run.merchant, CustomerIds: ids,
+		LeaseLiveSince: limits.LeaseLiveSince(v.run.now), ExceptLease: &v.run.lease.ID})
+	if err != nil {
+		return err
+	}
+	for _, h := range held {
+		u.held[viewKey{h.CustomerID, h.Currency}] = h.Held
+	}
 	for _, currency := range currencies {
 		caps, failed, err := v.money.ViewCapacities(ctx, v.q, byCurrency[currency], currency)
 		if err != nil {
@@ -89,6 +105,10 @@ func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
 func (u *storeUsage) Capacity(_ context.Context, customer uuid.UUID, currency string) (money.AdmissionCapacity, error) {
 	k := viewKey{customer, currency}
 	return u.caps[k], u.failed[k]
+}
+
+func (u *storeUsage) BalanceHeld(customer uuid.UUID, currency string) int64 {
+	return u.held[viewKey{customer, currency}]
 }
 
 func (u *storeUsage) Limit(ctx context.Context, customer uuid.UUID, c limits.Claim) (limits.Standing, *time.Time, error) {

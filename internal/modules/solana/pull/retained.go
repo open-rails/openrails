@@ -19,7 +19,7 @@ func ValidateRetained(op gen.BillingProviderIntent) error {
 	if err != nil {
 		return err
 	}
-	if op.IdempotencyKey != solanasubs.PullKey(p.RowID, p.NextPullAt) {
+	if op.IdempotencyKey != solanasubs.PullKey(*op.SubscriptionID, p.NextPullAt) {
 		return errors.New("solana pull key names another episode")
 	}
 	if p.Agreement != nil {

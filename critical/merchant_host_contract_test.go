@@ -26,7 +26,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -267,7 +266,50 @@ func TestMerchantHost(t *testing.T) {
 		require.True(t, bound["operator-shop"], "an operator's merchant without a user owner is bound")
 		require.True(t, bound["fresh-shop"], "a merchant the manifest creates is bound")
 	})
-	t.Run("OR-J32-S16/a-manifest-apply-converges-an-existing-merchants-trusted-application-added-changed-and-removed", func(t *testing.T) {
+	t.Run("OR-J32-S16/a-one-off-command-never-applies-the-manifest-to-a-merchant-a-user-claimed", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+		})
+		keys := staffKeys(t)
+		users := filepath.Join(t.TempDir(), "users.yaml")
+		require.NoError(t, os.WriteFile(users, []byte(`users:
+  - email: claimer@critical.invalid
+    username: claimer
+    email_verified: true
+    password: { plaintext: "Seeded-member-7", enforce: true }
+`), 0o600))
+		out, err := staffCLI(t, w, keys, nil, "push-auth-bootstrap", "--file", users).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		var claimer string
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{w.schema + "_auth", "users"}.Sanitize()+" WHERE email = 'claimer@critical.invalid'").Scan(&claimer))
+		out, err = staffCLI(t, w, keys, nil, "merchants", "create", "claimed-shop", "--owner-user-id", claimer).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+
+		dir := t.TempDir()
+		manifest := filepath.Join(dir, "merchant.yaml")
+		require.NoError(t, os.WriteFile(manifest, []byte("version: 1\nmerchants:\n  claimed-shop:\n    display_name: Declared Shop\n"), 0o600))
+		catalogFile := filepath.Join(dir, "catalog.yaml")
+		require.NoError(t, os.WriteFile(catalogFile, []byte(`schema_version: 1
+products:
+  claimed-course:
+    display_name: Claimed course
+    entitlements: ["course:claimed"]
+    prices:
+      purchase:
+        kind: fixed
+        fixed:
+          amount: 4.99 USD
+          access_duration: forever
+`), 0o600))
+		out, err = staffCLI(t, w, keys, nil, "catalog", "apply", catalogFile, "--merchant", "claimed-shop", "--merchant-manifest", manifest).CombinedOutput()
+		require.Error(t, err, "a one-off reads no manifest entry into a merchant a user claimed: %s", out)
+		require.Contains(t, string(out), "the manifest has not bound this merchant", "%s", out)
+		var products int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "products"}.Sanitize()+" p JOIN "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" m ON m.id = p.merchant_id WHERE m.slug = 'claimed-shop'").Scan(&products))
+		require.Zero(t, products, "nothing ran under the manifest's configuration")
+	})
+	t.Run("OR-J32-S18/a-manifest-apply-converges-an-existing-merchants-trusted-application-added-changed-and-removed", func(t *testing.T) {
 		w := newWorld(t)
 		t.Cleanup(func() {
 			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
@@ -380,6 +422,39 @@ func TestMerchantHost(t *testing.T) {
 		w.command(t, map[string]any{"Op": "host-find", "ID": "verified-shop"}, &found)
 		require.Equal(t, claimed.MerchantID, found.ID)
 	})
+	t.Run("OR-J32-S17/claims-hold-no-pooled-connection-and-an-unverified-email-takes-no-lock", func(t *testing.T) {
+		w := newStandaloneWorld(t, func(s map[string]any) { s["MerchantCreation"], s["PoolMaxConns"] = true, 6 })
+		var claims []billing.ProvisionMerchantParams
+		for i := range 12 {
+			var owner string
+			w.command(t, map[string]any{"Op": "host-user", "ID": fmt.Sprintf("crowd-%d@critical.invalid", i), "Account": "verified"}, &owner)
+			claims = append(claims, billing.ProvisionMerchantParams{Slug: fmt.Sprintf("crowd-shop-%d", i), OwnerUserID: owner})
+		}
+		type outcome struct {
+			Result *billing.ProvisionMerchantResult
+			Error  string
+		}
+		var crowd []outcome
+		w.command(t, map[string]any{"Op": "host-concurrent-provisions", "Body": claims}, &crowd)
+		require.Len(t, crowd, 12)
+		for _, result := range crowd {
+			require.Empty(t, result.Error, "twelve users' claims at once on a six-connection pool all complete")
+			require.True(t, result.Result.Created)
+		}
+		var unverified string
+		w.command(t, map[string]any{"Op": "host-user", "ID": "hasty@critical.invalid"}, &unverified)
+		claims = nil
+		for i := range 4 {
+			claims = append(claims, billing.ProvisionMerchantParams{Slug: fmt.Sprintf("hasty-shop-%d", i), OwnerUserID: unverified})
+		}
+		var hasty []outcome
+		w.command(t, map[string]any{"Op": "host-concurrent-provisions", "Body": claims}, &hasty)
+		require.Len(t, hasty, 4)
+		for _, result := range hasty {
+			require.Contains(t, result.Error, "verified email", "the email is checked before the user's lock")
+			require.NotContains(t, result.Error, "in progress")
+		}
+	})
 	t.Run("OR-J32-S11/deleting-a-merchant-deletes-its-permission-group", func(t *testing.T) {
 		w := newStandaloneWorld(t)
 		merchants := pgx.Identifier{w.schema, "merchants"}.Sanitize()
@@ -451,16 +526,14 @@ func TestMerchantHost(t *testing.T) {
 		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
 		require.NoError(t, err)
 		merchant := a.alpha.MerchantID().UUID()
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` (merchant_id, actor, source, object_type, object_id, action, changes, rail, psp_id)
-			VALUES ($1, 'system', 'intent', 'provider_intent', 'op_purged', 'attempting', '{"version": 1}', 'stripe', $2)`, merchant, psp.ID.UUID())
-		require.NoError(t, err)
 		customer, method, checkout := uuid.New(), uuid.New(), uuid.New()
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
 			" (merchant_id, id) VALUES ($1, $2)", merchant, customer)
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+`
-			(merchant_id, id, customer_id, rail, psp_id, custodian, charge_via, status, rail_method_ref)
-			VALUES ($1, $2, $3, 'stripe', $4, 'psp', 'pan_proxy', 'active', 'pm_checkout_purge')`,
+			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref)
+			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_checkout_purge' FROM `+pgx.Identifier{a.schema, "custodians"}.Sanitize()+` c
+			WHERE c.merchant_id = $1 AND c.psp_id = $4`,
 			merchant, method, customer, psp.ID.UUID())
 		require.NoError(t, err)
 		checkouts := pgx.Identifier{a.schema, "checkout_sessions"}.Sanitize()
@@ -510,17 +583,13 @@ func TestMerchantHost(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payment_method_id IS NULL FROM "+checkouts+
 			" WHERE merchant_id=$1 AND id=$2", merchant, checkout).Scan(&unlinked))
 		require.True(t, unlinked, "the abandoned checkout survives without the purged card")
-		require.Equal(t, 1, inventory.RowCounts["operation_log"])
-		var logged int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+" WHERE merchant_id=$1", merchant).Scan(&logged))
-		require.Zero(t, logged, "the purge deletes the operations history its guard refuses anyone else")
 		var deleted bool
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT deleted_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id=$1", merchant).Scan(&deleted))
 		require.True(t, deleted, "the purge tombstones the merchant")
 		require.NotEmpty(t, documents(), "the cleanup waits for a worker")
 
 		fleet := hostFleet(t, a.world)
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		run := func() string {
 			var status string
@@ -575,19 +644,15 @@ func TestMerchantHost(t *testing.T) {
 		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage_away TO "+store+".limit_usage"))
 
 		fleet := hostFleet(t, a.world)
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool {
 			return rows("usage_events", "limit_usage", "usage_history") == 0
 		}, 60*time.Second, 200*time.Millisecond, "the job queued with the purge deletes the merchant's usage from the store")
 	})
-	t.Run("OR-J32-S06/purge-removes-the-directory-copy-and-its-tokens", func(t *testing.T) {
+	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
 		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
-		require.NoError(t, err)
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": uuid.NewString(), "userName": "purged-contact", "displayName": "Purged Contact"}
-		status, raw := a.request(t, "POST", "/v1/app/scim/v2/Users", token.Token, user)
-		require.Equal(t, 201, status, string(raw))
+		keptCustomer(t, a, "purged-contact")
 		rows := func(table string) int {
 			t.Helper()
 			var n int
@@ -603,7 +668,6 @@ func TestMerchantHost(t *testing.T) {
 		}
 		require.Equal(t, 1, contacts())
 		customers := rows("customers")
-		require.Equal(t, 1, rows("provisioning_tokens"))
 		enableLifecycleMaintenance(t, a)
 		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
 		purge := func(out any, args ...string) error {
@@ -619,13 +683,11 @@ func TestMerchantHost(t *testing.T) {
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		require.Equal(t, 1, inventory.RowCounts["customer_contacts"], "the inventory counts the directory's copy")
-		require.Equal(t, 1, inventory.RowCounts["provisioning_tokens"])
+		require.Equal(t, 1, inventory.RowCounts["customer_contacts"], "the inventory counts the kept contacts")
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)))
-		require.Zero(t, contacts(), "the merchant's copy of its directory goes with it")
+		require.Zero(t, contacts(), "the merchant's kept contacts go with it")
 		require.Equal(t, customers, rows("customers"), "the customer identities remain")
-		require.Zero(t, rows("provisioning_tokens"), "and the tokens its directory pushed with")
 	})
 	t.Run("OR-J32-S08/cli-create-sets-the-display-name-vault-holds", func(t *testing.T) {
 		w := newWorld(t)

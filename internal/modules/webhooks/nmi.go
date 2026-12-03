@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/disputes"
@@ -21,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/alerting"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 
@@ -36,6 +38,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -609,12 +612,14 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		return nil, meta, nil
 	}
 	r := rows[0]
-	// One customer's charge only: their unreversed charge nearest the day
-	// unless another ties with it, or their one candidate when none is left
-	// to reverse.
-	otherCustomer := r.CustomerCandidates != r.Candidates
-	tied := r.Unreversed && len(rows) > 1 && rows[1].Unreversed && rows[1].DayDistance == r.DayDistance
-	if otherCustomer || tied || (!r.Unreversed && r.Candidates != 1) {
+	// A sole candidate matches. Among one customer's several identical
+	// charges, nearness is no evidence of which one the cardholder disputed:
+	// the unreversed charge matches only when it is the one candidate inside
+	// the chargeback's own day, or when every candidate is one subscription's
+	// charge, whose chargeback ends that subscription whichever it is.
+	matched := r.Candidates == 1 ||
+		(r.CustomerCandidates == r.Candidates && r.Unreversed && (r.OneSubscription || (r.SameDay == 1 && r.DayDistance == 0)))
+	if !matched {
 		meta["reconciliation_status"] = "ambiguous"
 		meta["candidate_count"] = r.Candidates
 		return nil, meta, nil
@@ -936,7 +941,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 				if reasonDisplay == "" {
 					reasonDisplay = strings.TrimSpace(cb.Reason)
 				}
-				feedback := fmt.Sprintf(
+				reason := fmt.Sprintf(
 					"CHARGEBACK: %s (Code: %s, Dispute: %s)",
 					reasonDisplay,
 					reasonCodeDisplay,
@@ -949,7 +954,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 					Rail:           &proc,
 					SubscriptionID: &subscriptionID,
 					CancelType:     models.CancelTypeChargeback,
-					Reason:         &feedback,
+					Reason:         &reason,
 				}
 				if subProcID != "" {
 					params.RailSubscriptionID = &subProcID
@@ -1237,13 +1242,17 @@ func (s *NMIWebhookService) handleVoidSuccess(ctx context.Context) error {
 				}
 			}
 		} else {
-			// The void may race the sale webhook: a retryable error (NMI
-			// redelivers on non-2xx) applies it once the sale lands.
+			// The void may race the sale webhook: it applies once the sale is
+			// recorded.
 			if body, perr := s.parseTransactionEventBody(); perr == nil && quietUnknownObject(ctx, s.Log, s.DB, nmiBookID(body.MerchantDefinedFields), txnID) {
 				return nil
 			}
-			s.Log.WarnContext(ctx, "Unable to resolve original payment for NMI void", "transaction_id", txnID)
-			return fmt.Errorf("unable to resolve original payment for NMI void transaction %q", txnID)
+			psp, err := db.RequirePSPID(ctx)
+			if err != nil {
+				return err
+			}
+			// Kept as its ids and amounts, never its billing details.
+			return keepEvent(ctx, s.DB, blocks.ChargeUnknown(psp, txnID), s.Rail, string(s.Data.EventType), s.Data.EventID, body, s.now())
 		}
 	}
 

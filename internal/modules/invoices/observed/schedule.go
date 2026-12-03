@@ -3,6 +3,7 @@ package observed
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -10,9 +11,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -33,10 +36,11 @@ type Terms struct {
 	Hours, Months int
 }
 
-// AcceptTerms records the terms as the subscription's next version, under
-// source. Versions are immutable and accepted in order: a second confirmed
-// change for the same future cycle supersedes the first, and a replay of a
-// source keeps its version and must state its terms.
+// AcceptTerms makes the terms the subscription's, under source; those they
+// replace become a terms change taking effect at their first due. A second
+// confirmed change for the same future cycle supersedes the first; terms due
+// on an earlier day than the subscription's (a read older than them) change
+// nothing. A replay of a source keeps its terms and must state them.
 func AcceptTerms(ctx context.Context, d *db.DB, source string, t Terms, now time.Time) error {
 	t.FromDue = t.FromDue.UTC().Truncate(time.Microsecond)
 	anchor := t.FromDue
@@ -67,22 +71,32 @@ func AcceptTerms(ctx context.Context, d *db.DB, source string, t Terms, now time
 		return err
 	}
 	q := d.Gen(ctx)
-	if _, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid.UUID(), ID: t.SubscriptionID}); err != nil {
-		return err
-	}
-	if _, err := q.InsertProviderTerms(ctx, gen.InsertProviderTermsParams{MerchantID: mid.UUID(), SubscriptionID: t.SubscriptionID, Source: source,
-		FromDueAt: t.FromDue, AnchorAt: anchor, CadenceHours: hours, CadenceMonths: months, PriceID: t.PriceID, Amount: t.Amount, Currency: currency, Now: now}); err != nil {
-		return err
-	}
-	stored, err := q.GetProviderTerms(ctx, gen.GetProviderTermsParams{MerchantID: mid.UUID(), SubscriptionID: t.SubscriptionID, Source: source})
+	row, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid.UUID(), ID: t.SubscriptionID})
 	if err != nil {
 		return err
 	}
-	if stored.PriceID != t.PriceID || stored.Amount != t.Amount || stored.Currency != currency || !stored.FromDueAt.Equal(t.FromDue) || !stored.AnchorAt.Equal(anchor) ||
-		stored.CadenceHours != hours || stored.CadenceMonths != months {
-		return ErrConflict
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: mid.UUID(), SubscriptionIds: []uuid.UUID{t.SubscriptionID}})
+	if err != nil {
+		return err
 	}
-	return nil
+	for _, stored := range versions {
+		if stored.Source != source {
+			continue
+		}
+		if stored.PriceID != t.PriceID || stored.Amount != t.Amount || stored.Currency != currency || !stored.FromDueAt.Equal(t.FromDue) || !stored.AnchorAt.Equal(anchor) ||
+			stored.CadenceHours != hours || stored.CadenceMonths != months {
+			return ErrConflict
+		}
+		return nil
+	}
+	if row.TermsDueAt != nil && t.FromDue.Truncate(24*time.Hour).Before(row.TermsDueAt.UTC().Truncate(24*time.Hour)) {
+		if d.Log != nil {
+			d.Log.DebugContext(ctx, "provider terms due before the subscription's: not accepted", "subscription_id", t.SubscriptionID, "source", source, "first_due", t.FromDue, "due", *row.TermsDueAt)
+		}
+		return nil
+	}
+	return q.AcceptSubscriptionTerms(ctx, gen.AcceptSubscriptionTermsParams{MerchantID: mid.UUID(), SubscriptionID: t.SubscriptionID, Source: source,
+		DueAt: t.FromDue, AnchorAt: anchor, CadenceHours: hours, CadenceMonths: months, PriceID: t.PriceID, Amount: t.Amount, Currency: currency, Now: now})
 }
 
 // ValidTimebase reports whether a version's anchor counts its cadence to its
@@ -153,6 +167,11 @@ type ScheduleReceipt struct {
 	// DueAt is the billing day the provider says a declined attempt was for.
 	DueAt    time.Time
 	Approved bool
+	// Announced: NextBillingAt is the provider's own next date after this
+	// charge (a CCBill callback), which checkCadence holds to the terms.
+	// ChargeDay is the provider's date of the charge, when it states one.
+	Announced bool
+	ChargeDay time.Time
 }
 
 // SourceCycle is the bill identity of a provider schedule's cycle: one bill
@@ -190,11 +209,16 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		}
 		return recorded(ctx, q, placed)
 	}
-	versions, err := q.ListProviderTerms(ctx, gen.ListProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return Bill{}, err
 	}
-	var terms gen.BillingProviderTerm
+	if receipt.Approved && receipt.Announced && len(versions) > 0 {
+		if versions, err = checkCadence(ctx, d, sub, versions, receipt); err != nil {
+			return Bill{}, err
+		}
+	}
+	var terms gen.ListSubscriptionTermsRow
 	var due time.Time
 	var paidDues []time.Time
 	matches, paid := 0, false
@@ -251,10 +275,63 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 	return cycleBill(ctx, q, sub, terms, due)
 }
 
+// checkCadence holds a provider's own next billing date to the terms in force
+// then. On their cadence, a day either side for the provider's zone, it
+// resolves the subscription's off-cadence finding. One cycle after the
+// charge's day but off the cadence, the provider moved its billing date: the
+// same terms are accepted from that next date, and the charge is billed as
+// before it (paying a declined cycle a moved retry settles). Any other cycle
+// length raises FindingOffCadence, one record per charge; the charge is billed
+// as any is. It answers the terms as they now stand.
+func checkCadence(ctx context.Context, d *db.DB, sub *models.Subscription, versions []gen.ListSubscriptionTermsRow, receipt ScheduleReceipt) ([]gen.ListSubscriptionTermsRow, error) {
+	v := versions[0]
+	for _, c := range versions {
+		if !c.FromDueAt.After(receipt.NextBillingAt) {
+			v = c
+		}
+	}
+	anchor, _, err := termsTimebase(v)
+	if err != nil || v.CadenceMonths > 0 || receipt.NextBillingAt.IsZero() {
+		return versions, nil // a provider dating its own next charge bills in days
+	}
+	q, cause := d.Gen(ctx), "subscription:"+sub.ID.String()
+	hours := int(v.CadenceHours)
+	for _, skew := range []time.Duration{0, -24 * time.Hour, 24 * time.Hour} {
+		if _, err := scheduleBoundaryIndex(anchor, hours, 0, receipt.NextBillingAt.Add(skew)); err == nil {
+			_, err := findings.Resolve(ctx, q, sub.MerchantID, FindingOffCadence, &sub.PspID, cause)
+			return versions, err
+		}
+	}
+	day, slack := receipt.OccurredAt.UTC().Truncate(24*time.Hour), 24*time.Hour
+	if !receipt.ChargeDay.IsZero() {
+		day, slack = receipt.ChargeDay.UTC().Truncate(24*time.Hour), 0
+	}
+	next, cycle := receipt.NextBillingAt.UTC().Truncate(24*time.Hour), time.Duration(hours)*time.Hour
+	if (next.Sub(day) - cycle).Abs() <= slack {
+		err := AcceptTerms(ctx, d, "rebased:"+receipt.TransactionID, Terms{SubscriptionID: sub.ID, PriceID: v.PriceID, Amount: v.Amount, Currency: v.Currency,
+			FromDue: next, Hours: hours}, receipt.OccurredAt)
+		if err != nil {
+			return versions, err
+		}
+		return q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
+	}
+	action := fmt.Sprintf("Subscription %s's provider bills it every %d days, its accepted terms every %d: charge %s names its next billing on %s. "+
+		"Map it to the price its provider bills, or correct the price.", billing.SubscriptionID(sub.ID), int(next.Sub(day)/(24*time.Hour)), hours/24,
+		receipt.TransactionID, next.Format(time.DateOnly))
+	evidence, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "transaction_id": receipt.TransactionID,
+		"next_billing_at": next, "cadence_hours": hours})
+	if err != nil {
+		return versions, err
+	}
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, FindingType: FindingOffCadence, PspID: &sub.PspID, CauseKey: cause,
+		SubjectKey: receipt.TransactionID, RecommendedAction: &action, Evidence: evidence})
+	return versions, err
+}
+
 // cycleBill is the bill of the cycle due at due on terms: their amount on
 // their price, named and owned as the subscription's last bill of the
 // price's product named and owned it.
-func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.BillingProviderTerm, due time.Time) (Bill, error) {
+func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow, due time.Time) (Bill, error) {
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	anchor, offset, err := termsTimebase(terms)
 	if err != nil {
@@ -280,7 +357,7 @@ func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, te
 // renewalLine is a renewal's line on terms. Its name, ownership and access
 // are the subscription's last line of the product: what was accepted, never
 // a rename since.
-func renewalLine(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.BillingProviderTerm) (Line, error) {
+func renewalLine(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow) (Line, error) {
 	price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: terms.PriceID})
 	if err != nil {
 		return Line{}, err
@@ -316,6 +393,10 @@ func renewalLine(ctx context.Context, q *gen.Queries, sub *models.Subscription, 
 
 var errNoCycle = errors.New("provider receipt matches no accepted cycle")
 
+// FindingOffCadence is a provider billing a subscription on another cadence
+// than its accepted terms.
+const FindingOffCadence = "life.schedule.off_cadence"
+
 // ErrCyclePaid is a provider decline of a cycle already paid that no attempt
 // places: it bills nothing. A placed decline replays to its invoice.
 // ScheduleBill answers it as a *CyclePaidError.
@@ -331,7 +412,7 @@ func (e *CyclePaidError) Unwrap() error { return ErrCyclePaid }
 // firstUnsettledCycle is the index, from the version's first, of its earliest
 // cycle after the subscription's latest paid renewal, whoever collected it (a
 // provider receipt or OpenRails' own decline recovery).
-func firstUnsettledCycle(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.BillingProviderTerm) (int, error) {
+func firstUnsettledCycle(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow) (int, error) {
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	anchor, offset, err := termsTimebase(terms)
 	if err != nil {
@@ -383,7 +464,7 @@ func cycleSourceKey(subscriptionID uuid.UUID, termsSource string, due time.Time)
 // unattributed cash pays the oldest open bill. Receipts of one batch replay in
 // time order, so catch-up charges each settle their own cycle. When every
 // executed cycle is settled the charge is an extra capture of the newest one.
-func approvedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
+func approvedReceiptCycle(terms gen.ListSubscriptionTermsRow, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
 		return time.Time{}, err
@@ -425,7 +506,7 @@ func approvedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 // day the provider names, when it is an unpaid day of the accepted cadence,
 // else the unpaid cycle whose window holds the attempt. A decline of a cycle
 // of the version already paid is ErrCyclePaid, with that cycle's due.
-func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
+func declinedReceiptCycle(terms gen.ListSubscriptionTermsRow, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
 		return time.Time{}, err
@@ -464,7 +545,7 @@ func declinedReceiptCycle(terms gen.BillingProviderTerm, unpaid int, receipt Sch
 // termsTimebase is a version's anchor and the index of its first due on it:
 // a calendar version keeps its original day, one counting from its first due
 // is at index 0.
-func termsTimebase(terms gen.BillingProviderTerm) (time.Time, int, error) {
+func termsTimebase(terms gen.ListSubscriptionTermsRow) (time.Time, int, error) {
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	if !validCadence(hours, months) || terms.FromDueAt.IsZero() || ValidTimebase(terms.AnchorAt, terms.FromDueAt, hours, months) != nil {
 		return time.Time{}, 0, ErrConflict
@@ -475,7 +556,7 @@ func termsTimebase(terms gen.BillingProviderTerm) (time.Time, int, error) {
 
 // CalendarScheduleAnchor proves a future amendment boundary on the original
 // immutable calendar agreement; a clamped February date never replaces its day.
-func CalendarScheduleAnchor(terms gen.BillingProviderTerm, boundary time.Time) (*time.Time, error) {
+func CalendarScheduleAnchor(terms gen.ListSubscriptionTermsRow, boundary time.Time) (*time.Time, error) {
 	anchor, offset, err := termsTimebase(terms)
 	if err != nil || terms.CadenceMonths == 0 {
 		return nil, ErrConflict
@@ -494,7 +575,7 @@ func NextScheduledDue(ctx context.Context, q *gen.Queries, sub *models.Subscript
 	if sub == nil || sub.RailSubscriptionID == "" {
 		return time.Time{}, false, nil
 	}
-	versions, err := q.ListAcceptedProviderTerms(ctx, gen.ListAcceptedProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return time.Time{}, false, err
 	}
@@ -615,3 +696,31 @@ func unpricedRenewal(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 		PeriodStart: start, PeriodEnd: next, DueAt: start,
 		Lines: []Line{{ProductID: &product, Description: description, UnitAmount: receipt.Amount, Amount: receipt.Amount, ProviderAccessDefault: true}}}, nil
 }
+
+// CycleInvoice is the bill of an NMI schedule's cycle due at due, on the
+// terms in force then: the invoice NMI's own receipt of that cycle records,
+// recorded unpaid here when no receipt has. A dunning case OpenRails opens
+// without a decline of NMI's (a proven skip, a resumed renewal) runs on it.
+// ErrNoTerms when no accepted terms date the cycle.
+func CycleInvoice(ctx context.Context, d *db.DB, sub *models.Subscription, due, now time.Time) (gen.BillingInvoice, error) {
+	q := d.Gen(ctx)
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
+	if err != nil {
+		return gen.BillingInvoice{}, err
+	}
+	for i, terms := range versions {
+		if i+1 < len(versions) && !versions[i+1].FromDueAt.After(due) {
+			continue
+		}
+		bill, err := cycleBill(ctx, q, sub, terms, due.UTC())
+		if err != nil {
+			return gen.BillingInvoice{}, err
+		}
+		result, err := Record(ctx, d, bill, now)
+		return result.Invoice, err
+	}
+	return gen.BillingInvoice{}, ErrNoTerms
+}
+
+// ErrNoTerms is a cycle no accepted terms date: OpenRails bills nothing for it.
+var ErrNoTerms = errors.New("no accepted terms date the cycle")

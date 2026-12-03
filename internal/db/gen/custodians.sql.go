@@ -11,8 +11,27 @@ import (
 	"github.com/google/uuid"
 )
 
+const ensurePSPVault = `-- name: EnsurePSPVault :exec
+INSERT INTO billing.custodians (merchant_id, psp_id, kind)
+SELECT p.merchant_id, p.id, p.rail FROM billing.psps p
+WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid AND p.rail IN ('nmi', 'stripe')
+ON CONFLICT (merchant_id, psp_id) DO NOTHING
+`
+
+type EnsurePSPVaultParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// An NMI or Stripe PSP's own card vault is a custodian bound to it, created
+// with it.
+func (q *Queries) EnsurePSPVault(ctx context.Context, arg EnsurePSPVaultParams) error {
+	_, err := q.db.Exec(ctx, ensurePSPVault, arg.MerchantID, arg.PspID)
+	return err
+}
+
 const getCustodian = `-- name: GetCustodian :one
-SELECT id, merchant_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
 WHERE custodians.merchant_id = $2::uuid AND id = $1
 `
 
@@ -27,6 +46,7 @@ func (q *Queries) GetCustodian(ctx context.Context, arg GetCustodianParams) (Bil
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
+		&i.PspID,
 		&i.Key,
 		&i.Kind,
 		&i.Environment,
@@ -38,7 +58,7 @@ func (q *Queries) GetCustodian(ctx context.Context, arg GetCustodianParams) (Bil
 }
 
 const getCustodianByKey = `-- name: GetCustodianByKey :one
-SELECT id, merchant_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
 WHERE merchant_id = $1::uuid
   AND lower(key) = lower($2::text)
 LIMIT 1
@@ -55,6 +75,7 @@ func (q *Queries) GetCustodianByKey(ctx context.Context, arg GetCustodianByKeyPa
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
+		&i.PspID,
 		&i.Key,
 		&i.Kind,
 		&i.Environment,
@@ -66,11 +87,12 @@ func (q *Queries) GetCustodianByKey(ctx context.Context, arg GetCustodianByKeyPa
 }
 
 const listCustodiansForMerchant = `-- name: ListCustodiansForMerchant :many
-SELECT id, merchant_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
-WHERE merchant_id = $1::uuid
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+WHERE merchant_id = $1::uuid AND psp_id IS NULL
 ORDER BY kind, key, id
 `
 
+// The merchant's neutral vaults, those it declares by key.
 func (q *Queries) ListCustodiansForMerchant(ctx context.Context, merchantID uuid.UUID) ([]BillingCustodian, error) {
 	rows, err := q.db.Query(ctx, listCustodiansForMerchant, merchantID)
 	if err != nil {
@@ -83,6 +105,7 @@ func (q *Queries) ListCustodiansForMerchant(ctx context.Context, merchantID uuid
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
+			&i.PspID,
 			&i.Key,
 			&i.Kind,
 			&i.Environment,
@@ -106,7 +129,7 @@ INSERT INTO billing.custodians (merchant_id, key, kind, environment, account_id)
 VALUES ($1::uuid, $2::text, lower($3::text), $4::text, $5::text)
 ON CONFLICT (kind, environment, account_id) DO UPDATE SET key = billing.custodians.key
 WHERE billing.custodians.merchant_id = EXCLUDED.merchant_id
-RETURNING id, merchant_id, key, kind, environment, account_id, created_at, updated_at
+RETURNING id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at
 `
 
 type RegisterCustodianParams struct {
@@ -117,9 +140,9 @@ type RegisterCustodianParams struct {
 	AccountID   string
 }
 
-// billing.custodians: merchant-scoped custodian identities (or#880). A row is
-// one merchant-owned account with a third-party card custodian; its
-// configuration is the custodian document.
+// billing.custodians: merchant-scoped card vaults. A neutral vault is one
+// merchant-owned account with a vault vendor, configured by its custodian
+// document; a PSP's own vault is bound to that PSP.
 // Records a custodian document's identity. An identity another merchant owns
 // answers no row.
 func (q *Queries) RegisterCustodian(ctx context.Context, arg RegisterCustodianParams) (BillingCustodian, error) {
@@ -134,6 +157,7 @@ func (q *Queries) RegisterCustodian(ctx context.Context, arg RegisterCustodianPa
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
+		&i.PspID,
 		&i.Key,
 		&i.Kind,
 		&i.Environment,
@@ -161,10 +185,10 @@ type ResolveCustodianOwnerByIdentityParams struct {
 type ResolveCustodianOwnerByIdentityRow struct {
 	ID          uuid.UUID
 	MerchantID  uuid.UUID
-	Key         string
+	Key         *string
 	Kind        string
-	Environment string
-	AccountID   string
+	Environment *string
+	AccountID   *string
 }
 
 // CROSS-MERCHANT: a custodian's own instrument events carry its tenant id and

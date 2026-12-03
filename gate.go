@@ -23,9 +23,11 @@ import (
 // stands on its limits, which reserve nothing. Every decision takes the
 // request's cost from the view, less what the gate itself holds (open
 // tickets and unsettled usage), with no I/O; nothing is decided on the
-// server. What a gate holds across a sync reaches other gates' views as its
-// usage holds. Overshoot is bounded by what other gates admit within about
-// four syncs, plus one request per gate. While OpenRails is unreachable the
+// server. What a gate holds across a sync, on the balance and every limit
+// alike, reaches other gates' views as its usage holds, so a long job's
+// estimate is off what they may admit while it runs. Overshoot is bounded by
+// what other gates admit within about four syncs, plus one request per gate
+// and usage above its estimate. While OpenRails is unreachable the
 // gate keeps deciding on its views, spending at most its share of each. The
 // gate syncs while it is active, carrying the usage its tickets captured,
 // which the server prices exactly. It works over the remote Client and the

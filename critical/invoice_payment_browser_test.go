@@ -110,18 +110,18 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	return s, invoice.ID
 }
 
-// collectionAttempts counts the invoice's payment attempts.
-func collectionAttempts(t *testing.T, w *world, id billing.InvoiceID) int {
+// collections counts the invoice's collections.
+func collections(t *testing.T, w *world, id billing.InvoiceID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "collection_attempts"}.Sanitize()+" WHERE invoice_id = $1", id.UUID()).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE invoice_id = $1", id.UUID()).Scan(&n))
 	return n
 }
 
 func TestInvoicePaymentBrowser(t *testing.T) {
 	t.Run("OR-J04-S78/a-lost-pay-answer-is-read-back-under-its-key-and-a-retry-keeps-it", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-01")
-		require.Equal(t, 1, collectionAttempts(t, s.world, invoice), "the retry was answered as the pay it repeated")
+		require.Equal(t, 1, collections(t, s.world, invoice), "the retry was answered as the pay it repeated")
 		// The customer's view carries the wallet's next action.
 		status, raw := s.request(t, http.MethodGet, "/v1/me/invoices/"+invoice.String(), s.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -132,14 +132,14 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 	})
 	t.Run("OR-J04-S79/an-invoice-awaiting-its-wallet-is-read-and-confirmed-well-under-the-purchase-limit", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-02")
-		require.Equal(t, 1, collectionAttempts(t, s.world, invoice))
+		require.Equal(t, 1, collections(t, s.world, invoice))
 		current, err := s.alpha.GetInvoice(t.Context(), invoice)
 		require.NoError(t, err)
 		require.NotEqual(t, billing.InvoicePaid, current.Status, "no wallet paid")
 	})
 	t.Run("OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-04", "given")
-		require.Zero(t, collectionAttempts(t, s.world, invoice), "showing it pays nothing")
+		require.Zero(t, collections(t, s.world, invoice), "showing it pays nothing")
 	})
 	t.Run("OR-J04-S99/a-buy-button-shows-its-new-checkout-without-reading-it-or-the-merchant-config-again", func(t *testing.T) {
 		s, _ := invoicePaymentBrowser(t, "OR-ORDERPAY-05", "buy")
@@ -152,7 +152,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 			pgx.Identifier{s.schema, "checkout_sessions"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
 			s.alpha.MerchantID().UUID(), customer.UUID()).Scan(&checkouts))
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+
-			pgx.Identifier{s.schema, "collection_attempts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
+			pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
 			s.alpha.MerchantID().UUID(), customer.UUID()).Scan(&attempts))
 		require.Equal(t, 1, checkouts)
 		require.Zero(t, attempts, "opening checkout starts no payment")
@@ -168,7 +168,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 	})
 	t.Run("OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-03")
-		require.Equal(t, 1, collectionAttempts(t, s.world, invoice))
+		require.Equal(t, 1, collections(t, s.world, invoice))
 		current, err := s.alpha.GetInvoice(t.Context(), invoice)
 		require.NoError(t, err)
 		require.NotEqual(t, billing.InvoicePaid, current.Status, "no wallet paid")

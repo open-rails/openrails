@@ -9,8 +9,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -124,6 +126,9 @@ type ReactivateMembershipParams struct {
 	RailSubscriptionID        string
 	CurrentPeriodEndsAt       *time.Time
 	AllowTerminalReactivation bool
+	// Guard runs in the reactivation's transaction on the locked row before
+	// it changes; an error refuses the reactivation.
+	Guard func(ctx context.Context, d *db.DB, locked *models.Subscription) error
 }
 
 type ResumeMembershipParams struct {
@@ -171,11 +176,9 @@ type CancelMembershipParams struct {
 	Rail               *models.Rail
 	RailSubscriptionID *string
 	CancelType         models.CancelType
-	// CancelFeedback is the customer's own words; Reason a staff member's or
-	// the system's, kept on the cancel decision.
-	CancelFeedback *string
-	Reason         *string
-	RevokeAccess   bool
+	// Reason is a staff member's or the system's, kept on the cancel decision.
+	Reason       *string
+	RevokeAccess bool
 	// EndedReason is the premium_ended fact's reason; empty is CancelType's.
 	EndedReason PremiumEndReason
 	// RefuseOwnedRenewal refuses a customer or merchant cancel while a Solana
@@ -197,12 +200,12 @@ func RenewalFailureID(sub *models.Subscription, cause string) uuid.UUID {
 	return uuidutil.DerivedV7(at, sub.ID, key)
 }
 
-// CancelIssuerDeferred is the cancel feedback of a case the issuer's advice
+// CancelIssuerDeferred is the cancel reason of a case the issuer's advice
 // kept deferring until the next renewal: not paid, rather than a card that
 // failed.
 const CancelIssuerDeferred = "issuer_deferred"
 
-// CancelResumeCutoff is the cancel feedback of a subscription whose renewal
+// CancelResumeCutoff is the cancel reason of a subscription whose renewal
 // missed during a pause was found unpaid more than six months after its last
 // paid period began: it ends unpaid, never charged.
 const CancelResumeCutoff = "unpaid_past_resume_cutoff"
@@ -261,11 +264,11 @@ type FailMembershipParams struct {
 	// reached and TerminalBlocked is empty: a hold with a reason holds it as
 	// TerminalBlocked would.
 	HoldTerminal func() TerminalHold
-	// Expect, when set, must accept the locked row, or the failure is not
-	// recorded: the row moved since the caller decided.
-	Expect func(*models.Subscription) bool
-	// GraceEndsAt dates the grace of a provider-seen decline: a past_due row
-	// without one takes it.
+	// Expect, when set, must accept the locked row and its dunning case, or
+	// the failure is not recorded: the row moved since the caller decided.
+	Expect func(*models.Subscription, collection.Case) bool
+	// GraceEndsAt dates the grace of a provider-seen decline: when NMI's own
+	// next charge is the retry, the case waits for it until then.
 	GraceEndsAt time.Time
 }
 

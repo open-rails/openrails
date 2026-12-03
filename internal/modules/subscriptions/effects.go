@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -76,11 +77,6 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			}
 			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, revokeReason(sub, opts), sources...); err != nil {
 				return nil, fmt.Errorf("end access %s: %w", sub.ID, err)
-			}
-			if sub.Rail == models.RailSolana {
-				if err := cancelSolanaSubscriptionCascade(ctx, d, sub.ID); err != nil {
-					return nil, fmt.Errorf("end access %s: cancel Solana subscription: %w", sub.ID, err)
-				}
 			}
 		case lifecycle.QueueProviderCancel:
 			if err := s.queueProviderCancel(ctx, d, sub, now); err != nil {
@@ -204,7 +200,7 @@ func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *life
 		data.Reason = string(opts.EndedReason)
 	}
 	if kind == lifecycle.NoticePaymentFailed && data.RetryStatus == "" {
-		recovery := subscriptionFailureNotice(sub, &FailMembershipParams{}, false)
+		recovery := subscriptionFailureNotice(sub, collection.Case{}, &FailMembershipParams{}, false)
 		data.RetryStatus, data.RecoveryAction, data.NextAttemptAt = recovery.RetryStatus, recovery.RecoveryAction, recovery.NextAttemptAt
 	}
 	if kind == lifecycle.NoticeUpdateMethod {
@@ -245,9 +241,9 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 		sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
-	change, err := PendingChange(ctx, d, sub.ID)
-	if err != nil || !change.IsDue(*sub.CurrentPeriodStartsAt) {
-		return err
+	change := sub.Pending
+	if !change.IsDue(*sub.CurrentPeriodStartsAt) || change.FromPriceID != sub.PriceID {
+		return nil
 	}
 	price, err := catalog.NewPriceService(d).GetByID(ctx, change.PriceID)
 	if err != nil {
@@ -257,7 +253,7 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 	if err != nil {
 		return fmt.Errorf("scheduled tier %s: product: %w", sub.ID, err)
 	}
-	if err := ApplyChange(ctx, d, change.ID, *sub.CurrentPeriodStartsAt); err != nil {
+	if err := ApplyChange(ctx, d, sub, *sub.CurrentPeriodStartsAt); err != nil {
 		return fmt.Errorf("scheduled tier %s: %w", sub.ID, err)
 	}
 	sub.PriceID, sub.ProductID = price.ID, product.ID

@@ -13,17 +13,12 @@ FOR NO KEY UPDATE;
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status, cancel_type,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id,
-     from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts,
-     from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
+     from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
      from_price_id, to_price_id, price_migration_id)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(kind)::text, sqlc.arg(occurred_at)::timestamptz,
         sqlc.narg(decision)::text, sqlc.narg(from_status)::text, sqlc.narg(to_status)::text, sqlc.narg(cancel_type)::text,
         sqlc.narg(from_current_period_ends_at)::timestamptz, sqlc.narg(to_current_period_ends_at)::timestamptz,
         sqlc.narg(from_payment_method_id)::uuid, sqlc.narg(to_payment_method_id)::uuid,
-        sqlc.narg(from_next_retry_at)::timestamptz, sqlc.narg(to_next_retry_at)::timestamptz,
-        sqlc.narg(from_last_retry_at)::timestamptz, sqlc.narg(to_last_retry_at)::timestamptz,
-        sqlc.narg(from_retry_attempts)::int, sqlc.narg(to_retry_attempts)::int,
-        sqlc.narg(from_transient_retries)::int, sqlc.narg(to_transient_retries)::int,
         sqlc.narg(from_grace_ends_at)::timestamptz, sqlc.narg(to_grace_ends_at)::timestamptz,
         sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid,
         sqlc.narg(from_price_id)::uuid, sqlc.narg(to_price_id)::uuid, sqlc.narg(price_migration_id)::uuid);
@@ -54,18 +49,28 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(subscri
 
 -- name: TrackSubscriptionUnverified :execrows
 -- An unverified subscription awaits its verification read from when it
--- became unverified; a second write keeps that.
-INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at, created_at)
-SELECT s.merchant_id, s.id, s.psp_id, 'unverified', sqlc.arg(unverified_at)::timestamptz, sqlc.arg(unverified_at)::timestamptz
+-- became unverified, a read already queued brought forward to then; a second
+-- write keeps it. A blocked read stays blocked: its release reads it.
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', sqlc.arg(unverified_at)::timestamptz
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(subscription_id)::uuid
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
-ON CONFLICT (merchant_id, subscription_id, reason) DO NOTHING;
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE
+SET reasons = billing.psp_reads.reasons || EXCLUDED.reasons, due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), updated_at = now()
+WHERE NOT 'unverified' = ANY(billing.psp_reads.reasons);
 
 -- name: ForgetSubscriptionUnverified :exec
-DELETE FROM billing.psp_reads
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reason = 'unverified';
+-- Its verification leaves the subscription's queued read, and a read queued
+-- for nothing else goes.
+WITH gone AS (
+    DELETE FROM billing.psp_reads
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reasons = '{unverified}'
+)
+UPDATE billing.psp_reads SET reasons = array_remove(reasons, 'unverified'), updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND 'unverified' = ANY(reasons) AND reasons <> '{unverified}';
 
 -- name: GetSubscriptionDefaultCard :one
 -- The customer's default card, the card a priced card subscription without
@@ -82,23 +87,6 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_
   AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
 ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = '-infinity';
 
--- name: ReleaseLandedParks :many
--- A provider subscription that landed is no longer parked.
-UPDATE billing.parked_provider_subscriptions p
-SET released_at = now(), released_by = 'landed'
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
-  AND billing.rail_subscription_key(p.rail, p.subscription_ref) = sqlc.arg(rail_subscription_key)::text
-  AND p.released_at IS NULL
-RETURNING p.subscription_ref;
-
--- name: ListLandedParkSubjects :many
--- Select a landed subscription's open records on its PSP's park findings.
-SELECT s.* FROM billing.operator_finding_records s
-JOIN billing.operator_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
-  AND s.subject_key = ANY(sqlc.arg(subscription_refs)::text[]) AND s.cleared_at IS NULL
-  AND f.psp_id = sqlc.arg(psp_id)::uuid;
-
 -- name: RecordCardVersionChanges :exec
 -- A new version of a card is a change of every live subscription renewing on
 -- it.
@@ -107,8 +95,9 @@ INSERT INTO billing.subscription_changes
 SELECT s.merchant_id, s.id, 'card_version', sqlc.arg(kind)::text, sqlc.arg(payment_method_id)::uuid, sqlc.arg(payment_method_id)::uuid,
        sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid
 FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = sqlc.arg(payment_method_id)::uuid
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = sqlc.arg(payment_method_id)::uuid
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified');
 
 -- name: RecordDefaultCardChanges :exec

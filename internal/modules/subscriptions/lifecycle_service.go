@@ -19,6 +19,7 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -470,7 +471,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		existingPendingSub.StartedAt = &periodStartsAt
 		existingPendingSub.CanceledAt = nil
 		existingPendingSub.CancelType = nil
-		existingPendingSub.CancelFeedback = nil
 		existingPendingSub.EndedAt = nil
 		existingPendingSub.MarkLifecycleDecision(lifecycle.Name(lifecycle.InitialPaid{}))
 
@@ -521,13 +521,10 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 				return nil, nil, fmt.Errorf("accepted membership metadata: %w", err)
 			}
 			subscription.Metadata = metadata
+			// A card not stored waits for one; at the period's end the due pass
+			// opens the renewal invoice waiting for it, with the window's end.
 			if terms.AwaitingMethod {
 				subscription.Status = models.StatusAwaitingMethod
-				deadline, err := awaitMethodDeadline(ctx, dbb, priceService, subscription)
-				if err != nil {
-					return nil, nil, err
-				}
-				subscription.GraceEndsAt = &deadline
 			}
 		}
 		if params.Prepared != nil && params.Prepared.CancelAfterInitial {
@@ -935,14 +932,13 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("load accepted renewal payment: %w", err)
 			}
-			var applied *models.ScheduledChange
-			applied, preserveLifecycle, err = applyRenewalTerms(ctx, db, subscription, *terms, params.PreviousPeriodEnd)
+			preserveLifecycle, err = applyRenewalTerms(ctx, db, subscription, *terms, params.PreviousPeriodEnd)
 			if err != nil {
 				return err
 			}
 			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency}
 			newProduct = &models.Product{ID: terms.ProductID, DisplayName: terms.ProductName}
-			applyingDowngrade = applied != nil && applied.PriceID != applied.FromPriceID
+			applyingDowngrade = terms.ScheduledChangeAt != nil && terms.PriceID != terms.FromPriceID
 		} else if bill := params.ProviderBill; bill != nil {
 			// The provider's finalized line is the paid agreement. A changed
 			// local catalog or scheduled change cannot reprice that receipt.
@@ -973,11 +969,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		} else {
 			// A due scheduled change applies at this renewal: its first on or
 			// after effective_at.
-			change, err := PendingChange(ctx, db, subscription.ID)
-			if err != nil {
-				return fmt.Errorf("failed to check for a scheduled change: %w", err)
-			}
-			if change.IsDue(s.now()) {
+			if change := subscription.Pending; change.IsDue(s.now()) && change.FromPriceID == subscription.PriceID {
 				price, err = priceService.GetByID(ctx, change.PriceID)
 				if err != nil {
 					return fmt.Errorf("failed to get the scheduled price: %w", err)
@@ -987,8 +979,8 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 						return fmt.Errorf("failed to get the scheduled product: %w", err)
 					}
 				}
-				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "scheduled_change_id", change.ID, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
-				if err := ApplyChange(ctx, db, change.ID, s.now()); err != nil {
+				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
+				if err := ApplyChange(ctx, db, subscription, s.now()); err != nil {
 					return fmt.Errorf("failed to mark the scheduled change applied: %w", err)
 				}
 				applyingDowngrade = change.PriceID != subscription.PriceID
@@ -1194,8 +1186,8 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 				return err
 			}
 			observedInstrument := charge.FreezeInstrument(method, subscription.PspID)
-			if method.CustodianID != nil {
-				handle := paymentmethods.CustodianHandle{Custodian: *method.CustodianID, Method: models.DerefStr(method.RailMethodRef)}
+			if method.PspID == nil {
+				handle := paymentmethods.CustodianHandle{Custodian: method.CustodianID, Method: models.DerefStr(method.RailMethodRef)}
 				if err := paymentmethods.LockCustodianHandles(ctx, q, subscription.MerchantID, handle); err != nil {
 					return err
 				}
@@ -1213,7 +1205,11 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 				}
 				return err
 			}
-			if method.CustomerID != subscription.CustomerID || !charge.ChargeableOn(method, subscription.PspID) || !paymentmethods.Chargeable(method) || method.Rail != string(subscription.Rail) || (method.RailCustomerRef == nil && !models.BasisTheoryCustody(method.Custodian)) || method.RailMethodRef == nil || (method.Custodian != models.CustodianHyperSwitch && method.Custodian != models.CustodianPSP && !models.BasisTheoryCustody(method.Custodian)) || observedInstrument.Matches(method) != nil {
+			if err := charge.MayCharge(ctx, q, method, subscription.PspID); err != nil {
+				return fmt.Errorf("resume engine: %w", err)
+			}
+			protocol := custodians.ProtocolOf(method.Custodian)
+			if method.CustomerID != subscription.CustomerID || !paymentmethods.Chargeable(method) || method.Rail != string(subscription.Rail) || (method.RailCustomerRef == nil && protocol != custodians.ProtocolBasisTheory) || method.RailMethodRef == nil || protocol == "" || observedInstrument.Matches(method) != nil {
 				return fmt.Errorf("resume engine: %w", ErrCardUnusable)
 			}
 			if _, err := mandates.ForSubscription(ctx, q, subscription.MerchantID, subscription.CustomerID, subscription.ID, method.ID, subscription.PspID); err != nil {
@@ -1232,12 +1228,12 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 		if _, err := Transition(subscription, lifecycle.Resume{At: now}, now); err != nil {
 			return fmt.Errorf("resume membership %s: %w", subscription.ID, err)
 		}
-		subscription.CancelFeedback = nil
 		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
 			return fmt.Errorf("resume membership: update subscription: %w", err)
 		}
+		// The cranker pulls a resumed Solana subscription's next period.
 		if subscription.Rail == models.RailSolana {
-			if err := resumeSolanaSubscription(ctx, txdb, subscription.ID); err != nil {
+			if err := solanasubs.SchedulePull(ctx, txdb, subscription.ID); err != nil {
 				return fmt.Errorf("resume membership: %w", err)
 			}
 		}
@@ -1298,6 +1294,11 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		if err := s.assertActiveTransitionAllowed(ctx, subscription, "reactivation", params.AllowTerminalReactivation); err != nil {
 			return err
 		}
+		if params.Guard != nil {
+			if err := params.Guard(ctx, txdb, subscription); err != nil {
+				return err
+			}
+		}
 
 		// Reactivation buys no period: the paid period keeps its start, which
 		// stays unknown when no source recorded it.
@@ -1318,9 +1319,6 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		}
 		subscription.CurrentPeriodStartsAt = periodStartsAt
 		subscription.CurrentPeriodEndsAt = &periodEndsAt
-		subscription.CancelFeedback = nil
-		subscription.ClearRetrySchedule()
-
 		if err := subService.Update(ctx, subscription); err != nil {
 			return fmt.Errorf("failed to update reactivated subscription: %w", err)
 		}
@@ -1365,8 +1363,7 @@ func (s *SubscriptionLifecycleService) CancelMembership(ctx context.Context, par
 	if params.SubscriptionID != nil {
 		subID = params.SubscriptionID.String()
 	}
-	cancelFeedback := normalize.FromPtr(params.CancelFeedback)
-	s.Log.DebugContext(ctx, "Starting membership cancellation flow", "subscription_id", subID, "rail", procName, "rail_subscription_id", procSub, "cancel_type", params.CancelType, "revoke_access_immediately", params.RevokeAccess, "cancel_feedback_provided", cancelFeedback != "")
+	s.Log.DebugContext(ctx, "Starting membership cancellation flow", "subscription_id", subID, "rail", procName, "rail_subscription_id", procSub, "cancel_type", params.CancelType, "revoke_access_immediately", params.RevokeAccess)
 
 	var result *CancelMembershipTxResult
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1494,7 +1491,6 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	if err := s.ApplyLocalCancellation(ctx, txDB, subscription, LocalCancellation{
 		EndedAt:       endAt,
 		CancelType:    params.CancelType,
-		Feedback:      params.CancelFeedback,
 		Reason:        params.Reason,
 		RevokeReason:  revokeReason,
 		RevokeAsOf:    now,
@@ -1504,8 +1500,8 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		s.Log.ErrorContext(ctx, "Failed to apply local cancellation", logx.Err(err), "subscription_id", subscription.ID)
 		return nil, err
 	}
-	// A late renewal charge after a revoke or a refund is refunded, not kept.
-	if (params.RevokeAccess || params.EndedReason == PremiumEndReasonRefund) && subscription.CollectionPolicy == models.CollectionPolicyEngine {
+	// A late renewal charge after a revoke is refunded, not kept.
+	if params.RevokeAccess && subscription.CollectionPolicy == models.CollectionPolicyEngine {
 		collection, err := txDB.Gen(ctx).GetUnresolvedSubscriptionCollection(ctx, gen.GetUnresolvedSubscriptionCollectionParams{MerchantID: subscription.MerchantID, SubscriptionID: subscription.ID})
 		if err != nil && !db.IsNotFound(err) {
 			return nil, err
@@ -1569,7 +1565,6 @@ type CancelMembershipTxResult struct {
 type LocalCancellation struct {
 	EndedAt       time.Time                 // subscriptions.ended_at
 	CancelType    models.CancelType         // subscriptions.cancel_type
-	Feedback      *string                   // subscriptions.cancel_feedback: the customer's words
 	Reason        *string                   // a staff or system reason, on the cancel decision
 	RevokeReason  models.AccessRevokeReason // entitlement revoke_reason (used only when RevokeSources non-empty)
 	RevokeAsOf    time.Time                 // instant entitlements are revoked as-of (converge-not-replay)
@@ -1617,26 +1612,13 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	cancelType := c.CancelType
 	sub.EndedAt = &endedAt
 	sub.CancelType = &cancelType
-	if c.Feedback != nil {
-		sub.CancelFeedback = c.Feedback
-	}
 	sub.SetCancelReason(normalize.FromPtr(c.Reason))
 	if !wasCanceled {
 		sub.CanceledAt = &canceledAt
 	}
-	sub.ClearRetrySchedule()
 
 	if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
 		return fmt.Errorf("apply local cancellation: update subscription %s: %w", sub.ID, err)
-	}
-
-	// Stop the Solana cranker in the same transaction. A missing mirror is a
-	// no-op; any other error rolls the cancellation back so a retry cannot
-	// leave the cranker active.
-	if sub.Rail == models.RailSolana {
-		if err := cancelSolanaSubscriptionCascade(ctx, dbb, sub.ID); err != nil {
-			return fmt.Errorf("apply local cancellation: cancel Solana subscription %s: %w", sub.ID, err)
-		}
 	}
 
 	entSvc := s.newLifecycleEntitlementService(dbb)
@@ -1671,79 +1653,6 @@ func withLockedSubscription(ctx context.Context, database *db.DB, snapshot *mode
 		*snapshot = *current
 	}
 	return err
-}
-
-// ApplyLocalPastDue is the side-effect-free local transition of an active sub
-// into dunning (past_due), grace dated to the missed period end. An exhausted
-// grace is later parked as `unknown`, never terminated: FailMembership owns
-// terminal cancellation. Grace is set only when none exists. No-op unless
-// active; runs under a row lock on dbb.
-func (s *SubscriptionLifecycleService) ApplyLocalPastDue(ctx context.Context, dbb *db.DB, sub *models.Subscription, graceEndsAt time.Time) error {
-	belief := sub.CurrentPeriodEndsAt
-	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		if sub.Status != models.StatusActive || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
-			return nil // idempotent: only an active sub on the decided period enters dunning here
-		}
-		paidThrough := time.Time{}
-		if sub.CurrentPeriodEndsAt != nil {
-			paidThrough = sub.CurrentPeriodEndsAt.UTC()
-		}
-		if _, err := Transition(sub, lifecycle.RenewalDeclined{PeriodStart: paidThrough, Bucket: lifecycle.Retry, At: s.now()}, s.now()); err != nil {
-			return fmt.Errorf("apply local past_due %s: %w", sub.ID, err)
-		}
-		if sub.GraceEndsAt == nil {
-			ge := graceEndsAt
-			sub.GraceEndsAt = &ge
-		}
-		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, s.now()); err != nil {
-			return fmt.Errorf("apply local past_due: update subscription %s: %w", sub.ID, err)
-		}
-		return nil
-	})
-}
-
-// ResumeStalledDunning restores the retry of an OpenRails-dunned NMI schedule
-// (nmi_schedule) that is past_due with no attempt scheduled: the
-// schedule's next step after its last recorded decline, clamped to grace.
-// Without a recorded decline, past grace, or with the schedule spent, it does
-// nothing. Reports whether a retry was scheduled.
-func (s *SubscriptionLifecycleService) ResumeStalledDunning(ctx context.Context, dbb *db.DB, subscriptionID uuid.UUID) (bool, error) {
-	resumed := false
-	err := withLockedSubscription(ctx, dbb, &models.Subscription{ID: subscriptionID}, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		now := s.now()
-		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status != models.StatusPastDue || sub.NextRetryAt != nil ||
-			sub.RetryAttempts == nil || *sub.RetryAttempts < 1 || sub.LastRetryAt == nil {
-			return nil
-		}
-		if sub.GraceEndsAt != nil && !sub.GraceEndsAt.After(now) {
-			return nil
-		}
-		price, err := catalog.NewPriceService(dbb).GetByID(ctx, sub.PriceID)
-		if err != nil {
-			return fmt.Errorf("resume dunning %s: load price: %w", sub.ID, err)
-		}
-		policy, err := CasePolicy(ctx, dbb, sub)
-		if err != nil {
-			return err
-		}
-		next, ok, err := policy.NextAttemptAt(collection.BillingCycleHoursOf(price), *sub.RetryAttempts, *sub.LastRetryAt)
-		if err != nil && !errors.Is(err, collection.ErrUnknownCycle) {
-			return err
-		}
-		if !ok {
-			return nil // spent, or an unknown cycle the due pass reports
-		}
-		if sub.GraceEndsAt != nil && next.After(*sub.GraceEndsAt) {
-			next = *sub.GraceEndsAt
-		}
-		sub.NextRetryAt = &next
-		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
-			return fmt.Errorf("resume dunning %s: %w", sub.ID, err)
-		}
-		resumed = true
-		return nil
-	})
-	return resumed, err
 }
 
 // ApplyLocalUnknown parks a subscription as `unknown` for provider pull to
@@ -1801,16 +1710,21 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 		if err != nil || len(effects) == 0 {
 			return err
 		}
-		if err := openCase(ctx, dbb, sub); err != nil {
-			return err
-		}
-		sub.ClearRetrySchedule()
-		sub.NextRetryAt = &now
 		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
 			return err
 		}
+		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
+		// The skipped cycle's bill carries the case, its first charge due now.
+		c, err := openCase(ctx, dbb, sub, now)
+		if err != nil {
+			return err
+		}
+		c.Close()
+		c.NextAttemptAt = &now
 		collected = true
-		return NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now)
+		return SaveCase(ctx, dbb, sub.MerchantID, c, now)
 	})
 	return collected, err
 }
@@ -1839,20 +1753,25 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 		if err != nil || len(effects) == 0 {
 			return err
 		}
-		sub.DunningPolicy = nil // a new case runs under the policy of the moment
-		if err := openCase(ctx, dbb, sub); err != nil {
-			return err
-		}
-		sub.ClearRetrySchedule()
-		sub.NextRetryAt, sub.ResumedAt = &now, &now
 		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
 			return err
 		}
 		if _, err := dbb.Gen(ctx).VoidPassedOverRenewals(ctx, gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: due.UTC()}); err != nil {
 			return fmt.Errorf("resume collection %s: void passed-over renewals: %w", sub.ID, err)
 		}
+		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
+		// The resumed cycle's bill carries the case; its window runs from its
+		// first own attempt, due now.
+		c, err := openCase(ctx, dbb, sub, now)
+		if err != nil {
+			return err
+		}
+		c.Close()
+		c.NextAttemptAt, c.ResumedAt = &now, &now
 		resumed = true
-		return NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now)
+		return SaveCase(ctx, dbb, sub.MerchantID, c, now)
 	})
 	return resumed, err
 }
@@ -1863,12 +1782,17 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 // delayed, never shortened.
 func (s *SubscriptionLifecycleService) DeferResumedAttempt(ctx context.Context, dbb *db.DB, sub *models.Subscription, until time.Time) error {
 	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		if sub.ResumedAt == nil || sub.Status != models.StatusPastDue || sub.NextRetryAt == nil || !sub.NextRetryAt.Before(until) {
-			return nil
+		c, ok, err := LockCase(ctx, dbb, sub)
+		if err != nil || !ok || c.ResumedAt == nil || sub.Status != models.StatusPastDue || c.NextAttemptAt == nil || !c.NextAttemptAt.Before(until) {
+			return err
 		}
+		// Not yet attempted, its window still starts at the attempt.
 		at := until.UTC()
-		sub.NextRetryAt = &at
-		return NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, s.now())
+		c.NextAttemptAt = &at
+		if !c.Attempted() {
+			c.ResumedAt = &at
+		}
+		return SaveCase(ctx, dbb, sub.MerchantID, c, s.now())
 	})
 }
 
@@ -1879,46 +1803,6 @@ func samePeriodEnd(belief, current *time.Time) bool {
 		return true
 	}
 	return current != nil && current.Equal(*belief)
-}
-
-// cancelSolanaSubscriptionCascade cancels the linked solana_subscriptions row
-// so the cranker, the only puller, stops billing. d must be the transaction's
-// handle. Idempotent; a missing row (never enrolled) is a no-op.
-func cancelSolanaSubscriptionCascade(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) error {
-	solanaRepo := solanasubs.NewSolanaSubscriptionRepo(d)
-	row, err := solanaRepo.GetBySubscriptionID(ctx, subscriptionID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			d.Log.InfoContext(ctx, "no solana_subscriptions row linked to canceled subscription; nothing to cascade", "subscription_id", subscriptionID)
-			return nil
-		}
-		return fmt.Errorf("lookup solana_subscriptions row: %w", err)
-	}
-	if row.Status == models.SolanaSubscriptionCanceled {
-		return nil
-	}
-	if err := solanaRepo.SetStatus(ctx, row.ID, models.SolanaSubscriptionCanceled); err != nil {
-		return fmt.Errorf("set solana_subscriptions status canceled: %w", err)
-	}
-	d.Log.InfoContext(ctx, "cascaded cancellation to solana_subscriptions row; cranker stopped", "subscription_id", subscriptionID, "solana_subscription_id", row.ID)
-	return nil
-}
-
-// resumeSolanaSubscription re-arms the mirror a cancel stopped, so the
-// cranker pulls the next period. A missing or expired mirror cannot resume.
-func resumeSolanaSubscription(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) error {
-	solanaRepo := solanasubs.NewSolanaSubscriptionRepo(d)
-	row, err := solanaRepo.GetBySubscriptionID(ctx, subscriptionID)
-	if err != nil {
-		return fmt.Errorf("lookup solana_subscriptions row: %w", err)
-	}
-	if row.Status != models.SolanaSubscriptionCanceled {
-		return fmt.Errorf("Solana subscription mirror is not canceled (status %s)", row.Status)
-	}
-	if err := solanaRepo.SetStatus(ctx, row.ID, models.SolanaSubscriptionActive); err != nil {
-		return fmt.Errorf("set solana_subscriptions status active: %w", err)
-	}
-	return nil
 }
 
 // ExpireMembership expires a subscription and revokes associated roles
@@ -2051,8 +1935,14 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if subscription.Status == models.StatusCanceled {
 			return nil
 		}
-		if params.Expect != nil && !params.Expect(subscription) {
-			return nil
+		if params.Expect != nil {
+			c, _, err := LockCase(ctx, db, subscription)
+			if err != nil {
+				return err
+			}
+			if !params.Expect(subscription, c) {
+				return nil
+			}
 		}
 
 		subscriptionID = subscription.ID
@@ -2100,180 +1990,81 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			}
 			return ""
 		}
-		// The state machine decides the status; this flow owns the attempt
-		// count and the next attempt time.
+		// The state machine decides the status; the dunning decision
+		// (collection.Decline) decides the case on the due's renewal invoice,
+		// always under the merchant's current policy.
 		periodStart := time.Time{}
 		if subscription.CurrentPeriodEndsAt != nil {
 			periodStart = subscription.CurrentPeriodEndsAt.UTC()
 		}
-		var held TerminalHold
-		// advice: the earliest retry the network's advice allowed, when it set
-		// the case's scheduled retry. A case it set that ends exhausted ends
-		// issuer_deferred.
-		advice := subscription.RetryAdvisedAt
-		adviceDeferred := subscription.AdviceDeferred()
-		deferred := false
-		customerRetry := false
-		var event lifecycle.Event
-		// A decline opens the dunning case under the merchant's policy of the
-		// moment; the rest of the case runs under it.
-		if subscription.Status != models.StatusCanceled && subscription.Status != models.StatusPending {
-			if err := openCase(ctx, db, subscription); err != nil {
+		if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.Decline != decline.FixPaymentMethod && params.Decline != decline.NonRecoverable {
+			accepted := params.Prepared
+			if accepted == nil {
+				return errors.New("engine failure requires its accepted renewal agreement")
+			}
+			if err := accepted.Validate(); err != nil {
 				return err
 			}
+			if accepted.Rail != "" && accepted.Rail != subscription.Rail {
+				return errors.New("engine failure rail contradicts its accepted agreement")
+			}
+			cycle := accepted.PeriodEnd.Sub(accepted.PeriodStart)
+			if accepted.SubscriptionID != subscription.ID || accepted.CustomerID != subscription.CustomerID || accepted.PSPID != subscription.PspID || accepted.FromPriceID != subscription.PriceID || accepted.FromProductID != subscription.ProductID || cycle%time.Hour != 0 || !accepted.PeriodStart.Add(cycle).Equal(accepted.PeriodEnd) {
+				return errors.New("engine failure cadence contradicts its accepted agreement")
+			}
 		}
-		switch params.Decline {
-		case decline.FixPaymentMethod:
+		policy, err := DunningPolicy(ctx, db)
+		if err != nil {
+			return err
+		}
+		c, err := openCase(ctx, db, subscription, now)
+		if err != nil {
+			return err
+		}
+		classified := decline.Classify(string(subscription.Rail), normalize.FromPtr(params.FailureCode))
+		decision, err := collection.Decline(policy, c, collection.Answer{Decline: classified, Action: params.Decline, At: declined,
+			RetryAfter: params.RetryAfter, Customer: params.CustomerAttempt && !params.Terminal, Terminal: params.Terminal,
+			ProviderRetries: subscription.CollectionPolicy == models.CollectionPolicyNMISchedule, ProviderGraceEnds: params.GraceEndsAt.UTC()})
+		if err != nil {
+			// An unknown cycle fails closed: nothing is retried or ended on a
+			// guessed cadence; the caller raises the operator finding.
+			if errors.Is(err, collection.ErrUnknownCycle) {
+				unknownCycle = subscription.MerchantID
+			}
+			return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
+		}
+		var held TerminalHold
+		var event lifecycle.Event
+		switch decision.Outcome {
+		case collection.AwaitMethod:
 			// Bucket 2: the customer's fixable card. Charging stops, access and
 			// the stored card are untouched, and a replaced card resumes
 			// dunning. Not terminal, so no certainty leg is needed.
 			event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.FixMethod, At: now}
 			needsPaymentMethodUpdate = true
-		case decline.NonRecoverable:
-			// Bucket 3: the mandate is gone. Cancel at the rail, unless the kill
+		case collection.NonRecoverable, collection.Exhausted:
+			// Bucket 3, or a spent schedule: cancel at the rail, unless the kill
 			// switch or a missing certainty leg holds the outcome.
-			if held, err = terminalRefusal(params.TerminalCertainty); err != nil {
-				return err
-			} else if held.Reason != "" {
-				event = lifecycle.TerminalHeld{}
-			} else {
-				event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.NonRecoverable, At: now}
-			}
-		default:
-			// Bucket 1: keep the schedule, a function of the billing cycle.
-			customerRetry = params.CustomerAttempt && !params.Terminal
-			cycleHours := 0
-			if subscription.CollectionPolicy == models.CollectionPolicyEngine {
-				accepted := params.Prepared
-				if accepted == nil {
-					return errors.New("engine failure requires its accepted renewal agreement")
-				}
-				if err := accepted.Validate(); err != nil {
-					return err
-				}
-				if accepted.Rail != "" && accepted.Rail != subscription.Rail {
-					return errors.New("engine failure rail contradicts its accepted agreement")
-				}
-				cycle := accepted.PeriodEnd.Sub(accepted.PeriodStart)
-				if accepted.SubscriptionID != subscription.ID || accepted.CustomerID != subscription.CustomerID || accepted.PSPID != subscription.PspID || accepted.FromPriceID != subscription.PriceID || accepted.FromProductID != subscription.ProductID || cycle%time.Hour != 0 || !accepted.PeriodStart.Add(cycle).Equal(accepted.PeriodEnd) {
-					return errors.New("engine failure cadence contradicts its accepted agreement")
-				}
-				cycleHours = int(cycle / time.Hour)
-			} else {
-				cycleHours = collection.BillingCycleHoursOf(subscription.Price)
-			}
-			if cycleHours <= 0 {
-				if price, perr := priceService.GetByID(ctx, subscription.PriceID); perr == nil {
-					cycleHours = collection.BillingCycleHoursOf(price)
-				}
-			}
-			// An unknown cycle fails closed: nothing is retried or canceled on
-			// a guessed cadence; the caller raises the operator finding.
-			policy, err := CasePolicy(ctx, db, subscription)
-			if err != nil {
-				return err
-			}
-			maxFailures, err := policy.MaxFailures(cycleHours)
-			if err != nil {
-				unknownCycle = subscription.MerchantID
-				return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
-			}
-			// A processor try-again answer gets the short transient ladder first;
-			// those quick retries are not dunning failures.
-			if !params.Terminal && !customerRetry && decline.Classify(string(subscription.Rail), normalize.FromPtr(params.FailureCode)).Transient {
-				if next, ok := policy.NextTransientAttempt(subscription.TransientRetries, declined); ok {
-					subscription.TransientRetries++
-					subscription.LastRetryAt = &declined
-					if _, err := Transition(subscription, lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.Retry, At: now}, now); err != nil {
-						return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
-					}
-					subscription.NextRetryAt = &next
-					// Never before the network's standing advice; a case it
-					// deferred to the next renewal stays deferred.
-					if advice != nil && advice.After(next) {
-						subscription.NextRetryAt = nil
-						if !adviceDeferred {
-							at := *advice
-							subscription.NextRetryAt = &at
-						}
-					}
-					event = nil
-					break
-				}
-			}
-			terminal := params.Terminal
-			if !terminal && !customerRetry {
-				subscription.LastRetryAt = &declined
-				if subscription.RetryAttempts == nil {
-					attempts := 1
-					subscription.RetryAttempts = &attempts
-				} else {
-					*subscription.RetryAttempts++
-				}
-				// A cycle with no retries (under 4 days) ends on its first decline,
-				// unless NMI's own schedule charges again next cycle: then that
-				// charge is the retry, and OpenRails schedules none.
-				terminal = *subscription.RetryAttempts >= maxFailures &&
-					!(maxFailures == 1 && subscription.CollectionPolicy == models.CollectionPolicyNMISchedule)
-			}
 			leg := params.TerminalCertainty
-			if !params.Terminal {
+			if decision.Outcome == collection.Exhausted && !params.Terminal {
 				leg = scheduleExhaustionLeg()
 			}
-			if terminal {
-				if held, err = terminalRefusal(leg); err != nil {
-					return err
-				}
+			if held, err = terminalRefusal(leg); err != nil {
+				return err
 			}
 			switch {
-			case terminal && held.Reason != "":
+			case held.Reason != "":
 				event = lifecycle.TerminalHeld{}
-			case terminal:
-				event = lifecycle.DunningExhausted{At: now}
-				deferred = advice != nil && !params.Terminal
+			case decision.Outcome == collection.NonRecoverable:
+				event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.NonRecoverable, At: now}
 			default:
-				var nextRetry time.Time
-				ok := true
-				if customerRetry {
-					if subscription.NextRetryAt == nil || params.RetryAfter <= 0 {
-						break
-					}
-					nextRetry = *subscription.NextRetryAt
-				} else {
-					event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.Retry, At: now}
-					nextRetry, ok, err = policy.NextAttemptAt(cycleHours, *subscription.RetryAttempts, declined)
-					if err != nil {
-						return err
-					}
-				}
-				// The network's earliest retry, from the decline, or an earlier
-				// decline's that still stands: the case's end moves with it
-				// (CaseEnd). Advice that allows none before the next renewal
-				// defers the case: no retry runs, and it ends then, exhausted.
-				earliest := declined.Add(params.RetryAfter)
-				if advice != nil && advice.After(earliest) {
-					earliest = *advice
-				}
-				if customerRetry && !earliest.After(nextRetry) {
-					break
-				}
-				subscription.NextRetryAt, subscription.RetryAdvisedAt = nil, nil
-				if ok && earliest.After(nextRetry) {
-					renewal, err := NextRenewalAt(ctx, db, subscription, periodStart, cycleHours)
-					if err != nil {
-						return err
-					}
-					nextRetry = earliest
-					subscription.RetryAdvisedAt = &earliest
-					if !nextRetry.Before(renewal) {
-						ok = false
-						subscription.GraceEndsAt = &renewal
-					}
-				}
-				if ok {
-					subscription.NextRetryAt = &nextRetry
-				}
+				event = lifecycle.DunningExhausted{At: now}
 			}
+		case collection.Unchanged:
+		default:
+			// Bucket 1: a retry scheduled, deferred by advice, or left to
+			// NMI's own next charge.
+			event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.Retry, At: now}
 		}
 		if held.Reason != "" {
 			s.Log.WarnContext(ctx, "Terminal cancellation REFUSED; the subscription waits with access intact and no provider delete queued", "subscription_id", subscription.ID, "failure_reason", normalize.FromPtr(params.FailureReason), "terminal_certainty", params.TerminalCertainty, "refusal", held.Reason)
@@ -2283,20 +2074,12 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
 			}
 		}
+		c = decision.Case
 		if _, held := event.(lifecycle.TerminalHeld); held && subscription.CollectionPolicy == models.CollectionPolicyEngine && subscription.Status == models.StatusPastDue {
-			subscription.GraceEndsAt = &now
+			// The engine's own obligation waits for the operator's arming.
+			c.Wait, c.EndsAt = collection.WaitHeld, &now
 		}
-		if subscription.Status == models.StatusAwaitingMethod && subscription.GraceEndsAt == nil {
-			deadline, err := awaitMethodDeadline(ctx, db, priceService, subscription)
-			if err != nil {
-				return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
-			}
-			subscription.GraceEndsAt = &deadline
-		}
-		if subscription.Status == models.StatusPastDue && subscription.GraceEndsAt == nil && !params.GraceEndsAt.IsZero() {
-			grace := params.GraceEndsAt.UTC()
-			subscription.GraceEndsAt = &grace
-		}
+		deferred := decision.IssuerDeferred && !params.Terminal
 		if subscription.Status == models.StatusCanceled {
 			reason := normalize.FromPtr(params.FailureReason)
 			if reason == "" {
@@ -2330,6 +2113,10 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			s.Log.ErrorContext(ctx, "Failed to update subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
+		if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
+			return err
+		}
+
 		// A terminal outcome the operator's switch (or a missing certainty
 		// leg) refused is a standing finding: the member is neither charged
 		// nor canceled until someone decides.
@@ -2368,7 +2155,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return fmt.Errorf("pause the NMI schedule of %s: %w", subscription.ID, err)
 			}
 		}
-		s.Log.InfoContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "retry_attempts", subscription.RetryAttempts, "next_retry_at", subscription.NextRetryAt)
+		s.Log.InfoContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "invoice_id", c.InvoiceID, "declines", c.Declines, "next_attempt_at", c.NextAttemptAt)
 
 		// A terminal billing failure stops renewal grace; paid access keeps
 		// its own expiry.
@@ -2410,7 +2197,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// A collection failure is a payment fact even when retries stop. The
 		// access ledger independently publishes the actual membership expiry.
 		eventType := models.NotificationPaymentMethodFailed
-		data := subscriptionFailureNotice(subscription, params, held.Reason != "")
+		data := subscriptionFailureNotice(subscription, c, params, held.Reason != "")
 		data.AmountDue, data.Currency = amountDue, currency
 		switch {
 		case needsPaymentMethodUpdate:
@@ -2442,7 +2229,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryUpdatePaymentMethod
 			data.NextAttemptAt = nil
 		}
-		if data.RetriesLeft, err = retriesLeft(ctx, db, subscription); err != nil {
+		if data.RetriesLeft, err = retriesLeft(policy, c); err != nil {
 			return err
 		}
 		// One payment-issue fact and email a case: its first failed
@@ -2508,38 +2295,13 @@ func pspIDOf(subscription *models.Subscription) *uuid.UUID {
 	return &id
 }
 
-// awaitMethodDeadline is when a membership waiting for a new card is out of
-// time: the dunning window from its case's start, as if the schedule had run.
-func awaitMethodDeadline(ctx context.Context, d *db.DB, prices *catalog.PriceService, sub *models.Subscription) (time.Time, error) {
-	if sub.CurrentPeriodEndsAt == nil {
-		return time.Time{}, errors.New("awaiting a payment method without a paid-through")
-	}
-	var price *models.Price
-	if sub.CollectionPolicy != models.CollectionPolicyEngine || sub.CurrentPeriodStartsAt == nil {
-		var err error
-		if price, err = prices.GetByID(ctx, sub.PriceID); err != nil {
-			return time.Time{}, fmt.Errorf("load price: %w", err)
-		}
-	}
-	cycleHours := caseCycleHours(sub, price)
-	policy, err := CasePolicy(ctx, d, sub)
-	if err != nil {
-		return time.Time{}, err
-	}
-	window, err := policy.Window(cycleHours)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return CaseStart(sub, sub.CurrentPeriodEndsAt.UTC()).Add(window), nil
-}
-
 // dunningAccess applies the merchant's policy through an explicit grace grant.
 // It never changes the expiry of purchased access.
 func (s *SubscriptionLifecycleService) dunningAccess(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, now time.Time) error {
 	if sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
 		return nil
 	}
-	policy, err := CasePolicy(ctx, d, sub)
+	policy, err := DunningPolicy(ctx, d)
 	if err != nil {
 		return err
 	}

@@ -154,6 +154,24 @@ func (s *Service) MerchantMessages(ctx context.Context, id billing.MerchantID) (
 	return s.config.MerchantMessages(ctx, id)
 }
 
+// MerchantNotifications is where the merchant document sends its customers'
+// notices (db.MerchantConfig).
+func (s *Service) MerchantNotifications(ctx context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error) {
+	if s == nil || s.config == nil {
+		return nil, errors.New("merchants: merchant configuration unavailable")
+	}
+	return s.config.MerchantNotifications(ctx, id)
+}
+
+// MerchantEventNotices is where the merchant document tells its host of new
+// events (db.MerchantConfig).
+func (s *Service) MerchantEventNotices(ctx context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error) {
+	if s == nil || s.config == nil {
+		return nil, errors.New("merchants: merchant configuration unavailable")
+	}
+	return s.config.MerchantEventNotices(ctx, id)
+}
+
 // Of is the merchants service bound to d as its merchant configuration; nil
 // when none is.
 func Of(d *db.DB) *Service {

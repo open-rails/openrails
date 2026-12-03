@@ -51,9 +51,8 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 			// This invoice already paid for the current period. Keeping its card
 			// completes enrollment; it is not an overdue renewal.
 			_, err = subscriptions.Transition(sub, lifecycle.Reinstate{PeriodStart: *sub.CurrentPeriodStartsAt, PeriodEnd: *sub.CurrentPeriodEndsAt}, now)
-			sub.ClearRetrySchedule()
 		} else {
-			err = subscriptions.ReplaceMethod(sub, now)
+			err = subscriptions.ReplaceMethod(ctx, d, sub, now)
 		}
 		if err != nil {
 			return err
@@ -61,7 +60,7 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
-		if err := subscriptions.WithdrawMethodNotice(ctx, d, sub); err != nil {
+		if err := subscriptions.ResolveMethodNotice(ctx, d, sub, now); err != nil {
 			return err
 		}
 		if err := s.Memberships.EnsureRenewalGrace(ctx, d, sub); err != nil {

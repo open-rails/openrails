@@ -112,7 +112,7 @@ func ParseSettings(kind string, settings map[string]any) (Settings, error) {
 // declared by its kind — the ONLY path by which a custodian setting reaches an
 // unauthenticated response. ok=false names a required public value the
 // operator never declared, so the caller can omit the PSP rather than
-// advertise one a frontend cannot drive (#651).
+// advertise one a frontend cannot drive.
 func (d Descriptor) PublicSettings(settings map[string]any) (map[string]string, string, bool) {
 	out := map[string]string{}
 	for _, slot := range d.Settings {

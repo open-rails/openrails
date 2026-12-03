@@ -14,11 +14,11 @@ import (
 var unlock = Pair{Root: billing.RootAdminRateLimitsUnlock}
 
 // incidentClear resets a breaker trip or clears an erasure hold for whoever
-// holds authority over its scope: the merchant's configuration manager
-// (merchant:config:manage) for its merchant trip, its provisioning authority
-// (merchant:provisioning:manage) for its erasure hold, and root operator
-// authority (root:admin-rate-limits:unlock) for any, a deployment trip only
-// so. Application identities and delegation cannot: only a self-acting human,
+// holds authority over its scope beside the route's merchant:config:manage:
+// that alone for its merchant trip, the customer manager's
+// (merchant:customer:manage) too for its erasure hold, so whoever erases
+// cannot release erasures alone, and root operator authority
+// (root:admin-rate-limits:unlock) for any, a deployment trip only so. Application identities and delegation cannot: only a self-acting human,
 // or the person the in-process host names.
 func incidentClear(e *Env) router.Handler {
 	return func(r *httprequest.Request) {
@@ -27,21 +27,22 @@ func incidentClear(e *Env) router.Handler {
 		case destructive.ScopeMerchant:
 			needs = append(needs, needMerchantConfig)
 		case destructive.ScopeErasure:
-			needs = append(needs, needProvisioning)
+			needs = append(needs, needAdminUpdate)
 		}
 		clearHold(e, r, needs)
 	}
 }
 
-// erasureClear clears the merchant's erasure hold, with the provisioning
-// authority the route's gate checked; any other hold is not this route's.
+// erasureClear clears the merchant's erasure hold for a person holding the
+// customer manager's authority beside the configuration manager's the route's
+// gate checked; any other hold is not this route's.
 func erasureClear(e *Env) router.Handler {
 	return func(r *httprequest.Request) {
 		if !erasureHold(r) {
 			r.ErrorCode(billing.CodeResourceNotFound, "no erasure hold has this id")
 			return
 		}
-		clearHold(e, r, []Pair{needProvisioning})
+		clearHold(e, r, []Pair{needAdminUpdate})
 	}
 }
 

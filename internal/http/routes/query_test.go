@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/wireform"
 )
 
@@ -75,6 +78,8 @@ func sample(t *testing.T, v reflect.Value) {
 		sample(t, v.Elem())
 	case v.Type() == reflect.TypeFor[time.Time]():
 		v.Set(reflect.ValueOf(sampleTime))
+	case v.Type() == reflect.TypeFor[billing.RenewalID]():
+		v.Set(reflect.ValueOf(billing.NewRenewalID(billing.SubscriptionID(uuid.MustParse("01020304-0506-4708-8909-0a0b0c0d0e0f")), sampleTime)))
 	case v.Kind() == reflect.Slice:
 		list := reflect.MakeSlice(v.Type(), 2, 2)
 		for i := range 2 {

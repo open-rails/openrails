@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -111,6 +112,9 @@ func (w *PGLocalWriter) RecordRefund(ctx context.Context, a RecordRefundAction) 
 	if lookupErr != nil && !db.IsNotFound(lookupErr) {
 		return false, lookupErr
 	}
+	if original.Rail == models.RailStripe {
+		return w.recordStripeRefund(ctx, original, key, amount, a)
+	}
 	if original.Rail == models.RailNMI {
 		err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			scoped := payments.NewPaymentService(w.DB.NewWithPgxTx(tx), clockwork.NewFakeClockAt(w.now()))
@@ -129,6 +133,71 @@ func (w *PGLocalWriter) RecordRefund(ctx context.Context, a RecordRefundAction) 
 		_, err = svc.RecordObservedRefund(ctx, original.ID, key, amount, payments.ReversalRefund, a.PurchasedAt, a.Metadata)
 	}
 	return db.IsNotFound(lookupErr) && err == nil, err
+}
+
+// recordStripeRefund records a Stripe refund a read found, unless it is an
+// RDR resolution's refund a prevented case of the charge took or takes now:
+// that case's reversal returned the money already. It decides under the
+// locks the case's and the refund's notices take.
+func (w *PGLocalWriter) recordStripeRefund(ctx context.Context, original *models.Payment, ref string, amount int64, a RecordRefundAction) (bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := w.DB.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
+			return err
+		}
+		if _, err := q.LockPaymentSubscriptions(ctx, gen.LockPaymentSubscriptionsParams{MerchantID: mid.UUID(), PaymentID: original.ID}); err != nil {
+			return err
+		}
+		if _, err := q.LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: original.ID}); err != nil {
+			return err
+		}
+		scoped := payments.NewPaymentService(d, clockwork.NewFakeClockAt(w.now()))
+		lookup := db.WithPSPID(ctx, *original.PspID)
+		if _, err := scoped.GetByPSPTransactionID(lookup, original.Rail, ref); err == nil {
+			// Recorded: a replay checks it states the same facts.
+			_, err := scoped.RecordObservedRefund(ctx, original.ID, ref, amount, payments.ReversalRefund, a.PurchasedAt, a.Metadata)
+			return err
+		} else if !db.IsNotFound(err) {
+			return err
+		}
+		if taken, err := q.DisputeRefundAbsorbed(ctx, gen.DisputeRefundAbsorbedParams{MerchantID: mid.UUID(), PaymentID: original.ID, RefundRef: ref}); err != nil || taken {
+			return err
+		}
+		// An OpenRails refund still in flight may be this one: it is
+		// recorded as its own, never absorbed.
+		refunds, err := scoped.ListRefunds(ctx, original.ID)
+		if err != nil {
+			return err
+		}
+		pending := false
+		for _, r := range refunds {
+			pending = pending || r.Amount < 0 && strings.EqualFold(strings.TrimSpace(r.Status), payments.PaymentStatusPendingValue)
+		}
+		if !pending {
+			prevention, err := q.GetAbsorbingPrevention(ctx, gen.GetAbsorbingPreventionParams{MerchantID: mid.UUID(), PaymentID: original.ID,
+				Amount: amount, Currency: original.Currency, RefundedAt: a.PurchasedAt.Add(disputerules.RDRRefundLead)})
+			switch {
+			case err == nil:
+				n, err := q.AbsorbDisputeRefund(ctx, gen.AbsorbDisputeRefundParams{MerchantID: mid.UUID(), ID: prevention.ID, RefundRef: ref})
+				changed = n == 1
+				return err
+			case !errors.Is(err, pgx.ErrNoRows):
+				return err
+			}
+		}
+		if _, err := scoped.RecordObservedRefund(ctx, original.ID, ref, amount, payments.ReversalRefund, a.PurchasedAt, a.Metadata); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	return changed, err
 }
 
 // AdoptPaymentMethod takes the provider's card onto the method through the
@@ -232,6 +301,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 				Rails:              localRailNames(a.Provider),
 				PspID:              a.PspID,
 				CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
+				CardSubscription:   models.CardSubscription(models.Rail(a.Rail), models.ProviderCollectionPolicy(a.Rail)),
 			})
 		})
 		if err != nil || len(rows) == 0 {

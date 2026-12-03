@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -199,5 +202,63 @@ func TestResumedCollection(t *testing.T) {
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
 		require.False(t, ended.EndedAt.Before(start.Add(41*24*time.Hour+2*time.Hour)), "alice's case ran its whole schedule from her first attempt")
 		require.Len(t, n.p.charges(), 6, "one attempt a day, never more")
+	})
+
+	t.Run("OR-J16-S91/a-dunning-quote-owns-only-the-pending-change-it-quoted", func(t *testing.T) {
+		n := newResumedEnds(t)
+		n.pause(t, 4, "202")
+		fleet := startFleet(t, n.a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		// A change to its own price, written as the pending columns are, is
+		// due when the case's attempts are quoted.
+		mid, id := n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()
+		pend := func() {
+			t.Helper()
+			_, err := n.a.pool.Exec(t.Context(), "UPDATE "+booksTable(n.a.world, "subscriptions")+" SET pending_from_price_id = price_id, pending_price_id = price_id,"+
+				" pending_effective_at = $3, pending_at = $3 WHERE merchant_id = $1 AND id = $2", mid, id, n.a.clock.Now())
+			require.NoError(t, err)
+		}
+		owned := func() error {
+			t.Helper()
+			database, err := producerDB(n.a.pool, n.a.schema)
+			require.NoError(t, err)
+			return database.MerchantTx(merchant.WithID(t.Context(), n.a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+				d := database.NewWithPgxTx(tx)
+				sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
+				if err != nil {
+					return err
+				}
+				return subscriptions.RefuseOwnedRebillTerms(ctx, d, sub)
+			})
+		}
+		pend()
+		n.a.clock.Advance(time.Minute)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		require.Eventually(t, func() bool {
+			cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+			return err == nil && cur.Dunning != nil && cur.Dunning.Attempts == 1
+		}, 20*time.Second, 20*time.Millisecond, "the first own attempt declines")
+		require.ErrorIs(t, owned(), subscriptions.ErrRebillTermsCommitted, "the declined quote owns the change it quoted")
+
+		n.card("")
+		declined, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		require.NoError(t, err)
+		n.a.clock.Advance(declined.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		paid := subscriptionState(t, n.a, n.sub.ID, "active")
+		require.Nil(t, paid.ScheduledChange, "the paid retry applied the change")
+		require.Equal(t, 1, n.intents(t, "manual_rebill", "succeeded"))
+		var quoted int
+		require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(n.a.world, "provider_intents")+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'manual_rebill' AND payload->'renewal' ? 'scheduled_change_at'", mid, id).Scan(&quoted))
+		require.Equal(t, 2, quoted, "both attempts quoted the change")
+
+		// The same change scheduled later is another: no quote owns it.
+		n.a.clock.Advance(time.Minute)
+		pend()
+		require.NoError(t, owned(), "a quote of an applied change locks no later one")
 	})
 }

@@ -185,7 +185,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: &number, SettlementSource: bill.SettlementSource}); err != nil {
 			return result, err
 		}
-		if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
+		if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
 			return result, err
 		}
 		if err := servicelog.Record(ctx, q, mid.UUID(), result.Invoice.ID, nil); err != nil {

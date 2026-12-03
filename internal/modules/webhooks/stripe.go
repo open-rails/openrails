@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payment"
@@ -25,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -52,7 +54,7 @@ type StripeWebhookService struct {
 	MoneyService                 *money.MoneyService
 	DeduplicationService         *DeduplicationService
 	RailCustomerService          *payments.RailCustomerService
-	CollectionAttemptService     *payment.CollectionAttemptService
+	CollectionService            *payment.CollectionService
 	Clock                        clockwork.Clock
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
@@ -733,7 +735,7 @@ func zeroTimePtr(t time.Time) *time.Time {
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context, obj json.RawMessage) error {
-	if s.CollectionAttemptService == nil {
+	if s.CollectionService == nil {
 		return nil
 	}
 
@@ -742,7 +744,7 @@ func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context,
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
 	if invoicePayment(sess) {
-		return s.CollectionAttemptService.CloseInvoiceHosted(ctx, parseCollectionAttemptID(sess.Metadata), false)
+		return s.CollectionService.CloseInvoiceHosted(ctx, parseOperationID(sess.Metadata), false)
 	}
 
 	return nil
@@ -778,13 +780,47 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 		s.Log.InfoContext(ctx, "Stripe checkout session not paid; waiting for async payment success", "checkout_session_id", sess.ID, "status", sess.Status, "payment_status", sess.PaymentStatus)
 		return nil
 	}
-	if invoicePayment(sess) {
-		if s.CollectionAttemptService == nil {
-			return errors.New("invoice purchase settlement unavailable")
-		}
-		return s.CollectionAttemptService.SettleInvoiceHosted(ctx, parseCollectionAttemptID(sess.Metadata), sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
+	if strings.TrimSpace(sess.Metadata["order_id"]) == "" {
+		return nil
 	}
-	return nil
+	if s.CollectionService == nil {
+		return errors.New("invoice purchase settlement unavailable")
+	}
+	// A page OpenRails opened names its collection, committed before the page
+	// was: one it cannot find is money nothing records.
+	operation := parseOperationID(sess.Metadata)
+	if operation != uuid.Nil {
+		err := s.CollectionService.SettleInvoiceHosted(ctx, operation, sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
+		if err == nil || !db.IsNotFound(err) {
+			return err
+		}
+	}
+	return s.refuseUnknownCheckout(ctx, sess)
+}
+
+// StripeCheckoutUnhonored is the refusal code for a paid Checkout Session
+// that names no collection of OpenRails'.
+const StripeCheckoutUnhonored = "stripe_checkout_unhonored"
+
+// refuseUnknownCheckout raises the repair a paid page with no collection
+// needs, as an unhonored CCBill sale does, and refuses the event for good.
+func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess stripeCheckoutSession) error {
+	named := strings.TrimSpace(sess.Metadata["order_attempt_id"])
+	refused := fmt.Errorf("stripe checkout session %s names no collection (order_attempt_id %q)", sess.ID, named)
+	transaction := strings.TrimSpace(sess.PaymentIntent)
+	if transaction == "" {
+		transaction = sess.ID
+	}
+	if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+		Provider: string(models.RailStripe), Operation: StripeCheckoutUnhonored, TransactionID: transaction,
+		IdempotencyKey: StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
+		Action:   fmt.Sprintf("Stripe Checkout Session %s was paid, but OpenRails has no collection for it, so nothing was granted. Refund payment %s in Stripe.", sess.ID, transaction),
+		Metadata: map[string]any{"checkout_session_id": sess.ID, "order_attempt_id": named, "payable_id": strings.TrimSpace(sess.Metadata["order_id"])},
+	}); err != nil {
+		return fmt.Errorf("record unhonored Stripe checkout repair alert: %w", err)
+	}
+	s.Log.ErrorContext(ctx, "Paid Stripe Checkout Session names no collection: refund it in Stripe", "checkout_session_id", sess.ID, "payment_intent", sess.PaymentIntent)
+	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: StripeCheckoutUnhonored, Err: refused})
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx context.Context, obj json.RawMessage) error {
@@ -792,29 +828,29 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 	if err := json.Unmarshal(obj, &sess); err != nil {
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
-	if s.CollectionAttemptService == nil {
+	if s.CollectionService == nil {
 		return nil
 	}
-	sessionID := parseCollectionAttemptID(sess.Metadata)
+	sessionID := parseOperationID(sess.Metadata)
 	if sessionID == uuid.Nil {
 		return nil
 	}
 	if invoicePayment(sess) {
-		return s.CollectionAttemptService.CloseInvoiceHosted(ctx, sessionID, true)
+		return s.CollectionService.CloseInvoiceHosted(ctx, sessionID, true)
 	}
 	return nil
 }
 
-// invoicePayment reports a Checkout Session that pays an invoice's attempt.
+// invoicePayment reports a Checkout Session that pays a collection.
 func invoicePayment(sess stripeCheckoutSession) bool {
-	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseCollectionAttemptID(sess.Metadata) != uuid.Nil
+	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseOperationID(sess.Metadata) != uuid.Nil
 }
 
-func parseCollectionAttemptID(metadata map[string]string) uuid.UUID {
+func parseOperationID(metadata map[string]string) uuid.UUID {
 	if metadata == nil {
 		return uuid.Nil
 	}
-	id, _ := providerAttemptID(metadata["order_attempt_id"])
+	id, _ := providerOperationID(metadata["order_attempt_id"])
 	return id
 }
 
@@ -902,18 +938,26 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 			at = time.Unix(refund.Created, 0).UTC()
 		}
 		// An RDR resolution's refund a prevented case booked already is this
-		// refund, unless OpenRails asked for it: the case takes it once.
-		absorbed, err := s.disputes().RefundAbsorbed(ctx, s.DB, original.ID, refundID)
-		if err == nil && !absorbed && refund.Metadata[subscriptions.StripeRefundMetadataKey] == "" {
-			absorbed, err = s.disputes().AbsorbByPrevention(ctx, s.DB, original.ID, refundID, amount, currency, s.atOrNow(at).Add(rdrRefundLead))
-		}
-		if err != nil {
-			return err
-		}
-		if !absorbed {
-			if _, err := s.PaymentService.RefundObservedWithReason(ctx, original.ID, refundID, amount, stripeRefundReason(refund.Reason), at); err != nil {
+		// refund, unless OpenRails asked for it: the case takes it once. The
+		// case's notice decides under the same locks.
+		if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.DB.NewWithPgxTx(tx)
+			if err := lockChargeReversals(ctx, d, original); err != nil {
+				return err
+			}
+			absorbed, err := s.disputes().RefundAbsorbed(ctx, d, original.ID, refundID)
+			if err == nil && !absorbed && refund.Metadata[subscriptions.StripeRefundMetadataKey] == "" {
+				absorbed, err = s.disputes().AbsorbByPrevention(ctx, d, original.ID, refundID, amount, currency, s.atOrNow(at).Add(rdrRefundLead))
+			}
+			if err != nil || absorbed {
+				return err
+			}
+			if _, err := payments.NewPaymentService(d, s.PaymentService.Clock()).RefundObservedWithReason(ctx, original.ID, refundID, amount, stripeRefundReason(refund.Reason), at); err != nil {
 				return fmt.Errorf("record stripe refund: %w", err)
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return s.PaymentService.ApplyRefundAccessPolicy(ctx, original.ID)
@@ -931,7 +975,8 @@ func (s *StripeWebhookService) disputes() *disputes.Service {
 // for; an inquiry, an unknown status or a CE 3.0 block moves no money; an RDR
 // resolution is a refund. A won dispute returns the money, and stays won
 // against any later notice. A dispute on a charge OpenRails has no record of
-// is recorded and raised for staff, never retried.
+// is recorded and its event kept until the charge is (keepEvent): then it
+// applies as it would have.
 func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType string, obj json.RawMessage) error {
 	var dispute disputes.StripeDispute
 	if err := json.Unmarshal(obj, &dispute); err != nil {
@@ -958,7 +1003,9 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 		return err
 	}
 	if original == nil {
-		return s.disputes().RaiseUnknownCharge(ctx, s.DB, psp, disputeID, strings.TrimSpace(dispute.Charge+" "+dispute.PaymentIntent))
+		// Kept as the case's fields it reads, never its evidence (the
+		// customer's name, email, address and network address).
+		return s.keepForCharge(ctx, psp, dispute.Charge, dispute.PaymentIntent, eventType, disputeID, dispute)
 	}
 	if rec.Status == string(billing.DisputeWon) {
 		return s.handleStripeDisputeWon(ctx, dispute, rec)
@@ -1046,22 +1093,51 @@ func stripeDisputeRepairKey(disputeID string) string {
 	return "stripe:dispute_reversal:" + disputeID
 }
 
-// rdrRefundLead is how long before its dispute object Stripe may make an RDR
-// resolution's refund. Stripe's ordering is unconfirmed; one refund is
-// booked whichever arrives first.
-const rdrRefundLead = 5 * time.Minute
+const rdrRefundLead = disputerules.RDRRefundLead
+
+// lockChargeReversals takes, in d's transaction, the locks every reversal of
+// original books under, in their order: its customer, its subscriptions,
+// the charge. A refund and an RDR case of one charge decide under them which
+// books the money's return.
+func lockChargeReversals(ctx context.Context, d *db.DB, original *models.Payment) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	q := d.Gen(ctx)
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
+		return err
+	}
+	if _, err := q.LockPaymentSubscriptions(ctx, gen.LockPaymentSubscriptionsParams{MerchantID: mid.UUID(), PaymentID: original.ID}); err != nil {
+		return err
+	}
+	_, err = q.LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: original.ID})
+	return err
+}
 
 // preventionRefund books an RDR resolution's refund once. A Stripe refund of
 // the whole charge made no earlier than a few minutes before the case, which
 // OpenRails did not ask for and no case took yet, is the resolution's: the
 // case absorbs it rather than booking another.
 func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *models.Payment, rec disputes.Case, amount int64, currency string) error {
-	if existing, err := s.PaymentService.GetByPSPTransactionID(ctx, models.RailStripe, rec.ProviderRef); err == nil && existing != nil {
-		return s.disputes().Link(ctx, s.DB, rec, &existing.ID, nil)
+	// The refund's notice decides under the same locks, so one of the two
+	// books the return.
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.DB.NewWithPgxTx(tx)
+		if err := lockChargeReversals(ctx, d, original); err != nil {
+			return err
+		}
+		return s.preventionRefundLocked(ctx, d, payments.NewPaymentService(d, s.PaymentService.Clock()), original, rec, amount, currency)
+	})
+}
+
+func (s *StripeWebhookService) preventionRefundLocked(ctx context.Context, d *db.DB, svc *payments.PaymentService, original *models.Payment, rec disputes.Case, amount int64, currency string) error {
+	if existing, err := svc.GetByPSPTransactionID(ctx, models.RailStripe, rec.ProviderRef); err == nil && existing != nil {
+		return s.disputes().Link(ctx, d, rec, &existing.ID, nil)
 	} else if err != nil && !db.IsNotFound(err) {
 		return err
 	}
-	_, refunds, err := s.PaymentService.GetByIDWithDetails(ctx, original.ID)
+	_, refunds, err := svc.GetByIDWithDetails(ctx, original.ID)
 	if err != nil {
 		return err
 	}
@@ -1071,20 +1147,27 @@ func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *m
 			!strings.HasPrefix(r.TransactionID, "re_") || refundInitiatedByOpenRails(r) {
 			continue
 		}
-		taken, err := s.disputes().RefundAbsorbed(ctx, s.DB, original.ID, r.TransactionID)
+		taken, err := s.disputes().RefundAbsorbed(ctx, d, original.ID, r.TransactionID)
 		if err != nil {
 			return err
 		}
 		if !taken {
-			return s.disputes().AbsorbRefund(ctx, s.DB, rec, r)
+			return s.disputes().AbsorbRefund(ctx, d, rec, r)
 		}
 	}
-	refund, err := s.PaymentService.RefundWithReason(ctx, original.ID, rec.ProviderRef, amount, billing.RefundDisputePrevention)
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: PreventionRefundFailpointKind}); err != nil {
+		return err
+	}
+	refund, err := svc.RefundWithReason(ctx, original.ID, rec.ProviderRef, amount, billing.RefundDisputePrevention)
 	if err != nil {
 		return err
 	}
-	return s.disputes().Link(ctx, s.DB, rec, &refund.ID, nil)
+	return s.disputes().Link(ctx, d, rec, &refund.ID, nil)
 }
+
+// PreventionRefundFailpointKind names an RDR case's booking of its own
+// refund, after it found no Stripe refund to take.
+const PreventionRefundFailpointKind = "stripe_prevention_refund"
 
 func (s *StripeWebhookService) atOrNow(at time.Time) time.Time {
 	if at.IsZero() {
@@ -1107,7 +1190,7 @@ type stripeEarlyFraudWarning struct {
 // it. An actionable one queues its response: the charge refunded in full and
 // what it paid for ended, as a chargeback would, unless the merchant records
 // warnings only or a dispute decides the charge. A warning on a charge
-// OpenRails has no record of is raised for staff, never retried.
+// OpenRails has no record of is kept until the charge is (keepEvent).
 func (s *StripeWebhookService) handleEarlyFraudWarning(ctx context.Context, obj json.RawMessage) error {
 	var warning stripeEarlyFraudWarning
 	if err := json.Unmarshal(obj, &warning); err != nil {
@@ -1126,7 +1209,7 @@ func (s *StripeWebhookService) handleEarlyFraudWarning(ctx context.Context, obj 
 		return err
 	}
 	if original == nil {
-		return s.disputes().RaiseUnknownCharge(ctx, s.DB, psp, ref, strings.TrimSpace(warning.Charge+" "+warning.PaymentIntent))
+		return s.keepForCharge(ctx, psp, warning.Charge, warning.PaymentIntent, "radar.early_fraud_warning.created", ref, warning)
 	}
 	report := disputes.FraudWarning{PSPID: psp, Rail: models.RailStripe, ProviderRef: ref, Payment: original, FraudType: warning.FraudType, Actionable: warning.Actionable}
 	if warning.Created > 0 {
@@ -1136,17 +1219,27 @@ func (s *StripeWebhookService) handleEarlyFraudWarning(ctx context.Context, obj 
 	return err
 }
 
+// keepForCharge keeps an event naming a charge OpenRails has no record of,
+// by its charge (else its PaymentIntent), until the charge is recorded.
+func (s *StripeWebhookService) keepForCharge(ctx context.Context, psp uuid.UUID, charge, intent, eventType, key string, obj any) error {
+	ref := normalize.FirstNonEmpty(strings.TrimSpace(charge), strings.TrimSpace(intent))
+	if ref == "" {
+		return MarkWebhookErrorNonRetryable(fmt.Errorf("stripe %s %s names no charge", eventType, key))
+	}
+	return keepEvent(ctx, s.DB, blocks.ChargeUnknown(psp, ref), string(models.RailStripe), eventType, key, obj, s.now())
+}
+
 // endDisputedCharge ends what a charged-back charge paid for: its
 // subscriptions at once with their access and a one-off's access. Its card is
 // blocked by the chargeback's response, under its gates.
-func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *models.Payment, feedback func(*models.Subscription) string) error {
+func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *models.Payment, why func(*models.Subscription) string) error {
 	if s.SubscriptionLifecycleService != nil && s.DB != nil {
 		subscriptionIDs, err := paymentSubscriptionIDs(ctx, s.DB, original.ID)
 		if err != nil {
 			return err
 		}
 		for _, subscriptionID := range subscriptionIDs {
-			if err := revokeStripeMembership(ctx, s.DB, s.SubscriptionLifecycleService, subscriptionID, models.CancelTypeChargeback, feedback, nil); err != nil {
+			if err := revokeStripeMembership(ctx, s.DB, s.SubscriptionLifecycleService, subscriptionID, models.CancelTypeChargeback, why, nil); err != nil {
 				return fmt.Errorf("cancel subscription after stripe dispute: %w", err)
 			}
 		}

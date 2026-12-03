@@ -104,7 +104,19 @@ type Spec struct {
 	// Hold quiets a flapping finding: an episode opening within Hold of the
 	// end of one that alerted carries that one's alert and acknowledgement.
 	Hold time.Duration
+	// Group alerts the type's findings once per type and PSP while one stays
+	// open, as findings of one subject do: a cause one of many alike (an
+	// unlinked customer, an unknown charge).
+	Group bool
+	// Kept: its records are provider facts no read restores (orphans,
+	// blocks.Keep). A person cannot resolve the finding whole, discards a
+	// record only by dismissing it with why, and a dismissed record still
+	// stores what it is seen with.
+	Kept bool
 }
+
+// Grouped reports a type whose findings alert once per type and PSP.
+func (s Spec) Grouped() bool { return s.Cause == CauseSubject || s.Group }
 
 func (s Spec) causeKey(o Observation) (string, error) {
 	switch s.Cause {

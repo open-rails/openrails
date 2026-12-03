@@ -75,7 +75,7 @@ func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, 
 	}
 	account, err := s.SubscriptionService.Database().Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: mid.UUID(), ID: psp})
 	if err != nil || account.Rail != string(models.RailStripe) {
-		return nil, ErrCollectionAttemptValidation
+		return nil, ErrCollectionValidation
 	}
 	service, found, err := resolver.ResolveStripeEngineService(ctx, mid.UUID(), &psp)
 	if err != nil {
@@ -136,7 +136,7 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 		return SavedCard{}, err
 	}
 	now := s.now().UTC()
-	method := &models.PaymentMethod{ID: id, CustomerID: account.customer, PspID: &account.psp, Rail: models.RailStripe, Custodian: models.CustodianPSP,
+	method := &models.PaymentMethod{ID: id, CustomerID: account.customer, PspID: &account.psp, Rail: models.RailStripe,
 		RailCustomerRef: account.params.CustomerRef, RailMethodRef: token, Card: *read.Card, Fingerprint: read.Fingerprint, CreatedAt: now, UpdatedAt: now}
 	switch setup.Status {
 	case "succeeded":

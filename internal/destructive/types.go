@@ -32,8 +32,7 @@ const (
 	MarkUncollectible   Kind = "mark_uncollectible"
 	CatalogChange       Kind = "catalog_change"
 	ConfigurationChange Kind = "configuration_change"
-	// EraseContact is a directory's erasure of a customer's contact (SCIM
-	// DELETE).
+	// EraseContact erases a customer's personal data (EraseCustomer).
 	EraseContact Kind = "erase_contact"
 )
 

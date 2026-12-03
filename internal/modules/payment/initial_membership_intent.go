@@ -752,7 +752,7 @@ func (h *InitialMembershipIntentHandler) completeInitialNonexecution(ctx context
 	return h.Verify(ctx, in)
 }
 
-// recordInitialAttempt records the enrollment charge's answer (#1110) in its
+// recordInitialAttempt records the enrollment charge's answer in its
 // completion transaction.
 func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p InitialMembershipPayload, a attempts.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Terms.CustomerID, *in.PspID, in.Rail
@@ -763,7 +763,7 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 	a.Amount, a.Currency = p.Terms.Amount, p.Terms.Currency
 	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &p.Terms.SubscriptionID, &p.Terms.PaymentMethodID, &in.ID
 	a.TokenType = charge.TokenTypePSPToken
-	if p.Instrument.CustodianHeld() {
+	if p.Instrument.Proxied() {
 		a.TokenType = charge.TokenTypePANViaProxy
 	}
 	a.Sent = p.Instrument.Mandate

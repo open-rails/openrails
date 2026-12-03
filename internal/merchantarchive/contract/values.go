@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
@@ -41,8 +42,8 @@ func ValidateValues(p Profile, values []*string) error {
 			return fmt.Errorf("price identifier disagrees with its key or version")
 		}
 	}
-	if p.Name == "provider_terms" {
-		if err := validateProviderTermsValues(p, values); err != nil {
+	if prefix := map[string]string{"subscriptions": "terms_", "subscription_changes": "from_"}[p.Name]; prefix != "" {
+		if err := validateTermsTimebase(p, values, prefix); err != nil {
 			return err
 		}
 	}
@@ -212,10 +213,6 @@ func ValidateValues(p Profile, values []*string) error {
 			if v == "pending" {
 				return bad()
 			}
-		case "collection_attempts.status":
-			if v != "succeeded" && v != "failed" && v != "expired" && v != "canceled" {
-				return bad()
-			}
 		case "provider_intents.status":
 			if v != "succeeded" && v != "failed_terminal" && v != "expired" && v != "superseded" && !(v == "pending" && unattemptedSolanaPull(p, values)) {
 				return bad()
@@ -235,26 +232,30 @@ func ValidateValues(p Profile, values []*string) error {
 			if v := value(p, values, "customer_id"); v != nil {
 				customer, _ = uuid.Parse(*v)
 			}
-			status := models.CollectionAttemptStatusExpired
+			status := models.CardCaptureExpired
 			if capture.PaymentMethodID != uuid.Nil {
-				status = models.CollectionAttemptStatusSucceeded
+				status = models.CardCaptureSucceeded
 			}
 			if _, err := models.DecodeCardCapture([]byte(*raw), owner, customer, capture.PSPID, status, &capture.ExpiresAt); err != nil {
 				return err
 			}
 		}
 	}
-	if p.Name == "collection_attempts" || p.Name == "payments" {
+	if p.Name == "payments" {
 		invoice, session := value(p, values, "invoice_id"), value(p, values, "checkout_session_id")
 		if (invoice == nil) == (session == nil) {
 			return fmt.Errorf("%s requires exactly one payable", p.Name)
 		}
 	}
-	if p.Name == "collection_attempts" && (value(p, values, "amount") == nil || value(p, values, "currency") == nil) {
-		return fmt.Errorf("collection attempt requires its monetary terms")
-	}
-	if p.Name == "collection_attempts" {
-		if err := validatePullAttempt(p, values); err != nil {
+	if p.Name == "provider_intents" {
+		invoice, session := value(p, values, "invoice_id"), value(p, values, "checkout_session_id")
+		if invoice != nil && session != nil {
+			return fmt.Errorf("a collection pays one payable")
+		}
+		if (invoice != nil || session != nil) && (value(p, values, "customer_id") == nil || value(p, values, "psp_id") == nil || value(p, values, "amount") == nil || value(p, values, "currency") == nil) {
+			return fmt.Errorf("a collection requires its customer, PSP and terms")
+		}
+		if err := validatePullCollection(p, values); err != nil {
 			return err
 		}
 	}
@@ -303,7 +304,18 @@ func validateRetainedPayment(p Profile, values []*string) (bool, error) {
 	if actor := field("actor"); actor != "" {
 		row.Actor = &actor
 	}
-	for name, target := range map[string]**uuid.UUID{"psp_id": &row.PspID, "subscription_id": &row.SubscriptionID, "price_id": &row.PriceID, "custodian_id": &row.CustodianID} {
+	if amount := field("amount"); amount != "" {
+		parsed, err := strconv.ParseInt(amount, 10, 64)
+		if err != nil {
+			return false, fmt.Errorf("invalid collection amount: %w", err)
+		}
+		row.Amount = &parsed
+	}
+	if currency := field("currency"); currency != "" {
+		row.Currency = &currency
+	}
+	for name, target := range map[string]**uuid.UUID{"psp_id": &row.PspID, "subscription_id": &row.SubscriptionID, "price_id": &row.PriceID, "custodian_id": &row.CustodianID,
+		"customer_id": &row.CustomerID, "invoice_id": &row.InvoiceID, "checkout_session_id": &row.CheckoutSessionID, "payment_id": &row.PaymentID} {
 		if v := value(p, values, name); v != nil {
 			parsed, err := uuid.Parse(*v)
 			if err != nil {
@@ -385,6 +397,24 @@ func value(p Profile, values []*string, name string) *string {
 		if c.Name == name {
 			return values[i]
 		}
+	}
+	return nil
+}
+
+// validateTermsTimebase refuses terms whose anchor does not count their
+// cadence to their first due: a subscription's (terms_) or those a terms
+// change replaced (from_). The schema's CHECKs hold the rest.
+func validateTermsTimebase(p Profile, values []*string, prefix string) error {
+	due, anchor, hours, months := value(p, values, prefix+"due_at"), value(p, values, prefix+"anchor_at"), value(p, values, prefix+"cadence_hours"), value(p, values, prefix+"cadence_months")
+	if due == nil || anchor == nil || hours == nil || months == nil {
+		return nil
+	}
+	d, errDue := time.Parse("2006-01-02 15:04:05.999999-07", *due)
+	a, errAnchor := time.Parse("2006-01-02 15:04:05.999999-07", *anchor)
+	h, errHours := strconv.Atoi(*hours)
+	m, errMonths := strconv.Atoi(*months)
+	if errDue != nil || errAnchor != nil || errHours != nil || errMonths != nil || observed.ValidTimebase(a, d, h, m) != nil {
+		return fmt.Errorf("terms anchor contradicts their first due")
 	}
 	return nil
 }

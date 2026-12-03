@@ -347,7 +347,8 @@ export function createMutations(
             revokeAccess,
             idempotencyKey
           ),
-        onSuccess: () =>
+        // Reloaded whatever the answer: one that was lost may have refunded.
+        onSettled: () =>
           Promise.all([
             queryClient.invalidateQueries({ queryKey: paymentsKey }),
             ...(customerKey

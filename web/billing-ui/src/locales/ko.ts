@@ -171,10 +171,6 @@ export const ko: BillingUiMessageBundle = {
       "온체인에서도 취소합니다(지갑 서명과 네트워크 수수료가 필요합니다).",
     solanaDescription:
       "지갑에서 온체인 해지에 서명합니다. 이미 구매한 이용권은 유지됩니다.",
-    reasonLabel: "해지하는 이유를 알려 주세요",
-    reasonPlaceholder: "의견은 서비스 개선에 도움이 됩니다.",
-    reasonHint: "{count}/{max}",
-    reasonTooShort: "{min}자 이상 입력하세요.",
     keep: "구독 유지",
     confirm: "구독 해지",
     confirmWallet: "지갑으로 서명",

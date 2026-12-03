@@ -436,21 +436,21 @@ func (q *Queries) ListPSPImportLinkedCustomers(ctx context.Context, arg ListPSPI
 	return items, nil
 }
 
-const listPSPImportPlans = `-- name: ListPSPImportPlans :many
+const listPSPImportLinkedPlans = `-- name: ListPSPImportLinkedPlans :many
 SELECT DISTINCT data->>'plan' AS plan FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription' AND state = 'linked'
   AND COALESCE(data->>'plan', '') <> ''
 ORDER BY 1
 `
 
-type ListPSPImportPlansParams struct {
+type ListPSPImportLinkedPlansParams struct {
 	MerchantID uuid.UUID
 	ImportID   uuid.UUID
 }
 
 // The provider plans the linked subscriptions name.
-func (q *Queries) ListPSPImportPlans(ctx context.Context, arg ListPSPImportPlansParams) ([]*string, error) {
-	rows, err := q.db.Query(ctx, listPSPImportPlans, arg.MerchantID, arg.ImportID)
+func (q *Queries) ListPSPImportLinkedPlans(ctx context.Context, arg ListPSPImportLinkedPlansParams) ([]*string, error) {
+	rows, err := q.db.Query(ctx, listPSPImportLinkedPlans, arg.MerchantID, arg.ImportID)
 	if err != nil {
 		return nil, err
 	}
@@ -619,6 +619,73 @@ func (q *Queries) ListPSPImportRecordsPage(ctx context.Context, arg ListPSPImpor
 		arg.ImportID,
 		arg.State,
 		arg.Kind,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingImportRecord
+	for rows.Next() {
+		var i BillingImportRecord
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.ImportID,
+			&i.Kind,
+			&i.SourceID,
+			&i.PspID,
+			&i.ProviderRef,
+			&i.CustomerID,
+			&i.ObjectID,
+			&i.State,
+			&i.Reason,
+			&i.CustomerRef,
+			&i.SubscriptionRef,
+			&i.OccurredAt,
+			&i.Facts,
+			&i.Data,
+			&i.LinkedVia,
+			&i.ManualCustomerID,
+			&i.ManualPriceID,
+			&i.PendingEnd,
+			&i.AppliedAsOf,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPSPImportUnlandedSubscriptions = `-- name: ListPSPImportUnlandedSubscriptions :many
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at FROM billing.import_records
+WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription'
+  AND state IN ('unmatched', 'linked', 'conflict', 'blocked') AND id > $3::uuid
+ORDER BY id
+LIMIT $4::int
+`
+
+type ListPSPImportUnlandedSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	ImportID   uuid.UUID
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+// The import's staged subscriptions it did not land, a page after the
+// cursor: what its review queue hands to orphans once it is applied, failed
+// or deleted.
+func (q *Queries) ListPSPImportUnlandedSubscriptions(ctx context.Context, arg ListPSPImportUnlandedSubscriptionsParams) ([]BillingImportRecord, error) {
+	rows, err := q.db.Query(ctx, listPSPImportUnlandedSubscriptions,
+		arg.MerchantID,
+		arg.ImportID,
 		arg.AfterID,
 		arg.RowLimit,
 	)
@@ -1090,7 +1157,7 @@ WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid
   AND s.merchant_id = p.merchant_id AND s.id = ANY($3::uuid[]) AND s.psp_id = p.id AND s.deleted_at IS NULL
   AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, r.ref)
   AND s.rail_subscription_id <> r.ref
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.resumed_at, s.provider_read_at
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.lifecycle_rev, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at
 `
 
 type RespellPSPSubscriptionsParams struct {
@@ -1123,19 +1190,15 @@ func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSub
 			&i.Status,
 			&i.Rail,
 			&i.CollectionPolicy,
+			&i.CardSubscription,
 			&i.RailSubscriptionID,
 			&i.PaymentMethodID,
 			&i.CurrentPeriodStartsAt,
 			&i.CurrentPeriodEndsAt,
 			&i.StartedAt,
 			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
 			&i.CanceledAt,
 			&i.CancelType,
-			&i.CancelFeedback,
 			&i.GatewayResponse,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1145,20 +1208,30 @@ func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSub
 			&i.CustomerID,
 			&i.PspID,
 			&i.DeletedAt,
-			&i.TransientRetries,
 			&i.LifecycleRev,
 			&i.RowVersion,
-			&i.DunningPolicy,
 			&i.AccessDurationHoursSnapshot,
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
 			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ResumedAt,
 			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
 		); err != nil {
 			return nil, err
 		}

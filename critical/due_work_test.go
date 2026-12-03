@@ -137,16 +137,21 @@ func TestDueWork(t *testing.T) {
 	})
 	t.Run("OR-J16-S70/a-provider-billed-grace-that-ends-unanswered-is-read-by-the-due-pass", func(t *testing.T) {
 		a, accounts, sub := stripePastDueMembership(t)
-		var grace, retry *time.Time
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT grace_ends_at, next_retry_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
-			sub.ID.UUID()).Scan(&grace, &retry))
+		// OpenRails stores no schedule it does not run: the provider's grace is
+		// 48 hours past the period's end or the last read.
+		var grace *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT GREATEST(current_period_ends_at, COALESCE(provider_read_at, current_period_ends_at)) + interval '48 hours' FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
+			sub.ID.UUID()).Scan(&grace))
 		require.NotNil(t, grace, "a dunned provider subscription waits out its grace")
-		require.Nil(t, retry, "the provider runs its own retries")
+		var scheduled int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE subscription_id = $1 AND next_collection_attempt_at IS NOT NULL",
+			sub.ID.UUID()).Scan(&scheduled))
+		require.Zero(t, scheduled, "the provider runs its own retries")
 		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		remote := *sub.RailSubscriptionID
@@ -339,7 +344,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, err)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.NoError(t, w.alpha.RevokeProductAccess(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "comp withdrawn"}))
 		require.Eventually(t, func() bool { return accessEndedNotices(t, w, customer) == 1 }, 20*time.Second, 20*time.Millisecond,
@@ -354,7 +359,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, err)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Zero(t, accessEndedNotices(t, w, customer), "a live window has not lapsed")
@@ -385,7 +390,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, err)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Equal(t, 1, accessEndedNotices(t, w, customer))
@@ -403,7 +408,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, err)
 		fleet := hostFleet(t, w, 1)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Zero(t, accessEndedNotices(t, w, customer), "a live grant has not lapsed")
@@ -464,7 +469,7 @@ func TestDueWork(t *testing.T) {
 		w.clock.Advance(3 * time.Hour)
 		fleet := hostFleet(t, w, 1)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		for range 2 {
 			runRegistered(t, fleet, "openrails.merchant_health", 1)
@@ -492,7 +497,7 @@ func TestDueWork(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 		require.NoError(t, err)
@@ -565,7 +570,7 @@ func TestDueWork(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 		require.NoError(t, err)
@@ -605,7 +610,7 @@ func TestDueWork(t *testing.T) {
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Add(3 * time.Hour).Sub(a.clock.Now()))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		held := func() []billing.Finding {
 			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.renewal.held"})
@@ -668,7 +673,7 @@ func TestDueWork(t *testing.T) {
 		}
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		silence := func(status billing.FindingStatus) map[string]billing.Finding {
 			page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.webhooks.silent", Status: status})

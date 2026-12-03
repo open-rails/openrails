@@ -231,7 +231,7 @@ func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], l
 		}
 		last = fmt.Sprintf("%s through %v", sub.Status, sub.CurrentPeriodEndsAt)
 	}
-	rows, err := a.pool.Query(t.Context(), "SELECT reason, due_at, attempts, coalesce(last_error, '') FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
+	rows, err := a.pool.Query(t.Context(), "SELECT array_to_string(reasons, ','), due_at, attempts, coalesce(last_error, '') FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
 	require.NoError(t, err)
 	var reads []string
 	for rows.Next() {
@@ -243,8 +243,8 @@ func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], l
 	}
 	require.NoError(t, rows.Err())
 	var verification string
-	err = a.pool.QueryRow(t.Context(), "SELECT format('unverified at %s, %s reads, last at %s: %s', created_at, attempts, last_read_at, last_error) FROM "+
-		pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND reason = 'unverified'", a.alpha.MerchantID().UUID(), live.subs[0].UUID()).Scan(&verification)
+	err = a.pool.QueryRow(t.Context(), "SELECT format('queued at %s, %s reads, last at %s: %s', created_at, attempts, last_read_at, last_error) FROM "+
+		pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND 'unverified' = ANY(reasons)", a.alpha.MerchantID().UUID(), live.subs[0].UUID()).Scan(&verification)
 	if err != nil {
 		verification = err.Error()
 	}
@@ -288,7 +288,7 @@ func workSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	var due []string
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Queues(openrails.QueueBilling).States(rivertype.JobStateAvailable, rivertype.JobStatePending,
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Queues(queueBilling).States(rivertype.JobStateAvailable, rivertype.JobStatePending,
 			rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled).First(100))
 		require.NoError(t, err)
 		due = due[:0]

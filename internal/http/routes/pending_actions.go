@@ -21,8 +21,8 @@ var pendingActionsRoutes = []Route{
 			"merchant's controls that hold it (its blockers) and whether a person may approve or deny it; params filter them.",
 		Query: billing.PendingActionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PendingAction]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListPendingActions)},
 	{Method: POST, Path: "/v1/merchant/pending-actions/approve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ApprovePendingActions", Level: LevelUpdate, Permission: needPendingActions, Person: true,
-		Doc: "ApprovePendingActions makes each waiting system operation the params name the approver's request, recorded with " +
-			"its reason in the operations history: it runs under limited writes at once, is no longer held by held rebills, " +
+		Doc: "ApprovePendingActions makes each waiting system operation the params name the approver's request, recording " +
+			"who approved it and why on it: it runs under limited writes at once, is no longer held by held rebills, " +
 			"and under readonly runs only once writes are above readonly; destructive arming still holds a destructive one. " +
 			"A filtered approval names the number it approves (Expect); DryRun reports it and changes nothing. Only a person " +
 			"signed in, or the in-process host, approves. Proposals it names are approved as ApproveProposals approves them, " +
@@ -30,8 +30,8 @@ var pendingActionsRoutes = []Route{
 		Request: billing.PendingActionDecisionParams{}, Responses: []Reply{{200, billing.PendingActionDecision{}}}, Errors: codes("expected_count_mismatch", "finding_not_actionable", "invalid_param", "permission_required", "person_required", "resource_not_found", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.ApprovePendingActions(e.staffCan)) }},
 	{Method: POST, Path: "/v1/merchant/pending-actions/deny", Group: MerchantConfig, Auth: AuthMerchant, Name: "DenyPendingActions", Level: LevelUpdate, Permission: needPendingActions, Person: true,
-		Doc: "DenyPendingActions cancels each operation the params name that never reached its provider, recorded with its " +
-			"reason in the operations history, as CancelProviderIntents does; one in flight, unknown, past its submission or " +
+		Doc: "DenyPendingActions cancels each operation the params name that never reached its provider, its reason naming " +
+			"who and why, as CancelProviderIntents does; one in flight, unknown, past its submission or " +
 			"a collection is left and reported as skipped. A filtered denial names the number it denies (Expect); DryRun " +
 			"reports it and changes nothing. Proposals it names are dismissed with the reason, as DismissProposals does. Only a person " +
 			"signed in, or the in-process host, denies.",

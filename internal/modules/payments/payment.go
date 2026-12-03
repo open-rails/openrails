@@ -22,9 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// EndRefundedMembership is wired by subscriptions to end engine memberships in the refund transaction.
-var EndRefundedMembership func(context.Context, *db.DB, clockwork.Clock, *models.Payment, string) error
-
 type PaymentService struct {
 	db    *db.DB
 	clock clockwork.Clock
@@ -179,6 +176,13 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 
 		if _, err := transactionDB.Gen(ctx).LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
 			return err
+		}
+		if reversalKind == ReversalChargeback {
+			// A refund that has not left yet never will: the chargeback
+			// returns the money.
+			if _, err := transactionDB.Gen(ctx).ReleaseUnsentRefundReservations(ctx, gen.ReleaseUnsentRefundReservationsParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
+				return fmt.Errorf("release unsent refunds of a charged-back payment: %w", err)
+			}
 		}
 		scoped := NewPaymentService(transactionDB, s.clock)
 		var created bool
@@ -521,8 +525,9 @@ func (s *PaymentService) MarkRefundFailed(ctx context.Context, id uuid.UUID) err
 }
 
 // ApplyRefundAccessPolicy applies the same payment-scoped rule to imported,
-// reconciled and notified refunds. Explicit OpenRails refunds retain their
-// caller's access choice and do not use this provider policy.
+// reconciled and notified refunds: it may revoke that payment's access, and
+// never cancels its membership, which keeps renewing. Explicit OpenRails
+// refunds retain their caller's access choice and do not use this policy.
 func (s *PaymentService) ApplyRefundAccessPolicy(ctx context.Context, paymentID uuid.UUID) error {
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := s.db.NewWithPgxTx(tx)
@@ -539,16 +544,6 @@ func (s *PaymentService) ApplyRefundAccessPolicy(ctx context.Context, paymentID 
 		if err != nil || !revoke {
 			return err
 		}
-		if EndRefundedMembership == nil {
-			return errors.New("refund membership handler is not registered")
-		}
-		if err := entitlements.NewEntitlementService(txDB, s.clock).RevokeRefundedPaymentAccess(ctx, paymentID); err != nil {
-			return err
-		}
-		original, err = scoped.GetByID(ctx, paymentID)
-		if err != nil {
-			return err
-		}
-		return EndRefundedMembership(ctx, txDB, s.clock, original, "refunded")
+		return entitlements.NewEntitlementService(txDB, s.clock).RevokeRefundedPaymentAccess(ctx, paymentID)
 	})
 }

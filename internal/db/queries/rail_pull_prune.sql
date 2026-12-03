@@ -4,6 +4,12 @@
 -- row whose PSP was not pulled is out of scope. Nothing here DELETEs: a prune
 -- sets deleted_at and records the run on the affected rows.
 
+-- name: PruneReadFrom :one
+-- When a prune begins to read its provider, on the clock that stamps rows'
+-- created_at: a row created after it was landed by a pull or webhook the
+-- snapshot may predate, and is never pruned.
+SELECT clock_timestamp()::timestamptz AS read_from;
+
 -- name: ListExcessSubscriptionsForPSP :many
 -- An empty present_ids proves nothing, yet `x <> ALL('{}')` is true for every
 -- row: the cardinality guard makes it match nothing, so even a caller that
@@ -13,6 +19,7 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND p.id = sqlc.arg(psp_id)::uuid
   AND s.rail_subscription_id IS NOT NULL
   AND s.deleted_at IS NULL
+  AND s.created_at < sqlc.arg(read_from)::timestamptz
   AND cardinality(sqlc.arg(present_ids)::text[]) > 0
   AND NOT EXISTS (SELECT 1 FROM unnest(sqlc.arg(present_ids)::text[]) AS r(ref)
       WHERE billing.rail_subscription_key(p.rail, r.ref) = s.rail_subscription_key);
@@ -39,6 +46,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (reversal_kind IS DISTINCT FROM 'chargeback' OR sqlc.arg(covers_chargebacks)::boolean)
   AND cardinality(sqlc.arg(present_txns)::text[]) > 0
   AND transaction_id <> ALL(sqlc.arg(present_txns)::text[])
+  AND created_at < sqlc.arg(read_from)::timestamptz
   AND (sqlc.narg(since)::timestamptz IS NULL OR occurred_at >= sqlc.narg(since)::timestamptz)
   AND (sqlc.narg(until)::timestamptz IS NULL OR occurred_at <= sqlc.narg(until)::timestamptz);
 
@@ -61,7 +69,7 @@ SELECT EXISTS(
 ) AS has_grant;
 
 -- name: PaymentHasProtectedDependents :one
--- A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or collection attempt is
+-- A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or an operation is
 -- retracted through convergence, never pruned.
 SELECT
   EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
@@ -69,16 +77,8 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_lots c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid AND r.deleted_at IS NULL)
-  OR EXISTS(SELECT 1 FROM billing.collection_attempts cs WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.payment_id = sqlc.arg(payment_id)::uuid AND cs.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.payment_id = sqlc.arg(payment_id)::uuid)
   AS protected;
-
--- name: PruneSoftDeleteCollectionAttemptsBySubscription :execrows
-UPDATE billing.collection_attempts
-SET deleted_at = sqlc.arg(now)::timestamptz,
-    updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND subscription_id = sqlc.arg(subscription_id)::uuid
-  AND deleted_at IS NULL;
 
 -- name: PruneSoftDeleteAccessBySubscription :many
 UPDATE billing.product_access

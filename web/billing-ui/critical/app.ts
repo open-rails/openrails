@@ -1,5 +1,10 @@
 import { createBillingClient, tokenSource } from "@openrails/billing-ui/client"
-import { BillingProvider, PaymentMethodsPanel } from "@openrails/billing-ui"
+import {
+  BillingProvider,
+  PaymentMethodsPanel,
+  SubscriptionsPanel,
+} from "@openrails/billing-ui"
+import type { BillingChange } from "@openrails/billing-ui/react"
 import { createElement } from "react"
 import { createRoot } from "react-dom/client"
 
@@ -26,6 +31,8 @@ declare global {
     makeBilling: (token?: string, fault?: string, baseUrl?: string) => Client
     makeRefreshingBilling: () => Client
     showPaymentMethods: (client: Client) => void
+    showSubscriptions: (client: Client) => void
+    changes: BillingChange[]
     refreshes: number
     fault: string
   }
@@ -35,6 +42,7 @@ window.fixture = fixture
 window.calls = []
 window.refreshes = 0
 window.fault = ""
+window.changes = []
 const observe = (client: Client): Client =>
   new Proxy(client, {
     get(target, key, receiver) {
@@ -81,6 +89,17 @@ window.showPaymentMethods = (client) => {
     createElement(BillingProvider, {
       client,
       children: createElement(PaymentMethodsPanel),
+    })
+  )
+}
+window.showSubscriptions = (client) => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  createRoot(container).render(
+    createElement(BillingProvider, {
+      client,
+      onChange: (change) => window.changes.push(change),
+      children: createElement(SubscriptionsPanel),
     })
   )
 }

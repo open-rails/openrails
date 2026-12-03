@@ -105,6 +105,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
 
+-- name: ListBalanceTransactionsAtKey :many
+-- An operation's movements of a type at its key, whatever lots they drew: a
+-- replay finds them before it chooses lots.
+SELECT * FROM billing.balance_transactions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND currency = sqlc.arg(currency)::text AND type = sqlc.arg(type)::text
+  AND operation = sqlc.arg(operation)::text AND source = sqlc.arg(source)::text AND source_id = sqlc.arg(source_id)::text
+ORDER BY created_at, id;
+
 -- name: SumSpendAtKey :one
 -- What an operation spent from lots and accrued as owed at its key, and in
 -- how many movements: a spend is one movement per lot drawn, so only the sum

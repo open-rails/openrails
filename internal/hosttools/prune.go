@@ -105,12 +105,6 @@ func Prune(ctx context.Context, logger *slog.Logger, opts PruneOptions) error {
 	defer cleanup()
 	merchantID := opts.MerchantID
 	ctx = merchant.WithID(ctx, merchantID)
-	lease, err := waitForMerchantPullLock(ctx, rt.DB, merchantID)
-	if err != nil {
-		return err
-	}
-	defer lease.Release()
-	ctx = lease.Context()
 	apply := opts.ExpectRows != nil
 	return rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		targets, err := pruneTargets(ctx, logger, rt, opts.PSP, opts.Rails)
@@ -230,7 +224,7 @@ func writePruneLog(f *os.File, started time.Time, merchantID billing.MerchantID,
 		}
 		writeLogLine(f, now, append([]logField{lf("event", "psp"), lf("account_id", t.Binding.AccountID), run,
 			lf("subscriptions", strconv.Itoa(r.Subscriptions)), lf("payments", strconv.Itoa(r.Payments)),
-			lf("collection_attempts", strconv.Itoa(r.CollectionAttempts)), lf("product_access", strconv.Itoa(r.ProductAccess)),
+			lf("product_access", strconv.Itoa(r.ProductAccess)),
 			lf("subscriptions_skipped", strconv.Itoa(r.SubscriptionsSkipped)), lf("payments_skipped", strconv.Itoa(r.PaymentsSkipped))}, psp...)...)
 		for _, rows := range []struct {
 			table string
@@ -337,7 +331,6 @@ func summarizePrune(targets []pruneTarget, apply bool) pruneCounts {
 		add("subscriptions", "skipped", r.SubscriptionsSkipped)
 		add("payments", key, r.Payments)
 		add("payments", "skipped", r.PaymentsSkipped)
-		add("collection_attempts", key, r.CollectionAttempts)
 		add("product_access", key, r.ProductAccess)
 	}
 	return out

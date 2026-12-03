@@ -142,18 +142,19 @@ test("OR-UI-01: exact cart, checkout ownership, paid receipt and customer policy
     total: "29970000",
   })
   const receipt = await page.evaluate(
-    (id) => window.billing.getCheckoutSessionCollectionAttempt(id, "sdk-oneoff"),
+    (id) => window.billing.getCheckoutSessionCollection(id, "sdk-oneoff"),
     facts.session.id
   )
   expect(receipt).toMatchObject({
     checkout_session_id: facts.session.id,
     customer_id: facts.f.alice,
-    state: "succeeded",
+    status: "succeeded",
     amount: "29970000",
     currency: "USD",
     payment_id: invoice.payment.payment_id,
   })
-  expect(receipt.invoice_id).toBeUndefined()
+  expect(receipt.invoice_id).toBeNull()
+  expect(receipt.id).toMatch(/^pin_/)
   expect(receipt.payment_method_id).toBeTruthy()
   await page.evaluate(
     (id) => window.billing.reportCheckoutPayURLFailure(id),
@@ -371,10 +372,7 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
     await page.evaluate(() => window.fixture.upgradePrice)
   )
   const canceled = await page.evaluate(
-    (id) =>
-      window.billing.cancelSubscription(id, {
-        reason: "Customer pauses the next renewal",
-      }),
+    (id) => window.billing.cancelSubscription(id),
     subscriptionID
   )
   expect(canceled.status).toBe("canceled")
@@ -505,4 +503,25 @@ test("OR-UI-07: double clicks and a lost response reuse the NMI card removal", a
   await expect(page.getByText("Card removed.")).toBeVisible()
   expect(removalRequests).toBe(2)
   expect(responseStatuses).toEqual([204, 204])
+})
+
+test("OR-UI-08: the account's cancel dialog asks no reason and still cancels", async ({
+  page,
+}) => {
+  await page.evaluate(() => window.showSubscriptions(window.billing))
+  await page.getByRole("button", { name: /^Cancel / }).click()
+  const dialog = page.getByRole("alertdialog")
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole("textbox")).toHaveCount(0)
+  await dialog.getByRole("button", { name: "Cancel subscription" }).click()
+  await expect(dialog).toHaveCount(0)
+  // The host hears the cancel and may ask why itself.
+  const changes = await page.evaluate(() => window.changes)
+  expect(changes).toHaveLength(1)
+  expect(changes[0]).toMatchObject({ type: "subscription.canceled" })
+  const canceled = await page.evaluate(
+    (id) => window.billing.getSubscription(id),
+    (changes[0] as { subscriptionId: string }).subscriptionId
+  )
+  expect(canceled.status).toBe("canceled")
 })

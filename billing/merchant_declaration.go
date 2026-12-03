@@ -4,8 +4,8 @@ package billing
 // entry holds it: its slug and the configuration beside it.
 // openrails.ParseMerchantDocument reads one.
 type MerchantDocument struct {
-	// Slug is the merchant's name. A manifest entry's is its key, and it
-	// refuses the field.
+	// Slug is the merchant's name. A manifest entry's is its key, and the
+	// field is ignored there with a warning.
 	Slug string `yaml:"slug,omitempty"`
 	// DisplayName is the merchant's name as its customers see it.
 	DisplayName string `yaml:"display_name"`
@@ -28,8 +28,18 @@ type MerchantDocument struct {
 	// its customers a message, and its own templates. A document whose
 	// templates do not render is refused alone. Nil sends the defaults.
 	Messages *MessageSettings `yaml:"messages,omitempty"`
-	// Secrets are the merchant's own credentials.
-	Secrets MerchantSecrets `yaml:"secrets,omitempty"`
+	// Notifications is where the merchant's customers' account-inbox notices
+	// go: an inbox reached over HTTP. An embedded host's Deps.Notifications
+	// for the merchant takes precedence. Nil sends none.
+	Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
+	// EventNotices is where the merchant's host is told its event log has new
+	// facts. Nil tells no one; the host polls.
+	EventNotices *EventNoticesConfig `yaml:"event_notices,omitempty"`
+	// SourceDigest is a SHA-256 of the document as its source declared it,
+	// before any build decoded it (ParseMerchantDocument sets it): replicas
+	// of different builds reading one document agree on it. Clear it when
+	// changing a parsed document in code.
+	SourceDigest string `yaml:"-"`
 }
 
 // MerchantDeclaration declares one merchant of an engine's Config.Merchants:
@@ -65,17 +75,36 @@ type AlertWebhookConfig struct {
 	Enabled *bool `yaml:"enabled,omitempty"`
 }
 
-// MerchantSecrets are a merchant's own credentials, kept out of version
-// control like a PSP's.
-type MerchantSecrets struct {
-	// SCIMToken is a provisioning token (at least 32 characters) the
-	// merchant's directory presents at /v1/app/scim/v2, served only to an
-	// embedded host without Deps.UserInfo. A deployment that reads its host's
-	// directory refuses the declaration. OpenRails keeps its hash as
-	// the merchant's declared token, replaced when this changes and removed
-	// when it is removed. A token another merchant holds refuses this
-	// merchant's document.
-	SCIMToken string `yaml:"scim_token,omitempty"`
+// NotificationsConfig is a merchant's customer-notice destination: a User
+// Intelligence inbox's producer route, each delivery signed per Standard
+// Webhooks with its signing secret. Every customer of the merchant is
+// addressed by its customer ID; the inbox delivers to the users it knows.
+type NotificationsConfig struct {
+	// URL is where the receiving host mounts its inbox handler: https, or
+	// http on a loopback host.
+	URL string `yaml:"url" json:"url"`
+	// Producer is OpenRails' producer name in that inbox.
+	Producer string `yaml:"producer" json:"producer"`
+	// Secrets are the destination's credentials.
+	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
+}
+
+// NotificationsSecrets are a notice destination's credentials.
+type NotificationsSecrets struct {
+	// SigningSecret is shared with the receiving inbox: whsec_ and the base64
+	// of 24-64 random bytes.
+	SigningSecret string `yaml:"signing_secret" json:"signing_secret"`
+}
+
+// EventNoticesConfig is where a merchant's host is told that its event log
+// has new facts: a POST signed per Standard Webhooks with SigningSecret,
+// carrying only the log's position (EventNotice). The host then reads on from
+// its cursor.
+type EventNoticesConfig struct {
+	// URL receives the notices: https, or http on a loopback host.
+	URL string `yaml:"url" json:"url"`
+	// Secrets are the destination's credentials.
+	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
 }
 
 // PSPs are a merchant's declared PSPs by key.

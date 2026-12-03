@@ -9,7 +9,6 @@ import (
 // stays unlimited.
 func TestWithDefaults(t *testing.T) {
 	want := DefaultConfig()
-	want.Database.RiverSchema = "billing_river"
 	if got := (Config{}).WithDefaults(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("zero config: %+v, want %+v", got, want)
 	}
@@ -18,7 +17,7 @@ func TestWithDefaults(t *testing.T) {
 		RateLimits: RateLimitsConfig{Payment: &RateLimit{}, Webhook: &RateLimit{RequestsPerMinute: 5}},
 		Vault:      VaultConfig{KVMount: "secret"},
 	}.WithDefaults()
-	if got.Database.Schema != "shop" || got.Database.RiverSchema != "shop_river" {
+	if got.Database.Schema != "shop" {
 		t.Errorf("database: %+v", got.Database)
 	}
 	if got.RateLimits.Payment.RequestsPerMinute != 0 || got.RateLimits.Webhook.RequestsPerMinute != 5 || got.RateLimits.Purchase.RequestsPerMinute != 10 {

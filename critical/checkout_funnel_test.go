@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/abusestate"
@@ -397,7 +397,6 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, "FR", *facts.IPCountry)
 		require.Equal(t, "FR", *facts.Country)
 		require.Equal(t, billing.CountrySourceIP, *facts.CountrySource)
-		require.Nil(t, facts.CardCountry, "card country is not recorded yet")
 		billingDE := &billing.BillingDetails{Address: &billing.BillingAddress{Country: ptr("de")}}
 		status, _ := payCheckout(t, a, invoice, billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billingDE}, "funnel-country-pay", map[string]string{"CF-IPCountry": "US", "CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)})
 		require.Equal(t, http.StatusOK, status)
@@ -542,7 +541,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		w := a.world
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		_, price := publicSale(t, a, "funnel-retained", 9_990_000, nil)
 		invoice := openCheckout(t, a, price.ID, &billing.Attribution{Campaign: ptr("retained")}, map[string]string{"CF-IPCountry": "JP", "CF-Connecting-IP": "203.0.113.81", "X-Forwarded-For": viaCloudflare("203.0.113.81"), "Accept-Language": "ja"})
@@ -726,14 +725,7 @@ func TestCheckoutFunnel(t *testing.T) {
 	})
 	t.Run("OR-J47-S12/an-erasure-clears-a-checkouts-attribution", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased-buyer", "displayName": "Erased Buyer",
-			"emails": []any{map[string]any{"value": "erased-buyer@directory.invalid", "primary": true}}, "active": true}
-		status, raw := a.request(t, http.MethodPost, "/v1/app/scim/v2/Users", provisioner.Token, user)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		customer := billing.CustomerID(uuid.MustParse(id))
+		customer := keptCustomer(t, a, "erased-buyer")
 		_, price := publicSale(t, a, "funnel-erased", 9_990_000, nil)
 		given := billing.Attribution{Source: ptr("newsletter"), Medium: ptr("email"), Campaign: ptr("spring"), Term: ptr("recipient-4711"),
 			Content: ptr("variant-b"), Referrer: ptr("news.example.org"), Affiliate: ptr("partner-7")}
@@ -741,11 +733,53 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "recipient-4711", *made.Facts.Attribution.Term)
 
-		status, raw = a.request(t, http.MethodDelete, "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), customer))
 		facts := checkoutOf(t, a, made.ID)
 		require.Equal(t, billing.Attribution{}, facts.Attribution, "an erasure leaves nothing attribution said of the customer")
 		require.Equal(t, 1, facts.PurchaseNumber, "the checkout itself stands")
+	})
+	t.Run("OR-J47-S13/a-charges-captcha-subjects-keep-no-client-address", func(t *testing.T) {
+		a, p := newPaymentWorld(t, func(w *world) {
+			behindCloudflare(w)
+			w.deps.Redis = criticalRedis(t)
+			w.cfg.Captcha = billing.CaptchaAccount{Provider: "turnstile", SiteKey: "critical-site", SecretKey: "critical-secret"}
+			w.cfg.RateLimits = billing.RateLimitsConfig{Purchase: &billing.RateLimit{RequestsPerMinute: 1000}}
+		})
+		_, price := publicSale(t, a, "funnel-subjects", 9_990_000, nil)
+		const client, other = "203.0.113.78", "203.0.113.79"
+		from := func(ip string) map[string]string {
+			return map[string]string{"CF-Connecting-IP": ip, "X-Forwarded-For": viaCloudflare(ip)}
+		}
+		session := openCheckout(t, a, price.ID, nil, from(client))
+		declined := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})
+		status, _ := payCheckout(t, a, session, billing.PaymentParams{Token: declined}, "funnel-subjects-declined", from(client))
+		require.Equal(t, http.StatusPaymentRequired, status)
+
+		// The charge keeps its request's captcha subjects for its worker; no
+		// client address is among them.
+		var payload []byte
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND payload ? 'order_captcha_subjects' ORDER BY created_at DESC LIMIT 1", a.alpha.MerchantID().UUID()).Scan(&payload))
+		require.NotContains(t, string(payload), client)
+		var kept struct {
+			Subjects []string `json:"order_captcha_subjects"`
+		}
+		require.NoError(t, json.Unmarshal(payload, &kept))
+		require.Len(t, kept.Subjects, 1)
+
+		// It is the subject the limiter checks: challenged, the address's next
+		// pay is refused and another address's is not.
+		store := captcha.NewChallengeStore(slog.New(slog.DiscardHandler), abusestate.New(slog.New(slog.DiscardHandler), a.deps.Redis))
+		store.MarkChallenged(t.Context(), kept.Subjects[0], time.Hour)
+		approved := func() billing.PaymentParams {
+			return billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}
+		}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken,
+			billing.PayParams{Payment: approved(), ExpectedTotal: session.Total}, map[string]string{"Idempotency-Key": "funnel-subjects-challenged", "CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)})
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), "captcha_required")
+		status, _ = payCheckout(t, a, session, approved(), "funnel-subjects-other", from(other))
+		require.Equal(t, http.StatusOK, status)
 	})
 }
 

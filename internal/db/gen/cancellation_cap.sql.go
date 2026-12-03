@@ -11,6 +11,29 @@ import (
 	"github.com/google/uuid"
 )
 
+const admitCancelWindow = `-- name: AdmitCancelWindow :execrows
+UPDATE billing.merchants
+SET cancel_window_started_at = CASE WHEN cancel_window_started_at > now() - make_interval(secs => $1::float8) THEN cancel_window_started_at ELSE now() END,
+    cancels_in_window = $2::int
+WHERE id = $3::uuid
+`
+
+type AdmitCancelWindowParams struct {
+	WindowSeconds float64
+	Admitted      int32
+	MerchantID    uuid.UUID
+}
+
+// Records the hour's admitted cancellations; an hour begun window_seconds or
+// more ago is replaced by one beginning now, on the database's clock.
+func (q *Queries) AdmitCancelWindow(ctx context.Context, arg AdmitCancelWindowParams) (int64, error) {
+	result, err := q.db.Exec(ctx, admitCancelWindow, arg.WindowSeconds, arg.Admitted, arg.MerchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countLiveLinkedSubscriptionsForPSP = `-- name: CountLiveLinkedSubscriptionsForPSP :one
 SELECT count(*) FROM billing.subscriptions
 WHERE merchant_id = $1::uuid
@@ -33,4 +56,43 @@ func (q *Queries) CountLiveLinkedSubscriptionsForPSP(ctx context.Context, arg Co
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countMerchantLiveLinkedSubscriptions = `-- name: CountMerchantLiveLinkedSubscriptions :one
+SELECT count(*) FROM billing.subscriptions
+WHERE merchant_id = $1::uuid
+  AND status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND rail_subscription_id IS NOT NULL
+  AND deleted_at IS NULL
+`
+
+// The merchant's live linked book across its PSPs: the hour's cancellation
+// cap is measured against it.
+func (q *Queries) CountMerchantLiveLinkedSubscriptions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantLiveLinkedSubscriptions, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const lockCancelWindow = `-- name: LockCancelWindow :one
+SELECT (CASE WHEN cancel_window_started_at > now() - make_interval(secs => $1::float8) THEN cancels_in_window ELSE 0 END)::int AS admitted
+FROM billing.merchants
+WHERE id = $2::uuid
+FOR NO KEY UPDATE
+`
+
+type LockCancelWindowParams struct {
+	WindowSeconds float64
+	MerchantID    uuid.UUID
+}
+
+// The cancellations convergence admitted in the merchant's hour, under the
+// merchant's row lock; an hour begun window_seconds or more ago, on the
+// database's clock, counts none.
+func (q *Queries) LockCancelWindow(ctx context.Context, arg LockCancelWindowParams) (int32, error) {
+	row := q.db.QueryRow(ctx, lockCancelWindow, arg.WindowSeconds, arg.MerchantID)
+	var admitted int32
+	err := row.Scan(&admitted)
+	return admitted, err
 }

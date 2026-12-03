@@ -401,10 +401,13 @@ WHERE fs.merchant_id = sqlc.arg(merchant_id)::uuid
         AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END);
 
 -- name: DismissFindingSubject :many
--- A person dismisses one open record of a finding: it clears as theirs, and
--- its subject seen again raises nothing (SeeDismissedFindingSubject).
+-- A person dismisses one open record of a finding: it clears as theirs, with
+-- why in its evidence when they said, and its subject seen again raises
+-- nothing (SeeDismissedFindingSubject).
 UPDATE billing.operator_finding_records
-SET cleared_at = now(), dismissed_at = now(), dismissed_by = sqlc.arg(dismissed_by)::text, updated_at = now()
+SET cleared_at = now(), dismissed_at = now(), dismissed_by = sqlc.arg(dismissed_by)::text, updated_at = now(),
+    evidence = CASE WHEN sqlc.arg(notes)::text = '' THEN evidence
+        ELSE COALESCE(evidence, '{}'::jsonb) || jsonb_build_object('dismissed_notes', sqlc.arg(notes)::text) END
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = sqlc.arg(finding_id)::uuid
   AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL
 RETURNING *;
@@ -412,9 +415,12 @@ RETURNING *;
 -- name: SeeDismissedFindingSubject :many
 -- A record a person dismissed, of the cause's finding, seen again: it and its
 -- finding are seen now, so the dismissal outlives the finding's retention
--- while its subject persists. No row: the subject is not dismissed.
+-- while its subject persists; evidence, given, is stored on it (a kept
+-- provider fact). No row: the subject is not dismissed.
 WITH seen AS (
-    UPDATE billing.operator_finding_records s SET last_seen_at = now()
+    UPDATE billing.operator_finding_records s SET last_seen_at = now(),
+        evidence = CASE WHEN sqlc.narg(evidence)::jsonb IS NULL THEN s.evidence
+            ELSE sqlc.narg(evidence)::jsonb || jsonb_strip_nulls(jsonb_build_object('dismissed_notes', s.evidence->'dismissed_notes')) END
     FROM billing.operator_findings f
     WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = sqlc.arg(finding_type)::text
       AND f.psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND f.cause_key = sqlc.arg(cause_key)::text

@@ -495,18 +495,6 @@ type diffOptions struct {
 	// Dunning is the merchant's dunning policy, which decides the window of a
 	// subscription OpenRails duns; unset is the built-in one.
 	Dunning collection.Policy
-	// Pull is a PSP import's diff: it reads an unverified row as awaiting the
-	// provider, never as ended, and proposes corrections of the facts it
-	// holds. The engine does neither until #1204 deletes it.
-	Pull bool
-}
-
-// live is whether the diff reads s as a billing relationship.
-func (o diffOptions) live(s *LocalSubscription) bool {
-	if o.Pull {
-		return s.awaitsProvider()
-	}
-	return s.IsLive()
 }
 
 // diffProvider runs every capability-gated pull-plane check for one provider
@@ -605,9 +593,6 @@ func diffSubscriptions(provider Provider, snap *RemoteSnapshot, idx *localIndex,
 		if f := compareScheduleTerms(provider, idx, planIdx, localSub, r); f != nil {
 			findings = append(findings, *f)
 		}
-		if f := compareFacts(provider, snap, idx, planIdx, localSub, r, opts); f != nil {
-			findings = append(findings, *f)
-		}
 	}
 
 	// Local -> remote: absence-based PS-2 (NMI's recurring report lists only
@@ -617,7 +602,7 @@ func diffSubscriptions(provider Provider, snap *RemoteSnapshot, idx *localIndex,
 	// cancellation cap guard it upstream.
 	if traits.absenceMeansCanceled && snap.Coverage.SubscriptionsExhaustive {
 		for _, s := range idx.byPSID {
-			if !opts.live(s) {
+			if !s.IsLive() {
 				continue
 			}
 			if _, present := ridx.subByPSID[s.RailSubscriptionID]; present {
@@ -958,7 +943,7 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 		return nil // the provider declared nothing comparable
 	}
 
-	localLive := opts.live(s)
+	localLive := s.IsLive()
 	remoteDead := r.Status == SubscriptionStatusCanceled || r.Status == SubscriptionStatusExpired
 	if !localLive && s.Status == string(models.StatusUnverified) {
 		// An unverified row awaits its provider and is never ended: the
@@ -1082,7 +1067,7 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 // bills what the local subscription records: another amount on an unmapped
 // plan, another vault, or paused at the provider. The provider owns that
 // schedule, so the finding asks for review and nothing is changed
-// automatically. A move onto a mapped plan is compareFacts'.
+// automatically.
 func compareScheduleTerms(provider Provider, idx *localIndex, planIdx map[string][]planLink, s *LocalSubscription, r *RemoteSubscription) *Finding {
 	if provider != ProviderNMI || !s.IsLive() || (!remoteLive(r.Status) && !r.Paused) || s.TierChangePending {
 		return nil
@@ -1536,12 +1521,12 @@ func makeSolanaDiscoveryPS4(provider Provider, t *RemoteTransaction) (Finding, b
 	}
 
 	f.LocalEvidence = map[string]any{
-		"collection_attempt_id": collectionAttemptRef(d.MemoLocalID),
-		"customer_id":           customerID.String(),
-		"price_id":              d.PublicPriceID,
-		"correlated_via":        "purchase_memo",
+		"operation_id":   operationRef(d.MemoLocalID),
+		"customer_id":    customerID.String(),
+		"price_id":       d.PublicPriceID,
+		"correlated_via": "purchase_memo",
 	}
-	f.RecommendedAction = "memo-recognized one-off purchase verified against its collection attempt (recipient, mint and amount agree); enforce backfills the missing billing.payments row with money from the on-chain transfer"
+	f.RecommendedAction = "memo-recognized one-off purchase verified against its collection (recipient, mint and amount agree); enforce backfills the missing billing.payments row with money from the on-chain transfer"
 	f.Apply = &ApplyAction{BackfillPayment: &BackfillPaymentAction{
 		Rail:          string(ProviderSolana),
 		TransactionID: t.TransactionID,
@@ -1551,11 +1536,11 @@ func makeSolanaDiscoveryPS4(provider Provider, t *RemoteTransaction) (Finding, b
 		PriceID:       priceID,
 		CustomerID:    customerID,
 		Metadata: map[string]any{
-			"reconcile_backfill":    true,
-			"correlated_via":        "purchase_memo",
-			"discovered_via":        "wallet_scan",
-			"collection_attempt_id": collectionAttemptRef(d.MemoLocalID),
-			"provider":              string(provider),
+			"reconcile_backfill": true,
+			"correlated_via":     "purchase_memo",
+			"discovered_via":     "wallet_scan",
+			"operation_id":       operationRef(d.MemoLocalID),
+			"provider":           string(provider),
 		},
 	}}
 	return f, true
@@ -1767,11 +1752,11 @@ func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex,
 	return findings
 }
 
-// collectionAttemptRef spells a purchase memo's local id, a collection attempt
-// UUID, as the attempt's wire id; a memo that is not a UUID stays verbatim.
-func collectionAttemptRef(memoLocalID string) string {
+// operationRef spells a purchase memo's local id, a collection's UUID, as its
+// wire id; a memo that is not a UUID stays verbatim.
+func operationRef(memoLocalID string) string {
 	if u, err := uuid.Parse(memoLocalID); err == nil {
-		return billing.CollectionAttemptID(u).String()
+		return billing.ProviderIntentID(u).String()
 	}
 	return memoLocalID
 }

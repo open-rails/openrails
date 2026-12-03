@@ -121,7 +121,15 @@ func mismatchOf(quantity *int32, p *gen.BillingPrice, t *Terms) (mismatch, bool)
 // syncMismatch raises or recounts one cause from its live subscriptions'
 // terms at at, and resolves it when none remain.
 func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mismatch, price *gen.BillingPrice, at time.Time) error {
-	subs, err := q.ListPriceTermsSubscriptions(ctx, gen.ListPriceTermsSubscriptionsParams{MerchantID: merchant, PriceID: m.price, At: at})
+	subs, err := q.ListPriceTermsSubscriptions(ctx, gen.ListPriceTermsSubscriptionsParams{MerchantID: merchant, PriceID: m.price})
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, 0, len(subs))
+	for i := range subs {
+		ids = append(ids, subs[i].ID)
+	}
+	versions, err := loadVersions(ctx, q, merchant, ids)
 	if err != nil {
 		return err
 	}
@@ -129,8 +137,7 @@ func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mis
 	count, seen := 0, map[uuid.UUID]bool{}
 	for i := range subs {
 		s := &subs[i]
-		t := termsOf(s.Amount, s.Currency, s.CadenceMonths, s.CadenceHours)
-		if on, ok := mismatchOf(s.Quantity, price, &t); !ok || on != m {
+		if on, ok := mismatchOf(s.Quantity, price, termsAt(versions[s.ID], m.price, at)); !ok || on != m {
 			continue
 		}
 		count++

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 
 	"github.com/google/uuid"
@@ -150,7 +152,7 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer identity.Cu
 	if err != nil {
 		return nil, err
 	}
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianPSP {
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianNMI {
 		out.BlockedReason = "customer_payment_unsupported"
 		return out, nil
 	}
@@ -181,11 +183,19 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer identity.Cu
 		out.BlockedReason = "customer_payment_unsupported"
 		return out, nil
 	}
-	policy, err := subscriptions.CasePolicy(ctx, s.rt.DB, sub)
+	policy, err := subscriptions.DunningPolicy(ctx, s.rt.DB)
 	if err != nil {
 		return nil, err
 	}
-	caseEnd, err := subscriptions.CaseEnd(ctx, s.rt.DB, policy, sub, *sub.CurrentPeriodEndsAt, *cycle)
+	c, ok, err := subscriptions.CaseFor(ctx, s.rt.DB, sub)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		due := sub.CurrentPeriodEndsAt.UTC()
+		c = collection.Case{Due: due, PeriodStart: due, PeriodEnd: due.Add(time.Duration(*cycle) * time.Hour), Renewal: true}
+	}
+	caseEnd, err := c.End(policy)
 	if err != nil {
 		return nil, err
 	}

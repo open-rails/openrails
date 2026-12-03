@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -24,53 +23,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// operationEntry is one row of the operations history.
-type operationEntry struct {
+// writeRecord is what a provider_intents row records of its write.
+type writeRecord struct {
 	ID             uuid.UUID
-	OccurredAt     time.Time
-	Actor          string
-	Source         string
-	ObjectType     string
-	ObjectID       string
-	Action         string
-	Changes        json.RawMessage
-	OperationID    *uuid.UUID
+	Kind           string
+	Status         string
+	Attempts       int32
+	Origin         string
+	Actor          *string
 	Rail           string
 	PSPID          *uuid.UUID
 	SubscriptionID *uuid.UUID
+	Lease          *time.Time
+	CreatedAt      time.Time
+	ExecutedAt     *time.Time
+	Reason         *string
+	Evidence       []byte
 }
 
-// loggedOperation is an operation entry's payload.
-type loggedOperation struct {
-	Version    int    `json:"version"`
-	Kind       string `json:"kind"`
-	Attempt    int32  `json:"attempt"`
-	Origin     string `json:"origin"`
-	Executor   string `json:"executor"`
-	ReasonCode string `json:"reason_code"`
+const writeRecordColumns = "id, intent_type, status, attempts, origin, actor, rail, psp_id, subscription_id, lease_expires_at, created_at, executed_at, last_failure_reason, result_evidence"
+
+func scanWriteRecord(row pgx.CollectableRow) (writeRecord, error) {
+	var r writeRecord
+	err := row.Scan(&r.ID, &r.Kind, &r.Status, &r.Attempts, &r.Origin, &r.Actor, &r.Rail, &r.PSPID, &r.SubscriptionID, &r.Lease, &r.CreatedAt, &r.ExecutedAt, &r.Reason, &r.Evidence)
+	return r, err
 }
 
-func (e operationEntry) operation(t *testing.T) loggedOperation {
+// writeRecordOf reads one intent's record on its own connection: what any
+// other process sees committed.
+func writeRecordOf(t *testing.T, w *world, id uuid.UUID) writeRecord {
 	t.Helper()
-	var op loggedOperation
-	require.NoError(t, json.Unmarshal(e.Changes, &op))
-	require.Equal(t, 1, op.Version)
-	return op
-}
-
-// operationEntries is the operations history of one operation, oldest first.
-func operationEntries(t *testing.T, w *world, merchant billing.MerchantID, operation uuid.UUID) []operationEntry {
-	t.Helper()
-	rows, err := w.pool.Query(t.Context(), `SELECT id, occurred_at, actor, source, object_type, object_id, action, changes, operation_id, rail, psp_id, subscription_id
-FROM `+pgx.Identifier{w.schema, "operation_log"}.Sanitize()+` WHERE merchant_id = $1 AND operation_id = $2 ORDER BY occurred_at, id`, merchant.UUID(), operation)
+	rows, err := w.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE id = $1", id)
 	require.NoError(t, err)
-	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (operationEntry, error) {
-		var e operationEntry
-		err := row.Scan(&e.ID, &e.OccurredAt, &e.Actor, &e.Source, &e.ObjectType, &e.ObjectID, &e.Action, &e.Changes, &e.OperationID, &e.Rail, &e.PSPID, &e.SubscriptionID)
-		return e, err
-	})
+	r, err := pgx.CollectExactlyOneRow(rows, scanWriteRecord)
 	require.NoError(t, err)
-	return entries
+	return r
 }
 
 // intentAttempt is an intent's status, claimed attempts and the attempt the
@@ -83,7 +70,7 @@ func intentAttempt(t *testing.T, w *world, id uuid.UUID) (status string, attempt
 }
 
 func TestOperationsHistory(t *testing.T) {
-	t.Run("OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash", func(t *testing.T) {
+	t.Run("OR-J43-S08/a-provider-writes-claim-commits-before-its-call-and-survives-a-crash", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.Advance(due.Sub(a.clock.Now()))
@@ -104,7 +91,7 @@ func TestOperationsHistory(t *testing.T) {
 			known[args["intent_id"]] = true
 		}
 		child := startWorkerProcess(t, a.world, p)
-		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		select {
 		case <-gate.arrived:
@@ -124,33 +111,28 @@ func TestOperationsHistory(t *testing.T) {
 		}
 		require.NotNil(t, running, "the renewal runs as a durable operation")
 
-		// Stripe holds the charge and OpenRails has no answer: the attempt is
-		// already on record, written before the call.
-		held := operationEntries(t, a.world, a.alpha.MerchantID(), intent)
-		require.Len(t, held, 1)
-		attempting := held[0]
-		require.Equal(t, "attempting", attempting.Action)
-		require.Equal(t, "system", attempting.Actor, "a renewal is the system's")
-		require.Equal(t, "intent", attempting.Source)
-		require.Equal(t, "provider_intent", attempting.ObjectType)
-		require.Equal(t, intent.String(), attempting.ObjectID)
-		require.Equal(t, "stripe", attempting.Rail)
-		require.NotNil(t, attempting.PSPID)
-		require.NotNil(t, attempting.SubscriptionID)
-		require.Equal(t, sub.ID.UUID(), *attempting.SubscriptionID)
-		op := attempting.operation(t)
-		_, attempts, _ := intentAttempt(t, a.world, intent)
-		require.Equal(t, attempts, op.Attempt)
-		require.NotEmpty(t, op.Kind)
-		require.Equal(t, "system", op.Origin)
+		// Stripe holds the charge and OpenRails has no answer: the claim is
+		// already committed, visible to every other connection.
+		held := writeRecordOf(t, a.world, intent)
+		require.Equal(t, "in_flight", held.Status, "claimed before the call")
+		require.Positive(t, held.Attempts)
+		require.NotNil(t, held.Lease)
+		require.Equal(t, "system", held.Origin, "a renewal is the system's")
+		require.Equal(t, "stripe", held.Rail)
+		require.NotNil(t, held.PSPID)
+		require.NotNil(t, held.SubscriptionID)
+		require.Equal(t, sub.ID.UUID(), *held.SubscriptionID)
+		require.Nil(t, held.ExecutedAt)
 
 		child.kill(t)
 		gate.unblock()
-		require.Equal(t, held, operationEntries(t, a.world, a.alpha.MerchantID(), intent), "the entry outlives the process that wrote it")
+		orphaned := writeRecordOf(t, a.world, intent)
+		require.Equal(t, "in_flight", orphaned.Status, "the claim outlives the process that made it")
+		require.Equal(t, held.Attempts, orphaned.Attempts)
 
 		a.clock.Advance(20 * time.Minute)
 		startWorkerProcess(t, a.world, p)
-		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: running.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: running.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		renewalSettled(t, a, p, sub, due)
 		require.Eventually(t, func() bool {
@@ -160,16 +142,15 @@ func TestOperationsHistory(t *testing.T) {
 			}
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond, "the recovered operation completes")
-		status, _, _ := intentAttempt(t, a.world, intent)
-		require.Equal(t, "succeeded", status)
-		after := operationEntries(t, a.world, a.alpha.MerchantID(), intent)
-		require.Equal(t, attempting, after[0], "recovery only appends")
-		for _, e := range after {
-			require.NotEqual(t, "failed", e.Action, "the charge Stripe took is never recorded as failed")
-		}
+		done := writeRecordOf(t, a.world, intent)
+		require.Equal(t, "succeeded", done.Status, "the charge Stripe took is recorded as taken, never as failed")
+		require.Equal(t, held.Attempts, done.Attempts, "recovery read Stripe back; it sent nothing again")
+		require.NotNil(t, done.ExecutedAt)
+		require.Nil(t, done.Reason)
+		require.True(t, done.CreatedAt.Equal(held.CreatedAt))
 	})
 
-	t.Run("OR-J43-S09/a-subscriptions-history-reads-its-operations-from-the-operations-history", func(t *testing.T) {
+	t.Run("OR-J43-S09/a-subscriptions-history-lists-its-provider-writes-with-their-outcome", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.Advance(due.Sub(a.clock.Now()))
@@ -177,21 +158,12 @@ func TestOperationsHistory(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 
-		rows, err := a.pool.Query(t.Context(), `SELECT id, occurred_at, actor, source, object_type, object_id, action, changes, operation_id, rail, psp_id, subscription_id
-FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY occurred_at DESC, id DESC`, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		rows, err := a.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY created_at DESC, id DESC", a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NoError(t, err)
-		logged, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (operationEntry, error) {
-			var e operationEntry
-			err := row.Scan(&e.ID, &e.OccurredAt, &e.Actor, &e.Source, &e.ObjectType, &e.ObjectID, &e.Action, &e.Changes, &e.OperationID, &e.Rail, &e.PSPID, &e.SubscriptionID)
-			return e, err
-		})
+		written, err := pgx.CollectRows(rows, scanWriteRecord)
 		require.NoError(t, err)
-		phases := map[string]int{}
-		for _, e := range logged {
-			phases[e.Action]++
-		}
-		require.Positive(t, phases["attempting"], "the renewal's attempt is recorded")
-		require.Positive(t, phases["succeeded"], "and its result")
+		require.NotEmpty(t, written, "the renewal is a provider write")
 
 		var operations []billing.SubscriptionHistoryEntry
 		for page := (billing.PageRequest{Limit: 2}); ; {
@@ -208,26 +180,37 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 			}
 			page.Cursor = history.Events.Next
 		}
-		require.Len(t, operations, len(logged), "every entry of the subscription's operations, once, a page at a time")
-		for i, e := range logged {
+		require.Len(t, operations, len(written), "every provider write of the subscription, once, a page at a time")
+		succeeded := 0
+		for i, w := range written {
 			read := operations[i]
-			op := e.operation(t)
-			require.Equal(t, "provider_operation:"+e.ID.String(), read.ID)
-			require.True(t, read.At.Equal(e.OccurredAt))
+			require.Equal(t, "provider_operation:"+w.ID.String(), read.ID)
+			require.True(t, read.At.Equal(w.CreatedAt), "listed at its creation")
 			require.NotNil(t, read.Operation)
-			require.Equal(t, e.OperationID.String(), read.Operation.ID)
-			require.Equal(t, e.Action, read.Operation.Phase)
-			require.Equal(t, op.Kind, read.Operation.Kind)
-			require.EqualValues(t, op.Attempt, read.Operation.Attempt)
-			require.Equal(t, op.ReasonCode, read.Operation.Reason)
+			require.Equal(t, billing.ProviderIntentID(w.ID), read.Operation.ID)
+			require.Equal(t, w.Kind, read.Operation.Kind)
+			require.Equal(t, billing.ProviderIntentStatus(w.Status), read.Operation.Status)
+			if w.ExecutedAt == nil {
+				require.Nil(t, read.Operation.ExecutedAt)
+			} else {
+				require.NotNil(t, read.Operation.ExecutedAt)
+				require.True(t, read.Operation.ExecutedAt.Equal(*w.ExecutedAt))
+				succeeded++
+			}
+			if w.Reason == nil {
+				require.Empty(t, read.Operation.Reason)
+			} else {
+				require.Equal(t, *w.Reason, read.Operation.Reason)
+			}
 			require.NotNil(t, read.Attribution)
-			require.Equal(t, op.Origin, read.Attribution.Origin)
-			require.Equal(t, op.Executor, read.Attribution.Executor)
-			require.Equal(t, e.OperationID.String(), read.Attribution.OperationID)
+			require.Equal(t, w.Origin, read.Attribution.Origin, "who asked")
+			require.NotNil(t, read.Attribution.OperationID)
+			require.Equal(t, billing.ProviderIntentID(w.ID), *read.Attribution.OperationID, "the same pin_ id as the operation")
 		}
+		require.Positive(t, succeeded, "the renewal's charge, with when Stripe took it")
 	})
 
-	t.Run("OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log", func(t *testing.T) {
+	t.Run("OR-J43-S16/a-decline-is-one-transition-and-one-attempt-naming-its-renewal-invoice", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
@@ -237,7 +220,10 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		declined := subscriptionState(t, a, sub.ID, "past_due")
 		require.NotNil(t, declined.Dunning)
 
-		var transition, retry *billing.SubscriptionHistoryEntry
+		// A decline is one transition and one attempt naming the renewal
+		// invoice its case runs on; the schedule is the invoice's, not a
+		// change of the subscription.
+		var transition, attempt *billing.SubscriptionHistoryEntry
 		for page := (billing.PageRequest{Limit: 1}); ; {
 			history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub.ID, page)
 			require.NoError(t, err)
@@ -246,9 +232,11 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 				case e.Transition != nil && e.Transition.ToStatus == billing.SubscriptionPastDue:
 					require.Nil(t, transition, "one transition to past_due")
 					transition = &e
-				case e.Change != nil && e.Change.Kind == "retry_schedule":
-					require.Nil(t, retry, "one retry schedule change")
-					retry = &e
+				case e.Attempt != nil && e.Attempt.Outcome == billing.AttemptOutcome("declined"):
+					require.Nil(t, attempt, "one declined attempt")
+					attempt = &e
+				case e.Change != nil:
+					require.NotEqual(t, "retry_schedule", e.Change.Kind, "no retry schedule change")
 				}
 			}
 			if history.Events.Next == "" {
@@ -257,13 +245,10 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 			page.Cursor = history.Events.Next
 		}
 		require.NotNil(t, transition, "the decline's status change")
-		require.NotNil(t, retry, "and the retry schedule it set")
-		require.Equal(t, "subscription_transition", transition.Kind)
-		require.Equal(t, "subscription_billing_change", retry.Kind)
-		require.NotNil(t, retry.Change.To.NextRetryAt)
-		require.True(t, retry.Change.To.NextRetryAt.Equal(*declined.Dunning.NextRetryAt), "the schedule the subscription reads")
-		require.Nil(t, retry.Change.From.NextRetryAt, "set by the decline")
-		require.True(t, retry.At.Equal(transition.At), "one write, dated once by its writer")
+		require.NotNil(t, attempt, "and the attempt it answered")
+		require.NotNil(t, declined.Dunning.InvoiceID)
+		require.NotNil(t, attempt.Attempt.InvoiceID)
+		require.Equal(t, *declined.Dunning.InvoiceID, *attempt.Attempt.InvoiceID, "the attempt names the case's invoice")
 	})
 
 	t.Run("OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions", func(t *testing.T) {
@@ -368,22 +353,16 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 			status   string
 			attempts int32
 			sent     *int32
-			entries  []string
 		}
 		var mu sync.Mutex
 		var seen []observed
 		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-		logged := pgx.Identifier{a.schema, "operation_log"}.Sanitize()
 		journal.core.Intercept(func(r *http.Request) bool {
 			return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/v5/customers/"+vaults[0].ID)
 		}, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
 			var o observed
-			if err := a.pool.QueryRow(r.Context(), "SELECT id, status, attempts, sent_attempt FROM "+intents+" WHERE intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $1",
-				method.ID.UUID().String()).Scan(&o.intent, &o.status, &o.attempts, &o.sent); err == nil {
-				if rows, err := a.pool.Query(r.Context(), "SELECT action FROM "+logged+" WHERE merchant_id = $1 AND operation_id = $2 ORDER BY occurred_at, id", a.alpha.MerchantID().UUID(), o.intent); err == nil {
-					o.entries, _ = pgx.CollectRows(rows, pgx.RowTo[string])
-				}
-			}
+			_ = a.pool.QueryRow(r.Context(), "SELECT id, status, attempts, sent_attempt FROM "+intents+" WHERE intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $1",
+				method.ID.UUID().String()).Scan(&o.intent, &o.status, &o.attempts, &o.sent)
 			mu.Lock()
 			seen = append(seen, o)
 			mu.Unlock()
@@ -399,23 +378,25 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		require.Len(t, seen, 1, "one delete reached NMI")
 		during := seen[0]
 		require.NotEqual(t, uuid.Nil, during.intent)
-		require.Equal(t, "in_flight", during.status)
+		require.Equal(t, "in_flight", during.status, "claimed before NMI saw it")
 		require.NotNil(t, during.sent, "the breaker admitted the attempt before NMI saw it")
 		require.Equal(t, during.attempts, *during.sent, "the attempt in flight is the one sent")
-		require.Equal(t, []string{"attempting"}, during.entries, "its attempt was recorded ahead, its result not yet")
 
-		entries := operationEntries(t, a.world, a.alpha.MerchantID(), during.intent)
-		require.Len(t, entries, 2)
-		require.Equal(t, []string{"attempting", "succeeded"}, []string{entries[0].Action, entries[1].Action})
-		for _, e := range entries {
-			require.True(t, strings.HasPrefix(e.Actor, "customer:"), "a customer's own card removal is the customer's: %s", e.Actor)
-			require.Equal(t, "nmi", e.Rail)
-			require.Equal(t, psps.Items[0].ID.UUID(), *e.PSPID)
-			op := e.operation(t)
-			require.Equal(t, "nmi_vault_delete", op.Kind)
-			require.Equal(t, *during.sent, op.Attempt)
-			require.Equal(t, "user", op.Origin)
-		}
+		// The intent is the delete's record: the customer's, sent to the
+		// card's PSP, executed, with NMI's answer.
+		done := writeRecordOf(t, a.world, during.intent)
+		require.Equal(t, "succeeded", done.Status)
+		require.Equal(t, "nmi_vault_delete", done.Kind)
+		require.Equal(t, "user", done.Origin, "a customer's own card removal is the customer's")
+		require.NotNil(t, done.Actor)
+		require.NotEmpty(t, *done.Actor)
+		require.Equal(t, "nmi", done.Rail)
+		require.Equal(t, psps.Items[0].ID.UUID(), *done.PSPID)
+		require.Equal(t, during.attempts, done.Attempts, "sent once")
+		require.NotNil(t, done.ExecutedAt)
+		require.NotEmpty(t, done.Evidence, "NMI's answer is kept")
+		_, _, sent := intentAttempt(t, a.world, during.intent)
+		require.Equal(t, during.sent, sent)
 	})
 
 	t.Run("OR-J43-S12/a-price-migrations-source-archive-waits-for-the-catalog-lock", func(t *testing.T) {
@@ -473,42 +454,6 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		require.Equal(t, source.ID, changeOf(t, retired[0]).Move.PriceID)
 	})
 
-	t.Run("OR-J43-S14/the-operations-history-refuses-a-delete-retention-did-not-make", func(t *testing.T) {
-		a, _ := newPSPWorld(t)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
-		require.NoError(t, err)
-		merchant := a.alpha.MerchantID().UUID()
-		log := pgx.Identifier{a.schema, "operation_log"}.Sanitize()
-		entry := func(object string, at time.Time) {
-			_, err := a.pool.Exec(t.Context(), "INSERT INTO "+log+` (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes, rail, psp_id)
-				VALUES ($1, $2, 'system', 'intent', 'provider_intent', $3, 'attempting', '{"version": 1}', 'stripe', $4)`, merchant, at, object, psp.ID.UUID())
-			require.NoError(t, err)
-		}
-		kept := func() []string {
-			rows, err := a.pool.Query(t.Context(), "SELECT object_id FROM "+log+" WHERE merchant_id = $1 ORDER BY object_id", merchant)
-			require.NoError(t, err)
-			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			require.NoError(t, err)
-			return ids
-		}
-		entry("op_old", time.Now().Add(-800*24*time.Hour))
-		entry("op_recent", time.Now().Add(-24*time.Hour))
-		for _, object := range []string{"op_old", "op_recent"} {
-			_, err := a.pool.Exec(t.Context(), "DELETE FROM "+log+" WHERE merchant_id = $1 AND object_id = $2", merchant, object)
-			require.ErrorContains(t, err, "operation_log rows are deleted only by retention", object)
-		}
-		require.Equal(t, []string{"op_old", "op_recent"}, kept(), "a plain delete removes nothing")
-		// A purge's run lets only the purge's own transaction delete: a run left
-		// running after it committed opens nothing.
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "maintenance_runs"}.Sanitize()+" (merchant_id, kind, actor) VALUES ($1, 'merchant_purge', 'critical operator')", merchant)
-		require.NoError(t, err)
-		_, err = a.pool.Exec(t.Context(), "DELETE FROM "+log+" WHERE merchant_id = $1 AND object_id = 'op_recent'", merchant)
-		require.ErrorContains(t, err, "operation_log rows are deleted only by retention", "another transaction's purge run")
-
-		runRegistered(t, startFleet(t, a.world), "openrails.cleanup_expired_data", 1)
-		require.Equal(t, []string{"op_recent"}, kept(), "retention deletes only what is past its period")
-	})
-
 	t.Run("OR-J43-S13/a-parked-or-stale-claim-never-counts-as-sent", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		enableLifecycleMaintenance(t, a)
@@ -555,7 +500,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 
 		// The queries the breaker and the runner run: an executor whose claim
 		// is gone marks nothing, and a park of the admitted attempt, as the
-		// runner parks one whose operation log is unavailable, clears the mark.
+		// runner parks one its handler refused before the wire, clears the mark.
 		store, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
@@ -566,7 +511,9 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		again, err := q.MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent, Attempt: attempts})
 		require.NoError(t, err)
 		require.Zero(t, again, "nor does a second executor holding the attempt already sent")
-		parked, err := q.ParkProviderIntent(ctx, gen.ParkProviderIntentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent, NextAttemptAt: a.clock.Now().Add(time.Hour), Reason: ptr("operation log unavailable")})
+		claimed, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent})
+		require.NoError(t, err)
+		parked, err := q.ParkProviderIntent(ctx, gen.ParkProviderIntentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent, NextAttemptAt: a.clock.Now().Add(time.Hour), Reason: ptr("refused before the wire"), ClaimToken: claimed.ClaimToken})
 		require.NoError(t, err)
 		require.EqualValues(t, 1, parked)
 		state, after, sent := intentAttempt(t, a.world, intent)

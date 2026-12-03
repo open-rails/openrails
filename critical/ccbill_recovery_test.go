@@ -130,7 +130,7 @@ func recoveryFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w, 2)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, w.engine.Start(t.Context()))
 	queued, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateAvailable, rivertype.JobStateScheduled, rivertype.JobStatePending, rivertype.JobStateRetryable).First(1000))
 	require.NoError(t, err)
 	history := 0
@@ -193,20 +193,20 @@ func TestCCBillRecovery(t *testing.T) {
 		sub := onlySubscription(t, a.alpha, alice)
 		require.NotNil(t, sub.PriceID, "CCBill's renewal names the price")
 		require.Equal(t, prices["option-19"], *sub.PriceID, "19.00 USD every 30 days is one option; the quarterly one bills the amount every 90")
-		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["0912233445500000101"])
+		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["912233445500000101"])
 		id, price := sub.ID.UUID(), priceRow(t, a.world, prices["option-19"])
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price), "the renewal bills the price")
 		require.Equal(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
 			"its MRR takes the price, and adds nothing while no source has recorded its start")
 		require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'level'", id), "no level until DataLink's history states its start")
 		require.Zero(t, mrrCount(t, a.world, a.alpha.MerchantID().UUID(), "mrr_ln", "subscription_id = $2", id), "in no movement until then")
-		require.Equal(t, 1, recoveryCount(t, a.world, "provider_terms", "subscription_id = $2 AND source = 'ccbill_renewal:0912233445500000101' AND cadence_hours = 720", id),
+		require.Equal(t, 1, recoveryCount(t, a.world, "subscriptions", "id = $2 AND terms_source = 'ccbill_renewal:912233445500000101' AND terms_cadence_hours = 720", id),
 			"the renewal states the schedule")
 
 		// CCBill's next renewal bills the schedule the first one stated.
 		next := now
 		ccbillRenewal(t, a, "0223344556600000101", "0912233445500000102", "19.00", next, 30)
-		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["0912233445500000102"])
+		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["912233445500000102"])
 		require.Equal(t, 2, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price))
 		sub = onlySubscription(t, a.alpha, alice)
 		require.NotNil(t, sub.CurrentPeriodEndsAt)
@@ -236,7 +236,7 @@ func TestCCBillRecovery(t *testing.T) {
 			require.Equal(t, 1, recoveryCount(t, a.world, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND cleared_at IS NULL AND subject_key = $2",
 				"subscription:"+sub.ID.UUID().String()), "an operator is told to pick the price, once for the terms")
 		}
-		require.Zero(t, recoveryCount(t, a.world, "provider_terms", "true"), "no schedule is inferred")
+		require.Zero(t, recoveryCount(t, a.world, "subscriptions", "terms_source IS NOT NULL"), "no schedule is inferred")
 	})
 
 	t.Run("OR-J56-S04/ccbill-datalink-history-names-prices-and-reasons-read-back-to-the-earliest-start-waiting", func(t *testing.T) {
@@ -487,7 +487,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000803", At: now.Add(-2 * time.Hour), Expires: paid})
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 

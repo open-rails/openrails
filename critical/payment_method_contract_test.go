@@ -264,8 +264,8 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.True(t, saved.DefaultEligible)
 		require.NotEmpty(t, saved.Mandates)
 
-		// A removal NMI cannot confirm parks the card until support finishes
-		// it: the vault is already gone, so no retry can.
+		// A removal NMI cannot confirm waits for support to finish it: the
+		// vault is already gone, so no retry can. The card is removed at once.
 		vaults := journal.core.Vaults()
 		require.Len(t, vaults, 1)
 		journal.core.RemoveVault(vaults[0].ID)
@@ -273,24 +273,26 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		removal := readCardRemoval(t, raw)
 		require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, removal.Status)
-		var parkReason *string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-			a.alpha.MerchantID().UUID(), saved.ID.UUID()).Scan(&parkReason))
-		require.NotNil(t, parkReason, "the unconfirmed removal parks the card")
-		require.Equal(t, "delete:"+removal.Reference.UUID().String(), *parkReason)
+		var cardStatus string
+		var operation uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT m.status, i.id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" m JOIN "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" i ON i.merchant_id = m.merchant_id AND i.idempotency_key = 'payment_method_delete:' || m.id::text WHERE m.merchant_id = $1 AND m.id = $2",
+			a.alpha.MerchantID().UUID(), saved.ID.UUID()).Scan(&cardStatus, &operation))
+		require.Equal(t, "removed", cardStatus, "the unconfirmed removal ends the card")
+		require.Equal(t, removal.Reference.UUID(), operation)
 
 		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var methods billing.ListPage[billing.PaymentMethod]
 		require.NoError(t, json.Unmarshal(raw, &methods))
 		require.Len(t, methods.Items, 1)
-		parked := methods.Items[0]
-		require.Len(t, parked.Mandates, len(saved.Mandates), "parking keeps the card's agreements")
-		for i, m := range parked.Mandates {
+		pending := methods.Items[0]
+		require.Len(t, pending.Mandates, len(saved.Mandates), "an unconfirmed erasure keeps the card's agreements")
+		for i, m := range pending.Mandates {
 			require.Equal(t, saved.Mandates[i].ID, m.ID)
 			require.Equal(t, billing.MandateActive, m.Status)
 		}
-		require.False(t, parked.DefaultEligible, "a parked card is not offered as a default")
+		require.False(t, pending.DefaultEligible, "a removed card is not offered as a default")
 		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)

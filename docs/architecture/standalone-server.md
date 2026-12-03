@@ -46,7 +46,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 ### Configuration
 
-`hostconfig.Load` (`server/internal/hostconfig`) layers `server.DefaultConfig()` (the engine's `billing.DefaultConfig()` with the server's own), `config.yaml` (`--config`, `OPENRAILS_CONFIG`), a logged `.env`, files under `VAULT_SECRETS_PATH` and the environment (`DATABASE_URL` is `database.url`). It decodes the one tree twice, into `server.Config` (the engine's keys inline) and the binary's own keys (connections and `logger`); a key neither reads refuses boot, every `auth` key and `AUTH_*` variable but `auth.keys.path` included (a key of the binary's own, which `hostdeps.AuthKeys` watches). An environment variable outside the known sections is not OpenRails' and is never read. An application the operator declares, in the merchant manifest (`DeclareRemoteApplications`) or the bootstrap manifest, may read its keys on a private network; one registered at run time may not. Every command loads the same way. `server.New` takes `server.Config` as decoded and passes its `Engine` to `openrails.New`.
+`hostconfig.Load` (`server/internal/hostconfig`) layers `server.DefaultConfig()` (the engine's `billing.DefaultConfig()` with the server's own), `config.yaml` (`--config`, `OPENRAILS_CONFIG`), a logged `.env`, files under `VAULT_SECRETS_PATH` and the environment (`DATABASE_URL` is `database.url`). It decodes the one tree twice, into `server.Config` (the engine's keys inline) and the binary's own keys (connections and `logger`); a key neither reads is ignored and named in `Config.Ignored`, which the binary logs at WARN (`WarnIgnored`), unless it nearly spells a key under `GuardedSections` (`auth`, `admin_console`, `captcha`), which refuses boot, every `auth` key and `AUTH_*` variable but `auth.keys.path` included (a key of the binary's own, which `hostdeps.AuthKeys` watches). An environment variable outside the known sections is not OpenRails' and is never read. An application the operator declares, in the merchant manifest (`DeclareRemoteApplications`) or the bootstrap manifest, may read its keys on a private network; one registered at run time may not. Every command loads the same way. `server.New` takes `server.Config` as decoded and passes its `Engine` to `openrails.New`.
 
 ### Boot merchants
 
@@ -89,8 +89,8 @@ Without the default manifest the server boots control-plane only.
 `Server.Run` binds job producers (`InitRiver`) before listening on `:3053`, starts the
 workers, and on stop fails `/health/ready` (`Drain`) and keeps serving for
 `drainDelay` (5s), then finishes within `shutdownTimeout` (20s). `Serve` runs no workers. A host
-with its own router mounts `Routes` (checked by `embedhttp.ValidateRouteTable`) and
-adds `RiverJobs` to its fleet.
+with its own router mounts `Routes` (checked by `embedhttp.ValidateRouteTable`); the
+engine's jobs run on its own River and AuthKit's on AuthKit's.
 
 ### Console
 
@@ -112,7 +112,7 @@ adds `RiverJobs` to its fleet.
 
 ## Interfaces
 
-- Go: `server.New`, `Run`, `Serve`, `Start`, `Handler`, `Routes`, `RiverJobs`, `MetricsHandler`, `Engine`, `AuthKit`, and the control-plane methods ([server package](../../server/doc.go)), including `ListOpenDestructiveHolds`; `console.FS`.
+- Go: `server.New`, `Run`, `Serve`, `Start`, `Handler`, `Routes`, `MetricsHandler`, `Engine`, `AuthKit`, and the control-plane methods ([server package](../../server/doc.go)), including `ListOpenDestructiveHolds`; `console.FS`.
 - HTTP: the engine's catalog ([routes](../api/routes.md)), AuthKit's routes under its
   issuer path, `/admin`, `/health/live`, `/health/ready`; `/metrics` on the metrics port.
 - Configuration: `config.yaml` keys ([configuration](../standalone.md#configuration-reference)), the
@@ -176,7 +176,7 @@ while a merchant is unprovisioned `retry.Forever` re-runs it with backoff. Pendi
 group deletions and fleet analytics run when the operator calls them.
 
 Checks:
-- `server/` registers no periodic job; `RiverJobs` is the engine's contribution.
+- `server/` registers no periodic job; the engine and AuthKit each run their own River.
 - `ReconcileBootMerchantManifest` starts a background retry only while a merchant is unprovisioned, and it stops once all are.
 - `CompletePendingGroupDeletions` takes a bounded limit.
 

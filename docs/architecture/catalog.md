@@ -41,16 +41,7 @@ Every writer of the catalog tables calls `catalogrev` in its transaction: `catal
 
 Entitlement replacements compare one `expected_catalog_revision` for the entire set of affected products. Replacement runs before product declarations. An explicit entitlement declaration with the product's current revision controls the final entitlement list. The rest of the document preserves omitted objects. A grant list not yet stored is created; changing a stored one also compares `expected_catalog_revision`.
 
-**Provider prices.** NMI and Stripe terms come from `provider_catalog_objects`
-via `providerobjects.Observer`, read by id when absent (`readProviderPriceTerms`,
-`observedTerms`); CCBill declares its terms. The row is `provider_owned` with a
-`provider_snapshot`, its id salted with the provider object (`providerPriceID`).
-A provider that does not answer refuses a new provider price and leaves an
-existing one on cached terms, with a warning. An NMI plan may declare its amount
-and billing interval: while NMI does not answer, a new price takes them with a
-warning and stays unconfirmed (`VerifyPrice` reads `unknown`) until NMI does;
-when NMI answers, its own terms win and a declaration that differs is a warning. Stripe product and price events queue
-`ProviderObjectObserveWorker`, which syncs the unmapped-price finding.
+**Provider prices.** NMI and Stripe terms are read from the provider by id when a provider price is created or applied (`readProviderPriceTerms`, `observedTerms`, through `providercatalog.Reader`); CCBill declares its terms. OpenRails keeps no copy of a provider's catalog. The row is `provider_owned` with a `provider_snapshot`, its id salted with the provider object (`providerPriceID`). A provider that does not answer refuses a new provider price and leaves an existing one on cached terms, with a warning. An NMI plan may declare its amount and billing interval: while NMI does not answer, a new price takes them with a warning and stays unconfirmed (`VerifyPrice` reads `unknown`) until NMI does; when NMI answers, its own terms win and a declaration that differs is a warning. A plan or price gone at its provider keeps the provider price's current terms, else takes those its subscriptions state (a staged import record, or an open record of its unmapped cause), else declared ones. `price_psp_bindings.provider_retired_at` is whether the provider still sells the bound plan or price, set by the newest read that saw it (`provider_seen_at`): mapping, `VerifyPrice`, an import's pull (each bound ref by id) and Stripe product and price events (`ProviderObjectObserveWorker`, which also raises an unmapped price made since the PSP's last roster read and clears its record once retired). NMI answers `E_NOT_FOUND` for a plan another account's key never held, so only a pull whose roster is plausible takes it as gone. `ListProviderCatalog` reads a PSP's prices from the provider on each call.
 
 **Solana plans.** A recurring USD price of ours that sells on Solana gets an
 on-chain plan (`publishSolanaPlan`) whose id derives from price, mint and
@@ -59,7 +50,7 @@ treasury (`solanaPlanID`); `verifySolanaCatalogReference` reads it back. Under a
 
 `internal/catalogrules` validates charge models and rates usage in integer micros ([usage billing](usage-billing.md)); `StripeCatalogService` (webhook endpoints) is [payment providers](payment-providers.md).
 
-Tables: `products` (its entitlement keys in `products.entitlements`), `prices`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_grants`, `catalog_applications`; read-only here, `provider_catalog_objects`.
+Tables: `products` (its entitlement keys in `products.entitlements`), `prices`, `price_psp_bindings`, `catalog_meters`, `catalog_limits`, `catalog_grants`, `catalog_applications`.
 
 ### Moving subscribers to other prices and products
 
@@ -69,20 +60,22 @@ A price migration (`PriceMigrationService`, `internal/modules/subscriptions/pric
 
 **Notice.** When a source's renewal would bill more per unit of time than the target (`priceRises`: amount × seats over the cadence, exactly, a month at its least favourable length; per-seat on both sides the same seats, else a per-seat side's minimum) and `acknowledge_short_notice` is not set, `notice_ends_at` is creation plus `reprice_notice_window_days` (default 30, `DefaultPriceIncreaseNoticeDays`; 0 disables it): a subscription whose renewal falls inside the window moves at a later one, never skipped (OR-J19-S06). The notice job (`Notify`) tells each cohort subscriber but CCBill's and Solana's: `subscription_reprice_scheduled`, or `subscription_plan_change_scheduled` naming `to_product_id` when the product changes, with old and new amounts and the move's instant, a page of 100 per transaction, once per migration and subscription, so a retried or continued job sends only what is missing (OR-J19-S25). Committed with the rule, it outlives the request: no move applies to a subscriber the rule never told.
 
-**Who moves.** `moveOf` decides from the prices and the subscription, reading nothing: CCBill and Solana are blocked (`rail_requires_user_action`), as are a source in another currency, a target archived since (OR-J19-S05), an engine subscription with a calendar price on either side, a Stripe subscription without both Stripe prices (`target_price_missing_rail_config`), an NMI schedule with another billing cycle (`nmi_interval_mismatch`) or a target finer than cents (`nmi_amount_not_cent_representable`), and any subscription whose push its provider refused. A pending change of the subscription's own (`scheduled_changes`) comes first: the move waits until none is pending, and never refuses one.
+**Who moves.** `moveOf` decides from the prices and the subscription, reading nothing: CCBill and Solana are blocked (`rail_requires_user_action`), as are a source in another currency, a target archived since (OR-J19-S05), an engine subscription with a calendar price on either side, a Stripe subscription without both Stripe prices (`target_price_missing_rail_config`), an NMI schedule with another billing cycle (`nmi_interval_mismatch`) or a target finer than cents (`nmi_amount_not_cent_representable`), and any subscription whose push its provider refused. A pending change of the subscription's own (`billing.subscriptions.pending_price_id`) comes first: the move waits until none is pending, and never refuses one.
 
 **Applying a move.** Each subscriber moves at a renewal, by what bills it:
 
 - Engine: `PrepareRenewalTerms`, under the subscription lock, bills the target from the first renewal whose boundary is at or after the move's instant and names the migration in the terms (`price_migration_id`); settlement applies accepted terms even if the migration was canceled since (OR-J19-S01, OR-J19-S04).
-- Stripe and NMI: in the subscription's last period before the move (its period ends at or after the instant) a `price_migration_push` operation, keyed `price_migration_push:<migration>:<subscription>`, is queued by the billing pass's `openrails.price_migration_pushes` scan or by the creating request (`ListMigrationPushesDue`, over `subscriptions_price_id_period_end_idx`). `PushMove` checks again, then plants a Stripe subscription schedule that switches at period end with the same seats (`ScheduleSubscriptionPriceChange`), which converge adopts (`AdoptProviderPrice`), or sets the NMI schedule's amount with `update_subscription`, keeping `plan_payments`, reads it back (`PushPlanAmount`) and moves the subscription at once (OR-J19-S24). A failed push retries on the backoff (OR-J19-S02). One the provider can never take is terminal and raises `life.price_migration.blocked`, one per migration and reason: an NMI schedule on a named plan (`nmi_named_plan`), stating no `plan_payments` (`nmi_plan_payments_unknown`) or gone (`nmi_schedule_missing`), or no declared account reaching it (`rail_requires_user_action`) (OR-J19-S08).
+- Stripe and NMI: in the subscription's last period before the move (its period ends at or after the instant) a `price_migration_push` operation, keyed `price_migration_push:<migration>:<subscription>`, is queued by the billing pass's `openrails.price_migration_pushes` scan or by the creating request (`ListMigrationPushesDue`, over `subscriptions_price_id_period_end_idx`). `PushMove` checks again, then plants a Stripe subscription schedule that switches at period end with the same seats (`ScheduleSubscriptionPriceChange`), which converge adopts (`AdoptProviderPrice`), or sets the NMI schedule's amount with `update_subscription`, keeping `plan_payments`, reads it back (`PushPlanAmount`) and moves the subscription at once (OR-J19-S24). An NMI schedule has one writer at a time, decided under the subscription's lock: a push waits (parked) while a tier change, an accepted renewal or an earlier push of the subscription is live, and while a push is claimed or unread a tier change or renewal is refused admission (`SubscriptionSchedulePushInFlight`); an NMI upgrade reads the schedule before charging its proration and charges nothing for one it could not move (OR-J18-S201). A failed push retries on the backoff (OR-J19-S02). One the provider can never take is terminal and raises `life.price_migration.blocked`, one per migration and reason: an NMI schedule on a named plan (`nmi_named_plan`), stating no `plan_payments` (`nmi_plan_payments_unknown`) or gone (`nmi_schedule_missing`), or no declared account reaching it (`rail_requires_user_action`) (OR-J19-S08).
 - A move to another product grants that product's access from the next renewal; a Stripe move swaps it as it is adopted.
 - An applied move is the subscription's price change in `subscription_changes` (kind `price`, `price_migration_id`), written by `subscriptionlog` and shown in its history (OR-J19-S12).
+
+**Outcomes.** Every subscriber a migration targets ends with its outcome in its history (`GetSubscriptionHistory`, OR-J19-S26). An applied move is its price change. A push is its `price_migration_push` operation, with its status and reason. A move that cannot be made is one `subscription_changes` row of kind `price_migration_blocked` naming the migration, the price it stays on (`from_price_id`) and why (`decision`, a `moveOf` or push reason), once per migration and subscription (`subscription_changes_price_migration_blocked_key`). It is recorded when its outcome is known: a CCBill or Solana subscriber with the rule (`RecordRailBlockedMigrationMoves`, in its transaction), a push its provider refuses or `moveOf` blocks (`block`), and an engine renewal at or after the move's instant that keeps its price because the move is blocked, with no change of its own pending (`blockedRenewalMove`, as the renewal applies). A subscriber that leaves its source first (its own change, or its end) has no move; its history says why. Counts stay computed: `applied` counts price changes only.
 
 **Cancel and read.** `CancelPriceMigration` sets `canceled_at`: moves not yet applied or pushed never happen, and waiting pushes find it canceled (OR-J19-S03). An accepted renewal at the target stands; an NMI push already moved its subscription; a planted Stripe schedule is listed in `rail_release_required` and not released: release it in Stripe, or the price still changes (OR-J19-S13). `canceled` answers the moves the call stopped. Counts are computed on read (`view`, OR-J19-S22): the cohort still on a source, grouped by source, rail, collection policy, rail reference and push (`CountMigrationCohort`) and classified by `moveOf`, gives `scheduled`, `pushed` (a planted Stripe schedule) and `blocked`, or `canceled` once the migration is; `applied` counts its price changes; `matched` is their sum. `PreviewPriceMigration` classifies every current subscriber the same way (`CountPriceCohort`; by key with no `to_price_id`, only the count). A subscription's `scheduled_change` is its own change, else its move (`source` `migration`). `ListPriceMigrations` pages newest first, by `ids` or by `product_key` and `price_key`.
 
 **Retiring prices and products.** Archiving stops sales and keeps subscribers; a migration moves them. A price or product a migration, a scheduled change or a PSP import's price pick refers to is never deleted (`PricesHoldReferences`, `ProductHoldsReferences`; OR-J38-S77): `DeleteProduct` answers `409 product_in_use` so archive it explicitly.
 
-Tables: `price_migrations`; applied moves in `subscription_changes`, pushes in `provider_intents` ([subscriptions](subscriptions.md)).
+Tables: `price_migrations`; applied and blocked moves in `subscription_changes`, pushes in `provider_intents` ([subscriptions](subscriptions.md)).
 
 ## Interfaces
 
@@ -104,8 +97,7 @@ Catalog edits and documents write nothing to NMI, Stripe or CCBill. Their one pr
 A price migration writes to Stripe and NMI only through its `price_migration_push` operations, one `provider_intents` row per migration and subscriber. Both Stripe writes carry its key, so a retry after a lost answer replays them; the NMI amount push is idempotent and read back.
 
 Checks:
-- `internal/service/catalog_*.go` and `providerobjects` only read NMI and Stripe
-  (`ObserveByID` with `providerobjects.ViaRead`).
+- `internal/service/catalog_*.go` and `providercatalog` only read NMI and Stripe (`providercatalog.Reader`: a read-only NMI client, a write-blocked Stripe client).
 - `PublishPlan`'s re-publish guard returns a matching plan and refuses others.
 - Under a limited or readonly write posture, `publishSolanaPlan` only reads the chain (`errRemoteWritesDisabled`).
 - `QueuePush` enqueues with key `price_migration_push:<migration>:<subscription>`; `ListMigrationPushesDue` skips a subscriber with any push.
@@ -113,14 +105,14 @@ Checks:
 
 ### 2. Agreement with providers
 
-A provider price keeps the terms observed in `provider_catalog_objects`, where pulls, webhooks and by-id reads keep the latest observation. New terms become a new version only at the next apply. A lost Stripe event is caught by the next event or a pull ([imports](imports.md)); `GET /v1/catalog/prices/{id}/verification` (`VerifyPrice`) re-reads the provider (`VerifyPublicPriceSync`).
+A provider price keeps the terms its provider stated when it was applied; whether the provider still sells the bound object is its binding's `provider_retired_at`, kept by each read that sees it. New terms become a new version only at the next apply. A lost Stripe event is caught by the next event or a pull ([imports](imports.md)); `GET /v1/catalog/prices/{id}/verification` (`VerifyPrice`) re-reads the provider (`VerifyPublicPriceSync`).
 
 A migration's NMI move applies only after the schedule reads back the target amount (`PushPlanAmount`); a Stripe move waits for Stripe to bill the target.
 
 Checks:
-- `observedTerms` keeps a deleted object's last terms and refuses one with no
-  fixed amount.
-- OR-J38-S05 and OR-J15-S08 cover the Stripe observation path.
+- A plan or price gone at its provider keeps the provider price's terms, else takes those its subscriptions state (a staged import record, an open orphan record), else declared ones; `observedTerms` refuses one with no fixed amount.
+- `provider_retired_at` takes only the newest read (`provider_seen_at`); NMI's lone `E_NOT_FOUND` flags nothing, a plausible pull's does.
+- OR-J38-S131 to S134, OR-J15-S08 and OR-J15-S130 to S132 cover the live reads and the retired flag.
 - OR-J19-S07: after the push, the Stripe move reads `pushed` until Stripe switches.
 
 ### 3. Exact money
@@ -179,7 +171,7 @@ Checks:
 
 ### 7. Work scales with activity
 
-No catalog job is periodic (`internal/river/periodic.go`); the background work is a `ProviderObjectObserveWorker` job per Stripe product or price an event names, unique per object and debounced, so a burst is one read, and a `price_migration_push` operation per Stripe or NMI subscriber entering its last period before its move, found by the billing pass over the subscriptions' period ends; engine moves ride the renewal. But each command reads the merchant's whole catalog up to four times under the merchant's lock.
+No catalog job is periodic (`internal/river/periodic.go`); the background work is a `ProviderObjectObserveWorker` job per Stripe product or price an event names, unique per object and debounced, so a burst is one read (a product's reads its bound prices), and a `price_migration_push` operation per Stripe or NMI subscriber entering its last period before its move, found by the billing pass over the subscriptions' period ends; engine moves ride the renewal. But each command reads the merchant's whole catalog up to four times under the merchant's lock.
 
 Checks:
 - `EnqueueProviderObjectObserve` is called only from

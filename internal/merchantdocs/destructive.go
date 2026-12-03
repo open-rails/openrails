@@ -79,9 +79,6 @@ func configurationChanges(key []byte, name string, before, after any) ([]configu
 	if err := compare("merchant/settings", settings(old.MerchantSettings), settings(next.MerchantSettings)); err != nil {
 		return nil, err
 	}
-	if err := compare("merchant/credentials", old.Secrets, next.Secrets); err != nil {
-		return nil, err
-	}
 	hooks := func(in []AlertWebhook) map[billing.AlertWebhookID]AlertWebhook {
 		out := make(map[billing.AlertWebhookID]AlertWebhook, len(in))
 		for _, hook := range in {

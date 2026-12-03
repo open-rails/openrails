@@ -51,14 +51,18 @@ func pageWithoutUsageStore(t *testing.T) {
 		{ID: "usage_charged", Query: billing.QueryMetricsParams{Measures: []string{"usage_charged"}, Range: month}},
 		{ID: "depletion", Query: billing.QueryMetricsParams{Measures: []string{"customers_at_depletion_risk"}, Range: month}},
 	}}
+	// A page asked in EUR, where PostgreSQL shows no activity: what it has
+	// may be usage alone, which the store cannot tell.
+	euro := billing.QueryMetricsBatchParams{Page: &billing.MetricsPage{Range: *month, Currency: "EUR"}, Queries: []billing.MetricsBatchQuery{
+		{ID: "mrr", Query: billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: month}},
+	}}
 	client := *a.server.Client()
 	client.Timeout = 0
-	for _, hanging := range []bool{false, true} {
-		down.down.Store(!hanging)
-		hung.hung.Store(hanging)
+	batch := func(body billing.QueryMetricsBatchParams, hanging bool) (*billing.MetricsPageAnswer, map[string]billing.MetricsBatchAnswer) {
+		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
 		status, raw, err := a.doWith(ctx, &client, http.MethodPost, "/v1/metrics/batch", a.alphaKey.Secret, body)
-		cancel()
 		require.NoError(t, err, "hanging=%t", hanging)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var answers []billing.MetricsBatchAnswer
@@ -69,18 +73,24 @@ func pageWithoutUsageStore(t *testing.T) {
 			answers = append(answers, line)
 		}
 		require.NoError(t, lines.Err())
-		require.Len(t, answers, 4, string(raw))
+		require.Len(t, answers, len(body.Queries)+1, string(raw))
 		require.NotNil(t, answers[0].Page)
-		require.Len(t, answers[0].Page.Currencies, 1)
-		require.EqualValues(t, "USD", answers[0].Page.Currencies[0])
-		require.NotNil(t, answers[0].Page.Currency)
-		require.EqualValues(t, "USD", *answers[0].Page.Currency)
 		byID := map[string]billing.MetricsBatchAnswer{}
 		for _, answer := range answers[1:] {
 			require.NotNil(t, answer.ID)
 			byID[*answer.ID] = answer
 		}
-		require.Len(t, byID, 3)
+		require.Len(t, byID, len(body.Queries))
+		return answers[0].Page, byID
+	}
+	for _, hanging := range []bool{false, true} {
+		down.down.Store(!hanging)
+		hung.hung.Store(hanging)
+		page, byID := batch(body, hanging)
+		require.Len(t, page.Currencies, 1)
+		require.EqualValues(t, "USD", page.Currencies[0])
+		require.NotNil(t, page.Currency)
+		require.EqualValues(t, "USD", *page.Currency)
 		require.Nil(t, byID["mrr"].Error)
 		require.Nil(t, byID["usage_charged"].Result)
 		require.NotNil(t, byID["usage_charged"].Error)
@@ -89,6 +99,18 @@ func pageWithoutUsageStore(t *testing.T) {
 		require.Equal(t, billing.CodeServiceUnavailable, byID["depletion"].Error.Code)
 		out := pageAnswer{Answers: map[string]pageQueryAnswer{"mrr": {Result: byID["mrr"].Result}}}
 		require.EqualValues(t, 10_000_000, out.cell(t, "mrr", map[string]string{"currency": "USD"}, "mrr"))
+
+		// The currency asked stays the page's, listed after those PostgreSQL
+		// shows, and applies to its queries: the page does not switch to USD.
+		page, byID = batch(euro, hanging)
+		require.Len(t, page.Currencies, 2, "hanging=%t", hanging)
+		require.EqualValues(t, "USD", page.Currencies[0])
+		require.EqualValues(t, "EUR", page.Currencies[1])
+		require.NotNil(t, page.Currency)
+		require.EqualValues(t, "EUR", *page.Currency)
+		require.Nil(t, byID["mrr"].Error)
+		require.NotNil(t, byID["mrr"].Currency)
+		require.EqualValues(t, "EUR", *byID["mrr"].Currency)
 	}
 }
 

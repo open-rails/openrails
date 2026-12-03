@@ -85,7 +85,7 @@ func breakerCall(ctx context.Context, a *authorityWorld, method, path, credentia
 
 // cancelOwn is m's own cancel of its membership.
 func cancelOwn(ctx context.Context, a *authorityWorld, m breakerMember) (int, string, []byte, error) {
-	return breakerCall(ctx, a, http.MethodPost, "/v1/me/subscriptions/"+m.sub.String()+"/cancel", m.token, map[string]any{"reason": "The price went up"})
+	return breakerCall(ctx, a, http.MethodPost, "/v1/me/subscriptions/"+m.sub.String()+"/cancel", m.token, map[string]any{})
 }
 
 // requireTripped asserts the breaker's refusal: 429 rate_limit_exceeded, and
@@ -309,7 +309,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NotNil(t, sale.Payment.PaymentID)
 		// Alice's own cancel queues NMI's delete for the safety margin before
 		// her period ends.
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop renewing"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
 
@@ -326,7 +326,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// While tripped a customer's own cancel is refused, and so is a staff
 		// refund, before anything reaches NMI.
-		code, retry, raw, err := breakerCall(t.Context(), a, http.MethodPost, "/v1/me/subscriptions/"+bobs.Items[0].ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "Stop renewing"})
+		code, retry, raw, err := breakerCall(t.Context(), a, http.MethodPost, "/v1/me/subscriptions/"+bobs.Items[0].ID.String()+"/cancel", a.bobToken, map[string]any{})
 		require.NoError(t, err)
 		requireTripped(t, code, retry, raw)
 		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, bobs.Items[0].ID))

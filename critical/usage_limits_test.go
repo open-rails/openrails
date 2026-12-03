@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -224,6 +226,31 @@ func TestUsageLimits(t *testing.T) {
 		require.Empty(t, foreign.Items, "another merchant's catalog declares none of them")
 	})
 
+	t.Run("OR-J23-S68/a-catalog-file-with-a-misspelled-field-is-refused-naming-the-field-and-applies-nothing", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		file := filepath.Join(t.TempDir(), "catalog.yaml")
+		require.NoError(t, os.WriteFile(file, []byte(`schema_version: 1
+products:
+  monthly-plan:
+    display_name: Monthly plan
+    entitlements: ["plan:monthly"]
+    prices:
+      monthly:
+        kind: fixed
+        fixed:
+          amount: 9.99 USD
+          biling_interval_months: 1
+`), 0o600))
+		out, err := hostCLICommand(t, a.world, nil, "catalog", "apply", file, "--merchant", "alpha").CombinedOutput()
+		require.Error(t, err, "an operator's catalog with a typo is refused: %s", out)
+		require.Contains(t, string(out), `unknown field "biling_interval_months"`)
+		require.Contains(t, string(out), `did you mean "billing_interval_months"`)
+		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{})
+		require.NoError(t, err)
+		for _, product := range products.Items {
+			require.NotEqual(t, "monthly-plan", product.Key, "nothing applied: no one-off price stands in for the monthly one")
+		}
+	})
 	t.Run("OR-J23-S36/a-catalog-naming-an-unknown-limit-field-is-refused-and-applies-nothing", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		const document = "schema_version: 1\nmeters:\n  tokens: {event_type: chat, value_property: tokens, aggregation: sum}\nlimits:\n  weekly:\n    unit: usage_units\n    reset: {kind: lifetime}\n    rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: \"1\"}}}]\n"

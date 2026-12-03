@@ -2,12 +2,12 @@
 // builds the application graph from Config and Deps and owns its lifecycle,
 // HTTP routes and River composition.
 //
-// River is required (#895): renewals, credit expiry, invoices, webhook
+// River is required: renewals, credit expiry, invoices, webhook
 // reconciliation and provider intents all run as River jobs. With River
 // absent every read keeps answering and the money silently stops. Start runs
-// OpenRails' own River client, or takes the host's fleet built with
-// RiverJobs. OpenRails also watches the fleet's progress from outside River
-// and reports a stall through Probes.
+// OpenRails' own River client in the billing schema plus "_river", the one
+// queue every process on the billing database shares. OpenRails also watches
+// the queue's progress from outside River and reports a stall through Probes.
 package engine
 
 import (
@@ -21,9 +21,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
@@ -156,6 +153,7 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	}
 	e.serveCheckout(cfg, declarations, deps.CheckoutAssets)
 	rt.CheckBookIdentity(ctx)
+	rt.JoinReplicaSet(ctx, declarations)
 	rt.ReportDormantUsage(ctx)
 	ids := e.declaredIDs()
 	rt.PreloadMerchantConfig(ids...)
@@ -228,7 +226,6 @@ func (e *Engine) declaredIDs() []billing.MerchantID {
 // fatal refusal happens before any resource opens.
 func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []config.Degradation, error) {
 	declarations, refused := config.DeclaredMerchants(cfg)
-	cfg.Database.RiverSchema = strings.ToLower(strings.TrimSpace(cfg.Database.RiverSchema))
 	if err := validRiverSchema(config.RiverSchemaName(cfg)); err != nil {
 		return nil, nil, err
 	}
@@ -303,7 +300,7 @@ func validIdentifier(s string) bool {
 // short enough for River's own derived names.
 func validRiverSchema(schema string) error {
 	if !validIdentifier(schema) || len(schema) > 63-len(".river_leadership") {
-		return fmt.Errorf("openrails: River schema %q is not a valid schema name (at most 46 characters); set Config.Database.RiverSchema", schema)
+		return fmt.Errorf("openrails: River schema %q is not a valid schema name (at most 46 characters); shorten Config.Database.Schema", schema)
 	}
 	return nil
 }
@@ -317,12 +314,10 @@ func (e *Engine) DeclaredMerchant(slug string) (billing.MerchantID, bool) {
 	return id, ok && !id.IsZero()
 }
 
-// Start starts OpenRails' workers on goroutines Close stops: River, the loops
-// that run outside it and the progress monitor. fleet nil runs OpenRails' own
-// River client; otherwise fleet is the host's, composed with RiverJobs, and
-// the host starts and stops it. It runs no DDL, and ctx ending stops nothing:
-// only Close does.
-func (e *Engine) Start(ctx context.Context, fleet *river.Client[pgx.Tx]) error {
+// Start starts OpenRails' workers on goroutines Close stops: its own River
+// client, the loops that run outside it and the progress monitor. It runs no
+// DDL, and ctx ending stops nothing: only Close does.
+func (e *Engine) Start(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -332,7 +327,7 @@ func (e *Engine) Start(ctx context.Context, fleet *river.Client[pgx.Tx]) error {
 		return fmt.Errorf("openrails: already started")
 	}
 	wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop, err := e.App.Runtime.StartWorkers(wctx, fleet)
+	stop, err := e.App.Runtime.StartWorkers(wctx)
 	if err != nil {
 		cancel()
 		return fmt.Errorf("openrails: %w", err)

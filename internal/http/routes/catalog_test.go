@@ -1,14 +1,11 @@
 package routes
 
 import (
-	"context"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
@@ -27,8 +24,6 @@ func declared(t *testing.T, key string) Route {
 func TestCatalogRefusesRouteWithoutPermission(t *testing.T) {
 	application := declared(t, "POST /v1/app/invoices")
 	application.Permission = Pair{}
-	provisioning := declared(t, "DELETE /v1/app/scim/v2/Users/{id}")
-	provisioning.Permission = Pair{}
 	merchant := declared(t, "GET /v1/admin/invoices")
 	merchant.Group, merchant.Level, merchant.Name, merchant.Doc, merchant.Args, merchant.Cache = Customer, "", "", "", nil, ""
 	customer := declared(t, "GET /v1/me/invoices")
@@ -37,10 +32,9 @@ func TestCatalogRefusesRouteWithoutPermission(t *testing.T) {
 		route Route
 		want  string
 	}{
-		"application":  {application, "checks a permission"},
-		"provisioning": {provisioning, "checks a permission"},
-		"merchant":     {merchant, "checks a permission"},
-		"customer":     {customer, "checks no permission"},
+		"application": {application, "checks a permission"},
+		"merchant":    {merchant, "checks a permission"},
+		"customer":    {customer, "checks no permission"},
 	} {
 		err := c.route.validate()
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -61,7 +55,7 @@ func TestCatalogRoutesNameTheirPermission(t *testing.T) {
 		if err := r.validate(); err != nil {
 			t.Errorf("%s: %v", r.Key(), err)
 		}
-		if r.Auth == AuthMerchant || r.Auth == AuthApplication || r.Auth == AuthProvisioning {
+		if r.Auth == AuthMerchant || r.Auth == AuthApplication {
 			if names := r.Needs().Names(); len(names) != 2 {
 				t.Errorf("%s: checks %v, want its merchant: and root: names", r.Key(), names)
 			}
@@ -147,20 +141,6 @@ func TestCatalogRefusesMisdeclaredTiers(t *testing.T) {
 	}
 }
 
-// Provisioning tokens grant SCIM's routes, so they need the provisioning pair,
-// not the configuration's.
-func TestProvisioningTokensNeedTheProvisioningPair(t *testing.T) {
-	for key, want := range map[string]Pair{
-		"GET /v1/merchant/provisioning-tokens":         needProvisioningRead,
-		"POST /v1/merchant/provisioning-tokens":        needProvisioning,
-		"DELETE /v1/merchant/provisioning-tokens/{id}": needProvisioning,
-	} {
-		if got := declared(t, key).Needs(); got != want {
-			t.Errorf("%s checks %v, want %v", key, got.Names(), want.Names())
-		}
-	}
-}
-
 // Every customer-support route (/v1/admin) takes customer support's pair.
 func TestAdminRoutesNeedTheCustomerPair(t *testing.T) {
 	for _, r := range Catalog() {
@@ -171,26 +151,4 @@ func TestAdminRoutesNeedTheCustomerPair(t *testing.T) {
 			t.Errorf("%s checks %v, want customer support's pair", r.Key(), got.Names())
 		}
 	}
-}
-
-// knowsNone is an Authenticator that declares no permission.
-type knowsNone struct{}
-
-func (knowsNone) Authenticate(*http.Request) (billingauth.Verified, error) {
-	return nil, billingauth.ErrUnauthenticated
-}
-func (knowsNone) RootScope(context.Context) (billingauth.Scope, error) {
-	return billingauth.Scope{Authority: "https://issuer.invalid", ID: "root"}, nil
-}
-func (knowsNone) KnownPermission(string) bool { return false }
-
-// A mount whose Auth knows no provisioning permission names why SCIM mounted.
-func TestSCIMMountErrorNamesItsCause(t *testing.T) {
-	defer func() {
-		refused, ok := recover().(MountError)
-		if !ok || !strings.Contains(refused.Reason, "RouteGroups.Programmatic") || !strings.Contains(refused.Reason, "Deps.UserInfo") {
-			t.Fatalf("mounting SCIM without its permissions: %#v, want a MountError naming its cause", refused)
-		}
-	}()
-	needs(declared(t, "POST /v1/app/scim/v2/Users"), knowsNone{})
 }

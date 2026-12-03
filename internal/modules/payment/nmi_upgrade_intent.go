@@ -192,6 +192,13 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 		if sub.Status != models.StatusActive || sub.PriceID != p.OldPriceID || sub.PspID != *in.PspID || sub.RailSubscriptionID != p.OldProviderSubscriptionID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PeriodEnd) {
 			return h.terminal(ctx, in, intents.Terminal("subscription changed before the tier change was charged"))
 		}
+		// The schedule must be one this upgrade can move before its
+		// proration is charged: a paid proration it cannot apply strands.
+		if refusal, err := h.scheduleMovable(ctx, client, p); err != nil {
+			return intents.Retryable("read the schedule before charging the proration: " + err.Error())
+		} else if refusal != "" {
+			return h.terminal(ctx, in, intents.Terminal(refusal+"; nothing was charged"))
+		}
 		progress.Proration = &nmiUpgradeStep{SubmittedAt: h.Purchases.now().UTC()}
 		claimed, err := store.RecordProgressIfAbsent(ctx, in.ID, "proration", progress.Proration)
 		if err != nil {
@@ -311,6 +318,23 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 	return outcome
 }
 
+// scheduleMovable reads the schedule the upgrade moves and answers why it
+// could not move it: gone, billing another vault, or past another boundary.
+func (h *NMIUpgradeIntentHandler) scheduleMovable(ctx context.Context, client *nmi.NMIClient, p subscriptions.NMIUpgradePayload) (string, error) {
+	remote, found, err := client.GetSubscription(ctx, p.OldProviderSubscriptionID)
+	switch {
+	case err != nil:
+		return "", err
+	case !found || remote.ID != p.OldProviderSubscriptionID:
+		return fmt.Sprintf("schedule %s is not live at NMI", p.OldProviderSubscriptionID), nil
+	case remote.CustomerVaultID != "" && remote.CustomerVaultID != p.Instrument.RailCustomerRef:
+		return fmt.Sprintf("schedule %s bills another vault", p.OldProviderSubscriptionID), nil
+	case !nmiScheduleBoundaryMatches(remote.NextBillingDate, p.PeriodEnd):
+		return "provider schedule billing boundary changed before the upgrade", nil
+	}
+	return "", nil
+}
+
 // pushScheduleAmount moves the existing NMI schedule to the accepted recurring
 // amount (Direct Post recurring=update_subscription; NMI has no working v5
 // update route) and verifies it by readback; the next billing date must not
@@ -363,7 +387,7 @@ func (h *NMIUpgradeIntentHandler) pushScheduleAmount(ctx context.Context, client
 	if !nmiScheduleBoundaryMatches(remote.NextBillingDate, p.PeriodEnd) {
 		return errors.New("provider schedule billing boundary changed before the accepted update")
 	}
-	if err := intents.NewStore(h.Purchases.SubscriptionService.Database()).RequireClaim(ctx, in.ID, h.Purchases.now()); err != nil {
+	if err := intents.NewStore(h.Purchases.SubscriptionService.Database()).RequireClaim(ctx, in.ID); err != nil {
 		return err
 	}
 	if planID != "" {

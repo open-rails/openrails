@@ -58,6 +58,9 @@ type CCBillTerms struct {
 	// RenewedOn and NextOn are a renewal's billing day and the next one.
 	RenewedOn time.Time `json:"renewed_on,omitzero"`
 	NextOn    time.Time `json:"next_on,omitzero"`
+	// DayInferred: RenewedOn is the charge's UTC day, not a date CCBill
+	// stated, so CycleDays may be a day off the cycle.
+	DayInferred bool `json:"day_inferred,omitempty"`
 }
 
 func (t CCBillTerms) currency() string {
@@ -93,7 +96,7 @@ func (t CCBillTerms) billsTerms(price *models.Price) bool {
 	if !decimalIs(price.Currency, t.Amount, price.Amount) {
 		return false
 	}
-	if t.CycleDays > 0 && *price.BillingIntervalHours != t.CycleDays*24 {
+	if off := *price.BillingIntervalHours - t.CycleDays*24; t.CycleDays > 0 && off != 0 && !(t.DayInferred && (off == 24 || off == -24)) {
 		return false
 	}
 	if t.InitialAmount == "" {
@@ -211,11 +214,10 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 		!(t.Source == CCBillRenewal && t.CycleDays > 0 || t.Source == CCBillRebill) {
 		return false, nil
 	}
-	q := d.Gen(ctx)
-	versions, err := q.ListProviderTerms(ctx, gen.ListProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
-	if err != nil || len(versions) > 0 {
-		return false, err
+	if sub.ProviderTerms != nil {
+		return false, nil
 	}
+	q := d.Gen(ctx)
 	row, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
 	if err != nil {
 		return false, err
@@ -224,8 +226,19 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 	if err != nil || !price.ProviderOwned || !t.billsTerms(price) {
 		return false, err
 	}
+	// The first due is CCBill's own billing day (a cycle before the next one
+	// it names, when that is earlier than the day inferred for it), never
+	// after the charge's UTC day: the charge renews it.
+	cycle := time.Duration(*price.BillingIntervalHours) * time.Hour
+	from := t.RenewedOn
+	if !t.NextOn.IsZero() && t.NextOn.Add(-cycle).Before(from) {
+		from = t.NextOn.Add(-cycle)
+	}
+	if day := t.At.UTC().Truncate(24 * time.Hour); !t.At.IsZero() && day.Before(from) {
+		from = day
+	}
 	if err := observed.AcceptTerms(ctx, d, t.Source+":"+t.TransactionID, observed.Terms{SubscriptionID: sub.ID, PriceID: price.ID, Amount: price.Amount,
-		Currency: price.Currency, FromDue: t.RenewedOn, Hours: *price.BillingIntervalHours}, now); err != nil {
+		Currency: price.Currency, FromDue: from, Hours: *price.BillingIntervalHours}, now); err != nil {
 		return false, fmt.Errorf("accept the schedule CCBill's renewal states: %w", err)
 	}
 	if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingScheduleUnresolved, "subscription:"+sub.ID.String()); err != nil {

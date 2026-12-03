@@ -16,13 +16,13 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
@@ -494,7 +494,7 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 			o.object = uuidutil.NewV7()
 			if _, err := l.q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
 				ID: o.object, MerchantID: l.merchant, CustomerID: pm.Customer.UUID(), Rail: string(pm.Rail),
-				RailCustomerRef: pm.RailCustomerRef, RailMethodRef: pm.RailMethodRef, PspID: &psp, Custodian: models.CustodianPSP,
+				RailCustomerRef: pm.RailCustomerRef, RailMethodRef: pm.RailMethodRef, PspID: &psp,
 				CreatedAt: l.now, UpdatedAt: l.now,
 			}); err != nil {
 				return fmt.Errorf("create payment method %s: %w", pm.SourceID, err)
@@ -516,8 +516,8 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 			}
 		}
 	}
-	// A vault landing links its provider customer: the subscriptions parked
-	// waiting for it converge again, woken in one lock order.
+	// A vault landing links its provider customer: the orphans waiting for it
+	// are placed again, released in one lock order.
 	slices.SortFunc(landed, func(a, b landedVault) int {
 		if c := strings.Compare(a.psp.String(), b.psp.String()); c != 0 {
 			return c
@@ -525,7 +525,7 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 		return strings.Compare(a.vault, b.vault)
 	})
 	for _, v := range slices.Compact(landed) {
-		if _, err := parking.Wake(ctx, l.db, v.psp, billing.ParkCustomerUnlinked, v.vault); err != nil {
+		if err := blocks.ReleaseOrphans(ctx, l.q, l.merchant, blocks.CustomerUnlinked(v.psp, v.vault)); err != nil {
 			return err
 		}
 	}

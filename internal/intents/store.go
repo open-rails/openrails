@@ -47,9 +47,12 @@ func (s *Store) withTxDB(txdb *db.DB) *Store {
 type EnqueueParams struct {
 	// DestructiveActionID preserves the original staff command across provider effects.
 	DestructiveActionID *uuid.UUID
-	// operationID is set only after validating a new engine renewal admission.
-	// Existing operations always retain their stored identity.
-	operationID    uuid.UUID
+	// operationID is set only after validating a new engine renewal or sale
+	// admission. Existing operations always retain their stored identity.
+	operationID uuid.UUID
+	// OperationID is a sale's id, derived from its payable and request key so
+	// a replayed key finds its collection. Other types take none.
+	OperationID    uuid.UUID
 	MerchantID     uuid.UUID
 	Provider       string
 	IntentType     string
@@ -103,6 +106,9 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	}
 	if p.IntentType == "nmi_sale" {
 		return s.enqueueSale(ctx, p)
+	}
+	if p.OperationID != uuid.Nil {
+		return gen.BillingProviderIntent{}, errors.New("only a sale names its operation id")
 	}
 	if p.IntentType != "nmi_upgrade" && p.IntentType != subscriptions.TypeManualRebill && p.IntentType != subscriptions.TypeSubscriptionCollection {
 		return s.enqueue(ctx, p)
@@ -185,13 +191,14 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			if err := mandates.Recheck(ctx, d.Gen(ctx), p.MerchantID, payload.Instrument.Mandate); err != nil {
 				return err
 			}
-			if !subscriptions.EngineCollectionDue(sub, payload.AcceptedAt, p.Origin == OriginUser) || !sub.CurrentPeriodEndsAt.Equal(payload.PreviousPeriodEnd) {
+			c, _, err := subscriptions.LockCase(ctx, d, sub)
+			if err != nil {
+				return err
+			}
+			if !subscriptions.EngineCollectionDue(sub, c.NextAttemptAt, payload.AcceptedAt, p.Origin == OriginUser) || !sub.CurrentPeriodEndsAt.Equal(payload.PreviousPeriodEnd) {
 				return errors.New("engine admission is not a due obligation")
 			}
-			failures := 0
-			if sub.RetryAttempts != nil {
-				failures = *sub.RetryAttempts
-			}
+			failures := c.Declines
 			if payload.FailureCount != failures {
 				return errors.New("engine admission changed the accepted failure count")
 			}
@@ -227,6 +234,12 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 				return errors.New("engine admission changed its accepted attempt ordinal")
 			}
 			p.operationID = subscriptions.SubscriptionCollectionOperationID(p.MerchantID, p.PspID, payload)
+		}
+		// A price migration push writing the schedule finishes first.
+		if pushing, err := d.Gen(ctx).SubscriptionSchedulePushInFlight(ctx, gen.SubscriptionSchedulePushInFlightParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, BeforeID: uuid.Max}); err != nil {
+			return err
+		} else if pushing {
+			return subscriptions.ErrRebillTermsCommitted
 		}
 		if p.IntentType == "nmi_upgrade" {
 			if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
@@ -357,10 +370,10 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	if actor != "" {
 		actorPtr = &actor
 	}
-	var held *time.Time
+	var held *float64
 	if p.Inline {
-		until := p.NextAttemptAt.Add(DefaultLease).UTC()
-		held = &until
+		hold := DefaultLease.Seconds()
+		held = &hold
 	}
 	// psp_id is stamped only when the producer already has observed
 	// provenance (for example an existing subscription pinned to an account).
@@ -394,7 +407,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			ExpiresAt:           p.ExpiresAt,
 			PspID:               uuidPtrOrNil(p.PspID),
 			CustodianID:         uuidPtrOrNil(p.CustodianID),
-			LeaseExpiresAt:      held,
+			HoldSeconds:         held,
 		})
 		if err != nil {
 			return err
@@ -430,34 +443,36 @@ func (s *Store) SupersedeBySubject(ctx context.Context, intentType string, subsc
 // ClaimFirstByID leases ONE specific intent for its producer's first attempt.
 // ok=false means the row is not claimable (attempted already, terminal,
 // expired, or leased by a live executor): its retries belong to its scheduled
-// wake, and the caller inspects the canonical row instead.
-func (s *Store) ClaimFirstByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time) (gen.BillingProviderIntent, bool, error) {
-	return s.claimByID(ctx, id, now, leaseUntil, "first")
+// wake, and the caller inspects the canonical row instead. now is business
+// time (the next attempt, the relevance window); the lease runs for lease on
+// the database's clock, as every lease does.
+func (s *Store) ClaimFirstByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+	return s.claimByID(ctx, id, now, lease, "first")
 }
 
 // ClaimDueByID leases ONE specific intent for its scheduled wake: ok=false also
 // when the next attempt or a producer's hold is not yet due.
-func (s *Store) ClaimDueByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time) (gen.BillingProviderIntent, bool, error) {
-	return s.claimByID(ctx, id, now, leaseUntil, "due")
+func (s *Store) ClaimDueByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+	return s.claimByID(ctx, id, now, lease, "due")
 }
 
 // ClaimNowByID leases ONE specific intent whatever its backoff, for an
 // explicit retry by its owner or an operator.
-func (s *Store) ClaimNowByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time) (gen.BillingProviderIntent, bool, error) {
-	return s.claimByID(ctx, id, now, leaseUntil, "now")
+func (s *Store) ClaimNowByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+	return s.claimByID(ctx, id, now, lease, "now")
 }
 
-func (s *Store) claimByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time, claim string) (gen.BillingProviderIntent, bool, error) {
+func (s *Store) claimByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration, claim string) (gen.BillingProviderIntent, bool, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return gen.BillingProviderIntent{}, false, scopeErr
 	}
 	row, err := s.db.Gen(ctx).ClaimProviderIntentByID(ctx, gen.ClaimProviderIntentByIDParams{
-		MerchantID:     scopeMerchantID.UUID(),
-		ID:             id,
-		Now:            now.UTC(),
-		LeaseExpiresAt: leaseUntil.UTC(),
-		Claim:          claim,
+		MerchantID:   scopeMerchantID.UUID(),
+		ID:           id,
+		Now:          now.UTC(),
+		LeaseSeconds: lease.Seconds(),
+		Claim:        claim,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -477,10 +492,11 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (gen.BillingProviderInten
 	return s.db.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: scopeMerchantID.UUID(), ID: id})
 }
 
-// RenewClaim extends a live lease the caller still owns: the row must still
-// carry the claim's status and attempts. false means the lease lapsed or
-// another executor claimed the row; this one must send nothing more.
-func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, attempts int32, now, leaseUntil time.Time) (bool, error) {
+// RenewClaim extends a live lease the caller still owns by lease on the
+// database's clock: the row must still carry the claim's status and token.
+// false means the lease lapsed or another executor claimed the row; this one
+// must send nothing more.
+func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, token int32, lease time.Duration) (bool, error) {
 	ctx, release, err := s.db.WithIndependentMerchantConn(ctx)
 	if err != nil {
 		return false, err
@@ -492,7 +508,7 @@ func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, att
 	}
 	n, err := s.db.Gen(ctx).RenewProviderIntentClaim(ctx, gen.RenewProviderIntentClaimParams{
 		MerchantID: scopeMerchantID.UUID(),
-		ID:         id, Status: status, Attempts: attempts, Now: now.UTC(), LeaseExpiresAt: leaseUntil.UTC(),
+		ID:         id, Status: status, ClaimToken: token, LeaseSeconds: lease.Seconds(),
 	})
 	if err != nil {
 		return false, err
@@ -500,16 +516,17 @@ func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, att
 	return n > 0, nil
 }
 
-// ClaimUnknownByID leases one unknown operation for operator resolution.
-// ok=false means it is not unknown or another worker holds its lease.
-func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, now, leaseUntil time.Time) (gen.BillingProviderIntent, bool, error) {
+// ClaimUnknownByID leases one unknown operation for operator resolution, for
+// lease on the database's clock. ok=false means it is not unknown or another
+// worker holds its lease.
+func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return gen.BillingProviderIntent{}, false, scopeErr
 	}
 	row, err := s.db.Gen(ctx).ClaimUnknownProviderIntentByID(ctx, gen.ClaimUnknownProviderIntentByIDParams{
 		MerchantID: scopeMerchantID.UUID(),
-		ID:         id, Now: now.UTC(), LeaseExpiresAt: leaseUntil.UTC(),
+		ID:         id, LeaseSeconds: lease.Seconds(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gen.BillingProviderIntent{}, false, nil
@@ -520,15 +537,17 @@ func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, now, leaseUn
 	return row, true, nil
 }
 
-// ReleaseUnknownClaim atomically drops a resolver lease and wakes verification
-// at the operation's retained due time, without changing its status or evidence.
-func (s *Store) ReleaseUnknownClaim(ctx context.Context, id uuid.UUID) (bool, error) {
+// ReleaseUnknownClaim atomically drops the resolver lease claimed holds and
+// wakes verification at the operation's retained due time, without changing
+// its status or evidence.
+func (s *Store) ReleaseUnknownClaim(ctx context.Context, claimed gen.BillingProviderIntent) (bool, error) {
+	id := claimed.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return false, scopeErr
 	}
 	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
-		next, err := txs.db.Gen(ctx).ReleaseUnknownProviderIntentClaim(ctx, gen.ReleaseUnknownProviderIntentClaimParams{MerchantID: scopeMerchantID.UUID(), ID: id})
+		next, err := txs.db.Gen(ctx).ReleaseUnknownProviderIntentClaim(ctx, gen.ReleaseUnknownProviderIntentClaimParams{MerchantID: scopeMerchantID.UUID(), ID: id, ClaimToken: claimed.ClaimToken})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, time.Time{}, nil
 		}
@@ -540,7 +559,12 @@ func (s *Store) ReleaseUnknownClaim(ctx context.Context, id uuid.UUID) (bool, er
 	return rows == 1 && err == nil, err
 }
 
-func (s *Store) MarkSucceeded(ctx context.Context, id uuid.UUID, now time.Time, evidence map[string]any) error {
+// MarkSucceeded and the outcome transitions after it take the claimed row:
+// only the claim whose token the row still carries writes one. A lapsed
+// claim's answer is kept beside the row (fenced) and its transition answers
+// ErrClaimFenced.
+func (s *Store) MarkSucceeded(ctx context.Context, in gen.BillingProviderIntent, now time.Time, evidence map[string]any) error {
+	id := in.ID
 	if err := refuseCustodyKeys(evidence); err != nil {
 		return err
 	}
@@ -557,23 +581,27 @@ func (s *Store) MarkSucceeded(ctx context.Context, id uuid.UUID, now time.Time, 
 	if scopeErr != nil {
 		return scopeErr
 	}
-	return s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
-		return oneTerminal(local.db.Gen(ctx).MarkProviderIntentSucceeded(ctx, gen.MarkProviderIntentSucceededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Now: now.UTC(), ResultEvidence: ev}))
+	err := s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
+		return oneTerminal(local.db.Gen(ctx).MarkProviderIntentSucceeded(ctx, gen.MarkProviderIntentSucceededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Now: now.UTC(), ResultEvidence: ev, ClaimToken: in.ClaimToken}))
 	}, destructive.OutcomeSucceeded)
+	if errors.Is(err, errTerminalNotCommitted) {
+		return s.fenced(ctx, in, StatusSucceeded, "", evidence, err)
+	}
+	return err
 }
 
-// pruneEvidenceKeys are the result-pointer keys a slim succeeded tombstone
-// keeps by default. The rest of the evidence is already in the operations
-// history (operation_log), unless the handler's PrunePolicy keeps it.
-var pruneEvidenceKeys = []string{"transaction_id", "response_code"}
+// pruneEvidenceKeys are the evidence a slimmed succeeded intent keeps: the
+// provider's pointers and who resolved it by hand. The subscription, payment
+// or price it names holds the provider's own reference.
+var pruneEvidenceKeys = []string{"transaction_id", "response_code", "operator_resolution"}
 
 // PruneSucceeded slims a just-succeeded intent to a dedupe tombstone: the
 // payload is dropped and result_evidence reduced to pruneEvidenceKeys, unless
-// the handler's PrunePolicy keeps them. The row itself stays: it is the
-// effectively-once tombstone (UNIQUE merchant_id+idempotency_key), and
-// deleting it would let a re-enqueue re-run the provider mutation. A no-op
-// unless the row is still succeeded; a failed prune leaves the full row, which
-// is safe.
+// the handler's PrunePolicy keeps them. The row itself stays: it is the record
+// of the write and the effectively-once tombstone (UNIQUE
+// merchant_id+idempotency_key); deleting it would let a re-enqueue re-run the
+// provider mutation. A no-op unless the row is still succeeded; a failed
+// prune leaves the full row, which is safe.
 func (s *Store) PruneSucceeded(ctx context.Context, id uuid.UUID, evidence map[string]any, keepPayload, keepEvidence bool) error {
 	if err := refuseCustodyKeys(evidence); err != nil {
 		return err
@@ -692,14 +720,15 @@ func (s *Store) RecordProgressIfAbsent(ctx context.Context, id uuid.UUID, key st
 	return n == 1, nil
 }
 
-func (s *Store) MarkFailedRetryable(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string) error {
+func (s *Store) MarkFailedRetryable(ctx context.Context, in gen.BillingProviderIntent, nextAttemptAt time.Time, reason string) error {
+	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return scopeErr
 	}
 	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
 		rows, err := txs.db.Gen(ctx).MarkProviderIntentFailedRetryable(ctx, gen.MarkProviderIntentFailedRetryableParams{
-			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: &reason,
+			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: &reason, ClaimToken: in.ClaimToken,
 		})
 		return rows, nextAttemptAt, err
 	})
@@ -707,12 +736,13 @@ func (s *Store) MarkFailedRetryable(ctx context.Context, id uuid.UUID, nextAttem
 		return err
 	}
 	if rows != 1 {
-		return errors.New("intent retry transition did not commit")
+		return s.fenced(ctx, in, StatusFailedRetryable, reason, nil, errors.New("intent retry transition did not commit"))
 	}
 	return nil
 }
 
-func (s *Store) MarkUnknown(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, evidence map[string]any) error {
+func (s *Store) MarkUnknown(ctx context.Context, in gen.BillingProviderIntent, nextAttemptAt time.Time, reason string, evidence map[string]any) error {
+	id := in.ID
 	if err := refuseCustodyKeys(evidence); err != nil {
 		return err
 	}
@@ -729,21 +759,23 @@ func (s *Store) MarkUnknown(ctx context.Context, id uuid.UUID, nextAttemptAt tim
 	if scopeErr != nil {
 		return scopeErr
 	}
-	return one(s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
+	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
 		rows, err := txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
-			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: &reason, ResultEvidence: raw,
+			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: &reason, ResultEvidence: raw, ClaimToken: in.ClaimToken,
 		})
-		if err == nil && rows > 0 && historyHold(ctx) != "" {
-			err = txs.recordHistoryHold(ctx, id)
-		}
 		return rows, nextAttemptAt, err
-	}))
+	})
+	if err == nil && rows == 0 {
+		return s.fenced(ctx, in, StatusUnknownNeedsVerify, reason, evidence, nil)
+	}
+	return err
 }
 
 // MarkFailedTerminal records an unretryable failure. evidence (optional)
 // carries structured forensics — e.g. the gateway decline response code that
 // the dunning worker's decline classification reads back off the ledger.
-func (s *Store) MarkFailedTerminal(ctx context.Context, id uuid.UUID, reason string, evidence map[string]any) error {
+func (s *Store) MarkFailedTerminal(ctx context.Context, in gen.BillingProviderIntent, reason string, evidence map[string]any) error {
+	id := in.ID
 	if err := refuseCustodyKeys(evidence); err != nil {
 		return err
 	}
@@ -764,27 +796,29 @@ func (s *Store) MarkFailedTerminal(ctx context.Context, id uuid.UUID, reason str
 	if noEffect, _ := evidence["destructive_no_effect"].(bool); noEffect {
 		outcome = destructive.OutcomeNoEffect
 	}
-	return s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
-		return oneTerminal(local.db.Gen(ctx).MarkProviderIntentFailedTerminal(ctx, gen.MarkProviderIntentFailedTerminalParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ResultEvidence: ev}))
+	err := s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
+		return oneTerminal(local.db.Gen(ctx).MarkProviderIntentFailedTerminal(ctx, gen.MarkProviderIntentFailedTerminalParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ResultEvidence: ev, ClaimToken: in.ClaimToken}))
 	}, outcome)
+	if errors.Is(err, errTerminalNotCommitted) {
+		return s.fenced(ctx, in, StatusFailedTerminal, reason, evidence, err)
+	}
+	return err
 }
 
-// Park returns the intent to pending until nextAttemptAt and records the hold
-// in its operations history; an empty reason records no failure.
-func (s *Store) Park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string) error {
-	return s.park(ctx, id, nextAttemptAt, reason, nil, true)
+// Park returns the intent to pending until nextAttemptAt with the hold's
+// reason; an empty reason records no failure.
+func (s *Store) Park(ctx context.Context, in gen.BillingProviderIntent, nextAttemptAt time.Time, reason string) error {
+	return s.park(ctx, in, nextAttemptAt, reason, nil)
 }
 
 // Defer returns the intent to pending until it is due. A wait is neither an
-// attempt, a failure nor a hold: it writes no operation entry.
-func (s *Store) Defer(ctx context.Context, id uuid.UUID, until time.Time) error {
-	return s.park(ctx, id, until, "", nil, false)
+// attempt, a failure nor a hold.
+func (s *Store) Defer(ctx context.Context, in gen.BillingProviderIntent, until time.Time) error {
+	return s.park(ctx, in, until, "", nil)
 }
 
-func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, recovery []byte, hold bool) error {
-	if historyHold(ctx) == "" {
-		ctx = withHistoryHold(ctx, "execution_held")
-	}
+func (s *Store) park(ctx context.Context, in gen.BillingProviderIntent, nextAttemptAt time.Time, reason string, recovery []byte) error {
+	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return scopeErr
@@ -793,15 +827,12 @@ func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time,
 	if reason != "" {
 		failure = &reason
 	}
-	return one(s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
+	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
 		wake := nextAttemptAt
 		rows, err := txs.db.Gen(ctx).ParkProviderIntent(ctx, gen.ParkProviderIntentParams{
 			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: failure,
-			RecoveryEvidence: recovery,
+			RecoveryEvidence: recovery, ClaimToken: in.ClaimToken,
 		})
-		if err == nil && rows > 0 && hold {
-			err = txs.recordHistoryHold(ctx, id)
-		}
 		if err != nil || rows != 0 {
 			return rows, wake, err
 		}
@@ -811,7 +842,7 @@ func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time,
 		if db.IsNotFound(err) {
 			return 0, time.Time{}, nil
 		}
-		if err != nil || current.Status != StatusInFlight {
+		if err != nil || current.Status != StatusInFlight || current.ClaimToken != in.ClaimToken {
 			return 0, time.Time{}, err
 		}
 		submitted, err := hasSubmissionEvidence(current)
@@ -822,15 +853,16 @@ func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time,
 			// The live-state predicate still protects a concurrently sealed outcome.
 			rows, err := txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
 				MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: failure,
-				ResultEvidence: recovery,
+				ResultEvidence: recovery, ClaimToken: in.ClaimToken,
 			})
-			if err == nil && rows > 0 {
-				err = txs.recordHistoryHold(ctx, id)
-			}
 			return rows, wake, err
 		}
 		return 0, time.Time{}, nil
-	}))
+	})
+	if err == nil && rows == 0 {
+		return s.fenced(ctx, in, StatusPending, reason, nil, nil)
+	}
+	return err
 }
 
 // Block returns the intent to pending waiting on cause, with no next attempt
@@ -839,25 +871,20 @@ func (s *Store) park(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time,
 // as a park's. An expiry keeps one wake, at the expiry. A submitted payment
 // never blocks: like a park, it is read back instead, from
 // now+ParkRetryInterval.
-func (s *Store) Block(ctx context.Context, id uuid.UUID, cause blocks.Cause, reason string, recovery []byte, attempted bool, now time.Time) error {
-	if historyHold(ctx) == "" {
-		ctx = withHistoryHold(ctx, string(cause))
-	}
+func (s *Store) Block(ctx context.Context, in gen.BillingProviderIntent, cause blocks.Cause, reason string, recovery []byte, attempted bool, now time.Time) error {
+	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return scopeErr
 	}
-	return one(s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
+	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
 		rows, err := txs.db.Gen(ctx).BlockProviderIntent(ctx, gen.BlockProviderIntentParams{
-			Cause: string(cause), RecoveryEvidence: recovery, Attempted: attempted, Reason: reason, MerchantID: scopeMerchantID.UUID(), ID: id,
+			Cause: string(cause), RecoveryEvidence: recovery, Attempted: attempted, Reason: reason, MerchantID: scopeMerchantID.UUID(), ID: id, ClaimToken: in.ClaimToken,
 		})
 		if err != nil {
 			return 0, time.Time{}, err
 		}
 		if rows > 0 {
-			if err := txs.recordHistoryHold(ctx, id); err != nil {
-				return 0, time.Time{}, err
-			}
 			row, err := txs.Get(ctx, id)
 			if err != nil || row.ExpiresAt == nil {
 				return rows, time.Time{}, err
@@ -868,7 +895,7 @@ func (s *Store) Block(ctx context.Context, id uuid.UUID, cause blocks.Cause, rea
 		if db.IsNotFound(err) {
 			return 0, time.Time{}, nil
 		}
-		if err != nil || current.Status != StatusInFlight {
+		if err != nil || current.Status != StatusInFlight || current.ClaimToken != in.ClaimToken {
 			return 0, time.Time{}, err
 		}
 		submitted, err := hasSubmissionEvidence(current)
@@ -878,25 +905,30 @@ func (s *Store) Block(ctx context.Context, id uuid.UUID, cause blocks.Cause, rea
 		next := now.Add(ParkRetryInterval)
 		failure := reason
 		rows, err = txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
-			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: next.UTC(), Reason: &failure, ResultEvidence: recovery,
+			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: next.UTC(), Reason: &failure, ResultEvidence: recovery, ClaimToken: in.ClaimToken,
 		})
-		if err == nil && rows > 0 {
-			err = txs.recordHistoryHold(ctx, id)
-		}
 		return rows, next, err
-	}))
+	})
+	if err == nil && rows == 0 {
+		return s.fenced(ctx, in, StatusPending, reason, nil, nil)
+	}
+	return err
 }
 
-func (s *Store) MarkSuperseded(ctx context.Context, id uuid.UUID, reason string) error {
+func (s *Store) MarkSuperseded(ctx context.Context, in gen.BillingProviderIntent, reason string) error {
+	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return scopeErr
 	}
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	superseded := false
+	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		local := s.withTxDB(s.db.NewWithPgxTx(tx))
-		if err := one(local.db.Gen(ctx).MarkProviderIntentSuperseded(ctx, gen.MarkProviderIntentSupersededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason})); err != nil {
+		rows, err := local.db.Gen(ctx).MarkProviderIntentSuperseded(ctx, gen.MarkProviderIntentSupersededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ClaimToken: in.ClaimToken})
+		if err != nil || rows == 0 {
 			return err
 		}
+		superseded = true
 		row, err := local.Get(ctx, id)
 		if err != nil {
 			return err
@@ -916,7 +948,13 @@ func (s *Store) MarkSuperseded(ctx context.Context, id uuid.UUID, reason string)
 		}
 		return finishIntentActionTx(ctx, tx, row, outcome)
 	})
+	if err == nil && !superseded {
+		return s.fenced(ctx, in, StatusSuperseded, reason, nil, nil)
+	}
+	return err
 }
+
+var errTerminalNotCommitted = errors.New("intent terminal transition did not commit")
 
 // Terminal transitions must actually commit one row; a stale or prohibited
 // update is not a successful operation and must not trigger result pruning.
@@ -925,17 +963,7 @@ func oneTerminal(rows int64, err error) error {
 		return err
 	}
 	if rows != 1 {
-		return errors.New("intent terminal transition did not commit")
-	}
-	return nil
-}
-
-// one normalizes :execrows transitions: 0 rows means the row raced into a
-// state the transition no longer applies to — not an error, the next sweep
-// re-evaluates.
-func one(rows int64, err error) error {
-	if err != nil {
-		return err
+		return errTerminalNotCommitted
 	}
 	return nil
 }

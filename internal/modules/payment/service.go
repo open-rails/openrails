@@ -288,14 +288,17 @@ type stripeCheckoutInlinePrice struct {
 }
 
 type stripeCheckoutParams struct {
-	InlinePrice         stripeCheckoutInlinePrice
-	SuccessURL          string
-	CancelURL           string
-	UserID              string
-	CustomerID          string // resolved Stripe customer (cus_...); takes precedence over CustomerEmail
-	CustomerEmail       string
-	CollectionAttemptID string
-	// InvoiceID names the invoice a payment-mode session pays.
+	InlinePrice   stripeCheckoutInlinePrice
+	SuccessURL    string
+	CancelURL     string
+	UserID        string
+	CustomerID    string // resolved Stripe customer (cus_...); takes precedence over CustomerEmail
+	CustomerEmail string
+	// OperationID is the collection the session pays (pin_), sent as
+	// metadata order_attempt_id.
+	OperationID string
+	// InvoiceID names the invoice or checkout session a payment-mode session
+	// pays.
 	InvoiceID      string
 	IdempotencyKey string
 }
@@ -340,8 +343,8 @@ func (s *PurchaseService) createStripeCheckoutSession(ctx context.Context, param
 	values.Set("line_items[0][price_data][product_data][name]", params.InlinePrice.Name)
 	values.Set("line_items[0][quantity]", "1")
 	values.Set("metadata[user_id]", params.UserID)
-	if strings.TrimSpace(params.CollectionAttemptID) != "" {
-		values.Set("metadata[order_attempt_id]", strings.TrimSpace(params.CollectionAttemptID))
+	if strings.TrimSpace(params.OperationID) != "" {
+		values.Set("metadata[order_attempt_id]", strings.TrimSpace(params.OperationID))
 	}
 	if params.InvoiceID != "" {
 		values.Set("metadata[order_id]", params.InvoiceID)
@@ -508,9 +511,7 @@ func (s *PurchaseService) processTierChangeStripe(
 	if !ok || strings.TrimSpace(currentStripePriceID) == "" {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeProviderConflict, Message: "current price not configured for Stripe"}
 	}
-	if pending, err := subscriptions.PendingChange(ctx, s.SubscriptionService.Database(), existingSub.ID); err != nil {
-		return nil, err
-	} else if pending != nil {
+	if existingSub.Pending != nil {
 		return &TierChangeResponse{
 			Status:  "blocked",
 			PriceID: newPrice.PublicID, Rail: "stripe",

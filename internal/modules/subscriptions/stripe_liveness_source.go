@@ -39,12 +39,14 @@ type StripeLivenessRecord struct {
 	// (start_date); zero when it states none.
 	StartedAt time.Time
 	// CustomerID is Stripe's cus_… id; Metadata is the subscription metadata
-	// (purchase stamps user_id / internal_price_id / collection_attempt_id there).
+	// (purchase stamps user_id / internal_price_id / order_attempt_id there).
 	// PriceID is the first item's Stripe price id. Identity for converge comes
 	// from this fetch, never from webhook payloads.
 	CustomerID string
 	Metadata   map[string]string
 	PriceID    string
+	// Price is that price as the item states it.
+	Price json.RawMessage
 	// Latest invoice evidence (zero values when no invoice is attached).
 	// LatestInvoiceTransactionID is the charge, else the PaymentIntent; an
 	// invoice id names the bill, never a money movement. LatestBill is the
@@ -106,11 +108,9 @@ type stripeLivenessSubscriptionEnvelope struct {
 	// shape and are read only when present.
 	Items struct {
 		Data []struct {
-			CurrentPeriodStart int64 `json:"current_period_start"`
-			CurrentPeriodEnd   int64 `json:"current_period_end"`
-			Price              struct {
-				ID string `json:"id"`
-			} `json:"price"`
+			CurrentPeriodStart int64           `json:"current_period_start"`
+			CurrentPeriodEnd   int64           `json:"current_period_end"`
+			Price              json.RawMessage `json:"price"`
 		} `json:"data"`
 	} `json:"items"`
 	LatestInvoice struct {
@@ -180,7 +180,11 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 	}
 	if len(env.Items.Data) > 0 {
 		item := env.Items.Data[0]
-		rec.PriceID = strings.TrimSpace(item.Price.ID)
+		var price struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(item.Price, &price)
+		rec.PriceID, rec.Price = strings.TrimSpace(price.ID), item.Price
 		if env.CurrentPeriodStart == 0 && item.CurrentPeriodStart > 0 {
 			rec.CurrentPeriodStart = time.Unix(item.CurrentPeriodStart, 0).UTC()
 		}

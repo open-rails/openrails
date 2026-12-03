@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -127,6 +128,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add payment protection worker: %w", err)
 	}
+	// The replica set's finding, as its members' disagreement stands.
+	if err := addWorker(workers, &riverjobs.ReplicaSetWorker{DB: r.DB, Log: r.Log}); err != nil {
+		return fmt.Errorf("add replica set worker: %w", err)
+	}
 	// Findings' alerts, once per episode after the digest window.
 	if err := addWorker(workers, &riverjobs.FindingAlertsWorker{DB: r.DB, Clock: clock}); err != nil {
 		return fmt.Errorf("add finding alerts worker: %w", err)
@@ -160,15 +165,14 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
 		RailCustomerService:          r.RailCustomerService,
-		CollectionAttemptService:     r.CollectionAttemptService,
-		Objects:                      r.ProviderObjects,
+		CollectionService:            r.CollectionService,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,
 	}); err != nil {
 		return fmt.Errorf("add subscription converge worker: %w", err)
 	}
 	// Catalog objects a Stripe event announced, read by id.
-	if err := addWorker(workers, &riverjobs.ProviderObjectObserveWorker{Objects: r.ProviderObjects, Log: r.Log}); err != nil {
+	if err := addWorker(workers, &riverjobs.ProviderObjectObserveWorker{Catalogs: r.ProviderCatalogs, Log: r.Log}); err != nil {
 		return fmt.Errorf("add provider object observe worker: %w", err)
 	}
 	// PSP imports: a read-only pull of a PSP, then its landing.
@@ -218,6 +222,13 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.CustomerMessageWorker{Messages: r.Messages}); err != nil {
 		return fmt.Errorf("add customer message worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.CustomerNoticeWorker{DB: r.DB, Channels: r.NoticeChannels}); err != nil {
+		return fmt.Errorf("add customer notice worker: %w", err)
+	}
+	// A merchant's host told that its event log moved, queued with the facts.
+	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient()}); err != nil {
+		return fmt.Errorf("add event notice worker: %w", err)
+	}
 	if err := addWorker(workers, &riverjobs.ContactErasureWorker{DB: r.DB, Admissions: r.DestructiveAdmissions}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
 	}
@@ -238,12 +249,16 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		return fmt.Errorf("add merchant due worker: %w", err)
 	}
 	// The causes work waits on, rechecked where their truth lives.
-	truth := blocks.Truth{PSPHeld: r.pspHeld}
+	truth := blocks.Truth{PSPHeld: r.pspHeld, PlanOwnerUnheld: r.solanaPlanOwnerUnheld}
 	if r.DestructiveAdmissions != nil {
 		truth.EndLapsedTrips = r.DestructiveAdmissions.EndLapsed
 	}
 	if err := addWorker(workers, &riverjobs.BlockRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
 		return fmt.Errorf("add block recheck worker: %w", err)
+	}
+	// The provider facts a fixed cause held, placed again.
+	if err := addWorker(workers, &riverjobs.OrphanPlaceWorker{DB: r.DB, Replay: r.WebhookDispatcher.Replay, PlaceTransactions: r.Verifier.PlaceTransactions, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add orphan place worker: %w", err)
 	}
 	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
@@ -274,7 +289,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	for i := range scans {
 		scans[i].Timeout = riverjobs.ScanBudget(scans[i].Kind)
 	}
-	if err := addWorker(workers, &riverjobs.BillingPassWorker{DB: r.DB, Leases: r.leaseDB, Scans: scans, Clock: clock, Log: r.Log}); err != nil {
+	if err := addWorker(workers, &riverjobs.BillingPassWorker{DB: r.DB, Scans: scans, Clock: clock, Log: r.Log}); err != nil {
 		return fmt.Errorf("add billing pass worker: %w", err)
 	}
 	r.riverCompositionMu.Lock()
@@ -411,7 +426,7 @@ func (r *Runtime) Posture() controls.View {
 
 // DunningWorker is the billing pass's due scan, as the fleet runs it.
 func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
-	w := &riverjobs.DunningWorker{DB: r.DB, Leases: r.leaseDB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
 		DeferDelete: r.DeferredDeletes, Log: r.Log}
 	if r.Verifier != nil {
 		w.Readers = &r.Verifier.Builder
@@ -484,7 +499,6 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 	refresh := &riverjobs.ProviderRefreshWorker{
 		StripeClients:  r.StripeClients,
 		DB:             r.DB,
-		Leases:         r.leaseDB,
 		Config:         r.Config,
 		Clock:          clock,
 		Merchants:      r.Merchants, // per-merchant store-armed pulls

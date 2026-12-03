@@ -227,15 +227,12 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
   const { importQueries } = useAdminServices()
   const canUpdate = useMerchantConfigUpdates()
   const [mapping, setMapping] = React.useState<string>()
-  const observed = psp.rail === "nmi" || psp.rail === "stripe"
+  const planned = psp.rail === "nmi" || psp.rail === "stripe"
   const { data } = useQuery({
-    ...importQueries.providerCatalog(
-      { psp: psp.id, kind: "price", import: imp.id },
-      500
-    ),
-    enabled: observed && Boolean(imp.pulled_at),
+    ...importQueries.plans(imp.id, 500),
+    enabled: planned && Boolean(imp.pulled_at),
   })
-  if (!observed) return null
+  if (!planned) return null
   return (
     <Card>
       <CardHeader>
@@ -272,7 +269,7 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
                   <TableCell className="font-mono text-xs">{o.ref}</TableCell>
                   <TableCell>{o.name ?? "—"}</TableCell>
                   <TableCell>{termsText(o.terms, psp.rail)}</TableCell>
-                  <TableCell>{o.subscriptions ?? "—"}</TableCell>
+                  <TableCell>{o.subscriptions}</TableCell>
                   <TableCell>
                     {o.price ? (
                       <Link

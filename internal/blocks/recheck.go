@@ -28,17 +28,21 @@ type Truth struct {
 	// EndLapsedTrips ends the open trips of a breaker scope past their hold,
 	// as the next destructive action would, releasing what they held.
 	EndLapsedTrips func(ctx context.Context, merchantID uuid.UUID, scopeKey string) error
+	// PlanOwnerUnheld reports whether no listed Solana cranker holds a plan
+	// owner's key.
+	PlanOwnerUnheld func(ctx context.Context, owner string) (bool, error)
 }
 
 // Recheck reads each open cause where its truth lives. It ends the open
 // trips past their hold, which releases what they held and closes their
 // findings. It reads each cause work waits on (the distinct blocked_by of the
-// blocked operations, one index probe each): one that cleared is released;
-// an operator's still in force has its finding's impact refreshed. And it
-// closes each open cause finding nothing waits on any longer (its operations
-// canceled, superseded or expired). Its cost is the open causes, never the
-// operations they hold. A cause whose truth cannot be read stays: no
-// evidence, no release.
+// blocked operations and reads, one index probe each): one that cleared is
+// released; an operator's still in force has its finding's impact refreshed.
+// It closes each open cause finding nothing waits on any longer (its
+// operations canceled, superseded or expired). And it places the orphans of
+// each open orphan cause that no longer holds: a fix and a keep that raced
+// past each other. Its cost is the open causes, never the work they hold. A
+// cause whose truth cannot be read stays: no evidence, no release.
 func (t Truth) Recheck(ctx context.Context, d *db.DB, now time.Time) (released int, err error) {
 	var errs []error
 	if t.EndLapsedTrips != nil {
@@ -75,7 +79,41 @@ func (t Truth) Recheck(ctx context.Context, d *db.DB, now time.Time) (released i
 			errs = append(errs, fmt.Errorf("merchant %s cause %s: %w", next.MerchantID, cause, err))
 		}
 	}
-	return released, errors.Join(append(errs, settleFindings(ctx, d))...)
+	return released, errors.Join(append(errs, settleFindings(ctx, d), placeOrphans(ctx, d))...)
+}
+
+// placeOrphans releases each open orphan cause that no longer holds.
+func placeOrphans(ctx context.Context, d *db.DB) error {
+	var errs []error
+	after := uuid.Nil
+	for {
+		page, err := d.GenDirectory().ListOpenCauseFindings(ctx, gen.ListOpenCauseFindingsParams{FindingTypes: OrphanFindingTypes(), AfterID: after, RowLimit: findingsPage})
+		if err != nil {
+			return errors.Join(append(errs, fmt.Errorf("open orphan causes: %w", err))...)
+		}
+		for _, f := range page {
+			cause, err := Parse(f.CauseKey)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			err = d.MerchantTx(merchant.WithID(ctx, billing.MerchantID(f.MerchantID)), func(ctx context.Context, tx pgx.Tx) error {
+				q := d.NewWithPgxTx(tx).Gen(ctx)
+				in, err := InForce(ctx, q, f.MerchantID, cause, time.Time{}, true)
+				if err != nil || in {
+					return err
+				}
+				return ReleaseOrphans(ctx, q, f.MerchantID, cause)
+			})
+			if err != nil {
+				errs = append(errs, fmt.Errorf("merchant %s orphans of %s: %w", f.MerchantID, cause, err))
+			}
+		}
+		if len(page) < findingsPage {
+			return errors.Join(errs...)
+		}
+		after = page[len(page)-1].ID
+	}
 }
 
 // findingsPage is one page of the open cause findings.
@@ -131,18 +169,25 @@ func (t Truth) recheck(ctx context.Context, d *db.DB, mid uuid.UUID, cause Cause
 			return 0, fmt.Errorf("end lapsed trips: %w", err)
 		}
 	}
-	pspHeld := true
+	held := true
 	if psp, ok := cause.PSP(); ok && cause.Kind() == KindPSPCredentials && t.PSPHeld != nil {
-		held, err := t.PSPHeld(ctx, mid, psp)
+		h, err := t.PSPHeld(ctx, mid, psp)
 		if err != nil {
 			return 0, fmt.Errorf("read the PSP's credentials: %w", err)
 		}
-		pspHeld = held
+		held = h
+	}
+	if owner := cause.SolanaOwner(); owner != "" && t.PlanOwnerUnheld != nil {
+		h, err := t.PlanOwnerUnheld(ctx, owner)
+		if err != nil {
+			return 0, fmt.Errorf("read the crankers' keys: %w", err)
+		}
+		held = h
 	}
 	released := 0
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
-		in, err := InForce(ctx, q, mid, cause, now, pspHeld)
+		in, err := InForce(ctx, q, mid, cause, now, held)
 		if err != nil {
 			return err
 		}
@@ -163,10 +208,11 @@ func (t Truth) recheck(ctx context.Context, d *db.DB, mid uuid.UUID, cause Cause
 }
 
 // InForce reports whether cause still holds the merchant's work at now,
-// read where its truth lives. Truth it cannot reach itself is the caller's:
-// pspHeld for a PSP's credentials (Truth.PSPHeld); a trip past its hold is
-// in force until it is ended (Truth.EndLapsedTrips).
-func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, now time.Time, pspHeld bool) (bool, error) {
+// read where its truth lives. Truth it cannot reach itself is the caller's,
+// held: a PSP's credentials unusable (Truth.PSPHeld), a plan owner's key no
+// cranker holds (Truth.PlanOwnerUnheld); a trip past its hold is in force
+// until it is ended (Truth.EndLapsedTrips).
+func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, now time.Time, held bool) (bool, error) {
 	psp, _ := cause.PSP()
 	switch cause.Kind() {
 	case KindReadonly, KindLimited, KindRebills, KindDestructive:
@@ -176,10 +222,10 @@ func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, no
 		}
 		switch cause.Kind() {
 		case KindReadonly:
-			// A copy of the book writes nothing.
-			return !c.BookArmed || c.Writes == "readonly", nil
+			// A copy of the book writes nothing, nor do replicas that disagree.
+			return !c.BookArmed || c.ReplicasDisagree != "" || c.Writes == "readonly", nil
 		case KindLimited:
-			return !c.BookArmed || c.Writes != "full", nil
+			return !c.BookArmed || c.ReplicasDisagree != "" || c.Writes != "full", nil
 		case KindRebills:
 			return c.RebillsHeld, nil
 		}
@@ -187,8 +233,8 @@ func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, no
 	case KindBreaker:
 		open, err := q.ListOpenDestructiveHolds(ctx, []string{cause.ScopeKey()})
 		return err != nil || len(open) > 0, err
-	case KindPSPCredentials:
-		return pspHeld, nil
+	case KindPSPCredentials, KindSolanaPlanOwner:
+		return held, nil
 	case KindPSPUnavailable:
 		since, err := q.PSPFailingSince(ctx, gen.PSPFailingSinceParams{MerchantID: mid, PspID: psp})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -204,6 +250,12 @@ func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, no
 	case KindCustomerUnlinked:
 		linked, err := q.ProviderCustomerLinked(ctx, gen.ProviderCustomerLinkedParams{MerchantID: mid, PspID: psp, Ref: cause.ref()})
 		return err != nil || !linked, err
+	case KindChargeUnknown:
+		known, err := q.ProviderChargeKnown(ctx, gen.ProviderChargeKnownParams{MerchantID: mid, PspID: psp, Ref: cause.ref()})
+		return err != nil || !known, err
+	case KindSubscriptionUnknown:
+		known, err := q.ProviderSubscriptionKnown(ctx, gen.ProviderSubscriptionKnownParams{MerchantID: mid, PspID: psp, Ref: cause.ref()})
+		return err != nil || !known, err
 	}
 	return true, nil
 }

@@ -5,9 +5,9 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/erasure"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/scim"
 )
 
 // ListCustomers lists the merchant's customers, newest first.
@@ -68,7 +68,7 @@ func EraseCustomer(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeServiceUnavailable, "")
 		return
 	}
-	err = scim.EraseCustomer(r.Request.Context(), r.State.DB, r.State.DestructiveAdmissions, mid, customer.UUID())
+	err = erasure.Customer(r.Request.Context(), r.State.DB, r.State.DestructiveAdmissions, mid, customer.UUID())
 	if errors.Is(err, destructive.ErrDrainsBusy) {
 		r.ErrorCode(billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")
 		return

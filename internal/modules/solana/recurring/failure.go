@@ -55,8 +55,7 @@ func IsOperationalFailure(err error) bool {
 	}
 	// A pull no listed cranker can sign is the deployment's problem, never
 	// the subscriber's. So is one the cluster dropped: it expired unseen.
-	var changed *CrankerKeyChangedError
-	if errors.Is(err, ErrUnheldPlan) || errors.Is(err, ErrNoCranker) || errors.As(err, &changed) || errors.Is(err, solanaint.ErrTransactionExpired) {
+	if errors.Is(err, ErrUnheldPlan) || errors.Is(err, ErrNoCranker) || errors.Is(err, solanaint.ErrTransactionExpired) {
 		return true
 	}
 	msg := strings.ToLower(crankErrorCause(err).Error())

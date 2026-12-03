@@ -136,10 +136,7 @@ func (s *MoneyService) admitSubscriptionCollection(ctx context.Context, subscrip
 			}
 		}
 		key := subscriptions.SubscriptionCollectionKey(sub.ID, *sub.CurrentPeriodEndsAt, attempt)
-		failures := 0
-		if sub.RetryAttempts != nil {
-			failures = *sub.RetryAttempts
-		}
+		failures := quote.declines
 		initiator, origin, actor := charge.InitiatorMerchant, intents.OriginSystem, ""
 		if customer != uuid.Nil {
 			key = customerKey
@@ -154,12 +151,12 @@ func (s *MoneyService) admitSubscriptionCollection(ctx context.Context, subscrip
 			return err
 		}
 		payload := subscriptions.SubscriptionCollectionPayload{InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx), Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Attempt: attempt, FailureCount: failures, Renewal: terms, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC(), AcceptedAt: admittedAt, PaymentMethodID: method.ID, Instrument: instrument, HyperSwitch: binding, AmountMinor: minor, OrderReference: subscriptions.ObligationOrderReference(sub.ID, sub.CurrentPeriodEndsAt.UTC()), InvoiceID: invoice.ID}
-		accepted, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: method.Rail, IntentType: subscriptions.TypeSubscriptionCollection, SubscriptionID: &sub.ID, PriceID: &terms.PriceID, PspID: instrument.PSPID, CustodianID: engineCustodianID(method.CustodianID), Payload: payload, IdempotencyKey: key, NextAttemptAt: admittedAt, Origin: origin, Actor: actor, OriginReason: "accepted engine renewal", Inline: customer != uuid.Nil})
+		accepted, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: method.Rail, IntentType: subscriptions.TypeSubscriptionCollection, SubscriptionID: &sub.ID, PriceID: &terms.PriceID, PspID: instrument.PSPID, CustodianID: engineCustodianID(method), Payload: payload, IdempotencyKey: key, NextAttemptAt: admittedAt, Origin: origin, Actor: actor, OriginReason: "accepted engine renewal", Inline: customer != uuid.Nil})
 		if err != nil {
 			return err
 		}
-		if invoice.AttemptID == nil || *invoice.AttemptID != accepted.ID {
-			if err := invoices.StartRenewalAttempt(ctx, q, invoice, accepted.ID, instrument.PSPID, method.Rail, &method.ID, admittedAt); err != nil {
+		if invoice.OperationID == nil || *invoice.OperationID != accepted.ID {
+			if err := invoices.StartRenewalCollection(ctx, q, invoice, accepted.ID, instrument.PSPID, &method.ID, admittedAt); err != nil {
 				return err
 			}
 		}
@@ -191,7 +188,7 @@ func (s *MoneyService) OpenDueRenewalInvoice(ctx context.Context, subscriptionID
 			return err
 		}
 		sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscriptionID)
-		if err != nil || !subscriptions.EngineCollectionDue(sub, at, false) {
+		if err != nil || !subscriptions.EngineRenewalDue(sub, at) {
 			return err
 		}
 		terms, err := intents.PrepareEngineRenewalTerms(ctx, d, sub, at)
@@ -242,6 +239,9 @@ type collectionQuote struct {
 	terms      subscriptions.RenewalTerms
 	minor      moneyutil.Cents
 	attempt    int
+	// declines is the case's charged declines, the fence its completion
+	// checks.
+	declines int
 }
 
 // quoteCollection freezes one collection of sub, locked in d's transaction,
@@ -274,9 +274,14 @@ func (s *MoneyService) quoteCollection(ctx context.Context, d *db.DB, sub *model
 			return quote, fmt.Errorf("%w: %w", intents.ErrRebillNotRetryable, controls.ErrRebillsHeld)
 		}
 	}
-	if !subscriptions.EngineCollectionDue(sub, admittedAt, customer != uuid.Nil) {
+	c, _, err := subscriptions.CaseFor(ctx, d, sub)
+	if err != nil {
+		return quote, err
+	}
+	if !subscriptions.EngineCollectionDue(sub, c.NextAttemptAt, admittedAt, customer != uuid.Nil) {
 		return quote, ErrEngineCollectionNotDue
 	}
+	quote.declines = c.Declines
 	attempt := 0
 	previous, err := q.GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC()})
 	if err == nil {
@@ -322,5 +327,6 @@ func (s *MoneyService) quoteCollection(ctx context.Context, d *db.DB, sub *model
 	if err != nil {
 		return quote, err
 	}
-	return collectionQuote{method: method, instrument: instrument, binding: binding, terms: terms, minor: minor, attempt: attempt}, nil
+	quote.method, quote.instrument, quote.binding, quote.terms, quote.minor, quote.attempt = method, instrument, binding, terms, minor, attempt
+	return quote, nil
 }

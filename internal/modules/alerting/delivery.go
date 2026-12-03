@@ -147,7 +147,7 @@ func (s *Service) digest(ctx context.Context, row gen.BillingOperatorFinding) (f
 	var out findingDigest
 	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := s.db.Gen(ctx)
-		if spec, ok := findings.Lookup(row.FindingType); ok && spec.Cause == findings.CauseSubject {
+		if spec, ok := findings.Lookup(row.FindingType); ok && spec.Grouped() {
 			group, err := q.ListOpenFindingGroup(ctx, gen.ListOpenFindingGroupParams{MerchantID: row.MerchantID, FindingType: row.FindingType, PspID: row.PspID, ID: row.ID, RowLimit: digestSize})
 			for _, g := range group {
 				out.total, out.first = g.Total, append(out.first, g.CauseKey)

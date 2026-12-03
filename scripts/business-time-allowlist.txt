@@ -15,8 +15,8 @@ internal/intents/runner.go|return clockwork.NewRealClock().NewTicker(d)|infrastr
 internal/modules/alerting/service.go|clock = clockwork.NewRealClock()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/modules/catalog/stripe_webhooks.go|now = time.Now()|business_time_boundary|Provider rollover default only when explicit Now is unset|2
 internal/modules/payment/service.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
-internal/modules/payment/attempt_repo.go|now = time.Now()|db_audit_timestamp|Default updated_at timestamp; expiry lookup requires caller time|1
-internal/modules/payment/attempt_service.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
+internal/modules/payment/collection_repo.go|now = time.Now()|db_audit_timestamp|Default updated_at timestamp; expiry lookup requires caller time|1
+internal/modules/payment/collection_service.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/modules/dashboard/dashboard.go|return validateWidgetsAt(widgets, time.Now().UTC(), zone)|business_time_boundary|Standalone convenience validation; explicit-time API used by clock-aware services|1
 internal/modules/delinquency/service.go|return time.Now().UTC()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/modules/entitlements/entitlement_service.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
@@ -34,9 +34,6 @@ internal/modules/payments/stripe_payment_reconcile.go|now := time.Now().UTC()|bu
 internal/modules/productaccess/product_access_service.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/modules/solana/pay.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/modules/solana/pull/pull.go|return time.Now().UTC()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
-internal/modules/solana/solanasubs/subscription_repo.go|UpdatedAt:                time.Now().UTC(),|db_audit_timestamp|On-chain mirror creation and update audit timestamp|1
-internal/modules/solana/solanasubs/subscription_repo.go|UpdatedAt:  time.Now().UTC(),|db_audit_timestamp|On-chain mirror creation and update audit timestamp|2
-internal/modules/solana/solanasubs/subscription_repo.go|now := time.Now().UTC()|db_audit_timestamp|On-chain mirror creation and update audit timestamp|1
 internal/modules/solana/transaction.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/modules/subscriptions/admin_service.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/modules/subscriptions/lifecycle_service.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
@@ -70,6 +67,7 @@ internal/river/jobs_dunning.go|return time.Now()|business_time_boundary|Explicit
 internal/river/jobs_provider_intents.go|return time.Now().UTC()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/river/jobs_provider_refresh.go|return time.Now().UTC()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/river/jobs_import.go|return time.Now().Add(pspimport.RetryDelay(job.Attempt))|infrastructure_time|River schedules a retry on its own wall clock|1
+internal/river/jobs_event_notices.go|return time.Now().Add(delay)|infrastructure_time|River schedules a retry on its own wall clock|1
 internal/river/jobs_operator_alert.go|return time.Now().Add(delay)|infrastructure_time|River schedules a retry on its own wall clock|1
 internal/river/jobs_stripe_webhooks.go|opts.ScheduledAt = time.Now().Add(pass.wait)|infrastructure_time|River schedules a job on its own wall clock: the pass at a retirement deadline|1
 internal/service/service.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1

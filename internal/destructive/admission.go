@@ -341,6 +341,22 @@ func (a *Admissions) GetAction(ctx context.Context, mid, id uuid.UUID) (Action, 
 	return out, err
 }
 
+// GetActionByKey reads the merchant's admission of key.
+func (a *Admissions) GetActionByKey(ctx context.Context, mid uuid.UUID, key string) (Action, error) {
+	var out Action
+	if a == nil || a.db == nil {
+		return out, errors.New("destructive admissions unavailable")
+	}
+	err := a.db.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context) error {
+		row, err := a.db.Gen(ctx).GetDestructiveActionByKey(ctx, gen.GetDestructiveActionByKeyParams{MerchantID: mid, ActionKey: key})
+		if err == nil {
+			out = actionOf(row)
+		}
+		return err
+	})
+	return out, err
+}
+
 func ceil(n, d int64) int64 { return n/d + min(n%d, 1) }
 func optional(s string) *string {
 	if s == "" {
@@ -360,8 +376,8 @@ func actionOf(r gen.BillingDestructiveAction) Action {
 
 // Clear is a person's reset of a breaker trip or an erasure hold, called only
 // after the boundary proves their authority over its scope: the merchant's
-// configuration manager for a merchant trip, provisioning for an erasure
-// hold, root for any. It refuses the triggering principal. A reset restarts
+// configuration manager for a merchant trip, one who also manages its
+// customers for an erasure hold, root for any. It refuses the triggering principal. A reset restarts
 // the scope's windows. The deployment's open trip is reset from any merchant.
 func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, reason string) (Hold, error) {
 	if err := by.validate(); err != nil {

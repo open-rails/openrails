@@ -1,11 +1,14 @@
 // Package blocks is why waiting work waits: one cause, named by a key, that
 // holds it until whoever owns the cause fixes it. A cause's truth stays where
 // it lives (the merchant's controls, the breaker's holds, the PSP's
-// credentials and sync state, the catalog's bindings, psp_customers); the
-// work only names it (provider_intents.blocked_by) and polls nothing. Each
-// fix path releases its cause in its own transaction (Release), and Recheck
-// releases the causes that cleared by themselves, at a cost of the open
-// causes, not the work they hold.
+// credentials and sync state, the catalog's bindings, psp_customers, the
+// payments and subscriptions a provider names); the work only names it
+// (provider_intents.blocked_by, psp_reads.blocked_by) and polls nothing. A
+// provider fact OpenRails cannot place is an orphan: a record of its cause's
+// finding (Keep). Each fix path releases its cause in its own transaction
+// (Release), which wakes the work and places the orphans again, and Recheck
+// releases the causes that cleared by themselves or past a racing keep, at a
+// cost of the open causes, not the work they hold.
 package blocks
 
 import (
@@ -46,6 +49,15 @@ const (
 	KindPriceUnmapped Kind = "price.unmapped"
 	// KindCustomerUnlinked: no customer is linked to a provider customer.
 	KindCustomerUnlinked Kind = "customer.unlinked"
+	// KindChargeUnknown: a provider event names a charge OpenRails has no
+	// record of.
+	KindChargeUnknown Kind = "charge.unknown"
+	// KindSubscriptionUnknown: a provider event names a subscription
+	// OpenRails has no record of.
+	KindSubscriptionUnknown Kind = "subscription.unknown"
+	// KindSolanaPlanOwner: no listed Solana cranker holds the key that owns
+	// a plan (removed, or rotated away), so its pulls cannot be signed.
+	KindSolanaPlanOwner Kind = "solana.plan_owner"
 )
 
 // The merchant's own controls.
@@ -75,6 +87,20 @@ func CustomerUnlinked(psp uuid.UUID, ref string) Cause {
 	return with(KindCustomerUnlinked, psp.String()+":"+ref)
 }
 
+// ChargeUnknown is psp's charge ref that OpenRails has no record of.
+func ChargeUnknown(psp uuid.UUID, ref string) Cause {
+	return with(KindChargeUnknown, psp.String()+":"+ref)
+}
+
+// SubscriptionUnknown is psp's subscription ref that OpenRails has no record
+// of.
+func SubscriptionUnknown(psp uuid.UUID, ref string) Cause {
+	return with(KindSubscriptionUnknown, psp.String()+":"+ref)
+}
+
+// SolanaPlanOwner is the Solana key owning plans no listed cranker holds.
+func SolanaPlanOwner(owner string) Cause { return with(KindSolanaPlanOwner, owner) }
+
 func with(k Kind, arg string) Cause { return Cause(string(k) + ":" + arg) }
 
 // Kind is the cause's family.
@@ -97,10 +123,18 @@ func (c Cause) ScopeKey() string {
 	return c.arg()
 }
 
-// PSP is the PSP a PSP, price or customer cause is on.
+// SolanaOwner is a Solana plan owner cause's key.
+func (c Cause) SolanaOwner() string {
+	if c.Kind() != KindSolanaPlanOwner {
+		return ""
+	}
+	return c.arg()
+}
+
+// PSP is the PSP a PSP cause, or an orphan's, is on.
 func (c Cause) PSP() (uuid.UUID, bool) {
 	switch c.Kind() {
-	case KindPSPCredentials, KindPSPUnavailable, KindPriceUnmapped, KindCustomerUnlinked:
+	case KindPSPCredentials, KindPSPUnavailable, KindPriceUnmapped, KindCustomerUnlinked, KindChargeUnknown, KindSubscriptionUnknown:
 		id, _, _ := strings.Cut(c.arg(), ":")
 		psp, err := uuid.Parse(id)
 		return psp, err == nil
@@ -108,7 +142,10 @@ func (c Cause) PSP() (uuid.UUID, bool) {
 	return uuid.Nil, false
 }
 
-// ref is a price or customer cause's provider reference.
+// Ref is an orphan cause's provider reference: the price, customer, charge
+// or subscription it names.
+func (c Cause) Ref() string { return c.ref() }
+
 func (c Cause) ref() string {
 	_, ref, _ := strings.Cut(c.arg(), ":")
 	return ref
@@ -132,13 +169,16 @@ const (
 )
 
 // spec is what a kind is: who fixes it, the finding it raises while work
-// waits on it, and whether it is one of the merchant's controls, whose
-// release also runs the merchant's due work.
+// waits on it, whether it is one of the merchant's controls, whose release
+// also runs the merchant's due work, and whether what waits on it is orphans
+// (provider facts kept as its finding's records) rather than operations and
+// reads.
 type spec struct {
 	owner    Owner
 	finding  string
 	label    string
 	merchant bool
+	orphans  bool
 }
 
 var specs = map[Kind]spec{
@@ -151,10 +191,14 @@ var specs = map[Kind]spec{
 	KindBreaker:        {owner: OwnerOperator, finding: "life.block.breaker", label: "the destructive-action breaker"},
 	KindPSPCredentials: {owner: OwnerOperator, finding: "life.block.psp_credentials", label: "the PSP's credentials"},
 	KindPSPUnavailable: {owner: OwnerTime, label: "the PSP's availability"},
-	// Nothing waits on these yet: their work is the provider facts an import
-	// or a read could not place.
-	KindPriceUnmapped:    {owner: OwnerOperator, label: "an unmapped provider price"},
-	KindCustomerUnlinked: {owner: OwnerOperator, label: "an unlinked provider customer"},
+	// What waits on these is the provider facts OpenRails could not place
+	// (Keep). An unknown charge or subscription is placed once it appears;
+	// a person looks for it only once its race is over (RaceWindow).
+	KindPriceUnmapped:       {owner: OwnerOperator, finding: "catalog.price.unmapped", label: "an unmapped provider price", orphans: true},
+	KindCustomerUnlinked:    {owner: OwnerOperator, finding: "life.customer.unlinked", label: "an unlinked provider customer", orphans: true},
+	KindChargeUnknown:       {owner: OwnerOperator, finding: "life.charge.unknown", label: "an unknown provider charge", orphans: true},
+	KindSubscriptionUnknown: {owner: OwnerOperator, finding: "life.subscription.unknown", label: "an unknown provider subscription", orphans: true},
+	KindSolanaPlanOwner:     {owner: OwnerOperator, finding: "life.block.solana_plan_owner", label: "the Solana cranker key that owns the plan"},
 }
 
 // Parse reads a stored cause key.
@@ -172,11 +216,15 @@ func Parse(s string) (Cause, error) {
 		if c.arg() == "" {
 			return "", fmt.Errorf("cause %q names no breaker scope", s)
 		}
+	case KindSolanaPlanOwner:
+		if c.arg() == "" {
+			return "", fmt.Errorf("cause %q names no key", s)
+		}
 	default:
 		if _, ok := c.PSP(); !ok {
 			return "", fmt.Errorf("cause %q names no PSP", s)
 		}
-		if (c.Kind() == KindPriceUnmapped || c.Kind() == KindCustomerUnlinked) && c.ref() == "" {
+		if c.Orphans() && c.ref() == "" {
 			return "", fmt.Errorf("cause %q names no provider reference", s)
 		}
 	}
@@ -196,11 +244,20 @@ func (c Cause) Label() string { return specs[c.Kind()].label }
 // MerchantControl reports one of the merchant's own controls.
 func (c Cause) MerchantControl() bool { return specs[c.Kind()].merchant }
 
-// FindingTypes are the findings causes raise, sorted.
-func FindingTypes() []string {
+// Orphans reports a cause what waits on is orphans: its finding's records.
+func (c Cause) Orphans() bool { return specs[c.Kind()].orphans }
+
+// FindingTypes are the findings causes of operations and reads raise,
+// sorted.
+func FindingTypes() []string { return findingTypes(false) }
+
+// OrphanFindingTypes are the findings orphan causes raise, sorted.
+func OrphanFindingTypes() []string { return findingTypes(true) }
+
+func findingTypes(orphans bool) []string {
 	var out []string
 	for _, s := range specs {
-		if s.finding != "" && !slices.Contains(out, s.finding) {
+		if s.finding != "" && s.orphans == orphans && !slices.Contains(out, s.finding) {
 			out = append(out, s.finding)
 		}
 	}

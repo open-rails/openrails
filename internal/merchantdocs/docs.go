@@ -24,14 +24,13 @@ type Merchant struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// MerchantSettings are the merchant's settings, beside display_name.
 	billing.MerchantSettings
-	AlertWebhooks []AlertWebhook  `json:"alert_webhooks,omitempty"`
-	Secrets       MerchantSecrets `json:"secrets,omitzero"`
-}
-
-// MerchantSecrets are the merchant's own credentials.
-type MerchantSecrets struct {
-	// SCIMToken is the provisioning token the merchant's directory presents.
-	SCIMToken string `json:"scim_token,omitempty"`
+	AlertWebhooks []AlertWebhook `json:"alert_webhooks,omitempty"`
+	// Notifications is where its customers' notices go; its signing secret
+	// is a credential.
+	Notifications *billing.NotificationsConfig `json:"notifications,omitempty"`
+	// EventNotices is where its host is told its event log moved; its signing
+	// secret is a credential.
+	EventNotices *billing.EventNoticesConfig `json:"event_notices,omitempty"`
 }
 
 // AlertWebhook is a destination for the merchant's operational alerts. Its
@@ -146,6 +145,10 @@ type Set struct {
 	// that still holds what only it can serve (cards in its vault,
 	// subscriptions it bills), with what (UndeclaredAccount).
 	Undeclared map[string]string
+	// Ignored names each field a served document declares that OpenRails
+	// does not read ("<document>: <path>"), with why: the document loads
+	// without it.
+	Ignored map[string]string
 }
 
 // RefusedDocumentFindingType is the finding a merchant document the merchant
@@ -156,6 +159,10 @@ const RefusedDocumentFindingType = "consistency.merchant_config.not_served"
 // declares opens while it still holds cards in its vault or subscriptions
 // renewing on it. It alerts once per episode.
 const UndeclaredAccountFindingType = "consistency.merchant_config.undeclared_account"
+
+// IgnoredFieldFindingType is the finding a field the merchant's configuration
+// declares and OpenRails does not read opens, while the document names it.
+const IgnoredFieldFindingType = "consistency.merchant_config.ignored_field"
 
 // UndeclaredAccount names an undeclared account within a merchant's set.
 func UndeclaredAccount(rail, accountID string) string { return "accounts/" + rail + "/" + accountID }
@@ -168,6 +175,7 @@ func (s Set) Clone() Set {
 	out.Rejected = maps.Clone(s.Rejected)
 	out.RefusedRevisions = maps.Clone(s.RefusedRevisions)
 	out.Undeclared = maps.Clone(s.Undeclared)
+	out.Ignored = maps.Clone(s.Ignored)
 	if out.PSPs == nil {
 		out.PSPs = map[string]Doc[PSP]{}
 	}

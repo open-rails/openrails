@@ -62,7 +62,7 @@ func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, c
 	later(sub.CurrentPeriodEndsAt)
 	cut := *through
 	if sub.Status != models.StatusCanceled {
-		policy, err := CasePolicy(ctx, d, sub)
+		policy, err := DunningPolicy(ctx, d)
 		if err != nil {
 			return nil, through, err
 		}

@@ -7,7 +7,7 @@
 // reference.
 //
 // The BT proxy has no idempotency support: retry safety rests on the durable
-// intents log, NMI duplicate detection (430 = transient) and the orderid
+// intents ledger, NMI duplicate detection (430 = transient) and the orderid
 // verify leg. Ambiguous outcomes (basistheory.IsTransportAmbiguous,
 // nmi.IsTransportAmbiguous) are verified, never blind-retried or declined.
 package nmiproxy

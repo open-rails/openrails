@@ -574,8 +574,7 @@ func unitOverrun(t *testing.T) {
 	require.NoError(t, err)
 
 	// What a gate holds is taken from the unit balance it decides on: a
-	// request beyond what is left is refused. The balance takes no usage
-	// hold.
+	// request beyond what is left is refused.
 	g := newGate(t, a.alpha, openrails.GateDeps{})
 	images := func(id, invoker string, n int64) decided {
 		ticket, err := g.Admit(t.Context(), billing.AdmitParams{RequestID: id, CustomerID: s.alice, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD",

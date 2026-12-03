@@ -386,6 +386,73 @@ func (q *Queries) ListBalanceDrifts(ctx context.Context, merchantID uuid.UUID) (
 	return items, nil
 }
 
+const listBalanceTransactionsAtKey = `-- name: ListBalanceTransactionsAtKey :many
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND currency = $3::text AND type = $4::text
+  AND operation = $5::text AND source = $6::text AND source_id = $7::text
+ORDER BY created_at, id
+`
+
+type ListBalanceTransactionsAtKeyParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	Type       string
+	Operation  string
+	Source     string
+	SourceID   string
+}
+
+// An operation's movements of a type at its key, whatever lots they drew: a
+// replay finds them before it chooses lots.
+func (q *Queries) ListBalanceTransactionsAtKey(ctx context.Context, arg ListBalanceTransactionsAtKeyParams) ([]BillingBalanceTransaction, error) {
+	rows, err := q.db.Query(ctx, listBalanceTransactionsAtKey,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Type,
+		arg.Operation,
+		arg.Source,
+		arg.SourceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingBalanceTransaction
+	for rows.Next() {
+		var i BillingBalanceTransaction
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.Type,
+			&i.LotID,
+			&i.Amount,
+			&i.Owed,
+			&i.InvoiceID,
+			&i.PaymentID,
+			&i.Operation,
+			&i.Source,
+			&i.SourceID,
+			&i.Invoker,
+			&i.Resource,
+			&i.PeriodStartsAt,
+			&i.OccurredAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBalanceTransactionsAtSource = `-- name: ListBalanceTransactionsAtSource :many
 SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND source = $3::text

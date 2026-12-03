@@ -73,11 +73,13 @@ func TestProviderReads(t *testing.T) {
 		var amount int64
 		var due *time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT currency, amount, renewal_due_at FROM "+pgx.Identifier{a.schema, "payment_attempts"}.Sanitize()+
-			" WHERE merchant_id = $1 AND transaction_id = $2", a.alpha.MerchantID().UUID(), declined).Scan(&currency, &amount, &due))
+			" WHERE merchant_id = $1 AND transaction_id = $2", a.alpha.MerchantID().UUID(), declined[1:]).Scan(&currency, &amount, &due))
 		require.Nil(t, currency, "CCBill states no currency for the decline, so the attempt records none")
 		require.Zero(t, amount, "nor the price's amount")
 		require.NotNil(t, due, "the decline attempted a renewal")
-		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID})
+		// The import's sale was CCBill's rebill of the period before: the
+		// decline's renewal is the one due since.
+		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueSince: now})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)
 		require.True(t, renewals.Items[0].DueAt.Equal(*due))
@@ -146,11 +148,11 @@ func TestPSPImportReads(t *testing.T) {
 		tw.stripe.RenewSubscription(sub, true)
 		tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Equal(t, billing.ParkCustomerUnlinked, openPark(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), sub).Reason)
+		require.Equal(t, "life.customer.unlinked", tw.orphan(t, sub).Type)
 
 		tw.send(t, "checkout.session.completed", stripemock.Object{"id": "cs_link_bob", "object": "checkout.session", "mode": "setup", "status": "complete",
 			"customer": customer, "metadata": map[string]string{"user_id": tw.bob.ID}})
-		completedOnce(t, tw.fleet, kindConverge)
+		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		subs := tw.subscriptions(t, customerOf(tw.bob))
 		require.Len(t, subs, 1)
 		require.NotNil(t, subs[0].StartedAt)

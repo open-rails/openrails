@@ -1,12 +1,14 @@
 // Package billingfact records a billing fact about a customer on its
-// merchant's event log, with the customer's message and the message's send
-// job in the caller's transaction: the job exists exactly when the fact
-// commits. It sits below
-// the modules that write facts and the messages package that sends them.
+// merchant's event log, with what the fact sends in the caller's transaction:
+// the customer's email message and its send job, and, when the fact changes an
+// account-inbox notice (package notice) and the merchant has a channel, that
+// notice's delivery job. Each job exists exactly when the fact commits. It
+// sits below the modules that write facts and the packages that deliver them.
 package billingfact
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -17,10 +19,12 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventlog"
+	"github.com/open-rails/openrails/internal/notice"
 )
 
 const (
@@ -56,18 +60,28 @@ type Fact struct {
 }
 
 // Record writes f once by its id in q's transaction: its email message
-// (queued), that message's send job, and the fact on its merchant's event log.
-// It returns when f happened; zero, writing nothing, when f was recorded
-// before: its message is logged, or the log holds it (erased or not). While
-// the merchant's provider writes are readonly the message ends readonly, with
-// no job: it is never sent. Without a River producer bound to q's transaction
-// it is refused with db.ErrNoRiverProducer: a fact never commits without its
-// message's job.
+// (queued), that message's send job, the fact on its merchant's event log and,
+// when it changes a notice the merchant's channel takes, the notice's job. A
+// notice's update or resolution (notice.IsNoticeFact) has no email. It returns
+// when f happened; zero, writing nothing, when f was recorded before: its
+// message is logged, or the log holds it (erased or not). While the merchant's
+// provider writes are readonly the message ends readonly, with no job: it is
+// never sent. Without a River producer bound to q's transaction it is refused
+// with db.ErrNoRiverProducer: a fact never commits without its jobs.
 func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 	eventID := "ntf_" + f.ID.String()
 	exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{MerchantID: f.MerchantID, ID: eventID})
 	if err != nil || exists {
 		return time.Time{}, err
+	}
+	if notice.IsNoticeFact(f.EventType) {
+		if f.CreatedAt.IsZero() {
+			return time.Time{}, fmt.Errorf("a %s fact needs its time", f.EventType)
+		}
+		if err := appendEvent(ctx, q, f, f.CreatedAt); err != nil {
+			return time.Time{}, err
+		}
+		return f.CreatedAt, queueNotice(ctx, q, f, eventID)
 	}
 	store := db.MessageReceipts(q)
 	message, err := store.Enqueue(ctx, q.DBTX(), delivery.Delivery{
@@ -86,6 +100,9 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 	if err := appendEvent(ctx, q, f, at); err != nil {
 		return time.Time{}, err
 	}
+	if err := queueNotice(ctx, q, f, eventID); err != nil {
+		return time.Time{}, err
+	}
 	c, err := controls.Load(ctx, q, f.MerchantID)
 	if err != nil {
 		return time.Time{}, err
@@ -98,6 +115,32 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("queue the customer message of %s: %w", f.EventType, err)
 	}
 	return at, nil
+}
+
+// queueNotice queues the delivery of f's change to its notice when f changes
+// one, unless the merchant is known to have no channel. A process that binds
+// no channels (an operator command) and a channel it cannot look up now (its
+// configuration unreachable) queue it for the job to resolve: billing never
+// waits on it, and no change is lost.
+func queueNotice(ctx context.Context, q *gen.Queries, f Fact, eventID string) error {
+	var data billing.NotificationData
+	if len(f.Data) > 0 {
+		if err := json.Unmarshal(f.Data, &data); err != nil {
+			return fmt.Errorf("the notice of %s: %w", f.EventType, err)
+		}
+	}
+	if _, changes := notice.Of(f.EventType, data, eventID); !changes {
+		return nil
+	}
+	if channels := db.NoticeChannelsOf(q); channels != nil {
+		if has, err := channels.Has(ctx, billing.MerchantID(f.MerchantID)); err == nil && !has {
+			return nil
+		}
+	}
+	if _, err := db.InsertRiverJobWith(ctx, q, notice.Args{MerchantID: f.MerchantID, EventID: eventID}, nil); err != nil {
+		return fmt.Errorf("queue the notice of %s: %w", f.EventType, err)
+	}
+	return nil
 }
 
 // appendEvent publishes a new fact on its merchant's event log, with an

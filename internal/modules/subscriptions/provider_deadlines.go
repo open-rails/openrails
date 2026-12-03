@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
 // A provider-billed subscription whose deadline passed with no word from its
@@ -19,9 +20,17 @@ import (
 // at or before now with no retry scheduled. Reports whether it moved.
 func (s *SubscriptionLifecycleService) AskProviderPastGrace(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (bool, error) {
 	period := sub.CurrentPeriodEndsAt
-	return s.Decide(ctx, d, sub.ID, lifecycle.DunningStale{}, EffectOptions{}, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
-		return locked.Status == models.StatusPastDue && locked.CollectionPolicy != models.CollectionPolicyEngine && locked.NextRetryAt == nil &&
-			locked.GraceEndsAt != nil && !locked.GraceEndsAt.After(now) && samePeriodEnd(period, locked.CurrentPeriodEndsAt), nil
+	return s.Decide(ctx, d, sub.ID, lifecycle.DunningStale{}, EffectOptions{}, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+		if locked.Status != models.StatusPastDue || locked.CollectionPolicy == models.CollectionPolicyEngine || !samePeriodEnd(period, locked.CurrentPeriodEndsAt) {
+			return false, nil
+		}
+		// A provider-run row is asked once its provider's grace passed unread
+		// (the overdue scan's rule); an NMI case waiting on NMI's own charge
+		// once that wait ends.
+		if locked.CollectionPolicy == models.CollectionPolicyProvider {
+			return true, nil
+		}
+		return waitEnded(ctx, d, locked, collection.WaitProvider, now)
 	})
 }
 

@@ -40,22 +40,23 @@ func (q *Queries) GetAttemptInvoice(ctx context.Context, arg GetAttemptInvoicePa
 
 const listRenewalDeclines = `-- name: ListRenewalDeclines :many
 SELECT k.subscription_id::uuid AS subscription_id, d.declines, d.reason
-FROM unnest($1::uuid[], $2::timestamptz[]) AS k(subscription_id, due_at)
+FROM unnest($1::uuid[], $2::timestamptz[], $3::timestamptz[]) AS k(subscription_id, due_at, case_start)
 CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE NOT (pa.owner = 'engine' AND pa.kind = 'customer_retry' AND pa.action = 'retry'))::int AS declines,
            (array_agg(pa.reason ORDER BY pa.attempted_at DESC, pa.id DESC))[1]::text AS reason
     FROM billing.payment_attempts pa
-    WHERE pa.merchant_id = $3::uuid AND pa.subscription_id = k.subscription_id AND pa.renewal_due_at = k.due_at
-      AND pa.outcome <> 'approved'
+    WHERE pa.merchant_id = $4::uuid AND pa.subscription_id = k.subscription_id AND pa.renewal_due_at = k.due_at
+      AND pa.attempted_at >= k.case_start AND pa.outcome <> 'approved'
       AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
 ) d
 WHERE d.declines > 0
-LIMIT $4::int
+LIMIT $5::int
 `
 
 type ListRenewalDeclinesParams struct {
 	SubscriptionIds []uuid.UUID
 	DueAts          []time.Time
+	CaseStarts      []time.Time
 	MerchantID      uuid.UUID
 	RowLimit        int32
 }
@@ -66,13 +67,14 @@ type ListRenewalDeclinesRow struct {
 	Reason         string
 }
 
-// Each named subscription's declines of its renewal due then, excluding
-// engine NMI merchant refusals: how many, and the latest one's reason. One row
-// per subscription bounds row_limit.
+// Each named subscription's declines of its renewal due then, attempted from
+// its case's start on, excluding engine NMI merchant refusals: how many, and
+// the latest one's reason. One row per subscription bounds row_limit.
 func (q *Queries) ListRenewalDeclines(ctx context.Context, arg ListRenewalDeclinesParams) ([]ListRenewalDeclinesRow, error) {
 	rows, err := q.db.Query(ctx, listRenewalDeclines,
 		arg.SubscriptionIds,
 		arg.DueAts,
+		arg.CaseStarts,
 		arg.MerchantID,
 		arg.RowLimit,
 	)
@@ -108,8 +110,8 @@ WITH due AS (
 ), cy AS (
     SELECT s.id AS subscription_id, s.customer_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
            COALESCE(f.owner, s.collection_policy) AS owner, d.due_at::timestamptz AS due_at,
-           COALESCE(t.amount, v.amount, pr.amount * COALESCE(s.quantity, 1), 0)::bigint AS amount,
-           COALESCE(t.currency, v.currency, pr.currency, '')::text AS currency,
+           COALESCE(t.amount, v.from_amount, s.terms_amount, pr.amount * COALESCE(s.quantity, 1), 0)::bigint AS amount,
+           COALESCE(t.currency, v.from_currency, s.terms_currency, pr.currency, '')::text AS currency,
            m.occurred_at AS missed_at, m.decision AS miss_reason
       FROM due d
       JOIN billing.subscriptions s ON s.merchant_id = $11::uuid AND s.id = d.subscription_id
@@ -121,15 +123,9 @@ WITH due AS (
                           WHERE a.merchant_id = s.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
                             AND a.currency IS NOT NULL
                           ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
-      LEFT JOIN LATERAL (
-          (SELECT pt.amount, pt.currency, 0 AS pick FROM billing.provider_terms pt
-            WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id AND pt.from_due_at <= d.due_at
-            ORDER BY pt.from_due_at DESC, pt.version DESC LIMIT 1)
-          UNION ALL
-          (SELECT pt.amount, pt.currency, 1 AS pick FROM billing.provider_terms pt
-            WHERE pt.merchant_id = s.merchant_id AND pt.subscription_id = s.id
-            ORDER BY pt.from_due_at, pt.version LIMIT 1)
-          ORDER BY pick LIMIT 1) v ON true
+      LEFT JOIN LATERAL (SELECT c.from_amount, c.from_currency FROM billing.subscription_changes c
+                          WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'terms' AND c.to_due_at > d.due_at
+                          ORDER BY c.to_due_at, c.id LIMIT 1) v ON true
       LEFT JOIN billing.subscription_changes m ON m.merchant_id = s.merchant_id AND m.subscription_id = d.subscription_id
            AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
     UNION ALL

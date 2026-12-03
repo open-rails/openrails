@@ -21,14 +21,17 @@ ORDER BY period_starts_at DESC LIMIT 1;
 -- names the checkout that bought it.
 INSERT INTO billing.invoices (merchant_id, id, customer_id, origin, status, payment_status, currency, total,
     psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at,
-    source_kind, source_key, checkout_session_id)
+    source_kind, source_key, checkout_session_id, dunning_declines, dunning_transient_declines)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint, sqlc.arg(psp_id)::uuid,
     sqlc.arg(collection_owner)::text, sqlc.narg(subscription_bill_kind)::text, sqlc.narg(subscription_id)::uuid,
     sqlc.narg(period_starts_at)::timestamptz, sqlc.narg(period_ends_at)::timestamptz, sqlc.narg(due_at)::timestamptz,
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(source_kind)::text, sqlc.arg(source_key)::text,
     (SELECT s.checkout_session_id FROM billing.subscriptions s
-     WHERE sqlc.arg(origin)::text = 'subscription' AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.narg(subscription_id)::uuid))
+     WHERE sqlc.arg(origin)::text = 'subscription' AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.narg(subscription_id)::uuid),
+    -- A renewal OpenRails duns carries a dunning case.
+    CASE WHEN sqlc.arg(origin)::text = 'subscription' AND sqlc.narg(subscription_bill_kind)::text = 'renewal' AND sqlc.arg(collection_owner)::text IN ('engine', 'nmi_schedule') THEN 0 END,
+    CASE WHEN sqlc.arg(origin)::text = 'subscription' AND sqlc.narg(subscription_bill_kind)::text = 'renewal' AND sqlc.arg(collection_owner)::text IN ('engine', 'nmi_schedule') THEN 0 END)
 RETURNING *;
 
 -- name: BindObservedInvoiceOwner :execrows

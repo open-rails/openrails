@@ -34,6 +34,7 @@ func TestReporting(t *testing.T) {
 	t.Run("OR-J53-S09/nmis-own-history-is-no-measure-authorizations-are-measured-on-attempts", noNMIHistory)
 	t.Run("OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown", noImportOnlyMetrics)
 	t.Run("OR-J53-S45/a-dashboard-save-validates-in-the-merchants-accounting-zone", dashboardAccountingZone)
+	t.Run("OR-J53-S46/a-query-whose-rows-pass-its-limit-says-it-was-truncated", truncatedRows)
 }
 
 func dashboardAccountingZone(t *testing.T) {
@@ -140,6 +141,23 @@ func orderRefusals(t *testing.T) {
 	}
 	require.Len(t, refusals, 4, "%v", refusals)
 	require.Equal(t, `each order term needs exactly one of "measure" or "dimension"`, refusals["order[0]"]["message"])
+}
+
+// truncatedRows: a series cut at its limit says so over the wire; the same
+// series within it does not.
+func truncatedRows(t *testing.T) {
+	a, p := newPaymentWorld(t)
+	sellOnce(t, a, p, "truncated-series", "USD", 10_000_000)
+	query := billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day", Range: &billing.MetricsRange{Last: "30d"}}
+	whole, err := a.alphaRemote.QueryMetrics(t.Context(), query)
+	require.NoError(t, err)
+	require.False(t, whole.Truncated)
+	require.Greater(t, len(whole.Rows), 10, "a zero-filled day series")
+	query.Limit = ptr(10)
+	cut, err := a.alphaRemote.QueryMetrics(t.Context(), query)
+	require.NoError(t, err)
+	require.Len(t, cut.Rows, 10)
+	require.True(t, cut.Truncated, "the rows past the limit are reported, never dropped silently")
 }
 
 // Santiago moved its clocks from midnight to 01:00 on 2026-09-06: that day

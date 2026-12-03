@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
@@ -34,7 +33,8 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, billing.AttemptDeclined, tried.Items[0].Outcome)
 		require.Nil(t, tried.Items[0].PaymentID)
 		require.Zero(t, recoveryCount(t, nmi.world, "payments", "customer_id = $2", customer.UUID()), "a decline writes no payment row")
-		require.Equal(t, 1, recoveryCount(t, nmi.world, "collection_attempts", "checkout_session_id = $2 AND status = 'failed' AND payment_id IS NULL", declined.ID.UUID()))
+		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND intent_type = 'nmi_sale' AND status = 'failed_terminal' AND payment_id IS NULL", declined.ID.UUID()),
+			"its collection records the decline")
 		listed, err := nmi.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, listed.Items)
@@ -66,7 +66,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		nmi, journal := newNMIWorld(t)
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, nmi.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		price := movedPrice(t, nmi, "moved-lost", nil)
 		customer := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
@@ -76,8 +76,8 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionOpen, waiting.Status)
 		require.Equal(t, billing.PaymentIntentProcessing, waiting.Payment.Status)
 		require.Zero(t, recoveryCount(t, nmi.world, "payments", "customer_id = $2", customer.UUID()), "no payment before the money is known to have moved")
-		require.Equal(t, 1, recoveryCount(t, nmi.world, "collection_attempts", "checkout_session_id = $2 AND status = 'processing' AND payment_id IS NULL", waiting.ID.UUID()),
-			"the attempt is the record of trying")
+		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND status IN ('in_flight', 'unknown_needs_verify') AND payment_id IS NULL", waiting.ID.UUID()),
+			"the collection is the record of trying")
 		recover := func() billing.CheckoutSession {
 			t.Helper()
 			nmi.clock.Advance(6 * time.Minute)
@@ -98,8 +98,8 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, 1, recoveryCount(t, nmi.world, "payments", "customer_id = $2", customer.UUID()), "exactly one payment")
 		require.Equal(t, 1, recoveryCount(t, nmi.world, "payments", "id = $2 AND transaction_id = $3 AND status IS NULL AND amount = 700000", charge, sale.TransactionID),
 			"the payment is NMI's sale")
-		require.Equal(t, 1, recoveryCount(t, nmi.world, "collection_attempts", "checkout_session_id = $2 AND status = 'succeeded' AND payment_id = $3", waiting.ID.UUID(), charge),
-			"the attempt names the payment it became")
+		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND status = 'succeeded' AND payment_id = $3", waiting.ID.UUID(), charge),
+			"the collection names the payment it became")
 		require.Equal(t, 1, settledEvents(t, nmi, charge))
 		// Another pass changes nothing: no second payment, no second fact.
 		nmi.clock.Advance(6 * time.Minute)

@@ -351,78 +351,6 @@
     },
     {
       "method": "POST",
-      "path": "/v1/app/scim/v2/Bulk",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/ResourceTypes",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/ResourceTypes/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/Schemas",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/Schemas/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/ServiceProviderConfig",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/Users",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/app/scim/v2/Users",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "DELETE",
-      "path": "/v1/app/scim/v2/Users/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/Users/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/app/scim/v2/Users/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "PUT",
-      "path": "/v1/app/scim/v2/Users/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "POST",
       "path": "/v1/catalog/apply",
       "auth": "merchant",
       "feature": ""
@@ -981,24 +909,6 @@
     },
     {
       "method": "GET",
-      "path": "/v1/merchant/provisioning-tokens",
-      "auth": "merchant",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/merchant/provisioning-tokens",
-      "auth": "merchant",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "DELETE",
-      "path": "/v1/merchant/provisioning-tokens/{id}",
-      "auth": "merchant",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
       "path": "/v1/merchant/psp-imports",
       "auth": "merchant",
       "feature": ""
@@ -1161,25 +1071,25 @@
     },
     {
       "method": "GET",
-      "path": "/v1/app/invoices/{id}/collection-attempt",
+      "path": "/v1/app/invoices/{id}/collection",
       "auth": "application",
       "feature": ""
     },
     {
       "method": "GET",
-      "path": "/v1/me/invoices/{id}/collection-attempt",
+      "path": "/v1/me/invoices/{id}/collection",
       "auth": "customer",
       "feature": ""
     },
     {
       "method": "GET",
-      "path": "/v1/app/checkout-sessions/{id}/collection-attempt",
+      "path": "/v1/app/checkout-sessions/{id}/collection",
       "auth": "application",
       "feature": ""
     },
     {
       "method": "GET",
-      "path": "/v1/me/checkout-sessions/{id}/collection-attempt",
+      "path": "/v1/me/checkout-sessions/{id}/collection",
       "auth": "customer",
       "feature": ""
     }

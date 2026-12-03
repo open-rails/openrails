@@ -842,13 +842,13 @@ func pspValidationCredentialsConfigured(rail string, configured map[string]struc
 	return true
 }
 
-// supportedRail is registry-backed (#669): the rail takes PSPs.
+// supportedRail is registry-backed: the rail takes PSPs.
 func supportedRail(rail string) bool {
 	return rails.SupportsPSPs(models.Rail(rail))
 }
 
 // pspCredentialKeys returns the MERCHANT-visible credential slots
-// (registry-backed, #669). Operator-only secrets (solana private_key) are
+// (registry-backed). Operator-only secrets (solana private_key) are
 // deliberately absent from the merchant credential view.
 func pspCredentialKeys(rail string) []string {
 	return rails.MerchantCredentialKeyNames(models.Rail(rail))

@@ -26,7 +26,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
 		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, invoice.Payment.Status, "an untouched cart has no admitted payment")
-		path := "/v1/me/invoices/" + invoice.ID.String() + "/collection-attempt"
+		path := "/v1/me/invoices/" + invoice.ID.String() + "/collection"
 		key := map[string]string{"Idempotency-Key": "accepted-payment"}
 		status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
@@ -37,9 +37,9 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, declinedKey)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var declinedReceipt billing.CollectionAttempt
+		var declinedReceipt billing.Collection
 		require.NoError(t, json.Unmarshal(raw, &declinedReceipt))
-		require.Equal(t, "failed", declinedReceipt.State)
+		require.Equal(t, billing.CollectionFailed, declinedReceipt.Status)
 		require.Nil(t, declinedReceipt.PaymentID)
 		require.Nil(t, declinedReceipt.PaymentMethodID, "an intended method UUID is not evidence of a retained card after decline")
 		afterDecline, err := a.alphaRemote.GetInvoice(t.Context(), invoice.ID)
@@ -84,9 +84,9 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, billing.CodeInvoiceNotVoidable, refusing.Code)
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var pendingReceipt billing.CollectionAttempt
+		var pendingReceipt billing.Collection
 		require.NoError(t, json.Unmarshal(raw, &pendingReceipt))
-		require.Equal(t, "created", pendingReceipt.State)
+		require.Equal(t, billing.CollectionProcessing, pendingReceipt.Status, "the sale is in flight")
 		require.Nil(t, pendingReceipt.PaymentID)
 		require.Len(t, provider.effects(t), 1, "the external journal already has the debit whose reply is held")
 		gate.unblock()
@@ -107,22 +107,22 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var receipt struct {
-			InvoiceID       billing.InvoiceID           `json:"invoice_id"`
-			CustomerID      billing.CustomerID          `json:"customer_id"`
-			AttemptID       billing.CollectionAttemptID `json:"attempt_id"`
-			State           string                      `json:"state"`
-			PaymentID       *billing.PaymentID          `json:"payment_id"`
-			PaymentMethodID *billing.PaymentMethodID    `json:"payment_method_id"`
-			PSPID           billing.PSPID               `json:"psp_id"`
-			Amount          int64                       `json:"amount,string"`
-			Currency        string                      `json:"currency"`
+			InvoiceID       billing.InvoiceID        `json:"invoice_id"`
+			CustomerID      billing.CustomerID       `json:"customer_id"`
+			ID              billing.ProviderIntentID `json:"id"`
+			Status          string                   `json:"status"`
+			PaymentID       *billing.PaymentID       `json:"payment_id"`
+			PaymentMethodID *billing.PaymentMethodID `json:"payment_method_id"`
+			PSPID           billing.PSPID            `json:"psp_id"`
+			Amount          int64                    `json:"amount,string"`
+			Currency        string                   `json:"currency"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &receipt))
 		require.Equal(t, invoice.ID, receipt.InvoiceID)
 		require.Equal(t, customer, receipt.CustomerID)
-		require.False(t, receipt.AttemptID.IsZero())
-		require.Contains(t, string(raw), `"attempt_id":"cat_`)
-		require.Equal(t, "succeeded", receipt.State)
+		require.False(t, receipt.ID.IsZero())
+		require.Contains(t, string(raw), `"id":"pin_`, "a collection is an operation")
+		require.Equal(t, "succeeded", receipt.Status)
 		require.Equal(t, completed.Payment.PaymentID, receipt.PaymentID)
 		require.NotNil(t, receipt.PaymentMethodID)
 		require.False(t, receipt.PSPID.IsZero())
@@ -132,17 +132,17 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 			require.NotContains(t, string(raw), private)
 		}
 		original := append([]byte(nil), raw...)
-		embedded, err := a.alpha.GetInvoiceCollectionAttempt(t.Context(), "accepted-payment", invoice.ID)
+		embedded, err := a.alpha.GetInvoiceCollection(t.Context(), "accepted-payment", invoice.ID)
 		require.NoError(t, err)
-		remote, err := a.alphaRemote.GetInvoiceCollectionAttempt(t.Context(), "accepted-payment", invoice.ID)
+		remote, err := a.alphaRemote.GetInvoiceCollection(t.Context(), "accepted-payment", invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, embedded, remote, "embedded and remote merchant clients return the same receipt")
-		require.Equal(t, receipt.AttemptID, remote.AttemptID)
-		_, err = a.betaRemote.GetInvoiceCollectionAttempt(t.Context(), "accepted-payment", invoice.ID)
+		require.Equal(t, receipt.ID, remote.ID)
+		_, err = a.betaRemote.GetInvoiceCollection(t.Context(), "accepted-payment", invoice.ID)
 		require.Error(t, err, "another merchant cannot read this receipt")
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, declinedKey)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var retainedDecline billing.CollectionAttempt
+		var retainedDecline billing.Collection
 		require.NoError(t, json.Unmarshal(raw, &retainedDecline))
 		require.Equal(t, declinedReceipt, retainedDecline, "later payment must not replace the original decline receipt")
 		for range 2 {
@@ -153,7 +153,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		status, raw = a.request(t, http.MethodGet, path, a.bobToken, nil, key)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, map[string]string{"Idempotency-Key": "another-payment"})
-		require.Equal(t, http.StatusNotFound, status, string(raw), "another successful route must not manufacture this attempt's receipt")
+		require.Equal(t, http.StatusNotFound, status, string(raw), "another successful route must not manufacture this collection's receipt")
 		status, raw = a.request(t, http.MethodGet, path, "", nil, key)
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil)
@@ -176,7 +176,7 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		mapped := httptest.NewServer(mux)
 		defer mapped.Close()
 		a.server = mapped
-		mappedPath := "/receipt-map/invoices/" + invoice.ID.String() + "/collection-attempt"
+		mappedPath := "/receipt-map/invoices/" + invoice.ID.String() + "/collection"
 		status, raw = a.request(t, http.MethodGet, mappedPath, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.JSONEq(t, string(original), string(raw))

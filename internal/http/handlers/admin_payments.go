@@ -136,6 +136,9 @@ func executeAdminRefund(ctx context.Context, r *httprequest.Request, paymentID u
 		return issuePreparedAdminRefund(ctx, r, prior)
 	}
 	ctx, action, err := destructive.AdmitCommand(ctx, r.State.DestructiveAdmissions, command)
+	if errors.Is(err, destructive.ErrConflict) {
+		return nil, 0, admittedKeyReused(ctx, r, paymentID, idempotencyKey, command, err)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -240,7 +243,7 @@ func prepareAdminRefund(ctx context.Context, r *httprequest.Request, txDB *db.DB
 	}
 	if existing, err := paymentService.GetRefundByAdminIdempotencyKey(ctx, paymentID, idempotencyKey); err == nil {
 		if !adminRefundMatchesRequest(existing, req) {
-			return nil, api.Coded(billing.CodeIdempotencyKeyReused, "idempotency key was already used for a different refund request")
+			return nil, refundKeyReused(existing)
 		}
 		intent, err := txDB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{
 			MerchantID: mid.UUID(), IdempotencyKey: intents.RefundIdempotencyKey(paymentID, idempotencyKey),
@@ -316,6 +319,44 @@ func prepareAdminRefund(ctx context.Context, r *httprequest.Request, txDB *db.DB
 		return nil, fmt.Errorf("enqueue refund intent: %w", err)
 	}
 	return &adminRefundPrepared{reservationID: reservation.ID, intentID: intent.ID}, nil
+}
+
+// refundKeyReused refuses a key sent before with other terms, naming the
+// refund it made and what that did: a declined refund moved no money.
+func refundKeyReused(refund *models.Payment) *api.APIError {
+	state := billing.RefundKeyRefunded
+	if refund.Status == payments.PaymentStatusFailedValue {
+		state = billing.RefundKeyNoEffect
+	}
+	return api.Coded(billing.CodeIdempotencyKeyReused, "idempotency key was already used for another refund").
+		WithMetadata(map[string]any{"refund_id": billing.PaymentID(refund.ID), "state": state})
+}
+
+// admittedKeyReused answers conflict, a key whose admission names other
+// terms. Read after the admission, a refund booked under the key answers as
+// refundKeyReused; with none, the key moved no money once its admission
+// ended with no effect, and until then its first try may still book one.
+func admittedKeyReused(ctx context.Context, r *httprequest.Request, paymentID uuid.UUID, idempotencyKey string, command destructive.Command, conflict error) error {
+	action, err := r.State.DestructiveAdmissions.GetActionByKey(ctx, command.MerchantID, command.Key)
+	switch {
+	case db.IsNotFound(err):
+		return conflict
+	case err != nil:
+		return fmt.Errorf("read refund admission: %w", err)
+	}
+	refund, err := r.State.PaymentService.GetRefundByAdminIdempotencyKey(ctx, paymentID, idempotencyKey)
+	switch {
+	case err == nil:
+		return refundKeyReused(refund)
+	case !db.IsNotFound(err):
+		return fmt.Errorf("load existing refund request: %w", err)
+	}
+	state := billing.RefundKeyInProgress
+	if action.State == destructive.StateNoEffect {
+		state = billing.RefundKeyNoEffect
+	}
+	return api.Coded(billing.CodeIdempotencyKeyReused, "idempotency key was already used for another refund").
+		WithMetadata(map[string]any{"state": state})
 }
 
 func adminRefundMatchesRequest(existing *models.Payment, req RefundRequest) bool {
@@ -628,7 +669,7 @@ func adminRefundCommand(ctx context.Context, r *httprequest.Request, paymentID u
 	prior, err := svc.GetRefundByAdminIdempotencyKey(ctx, paymentID, key)
 	if err == nil {
 		if !adminRefundMatchesRequest(prior, req) {
-			return destructive.Command{}, api.Coded(billing.CodeIdempotencyKeyReused, "idempotency key was already used for another refund")
+			return destructive.Command{}, refundKeyReused(prior)
 		}
 	} else {
 		if !db.IsNotFound(err) {

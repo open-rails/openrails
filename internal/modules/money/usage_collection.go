@@ -100,7 +100,7 @@ func cardCurrency(currency string) bool {
 }
 
 // CollectDueUsageInvoice queues the scheduled collection of a usage invoice whose
-// next charge is due: one order_collection operation, which its own job
+// next charge is due: one invoice_collection operation, which its own job
 // charges. An invoice whose customer has no card that can pay it waits until a
 // card is designated; one of a merchant whose rebills are held waits for
 // their release.
@@ -247,8 +247,8 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 			if !opts.manual {
 				return nil
 			}
-			if invoice.AttemptID != nil {
-				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.AttemptID})
+			if invoice.OperationID != nil {
+				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.OperationID})
 				if err == nil && live.Status == intents.StatusUnknownNeedsVerify {
 					return ErrCollectionOutcomeUnknown
 				}
@@ -276,7 +276,7 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 		method, psp, custody, instrument, due, amountMinor, providerCustomerRef := next.method, next.psp, next.custody, next.instrument, next.due, next.amountMinor, next.providerCustomerRef
 		key := opts.operationKey
 		if key == "" {
-			ordinal, err := q.CountCollectionAttempts(ctx, gen.CountCollectionAttemptsParams{MerchantID: tid.UUID(), InvoiceID: invoiceID})
+			ordinal, err := q.CountInvoiceCollections(ctx, gen.CountInvoiceCollectionsParams{MerchantID: tid.UUID(), InvoiceID: invoiceID})
 			if err != nil {
 				return err
 			}
@@ -320,7 +320,7 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer iden
 			intentID, replayed = intent.ID, true
 			return nil
 		}
-		if err := usage.StartCollection(ctx, s.db.NewWithPgxTx(tx), invoice, intent.ID, psp, normalizeRail(method.Rail), method.ID, due, now); err != nil {
+		if err := usage.StartCollection(ctx, s.db.NewWithPgxTx(tx), invoice, intent.ID, psp, method.ID, due, now); err != nil {
 			return err
 		}
 		intentID = intent.ID
@@ -528,7 +528,7 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 	if descriptor, ok := rails.Lookup(models.Rail(method.Rail)); !ok || !descriptor.SupportsChargeSavedMethod {
 		return nil, ErrDefaultPaymentMethodInvalid
 	}
-	if opts.initiator == charge.InitiatorCustomer && (!rails.IsNMI(models.Rail(method.Rail)) || (method.Custodian != models.CustodianPSP && method.Custodian != models.CustodianHyperSwitch)) {
+	if opts.initiator == charge.InitiatorCustomer && (!rails.IsNMI(models.Rail(method.Rail)) || (method.Custodian != models.CustodianNMI && method.Custodian != models.CustodianHyperSwitch)) {
 		return nil, ErrCustomerPaymentUnsupported
 	}
 	if opts.initiator == charge.InitiatorMerchant {
@@ -567,7 +567,7 @@ func stopCollectionForAgreement(ctx context.Context, d *db.DB, invoice gen.Billi
 	if err := usage.StopCollection(ctx, d.Gen(ctx), invoice.MerchantID, invoice.ID, failure, now); err != nil {
 		return err
 	}
-	action := collection.Action{Decline: decline.Result{Action: decline.FixPaymentMethod}}
+	action := collection.Decision{Outcome: collection.AwaitMethod, Action: decline.FixPaymentMethod}
 	// No attempt or decline names this stop: once stopped, the invoice is not
 	// stopped again until a card resumes it.
 	return queueCollectionOutcome(ctx, d, uuidutil.NewV7(), invoice, action, charge.AgreementRequiredCode, now)

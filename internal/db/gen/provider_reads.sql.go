@@ -89,8 +89,8 @@ SELECT p.id AS psp_id,
         AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved'))::bigint AS done,
     (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
         AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved') AND r.updated_at >= $1::timestamptz)::bigint AS done_recently,
-    (SELECT count(DISTINCT q.subscription_id) FROM billing.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id
-        AND q.reason <> 'unverified')::bigint AS queued
+    (SELECT count(*) FROM billing.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id
+        AND q.reasons <> '{unverified}')::bigint AS queued
 FROM billing.psps p
 WHERE p.merchant_id = $2::uuid AND p.id = ANY($3::uuid[])
 ORDER BY p.id

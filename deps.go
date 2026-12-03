@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 )
 
 // Deps is everything an embedded engine reaches outside its own process:
@@ -72,14 +73,17 @@ type Deps struct {
 
 	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
 	// each customer is, asked whenever OpenRails emails a customer or shows
-	// one, and never copied. Nil keeps the copy SCIM pushes fill instead
-	// (RouteGroups.Programmatic); without either, customers get no email.
+	// one, and never copied. Nil reads only the copy OpenRails keeps: what
+	// imports declared and customers' verified token claims. A host without a
+	// directory implements userinfo.Lookup or runs AuthKit's.
 	UserInfo userinfo.Lookup
 
-	// Notifications publishes selected customer notices to the host's inbox
-	// (User Intelligence) in the billing transaction; Notifications builds
-	// the usual one. Nil publishes none; billing events are still recorded.
-	Notifications *NotificationChannel
+	// Notifications are the host's inbox channels: where each merchant's
+	// customer notices go, in process. A notice is delivered by a job after
+	// the fact that changed it commits; Notifications builds one merchant's
+	// channel. A merchant without one sends its notices where its document's
+	// notifications names, if anywhere.
+	Notifications NotificationChannels
 
 	// CheckoutAssets is the built payment page (web/pay) rooted at
 	// index.html, served on Config.CheckoutOrigin. Nil serves no page:
@@ -143,24 +147,44 @@ type EmailAddress struct {
 	Address string
 }
 
-// NotificationChannel connects billing to the host's inbox (Deps.Notifications).
-// Sink is the inbox's producer for OpenRails: in process, or a queue in the
-// billing database (notify/river); it never delivers over the network inside
-// the billing transaction. Recipient maps a customer to its inbox user ID and
-// returns false for one outside the inbox's namespace; an error leaves the
-// billing transaction retryable.
-type NotificationChannel struct {
-	Sink      notify.Publisher
-	Recipient func(context.Context, NotificationRecipient) (accountID string, deliver bool, err error)
+// NotificationChannels are where merchants' customer notices go in process
+// (Deps.Notifications).
+type NotificationChannels interface {
+	// Channel is merchant's channel; nil when the host takes none of its
+	// notices.
+	Channel(merchant billing.MerchantID) *NotificationChannel
 }
 
-// NotificationRecipient is the billing customer's scoped identity: a source
-// identity, not proof that the account may receive a notice. The host maps
-// the exact issuer and customer UUID.
-type NotificationRecipient struct {
-	MerchantID billing.MerchantID
-	CustomerID billing.CustomerID
-	Issuer     string
+// NotificationChannel is one merchant's customer notices into the host's
+// inbox. Publisher is the inbox's producer for that merchant (such as
+// inbox.Inbox.Publisher); OpenRails calls it from the notice's job, in no
+// transaction, with each change's sequence. A customer's ID is its inbox user
+// ID when it is one of the host's own users or comes from one of Issuers,
+// compared exactly; any other customer receives none. Identity is never
+// matched by email or name.
+type NotificationChannel struct {
+	Merchant  billing.MerchantID
+	Publisher notify.Publisher
+	Issuers   []string
+}
+
+// Channel is c when it is merchant's.
+func (c *NotificationChannel) Channel(merchant billing.MerchantID) *NotificationChannel {
+	if c == nil || c.Merchant.IsZero() || c.Merchant != merchant || c.Publisher == nil {
+		return nil
+	}
+	return c
+}
+
+// hostNotices are the host's channels as the engine reads them.
+type hostNotices struct{ NotificationChannels }
+
+func (h hostNotices) Channel(merchant billing.MerchantID) *config.NotificationChannel {
+	c := h.NotificationChannels.Channel(merchant)
+	if c == nil || c.Publisher == nil {
+		return nil
+	}
+	return notificationinbox.HostChannel(c.Publisher, c.Issuers)
 }
 
 // engineDeps is deps as the engine reads them.
@@ -188,13 +212,8 @@ func engineDeps(deps Deps) engine.Deps {
 	if deps.Email != nil {
 		out.EmailSender = hostEmail{deps.Email}
 	}
-	if n := deps.Notifications; n != nil {
-		out.Notifications = &config.NotificationChannel{Sink: n.Sink}
-		if n.Recipient != nil {
-			out.Notifications.Recipient = func(ctx context.Context, r config.NotificationRecipient) (string, bool, error) {
-				return n.Recipient(ctx, NotificationRecipient(r))
-			}
-		}
+	if deps.Notifications != nil {
+		out.Notifications = hostNotices{deps.Notifications}
 	}
 	return out
 }

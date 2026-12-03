@@ -236,9 +236,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- name: ListLiveSubscriptionsOnCard :many
 -- The customer's live subscriptions that charge one card.
 SELECT s.id, s.collection_policy FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = sqlc.arg(payment_method_id)::uuid
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = sqlc.arg(payment_method_id)::uuid
 ORDER BY s.id;
 
 -- name: ListCustomerCardsByRailCustomerRef :many

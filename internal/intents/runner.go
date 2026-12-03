@@ -126,12 +126,19 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 	// vaulted method) inherits the account the intent is addressed to.
 	ctx = pinIntentAddress(ctx, intent)
 	ctx = history.WithAttribution(ctx, intentHistoryAttribution(intent, "execution"))
+	// The claim beats from when it is taken: the gates and the breaker's
+	// admission may wait, and a claim silent past its lease is taken over.
+	ctx, stopBeat := r.renewClaimWhile(ctx, logEntry, intent)
+	defer stopBeat() // A panic must not keep an abandoned claim alive.
 
 	c, err := r.Controls.Get(ctx, intent.MerchantID)
 	ctx, handler, hold := r.gates(ctx, intent, c, err)
+	if hold != (Hold{}) {
+		stopBeat()
+	}
 	switch {
 	case hold.Superseded:
-		r.supersede(ctx, logEntry, stats, intent.ID, hold.Reason)
+		r.supersede(ctx, logEntry, stats, intent, hold.Reason)
 		return
 	case !hold.Until.IsZero():
 		r.park(ctx, logEntry, stats, intent, now, Deferred(hold.Reason, hold.Until))
@@ -143,7 +150,7 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 		r.park(ctx, logEntry, stats, intent, now, Blocked(hold.Cause, hold.Reason))
 		return
 	case hold.Reason != "":
-		r.park(withHistoryHold(ctx, hold.code), logEntry, stats, intent, now, Parked(hold.Reason))
+		r.park(ctx, logEntry, stats, intent, now, Parked(hold.Reason))
 		return
 	}
 
@@ -158,25 +165,22 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 			})
 		}
 		var held *destructive.HeldError
+		if err != nil {
+			stopBeat()
+		}
 		switch {
 		case errors.As(err, &held):
 			r.park(ctx, logEntry, stats, intent, now, Blocked(blocks.Breaker(held.Hold.ScopeKey), fmt.Sprintf("destructive actions tripped their %s quota (%s, %d of %d); held until %s or a person resets it", held.Hold.Window, held.Hold.Scope, held.Hold.Observed, held.Hold.Limit, held.Hold.OpenedAt.Add(destructive.TripHold).UTC().Format(time.RFC3339))))
 			return
 		case err != nil:
-			r.park(withHistoryHold(ctx, "breaker_unavailable"), logEntry, stats, intent, now, Parked("destructive-action breaker check failed: "+err.Error()))
+			r.park(ctx, logEntry, stats, intent, now, Parked("destructive-action breaker check failed: "+err.Error()))
 			return
 		}
 	}
 
-	if err := r.logOperation(ctx, intent, OperationAttempting, "", nil); err != nil {
-		r.park(ctx, logEntry, stats, intent, now, Parked("operation log unavailable: "+err.Error()))
-		return
-	}
-	ctx, stopBeat := r.renewClaimWhile(ctx, logEntry, intent)
-	defer stopBeat() // A panic must not keep an abandoned claim alive.
 	outcome := handler.Execute(ctx, intent)
 	stopBeat()
-	r.record(ctx, logEntry, stats, handler, intent, outcome, outcome.Reason, false)
+	r.record(ctx, logEntry, stats, handler, intent, outcome, false)
 }
 
 // Hold is what keeps an intent from its provider call at the runner's
@@ -192,8 +196,6 @@ type Hold struct {
 	Until time.Time
 	// Superseded: it no longer applies.
 	Superseded bool
-	// code names a park time fixes in the operation's history.
-	code string
 }
 
 // gates runs the checks before an intent's provider call, in order: its
@@ -202,19 +204,19 @@ type Hold struct {
 func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, c controls.Controls, err error) (context.Context, Handler, Hold) {
 	ctx, bindErr := r.bindIntentAction(ctx, intent)
 	if bindErr != nil {
-		return ctx, nil, Hold{Reason: bindErr.Error(), code: "admission_unavailable"}
+		return ctx, nil, Hold{Reason: bindErr.Error()}
 	}
 	handler := r.Registry.Lookup(intent.IntentType)
 	if handler == nil {
 		// Likely deploy skew (an intent type from a newer/older build). Keep
 		// it pending — a build that knows the type will drain it.
-		return ctx, nil, Hold{Reason: "no handler registered for intent type " + intent.IntentType, code: "handler_unavailable"}
+		return ctx, nil, Hold{Reason: "no handler registered for intent type " + intent.IntentType}
 	}
 	rel, relErr := handler.CheckRelevance(ctx, intent)
 	if relErr != nil {
 		// Local read failed; not an attempt — re-check soon without burning
 		// backoff.
-		return ctx, handler, Hold{Reason: "relevance check failed: " + relErr.Error(), code: "relevance_unavailable"}
+		return ctx, handler, Hold{Reason: "relevance check failed: " + relErr.Error()}
 	}
 	if !rel.Applicable {
 		return ctx, handler, Hold{Superseded: true, Reason: rel.Reason}
@@ -223,7 +225,7 @@ func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, c 
 		return ctx, handler, Hold{Reason: rel.Reason, Until: rel.Until}
 	}
 	if err != nil {
-		return ctx, handler, Hold{Reason: "merchant controls unreadable; refusing to attempt a provider write: " + err.Error(), code: "controls_unavailable"}
+		return ctx, handler, Hold{Reason: "merchant controls unreadable; refusing to attempt a provider write: " + err.Error()}
 	}
 	if held := MerchantHolds(ctx, intent, c); len(held) > 0 {
 		return ctx, handler, held[0]
@@ -280,16 +282,13 @@ func (r *Runner) Preview(ctx context.Context, intent gen.BillingProviderIntent, 
 	return hold
 }
 
-// record persists what the handler did — the operation log's result phase and
-// the ledger transition — on a context detached from the caller's cancellation
-// (LedgerWriteContext): the provider call is already made, so its outcome must
-// land even when the caller has since timed out.
-func (r *Runner) record(ctx context.Context, logEntry *slog.Logger, stats *Stats, handler Handler, intent gen.BillingProviderIntent, outcome Outcome, reason string, verifying bool) {
+// record persists what the handler did — the ledger transition — on a context
+// detached from the caller's cancellation (LedgerWriteContext): the provider
+// call is already made, so its outcome must land even when the caller has
+// since timed out.
+func (r *Runner) record(ctx context.Context, logEntry *slog.Logger, stats *Stats, handler Handler, intent gen.BillingProviderIntent, outcome Outcome, verifying bool) {
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	if err := r.logOperation(ctx, intent, operationPhase(outcome), reason, outcome.Evidence); err != nil {
-		logEntry.ErrorContext(ctx, "intent ledger: operation result log failed", logx.Err(err))
-	}
 	r.apply(ctx, logEntry, stats, handler, intent, outcome, verifying)
 }
 
@@ -355,7 +354,12 @@ func (r *Runner) ExecuteNowByID(ctx context.Context, id uuid.UUID) (gen.BillingP
 	return r.executeByID(ctx, id, r.Store.ClaimNowByID)
 }
 
-func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(context.Context, uuid.UUID, time.Time, time.Time) (gen.BillingProviderIntent, bool, error)) (gen.BillingProviderIntent, error) {
+func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingProviderIntent, bool, error)) (gen.BillingProviderIntent, error) {
+	// The in_flight claim is the record that a call may follow: it commits
+	// before the call, never with a caller's transaction.
+	if r.Store.db.Tx() != nil {
+		return gen.BillingProviderIntent{}, errors.New("intents: a provider write's claim must commit before its call, outside any transaction")
+	}
 	row, err := r.Store.Get(ctx, id)
 	if err != nil {
 		return gen.BillingProviderIntent{}, err
@@ -370,8 +374,7 @@ func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(conte
 		return row, nil
 	}
 
-	now := r.now()
-	claimed, ok, err := claim(ctx, row.ID, now, now.Add(r.lease()))
+	claimed, ok, err := claim(ctx, row.ID, r.now(), r.lease())
 	if err != nil {
 		return gen.BillingProviderIntent{}, err
 	}
@@ -410,8 +413,7 @@ func (r *Runner) renewClaimWhile(ctx context.Context, logEntry *slog.Logger, in 
 				return
 			case <-ticker.Chan():
 			}
-			now := r.now()
-			renewed, err := r.Store.RenewClaim(hbCtx, in.ID, in.Status, in.Attempts, now, now.Add(lease))
+			renewed, err := r.Store.RenewClaim(hbCtx, in.ID, in.Status, in.ClaimToken, lease)
 			switch {
 			case err != nil && hbCtx.Err() == nil:
 				// One run's renewals fail alike: the first is logged.
@@ -482,7 +484,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 	switch outcome.Class {
 	case OutcomeSucceeded:
 		if !terminalOwned {
-			err = r.Store.MarkSucceeded(ctx, intent.ID, now, outcome.Evidence)
+			err = r.Store.MarkSucceeded(ctx, intent, now, outcome.Evidence)
 		}
 	case OutcomeRetryable:
 		next := now.Add(handler.Backoff(intent.Attempts))
@@ -493,7 +495,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 				// control, not a re-read.
 				c, cerr := r.Controls.Get(ctx, intent.MerchantID)
 				if cerr != nil {
-					err = r.Store.MarkUnknown(withHistoryHold(ctx, "controls_unavailable"), intent.ID, now.Add(ParkRetryInterval), "merchant controls unreadable: "+cerr.Error(), nil)
+					err = r.Store.MarkUnknown(ctx, intent, now.Add(ParkRetryInterval), "merchant controls unreadable: "+cerr.Error(), nil)
 					applied = OutcomeAmbiguous
 					break
 				}
@@ -515,7 +517,7 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 				break
 			}
 		}
-		err = r.Store.MarkFailedRetryable(ctx, intent.ID, next, outcome.Reason)
+		err = r.Store.MarkFailedRetryable(ctx, intent, next, outcome.Reason)
 	case OutcomeAmbiguous:
 		delay := VerifyDelay
 		if verifying {
@@ -526,19 +528,21 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 			}
 			delay = max(handler.Backoff(intent.Attempts), min(now.Sub(started)/2, DefaultBackoff.Cap))
 		}
-		err = r.Store.MarkUnknown(ctx, intent.ID, now.Add(delay), outcome.Reason, outcome.Evidence)
+		err = r.Store.MarkUnknown(ctx, intent, now.Add(delay), outcome.Reason, outcome.Evidence)
 	case OutcomeTerminal:
 		if !terminalOwned {
-			err = r.Store.MarkFailedTerminal(ctx, intent.ID, outcome.Reason, outcome.Evidence)
+			err = r.Store.MarkFailedTerminal(ctx, intent, outcome.Reason, outcome.Evidence)
 		}
 	case OutcomeParked:
 		if verifying {
-			err = r.Store.MarkUnknown(withHistoryHold(ctx, "execution_held"), intent.ID, now.Add(ParkRetryInterval), outcome.Reason, outcome.Evidence)
+			err = r.Store.MarkUnknown(ctx, intent, now.Add(ParkRetryInterval), outcome.Reason, outcome.Evidence)
 			applied = OutcomeAmbiguous
 		} else {
 			if unsent, _ := outcome.Evidence["destructive_before_effect"].(bool); unsent && outcome.Cause == "" {
-				if err := r.Store.park(ctx, intent.ID, now.Add(ParkRetryInterval), outcome.Reason, []byte(`{"destructive_before_effect":true}`), true); err != nil {
-					logEntry.ErrorContext(ctx, "cannot persist unsent destructive operation", logx.Err(err))
+				if err := r.Store.park(ctx, intent, now.Add(ParkRetryInterval), outcome.Reason, []byte(`{"destructive_before_effect":true}`)); err != nil {
+					if !fencedOut(ctx, logEntry, err, StatusPending, outcome.Reason) {
+						logEntry.ErrorContext(ctx, "cannot persist unsent destructive operation", logx.Err(err))
+					}
 				} else {
 					stats.Parked++
 				}
@@ -548,11 +552,13 @@ func (r *Runner) apply(ctx context.Context, logEntry *slog.Logger, stats *Stats,
 			return
 		}
 	default:
-		err = r.Store.MarkUnknown(ctx, intent.ID, now.Add(ParkRetryInterval), "unrecognized outcome class", nil)
+		err = r.Store.MarkUnknown(ctx, intent, now.Add(ParkRetryInterval), "unrecognized outcome class", nil)
 		applied = OutcomeAmbiguous
 	}
 	if err != nil {
-		logEntry.ErrorContext(ctx, "intent ledger: outcome transition failed; lease expiry will re-surface the intent", logx.Err(err))
+		if !fencedOut(ctx, logEntry, err, applied.String(), outcome.Reason) {
+			logEntry.ErrorContext(ctx, "intent ledger: outcome transition failed; lease expiry will re-surface the intent", logx.Err(err))
+		}
 		return
 	}
 	// Reporting follows a confirmed write/read. A failed transition is never a
@@ -651,7 +657,9 @@ func (r *Runner) park(ctx context.Context, logEntry *slog.Logger, stats *Stats, 
 			recovery = []byte(`{"destructive_before_effect":true}`)
 		}
 		if err := r.block(ctx, logEntry, intent, outcome.Cause, outcome.Reason, recovery, false, outcome.pspHeld); err != nil {
-			logEntry.ErrorContext(ctx, "intent ledger: block failed; lease expiry will re-surface the intent", logx.Err(err))
+			if !fencedOut(ctx, logEntry, err, StatusPending, outcome.Reason) {
+				logEntry.ErrorContext(ctx, "intent ledger: block failed; lease expiry will re-surface the intent", logx.Err(err))
+			}
 			return
 		}
 		stats.Parked++
@@ -664,13 +672,15 @@ func (r *Runner) park(ctx context.Context, logEntry *slog.Logger, stats *Stats, 
 	deferred := !until.IsZero()
 	var err error
 	if deferred {
-		err = r.Store.Defer(ctx, intent.ID, until)
+		err = r.Store.Defer(ctx, intent, until)
 	} else {
 		until = now.Add(ParkRetryInterval)
-		err = r.Store.Park(ctx, intent.ID, until, outcome.Reason)
+		err = r.Store.Park(ctx, intent, until, outcome.Reason)
 	}
 	if err != nil {
-		logEntry.ErrorContext(ctx, "intent ledger: park failed; lease expiry will re-surface the intent", logx.Err(err))
+		if !fencedOut(ctx, logEntry, err, StatusPending, outcome.Reason) {
+			logEntry.ErrorContext(ctx, "intent ledger: park failed; lease expiry will re-surface the intent", logx.Err(err))
+		}
 		return
 	}
 	stats.Parked++
@@ -691,7 +701,7 @@ func (r *Runner) block(ctx context.Context, logEntry *slog.Logger, intent gen.Bi
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
 	ctx = r.transitionContext(ctx)
-	if err := r.Store.Block(ctx, intent.ID, cause, reason, recovery, attempted, r.now()); err != nil {
+	if err := r.Store.Block(ctx, intent, cause, reason, recovery, attempted, r.now()); err != nil {
 		return err
 	}
 	psphold.Note(ctx, r.Log, held)
@@ -725,49 +735,27 @@ func (r *Runner) unavailable(ctx context.Context, in gen.BillingProviderIntent, 
 // blocksNoted are the causes each merchant logged.
 var blocksNoted logx.States
 
-func (r *Runner) supersede(ctx context.Context, logEntry *slog.Logger, stats *Stats, id uuid.UUID, reason string) {
+func (r *Runner) supersede(ctx context.Context, logEntry *slog.Logger, stats *Stats, in gen.BillingProviderIntent, reason string) {
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	if err := r.Store.MarkSuperseded(ctx, id, reason); err != nil {
-		logEntry.ErrorContext(ctx, "intent ledger: mark superseded failed; lease expiry will re-surface the intent", logx.Err(err))
+	if err := r.Store.MarkSuperseded(ctx, in, reason); err != nil {
+		if !fencedOut(ctx, logEntry, err, StatusSuperseded, reason) {
+			logEntry.ErrorContext(ctx, "intent ledger: mark superseded failed; lease expiry will re-surface the intent", logx.Err(err))
+		}
 		return
 	}
 	stats.Superseded++
 	logEntry.DebugContext(ctx, "intent superseded (no longer applicable)", "reason", reason)
 }
 
-func (r *Runner) logOperation(ctx context.Context, intent gen.BillingProviderIntent, phase OperationPhase, reason string, evidence map[string]any) error {
-	return r.Store.LogOperation(ctx, intent, phase, reason, operationEvidence(intent, evidence))
-}
-
-func operationPhase(outcome Outcome) OperationPhase {
-	switch outcome.Class {
-	case OutcomeSucceeded:
-		return OperationSucceeded
-	case OutcomeAmbiguous:
-		return OperationUnknown
-	case OutcomeParked:
-		return OperationParked
-	default:
-		return OperationFailed
+// fencedOut logs a transition its claim no longer held: the store kept its
+// answer beside the live claim's (ErrClaimFenced).
+func fencedOut(ctx context.Context, logEntry *slog.Logger, err error, status, reason string) bool {
+	if !errors.Is(err, ErrClaimFenced) {
+		return false
 	}
-}
-
-func operationEvidence(intent gen.BillingProviderIntent, evidence map[string]any) map[string]any {
-	out := map[string]any{}
-	if intent.SubscriptionID != nil {
-		out["subscription_id"] = intent.SubscriptionID.String()
-	}
-	if intent.PaymentID != nil {
-		out["payment_id"] = intent.PaymentID.String()
-	}
-	if intent.PriceID != nil {
-		out["price_id"] = intent.PriceID.String()
-	}
-	for k, v := range evidence {
-		out[k] = v
-	}
-	return out
+	logEntry.WarnContext(ctx, "intent outcome reached after its claim lapsed; kept as evidence, not applied", "outcome", status, "reason", reason)
+	return true
 }
 
 // pinIntentAddress puts the account the intent is addressed to on the context,
@@ -798,8 +786,7 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	if ManualPaymentMethodDelete(row) && !manualDeleteAllowed(ctx, id) {
 		return row, ErrManualPaymentMethodDeleteRequired
 	}
-	now := r.now()
-	in, ok, err := r.Store.ClaimUnknownByID(ctx, id, now, now.Add(r.lease()))
+	in, ok, err := r.Store.ClaimUnknownByID(ctx, id, r.lease())
 	if err != nil {
 		return gen.BillingProviderIntent{}, err
 	}
@@ -835,10 +822,12 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 func (r *Runner) holdForWritePosture(ctx context.Context, logger *slog.Logger, stats *Stats, in gen.BillingProviderIntent, now time.Time, hold Hold) {
 	submitted, malformed := hasSubmissionEvidence(in)
 	if in.IntentType == "subscription_collection" || in.IntentType == TypeInvoiceCollection || submitted || malformed != nil {
-		writeCtx, cancel := LedgerWriteContext(withHistoryHold(ctx, string(hold.Cause)))
+		writeCtx, cancel := LedgerWriteContext(ctx)
 		defer cancel()
-		if err := r.Store.MarkUnknown(r.transitionContext(writeCtx), in.ID, now, hold.Reason, nil); err != nil {
-			logger.ErrorContext(ctx, "cannot schedule held operation readback", logx.Err(err))
+		if err := r.Store.MarkUnknown(r.transitionContext(writeCtx), in, now, hold.Reason, nil); err != nil {
+			if !fencedOut(ctx, logger, err, StatusUnknownNeedsVerify, hold.Reason) {
+				logger.ErrorContext(ctx, "cannot schedule held operation readback", logx.Err(err))
+			}
 			return
 		}
 		stats.Parked++

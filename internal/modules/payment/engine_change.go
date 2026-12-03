@@ -214,8 +214,13 @@ func (s *PurchaseService) enqueueEngineChange(ctx context.Context, req *Subscrip
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != terms.CustomerID || !charge.ChargeableOn(method, terms.PSPID) || method.Rail != string(sub.Rail) || !paymentmethods.Chargeable(method) {
+		if method.CustomerID != terms.CustomerID || method.Rail != string(sub.Rail) || !paymentmethods.Chargeable(method) {
 			return charge.ErrInstrumentChanged
+		}
+		if err := charge.MayCharge(ctx, d.Gen(ctx), method, terms.PSPID); errors.Is(err, charge.ErrPSPCannotCharge) {
+			return fmt.Errorf("%w: %w", charge.ErrInstrumentChanged, err)
+		} else if err != nil {
+			return err
 		}
 		var binding *charge.HyperSwitchBinding
 		if method.Custodian == models.CustodianHyperSwitch {
@@ -300,12 +305,8 @@ func (s *PurchaseService) scheduleEngineChange(ctx context.Context, c *changeTar
 		return nil, err
 	}
 	sub := c.sub
-	var expected *uuid.UUID
-	if c.pending != nil {
-		expected = &c.pending.ID
-	}
-	_, err = subscriptions.NewSubscriptionRepo(s.SubscriptionService.Database()).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
-		ExpectedPriceID: sub.PriceID, ExpectedQuantity: subscriptions.CloneQuantity(sub.Quantity), ExpectedPending: expected,
+	err = subscriptions.NewSubscriptionRepo(s.SubscriptionService.Database()).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
+		ExpectedPriceID: sub.PriceID, ExpectedQuantity: subscriptions.CloneQuantity(sub.Quantity), ExpectedPending: sub.Pending,
 		PriceID: next.ID, Quantity: quantity, Staff: c.staff,
 	}, s.now())
 	if err := scheduleRefusal(err); err != nil {
@@ -332,8 +333,8 @@ func (s *PurchaseService) cancelEngineChange(ctx context.Context, c *changeTarge
 	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
 		return nil, ErrTierChangePeriodUnknown
 	}
-	_, err := subscriptions.NewSubscriptionRepo(s.SubscriptionService.Database()).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
-		ExpectedPriceID: sub.PriceID, ExpectedQuantity: subscriptions.CloneQuantity(sub.Quantity), ExpectedPending: &c.pending.ID,
+	err := subscriptions.NewSubscriptionRepo(s.SubscriptionService.Database()).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
+		ExpectedPriceID: sub.PriceID, ExpectedQuantity: subscriptions.CloneQuantity(sub.Quantity), ExpectedPending: sub.Pending,
 		PriceID: sub.PriceID, Quantity: subscriptions.CloneQuantity(sub.Quantity), Staff: c.staff,
 	}, s.now())
 	if err := scheduleRefusal(err); err != nil {
@@ -378,7 +379,7 @@ func (s *PurchaseService) engineScheduleAdmissible(c *changeTarget) error {
 	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
 		return ErrTierChangePeriodUnknown
 	}
-	if c.pending != nil && c.tier && c.pending.PriceID != c.price.ID {
+	if c.sub.Pending != nil && c.tier && c.sub.Pending.PriceID != c.price.ID {
 		return errTierChangeScheduled
 	}
 	if !c.tier {
@@ -394,10 +395,10 @@ func (s *PurchaseService) engineScheduleAdmissible(c *changeTarget) error {
 // deferred change: the target of a tier change, else the pending change's
 // price unless the request names one; seats within that price's bounds.
 func (s *PurchaseService) renewalTarget(ctx context.Context, c *changeTarget) (*models.Price, *models.Product, *int, error) {
-	if c.tier || c.priceGiven || c.pending == nil || c.pending.PriceID == c.price.ID {
+	if c.tier || c.priceGiven || c.sub.Pending == nil || c.sub.Pending.PriceID == c.price.ID {
 		return c.price, c.product, subscriptions.CloneQuantity(c.quantity), nil
 	}
-	price, err := s.PriceService.GetByID(ctx, c.pending.PriceID)
+	price, err := s.PriceService.GetByID(ctx, c.sub.Pending.PriceID)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,10 +15,12 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
@@ -29,39 +30,24 @@ import (
 	"github.com/open-rails/openrails/internal/shared/redact"
 )
 
-// A customer's cancel carries their reason: 4 to 500 characters.
-const (
-	minCancelReasonChars = 4
-	maxCancelReasonChars = 500
-)
-
 // CustomerCancelSubscriptionParams is the customer's cancel, at period end.
+// It carries no words of theirs: those are the host's, for User Intelligence.
 // RevokeOnChain (Solana) also asks for the on-chain cancel the customer's
 // wallet signs, answered as a solana_sign_transactions next action; Signature
 // completes it with the signature of the transaction the wallet sent.
 type CustomerCancelSubscriptionParams struct {
-	Reason        string `json:"reason"`
 	RevokeOnChain bool   `json:"revoke_on_chain"`
 	Signature     string `json:"signature"`
 }
 
 // CancelSubscription cancels one of the customer's subscriptions at period
-// end and answers the subscription. A Solana cancel needs no wallet: the
-// renewal is OpenRails' own pull. With revoke_on_chain the answer carries
-// next_action, the wallet's optional on-chain cancel, which the customer
-// completes by repeating the request with its signature.
+// end and answers the subscription; its body is optional. A Solana cancel
+// needs no wallet: the renewal is OpenRails' own pull. With revoke_on_chain
+// the answer carries next_action, the wallet's optional on-chain cancel,
+// which the customer completes by repeating the request with its signature.
 func CancelSubscription(r *httprequest.Request) {
 	var req CustomerCancelSubscriptionParams
-	if !r.BindJSON(&req) {
-		return
-	}
-	reason := strings.TrimSpace(req.Reason)
-	switch n := utf8.RuneCountInString(reason); {
-	case n < minCancelReasonChars:
-		r.ErrorCode(billing.CodeInvalidParam, "Please tell us why you're canceling (at least 4 characters).")
-		return
-	case n > maxCancelReasonChars:
-		r.ErrorCode(billing.CodeInvalidParam, "The cancellation reason must be 500 characters or fewer.")
+	if !r.BindOptionalJSON(&req) {
 		return
 	}
 	userID, sub, ok := ownSubscription(r)
@@ -85,7 +71,7 @@ func CancelSubscription(r *httprequest.Request) {
 			return
 		}
 		svc := recurring.NewConfirmCancelService(r.State.SolanaRPCResolver.ChainReader(), r.State.SubscriptionLifecycleService, solanasubs.NewSolanaSubscriptionRepo(r.State.DB), r.State.SolanaRPCResolver.ChainReader())
-		if err := svc.Confirm(ctx, sub.ID, signature, reason); err != nil {
+		if err := svc.Confirm(ctx, sub.ID, signature); err != nil {
 			r.APIError(solanaClientError(r.Log, err))
 			return
 		}
@@ -114,7 +100,7 @@ func CancelSubscription(r *httprequest.Request) {
 		if !ok {
 			return
 		}
-		if err := svc.CancelSubscriptionForCustomer(ctx, billing.CustomerID(sub.CustomerID), sub, reason); err != nil {
+		if err := svc.CancelSubscriptionForCustomer(ctx, billing.CustomerID(sub.CustomerID), sub, ""); err != nil {
 			writeRefusal(r, err, "failed to cancel subscription")
 			return
 		}
@@ -233,17 +219,29 @@ func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Ori
 // Stripe resume operation (cancel_at_period_end false) commit together, then
 // the operation runs here; one that cannot finish now its worker carries out.
 // A resume Stripe could not be told of now is refused before anything
-// commits: provider writes off, or Stripe not configured for its PSP.
+// commits: provider writes off, or Stripe not configured for its PSP. Staff
+// read why; a customer reads the customer-safe refusal, and why goes to the
+// log.
 func resumeStripe(ctx context.Context, r *httprequest.Request, sub *models.Subscription, origin intents.Origin) error {
+	refuse := func(code billing.ErrorCode, why string) error {
+		if origin != intents.OriginUser {
+			return apperr.New(http.StatusServiceUnavailable, code, why)
+		}
+		r.Log.WarnContext(ctx, "customer resume refused", "subscription_id", sub.ID, "reason", why)
+		return payment.ErrProviderWritesDisabled
+	}
 	if posture := (controls.View{DB: r.State.DB}).Posture(ctx, sub.MerchantID); posture.ReadOnly() {
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "provider writes are off, so Stripe cannot be told of the resume: "+posture.Reason)
+		return refuse(billing.CodeProviderWritesDisabled, "provider writes are off, so Stripe cannot be told of the resume: "+posture.Reason)
 	}
 	_, key, err := subscriptions.RequireStripeSecretKey(ctx, r.State.RailConfigs)
 	if err != nil {
+		if origin == intents.OriginUser {
+			return refuse(billing.CodeProviderWritesDisabled, err.Error())
+		}
 		return err
 	}
 	if err := r.State.StripeClients.WriteDisarmed(ctx, key); err != nil {
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeProviderWritesDisabled, "the Stripe key cannot write, so Stripe cannot be told of the resume: "+err.Error())
+		return refuse(billing.CodeProviderWritesDisabled, "the Stripe key cannot write, so Stripe cannot be told of the resume: "+err.Error())
 	}
 	var operation uuid.UUID
 	_, err = r.State.SubscriptionLifecycleService.ResumeMembership(ctx, &subscriptions.ResumeMembershipParams{SubscriptionID: sub.ID,
@@ -283,9 +281,6 @@ func solanaResumeRefusal(ctx context.Context, r *httprequest.Request, sub *model
 		}
 		return api.Coded(billing.CodeInternalError, "failed to load the on-chain subscription")
 	}
-	if row.Status != models.SolanaSubscriptionCanceled {
-		return api.Coded(billing.CodeInvalidParam, "resume unsupported: the subscription's renewal record is no longer resumable")
-	}
 	renewable, err := recurring.RenewableOnChain(ctx, r.State.SolanaRPCResolver.ChainReader(), row)
 	if err != nil {
 		if refusal := solanaUnavailable(r.Log, err); refusal != nil {
@@ -307,28 +302,36 @@ func solanaResumeRefusal(ctx context.Context, r *httprequest.Request, sub *model
 // to active is the guard that counts: the intent executor re-reads it and
 // supersedes the delete on its own if the supersede here missed.
 func resumeNMI(ctx context.Context, r *httprequest.Request, sub *models.Subscription) error {
-	if n, err := intents.NewStore(r.State.DB).SupersedeBySubject(ctx, intents.TypeNMIDeleteSubscription, sub.ID,
-		"cancellation undone (resume) for customer "+sub.CustomerID.String()); err != nil {
-		r.Log.WarnContext(ctx, "failed to supersede the scheduled NMI delete; the executor's relevance check remains the guard", logx.Err(err), "subscription_id", sub.ID)
-	} else if n > 0 {
-		r.Log.InfoContext(ctx, "superseded the deferred NMI delete on resume", "subscription_id", sub.ID, "superseded", n)
-	}
-	reactivated, err := r.State.SubscriptionLifecycleService.ReactivateMembership(ctx, &subscriptions.ReactivateMembershipParams{
+	_, err := r.State.SubscriptionLifecycleService.ReactivateMembership(ctx, &subscriptions.ReactivateMembershipParams{
 		Rail:                sub.Rail,
 		RailSubscriptionID:  sub.RailSubscriptionID,
 		CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt,
 		// A canceled subscription is terminal to the lifecycle guard; the
-		// Resumable predicate checked above is the gate.
+		// Resumable predicate, read again under the lock, is the gate.
 		AllowTerminalReactivation: true,
+		// Under the lock the deferred delete's last check takes: one that may
+		// have reached NMI refuses the resume; one that has not is superseded
+		// and the marker cleared with the reactivation.
+		Guard: func(ctx context.Context, d *db.DB, locked *models.Subscription) error {
+			if !subscriptions.Resumable(locked, r.Clock.Now().UTC()) {
+				return subscriptions.ErrNotResumable
+			}
+			underway, err := d.Gen(ctx).SubscriptionNMIDeleteUnderway(ctx, gen.SubscriptionNMIDeleteUnderwayParams{MerchantID: locked.MerchantID, SubscriptionID: locked.ID, RailSubscriptionID: locked.RailSubscriptionID})
+			if err != nil {
+				return err
+			}
+			if underway {
+				return subscriptions.ErrNotResumable
+			}
+			if _, err := intents.NewStore(d).SupersedeBySubject(ctx, intents.TypeNMIDeleteSubscription, locked.ID, "cancellation undone (resume) for customer "+locked.CustomerID.String()); err != nil {
+				return fmt.Errorf("supersede the deferred NMI delete: %w", err)
+			}
+			locked.DeletionScheduledAt = nil
+			return nil
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("reactivate NMI subscription: %w", err)
-	}
-	if reactivated != nil && reactivated.DeletionScheduledAt != nil {
-		reactivated.DeletionScheduledAt = nil
-		if err := r.State.SubscriptionService.Update(ctx, reactivated); err != nil {
-			return fmt.Errorf("clear deferred delete schedule: %w", err)
-		}
 	}
 	return nil
 }

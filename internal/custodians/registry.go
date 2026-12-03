@@ -29,7 +29,7 @@ type SecretKey struct {
 	// Required: the custodian cannot arm without it, so a missing value is a
 	// fail-closed error and never a silent downgrade to "no custody".
 	Required bool
-	// MerchantWritable mirrors the rail credential registry (#669): false marks
+	// MerchantWritable mirrors the rail credential registry: false marks
 	// operator-only slots a merchant admin may neither write nor read back.
 	MerchantWritable bool
 }
@@ -70,7 +70,7 @@ type Descriptor struct {
 
 // Basis Theory setting/secret names. They live INSIDE the custodian's own
 // block, so they carry no `custodian_` prefix — that prefix existed only while
-// custody was smuggled into a PSP's settings map (or#879).
+// custody was smuggled into a PSP's settings map.
 const (
 	SettingPublicAPIKey  = "public_api_key"
 	SettingProfileID     = "profile_id"
@@ -141,8 +141,8 @@ func Get(kind string) (Descriptor, bool) {
 	return d, ok
 }
 
-// Require returns the descriptor or a loud error naming the known kinds (#651
-// — an unknown kind never silently degrades to "no custody").
+// Require returns the descriptor or a loud error naming the known kinds: an
+// unknown kind never silently degrades to "no custody".
 func Require(kind string) (Descriptor, error) {
 	d, ok := Get(kind)
 	if !ok {
@@ -151,10 +151,10 @@ func Require(kind string) (Descriptor, error) {
 	return d, nil
 }
 
-// Kinds lists the declared third-party custodian kinds in stable order.
-// models.CustodianPSP is NOT one of them: "the PSP holds its own instruments"
-// is the absence of a custodian, and needs no credentials of its own. Nor is
-// models.CustodianPlatform: the operator configures that vault, not a merchant.
+// Kinds lists the custodian kinds a merchant declares, in stable order. A
+// PSP's own vault is not one: it is created with its PSP and needs no
+// credentials of its own. Nor is models.CustodianPlatform: the operator
+// configures that vault, not a merchant.
 func Kinds() []string {
 	out := make([]string, 0, len(registry))
 	for kind := range registry {

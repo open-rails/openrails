@@ -112,9 +112,6 @@ func (f *CCBillFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 	return snap, nil
 }
 
-// ccbillTransactionKey ignores leading zeros: a CCBill id is a number.
-func ccbillTransactionKey(id string) string { return strings.TrimLeft(strings.TrimSpace(id), "0") }
-
 // Callback rebills are checked once DataLink has had this long to list them,
 // and for this long after.
 const (
@@ -137,7 +134,7 @@ func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UU
 	q := e.Local.DB.Gen(ctx)
 	var keys, listings []string
 	for _, t := range snap.Transactions {
-		key, sub := ccbillTransactionKey(t.TransactionID), rails.SubscriptionKey(string(ProviderCCBill), strings.TrimSpace(t.SubscriptionID))
+		key, sub := ccbill.TransactionID(t.TransactionID), rails.SubscriptionKey(string(ProviderCCBill), strings.TrimSpace(t.SubscriptionID))
 		if t.Type == TransactionTypeSale && key != "" && sub != "" {
 			keys, listings = append(keys, key), append(listings, key+":"+sub)
 		}

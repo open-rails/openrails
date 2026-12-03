@@ -339,7 +339,7 @@ jobs:
         with:
           name: regenerated-sqlc
           path: ${{ runner.temp }}/regenerated-sqlc.patch
-      # api/, docs/api, the TypeScript wire types and compatibility/contract.json;
+      # api/, docs/api and the TypeScript wire types;
       # the schema lists are read from databases migrated on these servers.
       - name: Reviewed contracts are current
         if: ${{ !cancelled() }}

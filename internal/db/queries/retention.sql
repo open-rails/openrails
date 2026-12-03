@@ -21,27 +21,25 @@ FROM (
     (SELECT DISTINCT sc.merchant_id AS mid
        FROM billing.subscription_changes sc
       WHERE (sqlc.narg(after)::uuid IS NULL OR sc.merchant_id > sqlc.narg(after)::uuid)
-        AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz
+        AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz AND sc.kind NOT IN ('terms', 'pending_change')
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
-       FROM billing.collection_attempts ca
+       FROM billing.provider_intents ca
       WHERE (sqlc.narg(after)::uuid IS NULL OR ca.merchant_id > sqlc.narg(after)::uuid)
-        AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
-        AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
-        AND ca.expires_at < sqlc.arg(collection_attempt_cutoff)::timestamptz
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.collection_attempt_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
+        AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+        AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
+        AND ca.expires_at < sqlc.arg(abandoned_collection_cutoff)::timestamptz
+        AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT c.merchant_id AS mid
        FROM billing.checkout_sessions c
       WHERE (sqlc.narg(after)::uuid IS NULL OR c.merchant_id > sqlc.narg(after)::uuid)
-        AND c.status = 'expired' AND c.payment_id IS NULL AND c.attempt_id IS NULL
+        AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
         AND c.expired_at < sqlc.arg(abandoned_checkout_cutoff)::timestamptz
         AND NOT EXISTS (
-            SELECT 1 FROM billing.collection_attempts ca
+            SELECT 1 FROM billing.provider_intents ca
             WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
         )
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
@@ -67,16 +65,10 @@ FROM (
         AND pi.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT ol.merchant_id AS mid
-       FROM billing.operation_log ol
-      WHERE (sqlc.narg(after)::uuid IS NULL OR ol.merchant_id > sqlc.narg(after)::uuid)
-        AND ol.occurred_at < sqlc.arg(provider_write_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT pk.merchant_id AS mid
-       FROM billing.parked_provider_subscriptions pk
-      WHERE (sqlc.narg(after)::uuid IS NULL OR pk.merchant_id > sqlc.narg(after)::uuid)
-        AND pk.released_at < sqlc.arg(park_cutoff)::timestamptz
+    (SELECT DISTINCT kr.merchant_id AS mid
+       FROM billing.operator_finding_records kr
+      WHERE (sqlc.narg(after)::uuid IS NULL OR kr.merchant_id > sqlc.narg(after)::uuid)
+        AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction') AND kr.last_seen_at < sqlc.arg(kept_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT lw.merchant_id AS mid
@@ -129,24 +121,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
     SELECT sc.id FROM billing.subscription_changes sc
     WHERE sc.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND sc.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
+      AND sc.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int) AND sc.kind NOT IN ('terms', 'pending_change')
     ORDER BY sc.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );
 
 -- A finding still being seen is kept however long ago it was resolved: an
 -- ignored drift that persists must not come back as new.
--- name: DeleteReleasedParksBefore :execrows
-DELETE FROM billing.parked_provider_subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-    SELECT pk.id FROM billing.parked_provider_subscriptions pk
-    WHERE pk.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND pk.released_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY pk.released_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
 -- name: DeleteResolvedFindingsBefore :execrows
 DELETE FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -159,32 +140,29 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- An attempt that expired without reaching a provider: no payment,
--- subscription or provider transaction, and no provider intent, Solana Pay
--- reference or receipt names it. Its checkout session, if one still exists,
--- goes with it. A soft-deleted attempt belongs to a destructive run that can
--- still be undone, and is left to it.
--- name: DeleteAbandonedCollectionAttemptsBefore :execrows
-DELETE FROM billing.collection_attempts
+-- A Stripe Checkout page or Solana Pay collection that expired with nothing
+-- paid: no payment or provider transaction, and no longer watched. Money a
+-- transfer brought it uncredited is its finding record's. Its invoice or
+-- checkout session stays and forgets it. A
+-- CCBill FlexForm link never expires: a sale on it can come any time, so its
+-- collection is kept for it.
+-- name: DeleteAbandonedCollectionsBefore :execrows
+DELETE FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND deleted_at IS NULL
   AND id IN (
-    SELECT ca.id FROM billing.collection_attempts ca
+    SELECT ca.id FROM billing.provider_intents ca
     WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
-      AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
+      AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+      AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < sqlc.arg(cutoff)::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.collection_attempt_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
+      AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
     ORDER BY ca.expires_at
     LIMIT sqlc.arg(row_limit)::int
 );
 
 -- Finished intents that only carried an instruction to a provider. An intent
 -- that moved or refused money, enrolled a membership or erased a card is the
--- record of that: it is not one of these types and is never deleted here. An
--- operation log entry of a deleted intent keeps its row and its operation id.
+-- record of that: it is not one of these types and is never deleted here.
 -- name: DeleteFinishedOutboxIntentsBefore :execrows
 DELETE FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -195,18 +173,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
       AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
       AND pi.updated_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY pi.updated_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
--- Counted on the database clock, the one billing.guard_operation_log_delete reads.
--- name: DeleteOperationLogPastRetention :execrows
-DELETE FROM billing.operation_log
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-    SELECT ol.id FROM billing.operation_log ol
-    WHERE ol.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ol.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY ol.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );
 
@@ -285,14 +251,11 @@ WHERE ctid IN (
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- A lease nothing has claimed for the period: a periodic kind since removed,
--- a merchant gone. A lease that expired is free either way, so deleting one
--- never races a claim.
--- name: DeleteOrphanRunLeases :execrows
-DELETE FROM billing.run_leases
-WHERE key IN (
-    SELECT l.key FROM billing.run_leases l
-    WHERE l.expires_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY l.key
-    LIMIT sqlc.arg(row_limit)::int
-);
+-- name: ListExpiredKeptFacts :many
+-- The merchant's orphan records holding a kept body last seen before the
+-- cutoff, oldest first, a batch.
+SELECT * FROM billing.operator_finding_records
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (evidence ? 'event' OR evidence ? 'transaction')
+  AND last_seen_at < sqlc.arg(cutoff)::timestamptz
+ORDER BY last_seen_at
+LIMIT sqlc.arg(row_limit)::int;

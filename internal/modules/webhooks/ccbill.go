@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/modules/disputes"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/alerting"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	identitydir "github.com/open-rails/openrails/internal/identity"
@@ -57,7 +60,7 @@ type CCBillWebhookService struct {
 	ProfileRepo                  *identitydir.Customers
 	PaymentService               *payments.PaymentService
 	DeduplicationService         *DeduplicationService
-	CollectionAttemptService     *payment.CollectionAttemptService
+	CollectionService            *payment.CollectionService
 	MoneyService                 *money.MoneyService
 	// Disputes records each chargeback; nil records with no alerts.
 	Disputes *disputes.Service
@@ -86,9 +89,8 @@ func parseCCBillDateUsingTimestamp(dateStr string) (*time.Time, error) {
 	return &end, nil
 }
 
-// ccbillGraceCap bounds how far past the paid term end a CCBill-announced
-// retry date may push the grace_ends_at pacing marker (when the stalled row
-// parks to `unknown`); grace_ends_at grants no access.
+// ccbillGraceCap bounds how far past the paid term end the CCBill-announced
+// retry date a notice names may fall.
 const ccbillGraceCap = 72 * time.Hour
 
 func capCCBillRetryAt(nextRetryAt, paidTermEnd *time.Time) *time.Time {
@@ -438,14 +440,14 @@ func (s *CCBillWebhookService) validateWebhookAuth(ctx context.Context) error {
 }
 
 // CCBillNewSubscriptionRefused is the refusal code for a NewSaleSuccess no
-// collection attempt of OpenRails' issued: a FlexForm link OpenRails did not sign.
+// collection of OpenRails' issued: a FlexForm link OpenRails did not sign.
 const CCBillNewSubscriptionRefused = "ccbill_new_subscription_unsupported"
 
-// CCBillSaleUnhonored is the refusal code for a sale of a collection attempt
+// CCBillSaleUnhonored is the refusal code for a sale of a collection
 // that the invoice no longer takes, or that contradicts the attempt.
 const CCBillSaleUnhonored = "ccbill_sale_unhonored"
 
-// handleNewSaleSuccess settles the sale of the collection attempt its
+// handleNewSaleSuccess settles the sale of the collection its
 // reservationId names: the invoice completes with the subscription CCBill
 // bills. A sale for a membership OpenRails holds is a replay and changes
 // nothing. One for an invoice another payment completed is held for refund. A
@@ -469,7 +471,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 			return fmt.Errorf("look up CCBill subscription for NewSaleSuccess: %w", err)
 		}
 	}
-	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionAttemptService != nil && railSubID != "" && transactionID != "" {
+	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionService != nil && railSubID != "" && transactionID != "" {
 		err := s.settleInvoiceSale(ctx, attemptID, &data)
 		var refused *payments.CCBillSaleUnhonored
 		switch {
@@ -479,7 +481,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 			if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
 				Provider: string(models.RailCCBill), Operation: CCBillSaleUnhonored, TransactionID: transactionID,
 				IdempotencyKey: CCBillSaleUnhonored + ":" + transactionID, Err: refused,
-				Metadata: map[string]any{"rail_subscription_id": railSubID, "collection_attempt_id": billing.CollectionAttemptID(attemptID).String(), "reason": refused.Reason},
+				Metadata: map[string]any{"rail_subscription_id": railSubID, "operation_id": billing.ProviderIntentID(attemptID).String(), "reason": refused.Reason},
 			}); alertErr != nil {
 				return fmt.Errorf("record unhonored CCBill sale repair alert: %w", alertErr)
 			}
@@ -490,7 +492,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 		}
 	}
 
-	refusal := fmt.Errorf("CCBill NewSaleSuccess for unknown subscription %q refused: no collection attempt issued its FlexForm", railSubID)
+	refusal := fmt.Errorf("CCBill NewSaleSuccess for unknown subscription %q refused: no collection issued its FlexForm", railSubID)
 	key := transactionID
 	if key == "" {
 		key = railSubID
@@ -515,21 +517,21 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: CCBillNewSubscriptionRefused, Err: refusal})
 }
 
-// ccbillReservation is the collection attempt a FlexForm's reservationId names.
+// ccbillReservation is the collection a FlexForm's reservationId names.
 func ccbillReservation(raw string) (uuid.UUID, bool) {
-	return providerAttemptID(raw)
+	return providerOperationID(raw)
 }
 
-// providerAttemptID reads the cat_ collection attempt id a provider echoes back.
-func providerAttemptID(raw string) (uuid.UUID, bool) {
-	id, err := billing.ParseCollectionAttemptID(strings.TrimSpace(raw))
+// providerOperationID reads the pin_ collection id a provider echoes back.
+func providerOperationID(raw string) (uuid.UUID, bool) {
+	id, err := billing.ParseProviderIntentID(strings.TrimSpace(raw))
 	if err != nil || id.IsZero() {
 		return uuid.Nil, false
 	}
 	return id.UUID(), true
 }
 
-// settleInvoiceSale hands the sale, as CCBill billed it, to its collection attempt.
+// settleInvoiceSale hands the sale, as CCBill billed it, to its collection.
 func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID uuid.UUID, data *CCBillNewSaleSuccessEvent) error {
 	currency, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode")
 	if err != nil {
@@ -556,7 +558,7 @@ func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID 
 	if sale.NextRenewalAt, err = parseCCBillDateUsingTimestamp(data.NextRenewalDate); err != nil {
 		return &payments.CCBillSaleUnhonored{Reason: "terms_mismatch", Detail: err.Error()}
 	}
-	return s.CollectionAttemptService.SettleInvoiceCCBill(ctx, attemptID, sale)
+	return s.CollectionService.SettleInvoiceCCBill(ctx, attemptID, sale)
 }
 
 // ccbillEventPurchasedAt parses a CCBill event `timestamp` ("YYYY-MM-DD
@@ -586,11 +588,11 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 	if _, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode"); err != nil {
 		return err
 	}
-	// The decline of a collection attempt's sale: the invoice takes another
+	// The decline of a collection's sale: the invoice takes another
 	// payment, and the attempt names its customer.
 	ordered := ""
-	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionAttemptService != nil {
-		customer, err := s.CollectionAttemptService.DeclineInvoiceCCBill(ctx, attemptID, failureCode, failureReason)
+	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionService != nil {
+		customer, err := s.CollectionService.DeclineInvoiceCCBill(ctx, attemptID, failureCode, failureReason)
 		switch {
 		case err == nil:
 			ordered = customer.String()
@@ -1190,6 +1192,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 		return err
 	}
 
+	unknown := false
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
 		repo := subscriptions.NewSubscriptionRepo(txdb)
@@ -1198,11 +1201,8 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 		sub, err := repo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), pSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				// The void may race NewSaleSuccess: a retryable error (CCBill
-				// redelivers on non-2xx) applies the reversal once the sale
-				// exists, so the sale never grants access for a voided charge.
-				s.Log.WarnContext(ctx, "Void event for unknown subscription; retrying until the sale materializes", "rail_subscription_id", pSubscriptionID, "void_amount", moneyutil.FormatRailMinor(voidAmountCents, currency), "void_transaction_id", voidTransactionID)
-				return fmt.Errorf("subscription %q not found for CCBill void: %w", pSubscriptionID, err)
+				unknown = true
+				return nil
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
@@ -1255,7 +1255,24 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if unknown {
+		// The void may race NewSaleSuccess: it applies once the sale lands,
+		// so the sale never grants access for a voided charge.
+		return s.keepForSubscription(ctx, pSubscriptionID)
+	}
 	return nil
+}
+
+// keepForSubscription keeps the event, which names a subscription OpenRails
+// has no record of, until the subscription lands (keepEvent).
+func (s *CCBillWebhookService) keepForSubscription(ctx context.Context, subscriptionID string) error {
+	psp, err := db.RequirePSPID(ctx)
+	if err != nil {
+		return err
+	}
+	cause := blocks.SubscriptionUnknown(psp, rails.SubscriptionKey(string(models.RailCCBill), subscriptionID))
+	body := picked(s.Data.EventBody, "transactionId", "subscriptionId", "clientAccnum", "clientSubacc", "timestamp", "amount", "currency", "currencyCode", "reason", "cardType")
+	return keepEvent(ctx, s.DB, cause, string(models.RailCCBill), string(s.Data.EventType), s.stableDedupeEventKey(), body, s.now())
 }
 
 func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
@@ -1280,6 +1297,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 	}
 	var ledgerErr error
 	var chargebackRepairAlert *alerting.LedgerRepair
+	unknown := false
 
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
@@ -1288,11 +1306,8 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), pSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				// The chargeback may race the sale webhook: a retryable error
-				// (CCBill redelivers on non-2xx) terminates the subscription once
-				// the sale exists.
-				s.Log.ErrorContext(ctx, "Chargeback event for unknown subscription; retrying until the sale materializes", "rail_subscription_id", pSubscriptionID, "chargeback_amount", moneyutil.FormatRailMinor(chargebackAmountCents, currency))
-				return fmt.Errorf("subscription %q not found for CCBill chargeback: %w", pSubscriptionID, err)
+				unknown = true
+				return nil
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
@@ -1395,6 +1410,12 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	if unknown {
+		// The chargeback may race the sale webhook: it terminates the
+		// subscription once the sale lands.
+		s.Log.WarnContext(ctx, "Chargeback event for unknown subscription; kept until the sale lands", "rail_subscription_id", pSubscriptionID, "chargeback_amount", moneyutil.FormatRailMinor(chargebackAmountCents, currency))
+		return s.keepForSubscription(ctx, pSubscriptionID)
 	}
 	if chargebackRepairAlert != nil {
 		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), *chargebackRepairAlert); err != nil {
@@ -1513,8 +1534,11 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 				}
 			}
 		}
+		// The callback names its own next date, and the charge's when it
+		// states its renewal date.
+		chargeDay, _ := ccbill.ParseDate(data.RenewalDate)
 		bill, err := observed.ScheduleBill(ctx, d, sub, observed.ScheduleReceipt{TransactionID: transactionID, Amount: amount,
-			Currency: currencyValue, OccurredAt: *at, NextBillingAt: *announced, Approved: true})
+			Currency: currencyValue, OccurredAt: *at, NextBillingAt: *announced, Approved: true, Announced: true, ChargeDay: chargeDay})
 		if err != nil {
 			return err
 		}
@@ -1540,8 +1564,27 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal && !reactivated {
 			blocked = subscriptions.ErrTerminalTransitionBlocked
 		}
-		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill), Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil}); err != nil {
+		// A payment of the rebill no attempt records came from a read, which
+		// listed it under this subscription before its callback: the
+		// callback's first attempt is listed then. A redelivered callback
+		// finds its own attempt and stamps nothing.
+		q := d.Gen(ctx)
+		rail := string(models.RailCCBill)
+		prior, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: sub.MerchantID, PspID: &sub.PspID, Channel: "rail", Rail: &rail, TransactionID: transactionID})
+		if err != nil && !db.IsNotFound(err) {
 			return err
+		}
+		read := err == nil && prior.SubscriptionID != nil && *prior.SubscriptionID == sub.ID
+		inserted, err := attempts.Insert(ctx, q, attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: rail, Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil})
+		if err != nil {
+			return err
+		}
+		if read && inserted {
+			key := transactionID
+			if err := q.StampListedRebills(ctx, gen.StampListedRebillsParams{MerchantID: sub.MerchantID, PspID: sub.PspID, Keys: []string{key},
+				Listings: []string{key + ":" + rails.SubscriptionKey(rail, railSubID)}, ListedAt: prior.CreatedAt}); err != nil {
+				return err
+			}
 		}
 		return s.lifecycleIn(d).RenewMembership(ctx, params)
 
@@ -1584,21 +1627,25 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 
 // ccbillRenewalTerms is what a RenewalSuccess states of the terms it billed:
 // its billed amount and currency, and its cycle from its renewal date to the
-// next. False when its dates name no whole cycle from the day it was charged.
+// next. CCBill names the zone of neither its timestamp nor its dates, so its
+// renewal date may fall a day either side of the charge's UTC day; without
+// one, the charge's UTC day stands in for it and the cycle may be a day off.
+// False when its dates name no whole cycle.
 func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency string, at time.Time) (reconcile.CCBillTerms, bool) {
-	renewed := at.UTC().Truncate(24 * time.Hour)
+	renewed, inferred := at.UTC().Truncate(24*time.Hour), true
 	if strings.TrimSpace(data.RenewalDate) != "" {
 		day, err := ccbill.ParseDate(data.RenewalDate)
-		if err != nil || !day.Equal(renewed) {
+		if err != nil || day.Sub(renewed).Abs() > 24*time.Hour {
 			return reconcile.CCBillTerms{}, false
 		}
+		renewed, inferred = day, false
 	}
 	next, err := ccbill.ParseDate(data.NextRenewalDate)
 	if err != nil || !next.After(renewed) || next.Sub(renewed)%(24*time.Hour) != 0 {
 		return reconcile.CCBillTerms{}, false
 	}
 	return reconcile.CCBillTerms{Source: reconcile.CCBillRenewal, TransactionID: transactionID, At: at, Amount: strings.TrimSpace(data.BilledAmount), Currency: currency,
-		CycleDays: int(next.Sub(renewed) / (24 * time.Hour)), RenewedOn: renewed, NextOn: next}, true
+		CycleDays: int(next.Sub(renewed) / (24 * time.Hour)), RenewedOn: renewed, NextOn: next, DayInferred: inferred}, true
 }
 
 // memberReactivated reports a member's own canceled membership that its
@@ -1682,17 +1729,11 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 			s.Log.InfoContext(ctx, "CCBill RenewalFailure changes nothing: the period is paid or the membership ended", "subscription_id", sub.ID, "status", sub.Status, "renewal_date", data.RenewalDate)
 			return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)
 		}
-		// CCBill's announced retry is informational; CCBill runs it.
-		sub.NextRetryAt = capCCBillRetryAt(nextRetryAt, sub.CurrentPeriodEndsAt)
-		sub.GraceEndsAt = nil
-		if sub.NextRetryAt != nil && sub.CurrentPeriodEndsAt != nil && sub.NextRetryAt.After(*sub.CurrentPeriodEndsAt) {
-			grace := *sub.NextRetryAt
-			sub.GraceEndsAt = &grace
-		}
-		if err := subscriptions.NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
-			return fmt.Errorf("record CCBill retry date for %s: %w", sub.ID, err)
-		}
-		if err := s.recordNotices(ctx, d, ccbillNotice{data: billing.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
+		// CCBill's announced retry is informational and runs at CCBill:
+		// OpenRails stores no schedule it does not run, and tells the
+		// customer the date in the notice.
+		retry := capCCBillRetryAt(nextRetryAt, sub.CurrentPeriodEndsAt)
+		if err := s.recordNotices(ctx, d, ccbillNotice{data: billing.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason, NextAttemptAt: retry}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
 			return err
 		}
 		return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)

@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
-	riverhelpers "github.com/open-rails/helpers/river"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -358,20 +357,15 @@ func (s *Server) Routes() ([]openrails.Route, error) {
 	return out, nil
 }
 
-// RiverJobs is the server's contribution to a host's River fleet: the
-// engine's jobs and AuthKit's. Pass the fleet to Start with
-// openrails.WithRiverClient.
-func (s *Server) RiverJobs() riverhelpers.Contribution { return s.engine.RiverJobs() }
-
-// Start starts the background work, AuthKit's jobs included, on the engine's
-// own River or, with openrails.WithRiverClient, the host's fleet, then the
-// rest of AuthKit's: while no account holds a root role it logs the first
+// Start starts the background work: the engine's own River, the queue every
+// replica on the billing database shares, then AuthKit's, on its own River in
+// its own schema: while no account holds a root role it logs the first
 // owner's setup link. Close stops it.
-func (s *Server) Start(ctx context.Context, opts ...openrails.StartOption) error {
-	if err := s.engine.Start(ctx, opts...); err != nil {
+func (s *Server) Start(ctx context.Context) error {
+	if err := s.engine.Start(ctx); err != nil {
 		return err
 	}
-	if err := s.cp.Core().Start(ctx, authkit.WithRiverClient(s.graph.Runtime.Fleet())); err != nil {
+	if err := s.cp.Core().Start(ctx); err != nil {
 		return fmt.Errorf("server: start AuthKit: %w", err)
 	}
 	s.log.InfoContext(ctx, "OpenRails background work running")

@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/pspreads"
 )
 
 // catchUpPage is how many subscriptions a catch-up reads at a time.
@@ -59,7 +60,7 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			at, err := v.DB.Gen(ctx).NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 			if err == nil && !at.After(now) {
 				return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return WakePSPReads(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp)
+					return pspreads.Wake(ctx, v.DB.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), psp)
 				})
 			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("catch-up PSP %s: %w", psp, err)
@@ -82,7 +83,7 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			}
 			due := make([]gen.ListDuePSPReadsRow, 0, len(page))
 			for _, row := range page {
-				due = append(due, gen.ListDuePSPReadsRow{SubscriptionID: row.ID, Verification: true})
+				due = append(due, gen.ListDuePSPReadsRow{SubscriptionID: row.ID})
 			}
 			for len(due) > 0 {
 				n := min(reader.Batch(), len(due))

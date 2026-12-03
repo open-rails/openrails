@@ -128,7 +128,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 	if err := hitFailpoint(ctx, in, failpoint.BeforeProvider); err != nil {
 		return Ambiguous(err.Error())
 	}
-	if err := NewStore(h.DB).RequireClaim(ctx, in.ID, h.now()); err != nil {
+	if err := NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
 		return Ambiguous("nothing sent: " + err.Error())
 	}
 	response, err := client.AttemptManualRebill(ctx, nmi.ManualRebillParams{
@@ -185,10 +185,11 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if err != nil {
 			return err
 		}
-		failures := 0
-		if sub.RetryAttempts != nil {
-			failures = *sub.RetryAttempts
+		c, _, err := subscriptions.LockCase(ctx, d, sub)
+		if err != nil {
+			return err
 		}
+		failures := c.Declines
 		charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
 		if err != nil {
 			return err

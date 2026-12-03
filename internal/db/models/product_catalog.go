@@ -84,7 +84,7 @@ type Price struct {
 	// prices use BillingIntervalMonths instead; both nil means one-time.
 	BillingIntervalHours *int `json:"billing_interval_hours"`
 
-	// Trial pricing (#622): an optional FIRST phase that differs from the recurring
+	// Trial pricing: an optional FIRST phase that differs from the recurring
 	// terms above. TrialUnitAmount = first-phase price (0 = free trial),
 	// TrialDurationHours = first-phase length in hours. Both nil = a flat price.
 	// Only valid with a recurring billing interval.
@@ -98,9 +98,9 @@ type Price struct {
 	ProviderSnapshot      map[string]string `json:"provider_snapshot,omitempty"`
 	BillingIntervalMonths *int              `json:"billing_interval_months,omitempty"`
 	ProviderAccessDefault bool              `json:"provider_access_default"`
-	// ProviderRetired: the provider's catalog, as last observed, no longer
-	// sells the bound object (LoadPricePSPBindings). Not for sale; it still
-	// resolves and bills.
+	// ProviderRetired: the last read of the provider saw the bound object no
+	// longer sold (LoadPricePSPBindings). Not for sale; it still resolves and
+	// bills.
 	ProviderRetired bool `json:"-"`
 	// SellVia are the methods one of ours sells through; nil is every method
 	// the merchant has.
@@ -233,8 +233,8 @@ const (
 	RailKeyPlanID                  = "plan_id"
 	RailKeyProvider                = "provider"
 	RailKeyCCBillFlexID            = "flex_id"
-	// RailKeyCCBillRecurringBillingOption is CCBill's price/product/plan identity
-	// (#601) — the "Recurring Billing Option" id (a zero-padded numeric, e.g.
+	// RailKeyCCBillRecurringBillingOption is CCBill's price/product/plan identity —
+	// the "Recurring Billing Option" id (a zero-padded numeric, e.g.
 	// "0000042836"). It is DISTINCT from the FlexForm (flex_id, the hosted
 	// purchase-flow page): legacy/archived tiers carry an RBO with no
 	// FlexForm, and reconciliation keys on the RBO.
@@ -299,7 +299,7 @@ func (p *Price) GetCCBillFlexID() (flexID string, ok bool) {
 }
 
 // GetCCBillRecurringBillingOption returns the CCBill Recurring Billing Option id
-// (the price/product/plan identity, #601), independent of the FlexForm.
+// (the price/product/plan identity), independent of the FlexForm.
 func (p *Price) GetCCBillRecurringBillingOption() (rboID string, ok bool) {
 	config := p.PSPLinkForRail(RailCCBill)
 	if config == nil {
@@ -315,7 +315,7 @@ func (p *Price) GetSolanaConfig() (ok bool) {
 	return p.HasRail(RailSolana)
 }
 
-// HasTrial reports whether this price has a trial first phase (#622).
+// HasTrial reports whether this price has a trial first phase.
 func (p *Price) HasTrial() bool { return p.TrialUnitAmount != nil && p.TrialDurationHours != nil }
 
 // GetTrial returns the trial first phase (unit amount + length in HOURS) and

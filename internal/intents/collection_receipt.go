@@ -68,7 +68,7 @@ func decodeCollectedTerms(in gen.BillingProviderIntent) (collectedTerms, error) 
 		}
 		minor, err := moneyutil.NativeToRailMinorExact(p.Currency, p.Amount)
 		// A custodian's token reaches the gateway through its proxy: no vault.
-		token := p.Token != "" && !p.Instrument.CustodianHeld()
+		token := p.Token != "" && !p.Instrument.Proxied()
 		return collectedTerms{Rail: in.Rail, Currency: p.Currency, AmountMinor: minor, Instrument: p.Instrument, ProviderCustomerRef: p.Instrument.RailCustomerRef,
 			OrderReference: payments.NMISaleOrderReference(in.ID, p.E2ERunID), NewVault: token && !p.PurchaseScoped, NoVault: token && p.PurchaseScoped}, err
 
@@ -138,7 +138,7 @@ func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent,
 	}
 	var facts nmi.SaleEvidence
 	var found bool
-	if engineCollectionOperation(in) && !p.Instrument.CustodianHeld() {
+	if engineCollectionOperation(in) && !p.Instrument.Proxied() {
 		facts, found, err = client.ReadRecurringSaleEvidence(ctx, p.OrderReference, reference, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef)
 	} else {
 		facts, found, err = client.ReadSaleEvidence(ctx, p.OrderReference, reference)
@@ -215,7 +215,7 @@ func (r CollectedReceipt) Validate(in gen.BillingProviderIntent) error {
 			return errors.New("qualified collection receipt has wrong provider family")
 		}
 		facts := r.data.NMI
-		if engineCollectionOperation(in) && !p.Instrument.CustodianHeld() && (facts.VaultBillingID == "" || facts.VaultBillingID != p.Instrument.RailMethodRef) {
+		if engineCollectionOperation(in) && !p.Instrument.Proxied() && (facts.VaultBillingID == "" || facts.VaultBillingID != p.Instrument.RailMethodRef) {
 			return fmt.Errorf("%w: sale does not match frozen billing entry", nmi.ErrReceiptMismatch)
 		}
 
@@ -231,7 +231,7 @@ func (r CollectedReceipt) Validate(in gen.BillingProviderIntent) error {
 			if facts.CustomerVaultID != "" {
 				return fmt.Errorf("%w: a purchase-scoped sale saved its card", nmi.ErrReceiptMismatch)
 			}
-		case !p.Instrument.CustodianHeld() && (p.Instrument.RailCustomerRef == "" || facts.CustomerVaultID != p.Instrument.RailCustomerRef):
+		case !p.Instrument.Proxied() && (p.Instrument.RailCustomerRef == "" || facts.CustomerVaultID != p.Instrument.RailCustomerRef):
 			return fmt.Errorf("%w: sale does not match frozen vault", nmi.ErrReceiptMismatch)
 		}
 	}
@@ -343,6 +343,12 @@ func (s *Store) RetainCollectedReceipt(ctx context.Context, in gen.BillingProvid
 // enrollment receipts. Only their typed entry points call it, after validation.
 // It never shares the domain transaction and never overwrites a different proof.
 func (s *Store) retainQualifiedEvidence(ctx context.Context, in gen.BillingProviderIntent, key string, proof any) (gen.BillingProviderIntent, error) {
+	return s.retainClaimedEvidence(ctx, in, key, proof, nil)
+}
+
+// retainClaimedEvidence is retainQualifiedEvidence that, with a claim token,
+// seals only while that claim still holds the operation.
+func (s *Store) retainClaimedEvidence(ctx context.Context, in gen.BillingProviderIntent, key string, proof any, claim *int32) (gen.BillingProviderIntent, error) {
 	var empty gen.BillingProviderIntent
 	if s == nil || s.db == nil || s.db.Pool() == nil {
 		return empty, errors.New("receipt custody requires the base database, outside a transaction")
@@ -353,7 +359,7 @@ func (s *Store) retainQualifiedEvidence(ctx context.Context, in gen.BillingProvi
 	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	result, err := s.db.Gen(ctx).RetainProviderIntentQualifiedEvidence(ctx, gen.RetainProviderIntentQualifiedEvidenceParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, EvidenceKey: key, Receipt: raw})
+	result, err := s.db.Gen(ctx).RetainProviderIntentQualifiedEvidence(ctx, gen.RetainProviderIntentQualifiedEvidenceParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, EvidenceKey: key, Receipt: raw, ClaimToken: claim})
 	if err != nil {
 		return empty, err
 	}

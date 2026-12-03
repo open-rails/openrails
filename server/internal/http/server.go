@@ -38,7 +38,7 @@ type Dependencies struct {
 	ControlPlane *controlplane.ControlPlane
 	// Resource is AuthKit's resource identifier.
 	Resource string
-	// ConsoleAssets is the built admin console SPA (#754: the engine ships no
+	// ConsoleAssets is the built admin console SPA (the engine ships no
 	// frontend bytes; whoever builds the binary owns the embed). nil = absent.
 	// Without assets the console answers 503 with its build instruction.
 	ConsoleAssets fs.FS
@@ -71,34 +71,34 @@ type Server struct {
 	resource     string
 	captchaStore *captcha.ChallengeStore
 	adminLimiter *middleware.AdminOperationLimiter
-	// consoleAssets is the host/binary-supplied admin console build (#754).
+	// consoleAssets is the host/binary-supplied admin console build.
 	consoleAssets fs.FS
 	consoleOff    bool
 	provision     func(context.Context, billing.ProvisionMerchantParams) (*billing.ProvisionMerchantResult, error)
 	// groups are the route groups the server mounts.
 	groups config.RouteGroups
 
-	// merchants is the merchant provisioning + lifecycle + per-merchant secret service
-	// (issue #225). It reuses the control plane's pgx pool (the openrails.*
+	// merchants is the merchant provisioning + lifecycle + per-merchant secret service.
+	// It reuses the control plane's pgx pool (the openrails.*
 	// control-plane DB) and permission-group provisioner, and is always built
-	// (#469: the control plane is mandatory on this surface).
+	// (the control plane is mandatory on this surface).
 	merchants *merchants.Service
 
 	// browserTierRoutes tracks which registered patterns get the static
-	// permissive CORS policy (#765): every API route a browser calls with a
+	// permissive CORS policy: every API route a browser calls with a
 	// bearer credential, the admin API's included. Never nil once New() has
 	// run.
 	browserTierRoutes *middleware.BrowserTierRoutes
 
 	// publicHandler is the single "full surface" HTTP handler: health + user +
 	// self/customer + merchant + control-plane auth + webhook routes AND the
-	// API-key-authenticated server-to-server service routes (issue #222). It is
+	// API-key-authenticated server-to-server service routes. It is
 	// the framework-neutral net/http mux wrapped in the neutral middleware chain
-	// (#670 — the standalone gin stack is gone; one HTTP stack everywhere).
+	// (one HTTP stack everywhere).
 	publicHandler http.Handler
 
 	// routeTable records every registered route pattern (ServeMux syntax), the
-	// standalone surface's introspectable route table for the #670 parity test.
+	// standalone surface's introspectable route table for the parity test.
 	routeTable      []string
 	nativeRoutes    *router.Table
 	nativeBrowser   map[string]bool
@@ -168,8 +168,8 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	if deps.Runtime.PurchaseService == nil {
 		return nil, fmt.Errorf("server runtime purchase service is required")
 	}
-	if deps.Runtime.CollectionAttemptService == nil {
-		return nil, fmt.Errorf("server runtime collection attempt service is required")
+	if deps.Runtime.CollectionService == nil {
+		return nil, fmt.Errorf("server runtime collection service is required")
 	}
 	if deps.Runtime.SubscriptionService == nil {
 		return nil, fmt.Errorf("server runtime subscription service is required")
@@ -219,10 +219,10 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 		Log:                     logger,
 	}
 
-	// Build the merchant provisioning/lifecycle/secret service (issue #225). It
+	// Build the merchant provisioning/lifecycle/secret service. It
 	// uses the runtime data pool for request-time secret custody, matching the
-	// merchant pin, and the control plane for provisioning. MODE 1 (#723,
-	// merchant_config_source=manifest) serves read-only provider credentials from the
+	// merchant pin, and the control plane for provisioning. MODE 1
+	// (merchant_config_source=manifest) serves read-only provider credentials from the
 	// manifest and operator webhook URLs from managed encrypted storage. Provider
 	// write routes retain their manifest_driven 405. MODE 2 uses managed storage.
 	// The Runtime owns credential construction and lifetime; HTTP assembly
@@ -233,17 +233,17 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	s.merchants = deps.Runtime.Merchants
 
 	// Single (standalone-friendly) HTTP surface on the framework-neutral
-	// net/http mux (#670): the same stack the embedded surface serves.
+	// net/http mux: the same stack the embedded surface serves.
 	mux := &router.Table{Log: logger}
 	// Standalone mode owns service-level health/meta routes.
 	s.registerStandaloneMetaRoutes(mux)
 	// Canonical: /v1/*
 	s.registerUserRoutes(mux)
-	// #555/#561: merchant/support routes live only under `/v1/admin/*`.
+	// Merchant/support routes live only under `/v1/admin/*`.
 	s.registerMerchantActionRoutes(mux)
 
-	// Selective AuthKit route mounting (#224, authhttp.MountHandler since
-	// authkit #250). In locked-down mode this mounts ONLY the intentional
+	// Selective AuthKit route mounting (authhttp.MountHandler). In
+	// locked-down mode this mounts ONLY the intentional
 	// AuthKit route groups (login/session/user) under /auth — never AuthKit
 	// DefaultAPI.
 	if err := s.registerControlPlaneAuthRoutes(mux); err != nil {
@@ -251,9 +251,9 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	}
 
 	// Browser-direct self-service API: delegated-access-token-authenticated, on
-	// the SAME public surface (issue #222 browser tier). Always mounted (#469);
+	// the SAME public surface (browser tier). Always mounted;
 	// a host-supplied DelegatedAuthenticator overrides the control plane's
-	// delegated-token verifier (#339).
+	// delegated-token verifier.
 	s.registerSelfServiceRoutes(mux)
 
 	// Canonical account-specific webhook surface: /v1/webhooks/:provider/:account_id for
@@ -298,7 +298,7 @@ func (s *Server) abuseState() *abusestate.Store {
 	return s.runtime.AbuseState
 }
 
-// trustedProxies returns the #746 client-IP resolver, nil-safe against a
+// trustedProxies returns the client-IP resolver, nil-safe against a
 // Server built without New() (some unit tests construct &Server{} directly).
 func (s *Server) trustedProxies() *iputil.TrustedProxies {
 	if s == nil || s.runtime == nil {
@@ -308,7 +308,7 @@ func (s *Server) trustedProxies() *iputil.TrustedProxies {
 }
 
 // wrapPublicHandler applies the global middleware chain — the neutral analogue
-// (and successor, #670) of the old gin engine's global middleware, same order.
+// (and successor) of the old gin engine's global middleware, same order.
 func (s *Server) wrapPublicHandler(mux http.Handler) http.Handler {
 	return s.wrapHandler(mux, s.browserTierRoutes.Match)
 }
@@ -322,7 +322,7 @@ func (s *Server) wrapHandler(next http.Handler, browser func(*http.Request) bool
 		middleware.RecoverHTTP(s.Log),
 		middleware.RequestLogHTTP(s.Log, s.trustedProxies(), "/health/live", "/health/ready"),
 		middleware.SecurityHeadersHTTP(),
-		// CORS is browser transport policy, not API authorization (#765):
+		// CORS is browser transport policy, not API authorization:
 		// every accepted request carries a bearer credential, never an
 		// ambient cookie, so an origin allow-list protects nothing. The API
 		// routes get a static `*` grant without credentials, with the
@@ -338,8 +338,8 @@ func (s *Server) wrapHandler(next http.Handler, browser func(*http.Request) bool
 }
 
 // Handler returns the full public HTTP surface: health + user + self/customer
-// + merchant + webhooks + API-key-authenticated server-to-server service routes
-// (issue #222). Service routes have no separate handler — embedded hosts use
+// + merchant + webhooks + API-key-authenticated server-to-server service routes.
+// Service routes have no separate handler — embedded hosts use
 // the in-process internal/service facade (Embedded.Service()) or this same public
 // surface. It is designed to be mounted at a path prefix via http.StripPrefix.
 func (s *Server) Handler() http.Handler { return s.publicHandler }

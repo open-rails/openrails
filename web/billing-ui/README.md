@@ -115,6 +115,16 @@ or month in a zone it picks (the browser's by default), from
   bundles and `t` lets your i18n win. Styles are scoped under `.orck`;
   `appearance.theme` is `light`, `dark`, `auto` or `inherit` (your shadcn tokens).
 - **Notifications.** The inbox's UI (User Intelligence's `@openrails/user-intelligence-ui`) owns the inbox; `BillingNotification` and `isBillingNotification` render billing items through its `renderItem`.
+- **Why they left.** The cancel dialog asks no reason and OpenRails stores none. To ask, your app composes User Intelligence's `FeedbackBox` itself, here after the cancel (`BillingProvider`'s `onChange` names it):
+
+```tsx
+const [left, setLeft] = useState<string | null>(null)
+<BillingProvider client={billing} onChange={(c) => c.type === "subscription.canceled" && setLeft(c.subscriptionId)}>
+  <AccountBilling />
+</BillingProvider>
+{left && <FeedbackBox key={left} client={inbox} prompt="cancellation"
+  subject={{ system: "openrails", type: "subscription", id: left }} onSubmitted={() => setLeft(null)} />}
+```
 
 ## Staff administration
 

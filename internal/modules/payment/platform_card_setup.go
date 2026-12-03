@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -28,7 +27,7 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 	token := strings.TrimSpace(req.Token)
 	collectedID, err := uuid.Parse(token)
 	if err != nil || collectedID == uuid.Nil || req.Card != nil || req.PSPID.IsZero() {
-		return SavedCard{}, ErrCollectionAttemptValidation
+		return SavedCard{}, ErrCollectionValidation
 	}
 	token = collectedID.String()
 	mid, err := merchant.Require(ctx)
@@ -54,15 +53,15 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 	if !db.IsNotFound(err) {
 		return SavedCard{}, err
 	}
-	if posture := (controls.View{DB: d}).Posture(ctx, mid.UUID()); posture.ReadOnly() {
-		return SavedCard{}, ProviderWritesDisabled(posture.Reason)
+	if err := refuseWhileReadOnly(ctx, d, mid.UUID()); err != nil {
+		return SavedCard{}, err
 	}
 	cfg, proxy, bt, err := s.CustodianSaleService.basisTheory(ctx, req.PSPID.UUID())
 	if err != nil {
 		return SavedCard{}, err
 	}
 	if cfg.Custody.Custodian != models.CustodianPlatform && cfg.Custody.Custodian != models.CustodianBasisTheory {
-		return SavedCard{}, ErrCollectionAttemptValidation
+		return SavedCard{}, ErrCollectionValidation
 	}
 
 	// The token's fixed ID recovers a conversion even after BT's idempotency
@@ -96,15 +95,15 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 		return SavedCard{}, err
 	}
 	if saved.ID != id.String() || saved.Type != "card" || saved.TenantID != cfg.Custody.AccountID || cfg.Custody.Container != "" && (len(saved.Containers) != 1 || saved.Containers[0] != cfg.Custody.Container) || saved.Metadata["customer_id"] != customer.String() || saved.Metadata["psp_id"] != req.PSPID.String() || saved.Metadata["account_id"] != cfg.Scope.AccountID || saved.Metadata["verification_id"] == "" {
-		return SavedCard{}, ErrCollectionAttemptConflict
+		return SavedCard{}, ErrCollectionConflict
 	}
 	if saved.Card == nil || saved.Card.Last4 == "" || saved.Card.ExpirationMonth < 1 || saved.Card.ExpirationMonth > 12 || saved.Card.ExpirationYear < 2000 {
 		return SavedCard{}, errors.New("platform vault returned incomplete card details")
 	}
 	now := s.now().UTC()
-	method := &models.PaymentMethod{ID: id, Status: paymentmethods.StatusActive, CustomerID: customer, Rail: models.RailNMI, Custodian: cfg.Custody.Custodian, CustodianID: &custody,
+	method := &models.PaymentMethod{ID: id, Status: paymentmethods.StatusActive, CustomerID: customer, Rail: models.RailNMI, Custodian: cfg.Custody.Custodian, CustodianID: custody,
 		RailMethodRef: saved.ID, Fingerprint: saved.Fingerprint, ChargeVia: nmiproxy.ViaPANProxy, CreatedAt: now, UpdatedAt: now,
-		Card: models.ParseCard(saved.Card.Brand, saved.Card.Last4, ""), Metadata: paymentmethods.MergeBillingDetails(nil, req.BillingDetails)}
+		Card: models.ParseCard(saved.Card.Brand, saved.Card.Last4, ""), BillingDetails: models.NormalizeBillingDetails(req.BillingDetails)}
 	method.Card.ExpMonth, method.Card.ExpYear = saved.Card.ExpirationMonth, saved.Card.ExpirationYear
 	result := SavedCard{Method: method}
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -146,7 +145,7 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 
 func platformSetupResult(row gen.BillingPaymentMethod, customer uuid.UUID) (SavedCard, error) {
 	if row.CustomerID != customer {
-		return SavedCard{}, ErrCollectionAttemptConflict
+		return SavedCard{}, ErrCollectionConflict
 	}
 	if !paymentmethods.Chargeable(row) {
 		return SavedCard{}, ErrPaymentMethodStale

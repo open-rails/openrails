@@ -91,12 +91,11 @@ func ledgerFootprint(t *testing.T, a *authorityWorld) string {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 		out = append(out, table+"="+strconv.FormatInt(n, 10))
 	}
-	var logged, versions int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+" WHERE merchant_id = $1 AND action <> 'parked'", a.alpha.MerchantID().UUID()).Scan(&logged))
+	var versions int64
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(row_version), 0) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&versions))
 	var controls string
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT writes || '/' || rebills_held || '/' || destructive_armed FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id = $1", a.alpha.MerchantID().UUID()).Scan(&controls))
-	return strings.Join(append(out, "operation_log="+strconv.FormatInt(logged, 10), "row_versions="+strconv.FormatInt(versions, 10), "controls="+controls), " ")
+	return strings.Join(append(out, "row_versions="+strconv.FormatInt(versions, 10), "controls="+controls), " ")
 }
 
 // providerWrites counts what NMI was asked to change: sales attempted, and
@@ -361,13 +360,20 @@ func (w *pendingWorld) decide(t *testing.T, decision string, params billing.Pend
 	return status, out, raw
 }
 
-// pendingDecisionEntries counts the operations-history entries of one action of an intent.
-func pendingDecisionEntries(t *testing.T, a *authorityWorld, intent billing.ProviderIntentID, action string) int {
+// pendingDecision is what an intent records of a person's decision: who
+// approved it and why, and its reason (a denial's who and why).
+func pendingDecision(t *testing.T, a *authorityWorld, intent billing.ProviderIntentID) (approvedBy, approvalReason, reason string) {
 	t.Helper()
-	var n int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+
-		" WHERE merchant_id = $1 AND operation_id = $2 AND action = $3", a.alpha.MerchantID().UUID(), intent.UUID(), action).Scan(&n))
-	return n
+	var by, why, last *string
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT approved_by, approval_reason, last_failure_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), intent.UUID()).Scan(&by, &why, &last))
+	deref := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	return deref(by), deref(why), deref(last)
 }
 
 func TestPendingActions(t *testing.T) {
@@ -389,7 +395,12 @@ func TestPendingActions(t *testing.T) {
 		require.Len(t, out.Decided, 1)
 		require.NotNil(t, out.Decided[0].ApprovedBy)
 		require.Empty(t, out.Decided[0].Blockers, "approved, writes limited hold it no more")
-		require.Equal(t, 1, pendingDecisionEntries(t, w.a, alice.ID, "approved"), "the approval is in the operations history")
+		require.NotNil(t, out.Decided[0].ApprovalReason)
+		require.Equal(t, "reviewed: the customer renews", *out.Decided[0].ApprovalReason)
+		by, why, _ := pendingDecision(t, w.a, alice.ID)
+		require.Equal(t, *out.Decided[0].ApprovedBy, by)
+		require.True(t, strings.HasPrefix(by, "staff:"), by)
+		require.Equal(t, "reviewed: the customer renews", why, "the intent records who approved it and why")
 		wakeOperations(t, w.fleet)
 		require.Eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "under limited writes the approved renewal runs at once")
 		subscriptionState(t, w.a, w.alice.ID, "active")
@@ -401,6 +412,8 @@ func TestPendingActions(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Empty(t, out.Decided, "a decided action is not decided twice")
 		require.Len(t, out.Skipped, 1)
+		_, why, _ = pendingDecision(t, w.a, alice.ID)
+		require.Equal(t, "reviewed: the customer renews", why, "nor is its reason replaced")
 
 		filter := &billing.PendingActionFilter{Type: "manual_rebill"}
 		status, out, raw = w.decide(t, "deny", billing.PendingActionDecisionParams{Filter: filter, Reason: "legacy schedule", DryRun: true})
@@ -416,7 +429,9 @@ func TestPendingActions(t *testing.T) {
 		require.Len(t, out.Decided, 1)
 		require.Equal(t, recovery.ID, out.Decided[0].ID)
 		require.Equal(t, billing.ProviderIntentSuperseded, out.Decided[0].Status, "denied, it never runs")
-		require.Equal(t, 1, pendingDecisionEntries(t, w.a, recovery.ID, "canceled"))
+		by, why, reason := pendingDecision(t, w.a, recovery.ID)
+		require.Empty(t, by+why, "a denial is no approval")
+		require.True(t, strings.HasPrefix(reason, "canceled by ") && strings.HasSuffix(reason, ": legacy schedule"), "the denial names who and why: %s", reason)
 		setPosture(t, w.a, "full")
 		wakeOperations(t, w.fleet)
 		settleOperations(t, w.fleet)

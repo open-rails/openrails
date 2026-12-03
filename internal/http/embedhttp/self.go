@@ -48,7 +48,7 @@ func wrapCustomerRoutes(logger *slog.Logger, rt *app.Runtime, mux *router.Table,
 			middleware.WithRoutePath(entry.Path),
 			middleware.RecoverHTTP(logger),
 			middleware.SecurityHeadersHTTP(),
-			// #765: this handler's entire surface is browser tier — always the
+			// This handler's entire surface is browser tier — always the
 			// static permissive `*` grant, no per-request source.
 			middleware.PermissiveCORSHTTP(middleware.AllRequests, credentials),
 			middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes),
@@ -82,7 +82,7 @@ func ProviderRoutesForRuntime(rt *app.Runtime, override *routesurface.ProviderRo
 	return r
 }
 
-// armedProviderRoutes derives the route surface from mid's armed PSPs (#775) — the mount-time analogue of the per-request DB fallback
+// armedProviderRoutes derives the route surface from mid's armed PSPs — the mount-time analogue of the per-request DB fallback
 // railConfigured / effectiveSolanaRailConfig use. This runs ONCE at
 // handler-assembly time (not per request), so one query per rail is not a hot
 // path concern.

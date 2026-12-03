@@ -9,10 +9,10 @@ import type {
   LinkPSPImportParams,
   ListPage,
   PSPImport,
+  PSPImportPlan,
   PSPImportRecord,
-  ParkedSubscription,
   Price,
-  ProviderCatalogObject,
+  ProviderCatalogPrice,
   ProviderRead,
   ProviderReadRequest,
   CreateProviderReadParams,
@@ -28,27 +28,13 @@ export interface PSPImportRecordFilters {
   kind?: PSPImportRecord["kind"]
 }
 
-// One PSP's observed catalog. import keeps the prices that import's staged
-// subscriptions name, each with their count.
+// One PSP's prices, read from the provider on each call.
 export interface ProviderCatalogFilters {
   psp: string
-  kind?: ProviderCatalogObject["kind"]
   mapped?: boolean
-  retired?: boolean
-  import?: string
 }
 
-// price_ref, with psp, is one provider plan: an unmapped plan's issue lists
-// the subscriptions it parks.
-export interface ParkedFilters {
-  psp?: string
-  reason?: ParkedSubscription["reason"]
-  price_ref?: string
-  released?: boolean
-}
-
-// PSP imports, the observed provider catalog and parked subscriptions: the
-// pull, its mapping and what webhooks could not land.
+// PSP imports and the PSPs' own prices: the pull and its mapping.
 export function createImportEndpoints(client: AdminClient) {
   const { api } = client
 
@@ -108,28 +94,31 @@ export function createImportEndpoints(client: AdminClient) {
       method: "POST",
     })
 
+  // listPSPImportPlans is the plans an import's subscriptions name, from
+  // what it staged.
+  const listPSPImportPlans = (
+    id: string,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<PSPImportPlan>>(
+      `/merchant/psp-imports/${encodeURIComponent(id)}/plans`,
+      { query: { ...page }, signal }
+    )
+
+  // listProviderCatalog reads the PSP's prices from its provider now.
   const listProviderCatalog = (
     filters: ProviderCatalogFilters,
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<ProviderCatalogObject>>("/merchant/provider-catalog", {
+    api<ListPage<ProviderCatalogPrice>>("/merchant/provider-catalog", {
       query: { ...filters, ...page },
       signal,
     })
 
   const createProviderPrice = (params: CreateProviderPriceParams) =>
     api<Price>("/catalog/provider-prices", { method: "POST", body: params })
-
-  const listParkedSubscriptions = (
-    filters: ParkedFilters,
-    page: PageRequest,
-    signal?: AbortSignal
-  ) =>
-    api<ListPage<ParkedSubscription>>("/merchant/parked-subscriptions", {
-      query: { ...filters, ...page },
-      signal,
-    })
 
   // listProviderReads is how far each PSP is read at its provider.
   const listProviderReads = (signal?: AbortSignal) =>
@@ -159,9 +148,9 @@ export function createImportEndpoints(client: AdminClient) {
     listPSPImportRecords,
     linkPSPImport,
     applyPSPImport,
+    listPSPImportPlans,
     listProviderCatalog,
     createProviderPrice,
-    listParkedSubscriptions,
     listProviderReads,
     createProviderRead,
     customersByIds,

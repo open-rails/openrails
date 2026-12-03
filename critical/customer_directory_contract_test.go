@@ -7,13 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
@@ -147,20 +144,6 @@ func TestCustomerDirectory(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, customer.Contact)
 		require.Equal(t, "Preserved", *customer.Contact.Name)
-		// The embedded copied-directory profile has its distinct revocable provisioning token.
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
-		require.NoError(t, err)
-		status, raw = a.request(t, "POST", "/v1/app/scim/v2/Users", provisioner.Token, input)
-		require.Equal(t, 201, status, string(raw))
-		status, raw = a.request(t, "GET", "/v1/admin/customers", provisioner.Token, nil)
-		require.Contains(t, []int{401, 403}, status, string(raw))
-		require.NoError(t, a.alphaRemote.DeleteProvisioningToken(t.Context(), provisioner.ID))
-		status, raw = a.request(t, "DELETE", "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
-		require.Equal(t, 401, status, string(raw))
-		stored, err := a.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
-		require.NoError(t, err)
-		require.Equal(t, "Preserved", *stored.Contact.Name)
 	})
 	t.Run("OR-J07-S10/a-search-finds-the-merchants-customers-past-people-who-are-not", func(t *testing.T) {
 		a := newAuthorityWorld(t)
@@ -190,14 +173,9 @@ func TestCustomerDirectory(t *testing.T) {
 	})
 	t.Run("OR-J07-S11/a-kept-search-lists-the-exact-match-first-then-the-newest", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
-		require.NoError(t, err)
 		named := map[billing.CustomerID]string{}
 		for _, name := range []string{"joanne", "ann", "annabel", "hannah"} {
-			id := uuid.NewString()
-			status, raw := a.request(t, "POST", scimUsers, token.Token, scimUser(id, name))
-			require.Equal(t, http.StatusCreated, status, string(raw))
-			named[billing.CustomerID(uuid.MustParse(id))] = name
+			named[keptCustomer(t, a, name)] = name
 		}
 		for limit, want := range map[int][]string{10: {"ann", "hannah", "annabel", "joanne"}, 2: {"ann", "hannah"}} {
 			found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: "ann", PageRequest: billing.PageRequest{Limit: limit}})
@@ -230,14 +208,12 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Equal(t, a.alice.Email, deref(log[0].Recipient))
 		require.Len(t, mail.to(a.alice.Email), 1)
 	})
-	t.Run("OR-J07-S13/token-claims-never-undo-a-directory-push-or-an-erasure", func(t *testing.T) {
+	t.Run("OR-J07-S13/token-claims-never-undo-an-imports-report-or-an-erasure", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
 			w.deps.UserInfo = nil
 			w.deps.Email = mail
 		})
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
-		require.NoError(t, err)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		signedIn := func(token string) *billing.CustomerContact {
 			t.Helper()
@@ -257,17 +233,16 @@ func TestCustomerDirectory(t *testing.T) {
 		contact = signedIn(a.aliceToken)
 		require.Equal(t, a.alice.Email, deref(contact.Email), "undated claims replace undated claims")
 		require.Equal(t, a.alice.Username, deref(contact.Username))
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": a.alice.ID, "userName": "alice-directory", "displayName": "Alice Directory",
-			"emails": []any{map[string]any{"value": "alice@directory.invalid", "primary": true}}}
-		status, raw := a.request(t, http.MethodPost, scimUsers, provisioner.Token, user)
-		require.Equal(t, http.StatusCreated, status, string(raw))
+		declareContact(t, a.alpha, alice, "alice-directory", "alice@directory.invalid")
 		contact = signedIn(a.aliceToken)
-		require.Equal(t, "alice@directory.invalid", deref(contact.Email), "undated claims never replace the directory's dated push")
+		require.Equal(t, "alice@directory.invalid", deref(contact.Email), "undated claims never replace an import's dated report")
 		require.Equal(t, "alice-directory", deref(contact.Username))
-		status, raw = a.request(t, http.MethodDelete, scimUsers+"/"+a.alice.ID, provisioner.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, a.alpha.EraseCustomer(t.Context(), alice))
 		contact = signedIn(a.aliceToken)
 		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "claims restore no erased contact: %+v", contact)
+		declareContact(t, a.alpha, alice, "alice-again", "alice@again.invalid")
+		contact = signedIn(a.aliceToken)
+		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "nor does a later import: %+v", contact)
 		paidExternally(t, a, alice, messageSale(t, a), "erased-claims-receipt")
 		startFleet(t, a.world)
 		log := settledMessages(t, a.world, alice, 1)
@@ -354,6 +329,43 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Len(t, found.Items, 1)
 		require.Equal(t, alice, found.Items[0].ID)
 	})
+	t.Run("OR-J07-S23/the-hosted-portal-lists-only-merchants-where-the-account-signed-in", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(w.AliceID))
+		portal := func(subject string) []string {
+			t.Helper()
+			var refs []billing.MerchantRef
+			w.command(t, map[string]any{"Op": "host-merchants-for-subject", "ID": subject}, &refs)
+			slugs := []string{}
+			for _, ref := range refs {
+				slugs = append(slugs, ref.Slug)
+			}
+			return slugs
+		}
+		signIn := func(merchant, account string) {
+			t.Helper()
+			var native struct {
+				Value string `json:"value"`
+			}
+			w.command(t, map[string]string{"Op": "native-customer-token", "Merchant": merchant, "Account": account}, &native)
+			status, raw := w.request(t, http.MethodGet, "/v1/me", native.Value, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		// Beta's staff make a customer under Alice's id; alpha's backend
+		// asserts Bob's.
+		_, err := w.beta.UpdateCustomer(t.Context(), alice, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+		var asserted billing.CustomerToken
+		w.command(t, map[string]any{"Op": "customer-token", "Merchant": "alpha", "ID": w.BobID}, &asserted)
+		status, raw := w.request(t, http.MethodGet, "/v1/me", asserted.AccessToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, portal(w.AliceID), "a merchant puts itself in no one's portal")
+		require.Empty(t, portal(w.BobID), "an assertion is not the account's own sign-in")
+		signIn("alpha", "alice")
+		require.Equal(t, []string{"alpha"}, portal(w.AliceID))
+		signIn("beta", "alice")
+		require.Equal(t, []string{"alpha", "beta"}, portal(w.AliceID), "once she signs in there, beta is hers")
+	})
 	t.Run("OR-J07-S16/a-live-directory-names-the-customers-it-holds-and-the-merchants-copy-the-rest", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -363,8 +375,8 @@ func TestCustomerDirectory(t *testing.T) {
 			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "declared-" + id.String()}})
 			require.NoError(t, err)
 		}
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), alice, "stale-"+tag, "stale-"+tag+"@declared.invalid")
+		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		declareContact(t, a.alpha, alice, "stale-"+tag, "stale-"+tag+"@declared.invalid")
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			named, err := client.GetCustomer(t.Context(), carol)
 			require.NoError(t, err)
@@ -418,7 +430,7 @@ func TestCustomerDirectory(t *testing.T) {
 			_, err := client.UpdateCustomer(t.Context(), alice, settings)
 			require.NoError(t, err)
 		}
-		declareContact(t, w.pool, w.schema, w.Merchants["beta"].ID, alice, record, record+"@beta.invalid")
+		declareContact(t, w.beta, alice, record, record+"@beta.invalid")
 		declared, err := w.beta.GetCustomer(t.Context(), alice)
 		require.NoError(t, err)
 		require.NotNil(t, declared.Contact, "beta's own declaration names its customer")
@@ -450,44 +462,32 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Equal(t, email, deref(hers.Contact.Email))
 		require.Empty(t, search(w.beta, record), "a copy her account replaced finds her no more")
 	})
-	t.Run("OR-J07-S04/live-host-directory-exposes-no-copied-write-authority", func(t *testing.T) {
-		a := newAuthorityWorld(t)
-		id := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "live-directory"}})
-		require.NoError(t, err)
-		customer, err := a.alphaRemote.GetCustomer(t.Context(), id)
-		require.NoError(t, err)
-		require.NotNil(t, customer.Contact)
-		require.Equal(t, a.alice.Username, *customer.Contact.Username)
-		for _, path := range []string{"/v1/app/scim/v2/Users", "/v1/merchant/provisioning-tokens"} {
-			status, raw := a.request(t, "POST", path, a.alphaKey.Secret, map[string]any{"externalId": id.String(), "userName": "attacker", "name": "copied"})
-			require.Equal(t, 404, status, string(raw))
+	t.Run("OR-J07-S04/an-embedded-host-serves-no-scim-of-its-own", func(t *testing.T) {
+		// With or without the host's directory, a customer's contact comes
+		// from Deps.UserInfo or the kept copy, never a push to OpenRails.
+		for _, profile := range []func(*world){nil, func(w *world) { w.deps.UserInfo = nil }} {
+			var a *authorityWorld
+			if profile == nil {
+				a = newAuthorityWorld(t)
+			} else {
+				a = newAuthorityWorld(t, profile)
+			}
+			for _, path := range []string{"/v1/app/scim/v2/Users", "/v1/merchant/provisioning-tokens"} {
+				status, raw := a.request(t, "POST", path, a.alphaKey.Secret, map[string]any{"externalId": uuid.NewString(), "userName": "pushed"})
+				require.Equal(t, http.StatusNotFound, status, path+": "+string(raw))
+			}
 		}
-		after, err := a.alphaRemote.GetCustomer(t.Context(), id)
-		require.NoError(t, err)
-		require.Equal(t, customer.Contact, after.Contact)
-		balance(t, a.alpha, id, 1000, 0, 1000)
-
-		declared := newAuthorityWorld(t, func(w *world) {
-			declaration := cfgMerchant(w.cfg, "alpha")
-			declaration.Secrets.SCIMToken = "scim-" + strings.ReplaceAll(uuid.NewString()+uuid.NewString(), "-", "")
-			setCfgMerchant(&w.cfg, "alpha", declaration)
-		})
-		_, _ = declared.alpha.GetMerchantConfiguration(t.Context())
-		require.Eventually(t, func() bool {
-			return strings.Contains(configurationRefusal(declared.engine), "merchants.alpha.merchant: secrets.scim_token")
-		}, 10*time.Second, 50*time.Millisecond)
 	})
 
 }
 
-// declareContact keeps a merchant's declared contact for its customer, as a
-// book's declared customer lands it; an empty value is none.
-func declareContact(t *testing.T, pool *pgxpool.Pool, schema string, merchant billing.MerchantID, customer billing.CustomerID, username, email string) {
+// declareContact lands the contact a book declares for customer
+// (ImportBilling, DeclaredCustomer.Contact), ensuring the customer; an empty
+// value keeps the kept one.
+func declareContact(t *testing.T, client *openrails.Client, customer billing.CustomerID, username, email string) {
 	t.Helper()
-	result, err := pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{schema, "customers"}.Sanitize()+
-		" SET contact_email = NULLIF($3, ''), contact_user_name = NULLIF($4, ''), contact_directory_updated_at = now(), contact_updated_at = now() WHERE merchant_id = $1 AND id = $2",
-		merchant.UUID(), customer.UUID(), email, username)
+	res, err := client.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: time.Now().UTC(),
+		Customers: []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: username, Email: email}}}})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, result.RowsAffected())
+	require.Empty(t, res.Reasons, "the book lands the contact")
 }

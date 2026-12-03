@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -93,12 +94,8 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		Rail:                  string(s.Rail),
 		RailSubscriptionID:    s.RailSubscriptionID,
 		CollectionPolicy:      string(s.CollectionPolicy),
+		CardSubscription:      CardSubscription(s),
 		PaymentMethodID:       s.PaymentMethodID,
-		LastRetryAt:           s.LastRetryAt,
-		RetryAttempts:         models.IntPtrTo32(s.RetryAttempts),
-		NextRetryAt:           s.NextRetryAt,
-		GraceEndsAt:           s.GraceEndsAt,
-		CancelFeedback:        s.CancelFeedback,
 		CancelType:            cancelType,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
@@ -157,8 +154,8 @@ func (r *SubscriptionRepo) ReplaceForTierChange(ctx context.Context, oldSub, new
 	})
 }
 
-// UpdateAt saves s; a change that clears the state a notice follows
-// withdraws it in the same transaction.
+// UpdateAt saves s; a change that clears the state a notice follows records
+// the notice's resolution in the same transaction.
 func (r *SubscriptionRepo) UpdateAt(ctx context.Context, s *models.Subscription, now time.Time) error {
 	cleared, err := subscriptionNoticesCleared(ctx, r.db, s)
 	if err != nil {
@@ -172,7 +169,7 @@ func (r *SubscriptionRepo) UpdateAt(ctx context.Context, s *models.Subscription,
 		if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil {
 			return err
 		}
-		return WithdrawSubscriptionPaymentNotices(ctx, txdb, s.CustomerID, cleared)
+		return notificationinbox.Resolve(ctx, txdb.Gen(ctx), s.CustomerID, s.UpdatedAt, cleared...)
 	})
 }
 
@@ -222,13 +219,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		Rail:                  string(s.Rail),
 		RailSubscriptionID:    s.RailSubscriptionID,
 		PaymentMethodID:       s.PaymentMethodID,
-		LastRetryAt:           s.LastRetryAt,
-		RetryAttempts:         models.IntPtrTo32(s.RetryAttempts),
-		TransientRetries:      *models.IntPtrTo32(&s.TransientRetries),
-		NextRetryAt:           s.NextRetryAt,
-		GraceEndsAt:           s.GraceEndsAt,
-		RetryAdvisedAt:        s.RetryAdvisedAt,
-		CancelFeedback:        s.CancelFeedback,
 		CancelType:            cancelType,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
@@ -236,8 +226,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		Quantity:              models.IntPtrTo32(s.Quantity),
 		UpdatedAt:             s.UpdatedAt,
 		ExpectedVersion:       s.RowVersion,
-		DunningPolicy:         s.DunningPolicy,
-		ResumedAt:             s.ResumedAt,
 	}
 	by := subscriptionlog.By(ctx, s.HistoryDecision())
 	by.ProviderEnd, by.CancelReason = providerEnded, s.CancelReason()
@@ -274,6 +262,9 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 					return fmt.Errorf("resolve held outcome of %s: %w", s.ID, err)
 				}
 			}
+		}
+		if err := closeLeftCase(ctx, r.db, s); err != nil {
+			return err
 		}
 		stopped := s.StoppedBilling()
 		s.LifecycleRev++
@@ -921,31 +912,14 @@ type DueDunningCursor struct {
 	ID    uuid.UUID
 }
 
-// DueDunningCursorOf is the cursor after sub: the instant it came due, as
-// ListDueDunningSubscriptions orders it.
-func DueDunningCursorOf(sub *models.Subscription) DueDunningCursor {
-	due := sub.NextRetryAt
-	switch {
-	case sub.Status == models.StatusAwaitingMethod, sub.Status == models.StatusPastDue && sub.NextRetryAt == nil:
-		due = sub.GraceEndsAt
-	case sub.CollectionPolicy == models.CollectionPolicyEngine && sub.Status == models.StatusActive:
-		due = sub.CurrentPeriodEndsAt
-	}
-	var at time.Time
-	if due != nil {
-		at = *due
-	}
-	return DueDunningCursor{DueAt: at, ID: sub.ID}
-}
-
 // ListDueDunningSubscriptions returns one page of the merchant's due dunning
 // work after the cursor (nil: from the start), with Price and PaymentMethod
-// attached. includeEngine adds engine memberships whose wait for a card ended
-// and engine renewals due for admission.
-func (r *SubscriptionRepo) ListDueDunningSubscriptions(ctx context.Context, rails []string, now time.Time, includeEngine bool, after *DueDunningCursor) ([]models.Subscription, error) {
+// attached, and the cursor after it. includeEngine adds engine memberships
+// whose wait for a card ended and engine renewals due for admission.
+func (r *SubscriptionRepo) ListDueDunningSubscriptions(ctx context.Context, rails []string, now time.Time, includeEngine bool, after *DueDunningCursor) ([]models.Subscription, DueDunningCursor, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
-		return nil, scopeErr
+		return nil, DueDunningCursor{}, scopeErr
 	}
 	params := gen.ListDueDunningSubscriptionsParams{
 		IncludeEngine: includeEngine,
@@ -958,18 +932,23 @@ func (r *SubscriptionRepo) ListDueDunningSubscriptions(ctx context.Context, rail
 		params.AfterDueAt, params.AfterID = &after.DueAt, after.ID
 	}
 	rows, err := r.db.Gen(ctx).ListDueDunningSubscriptions(ctx, params)
-	if err != nil {
-		return nil, err
+	if err != nil || len(rows) == 0 {
+		return nil, DueDunningCursor{}, err
 	}
-	subs, err := r.manyWithDetails(ctx, rows)
+	subRows := make([]gen.BillingSubscription, len(rows))
+	for i, row := range rows {
+		subRows[i] = row.BillingSubscription
+	}
+	subs, err := r.manyWithDetails(ctx, subRows)
 	if err != nil {
-		return nil, err
+		return nil, DueDunningCursor{}, err
 	}
 	out := make([]models.Subscription, 0, len(subs))
 	for _, s := range subs {
 		out = append(out, *s)
 	}
-	return out, nil
+	last := rows[len(rows)-1]
+	return out, DueDunningCursor{DueAt: last.DueAt, ID: last.BillingSubscription.ID}, nil
 }
 
 // ListDueResumedSubscriptions is one page of the merchant's resumed dunning
@@ -999,10 +978,8 @@ func decidedParams(p gen.UpdateSubscriptionAtParams, rev int64) gen.UpdateSubscr
 		ID: p.ID, PriceID: p.PriceID, ProductID: p.ProductID, AccessDurationHoursSnapshot: p.AccessDurationHoursSnapshot, ProviderAccessDefaultSnapshot: p.ProviderAccessDefaultSnapshot, Status: p.Status,
 		StartedAt: p.StartedAt, EndedAt: p.EndedAt, CurrentPeriodStartsAt: p.CurrentPeriodStartsAt, CurrentPeriodEndsAt: p.CurrentPeriodEndsAt,
 		Rail: p.Rail, RailSubscriptionID: p.RailSubscriptionID, PaymentMethodID: p.PaymentMethodID,
-		LastRetryAt: p.LastRetryAt, RetryAttempts: p.RetryAttempts, TransientRetries: p.TransientRetries, NextRetryAt: p.NextRetryAt,
-		GraceEndsAt: p.GraceEndsAt, RetryAdvisedAt: p.RetryAdvisedAt, CancelFeedback: p.CancelFeedback, CancelType: p.CancelType, CanceledAt: p.CanceledAt,
+		CancelType: p.CancelType, CanceledAt: p.CanceledAt,
 		DeletionScheduledAt: p.DeletionScheduledAt, GatewayResponse: p.GatewayResponse, Quantity: p.Quantity,
-		UpdatedAt: p.UpdatedAt, MerchantID: p.MerchantID, ExpectedRev: rev, ExpectedVersion: p.ExpectedVersion, DunningPolicy: p.DunningPolicy,
-		ResumedAt: p.ResumedAt,
+		UpdatedAt: p.UpdatedAt, MerchantID: p.MerchantID, ExpectedRev: rev, ExpectedVersion: p.ExpectedVersion,
 	}
 }

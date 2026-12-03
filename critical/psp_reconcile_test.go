@@ -62,7 +62,7 @@ func TestPSPReconcile(t *testing.T) {
 		iw := newImportWorld(t, "nmi")
 		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
 		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		iw.premium(t, "gold")
+		prices := iw.premium(t, "gold")
 		var schedules []string
 		for range 12 {
 			u := authtest.NewUser(t, iw.auth)
@@ -84,9 +84,9 @@ func TestPSPReconcile(t *testing.T) {
 		require.NoError(t, err)
 		got := iw.awaitFailed(t, imp.ID)
 		require.Equal(t, billing.PSPImportRosterImplausible, *got.ErrorCode, "%v", got.Error)
-		objects := iw.catalog(t, billing.ProviderCatalogListParams{PSP: "nmi"})
-		require.Nil(t, objects["price:gold"].DeletedAt, "an implausible roster marks no plan gone")
-		require.NotContains(t, objects, "price:foreign", "nor records the other account's")
+		gold, err := iw.alpha.GetPrice(t.Context(), prices["gold"].ID)
+		require.NoError(t, err)
+		require.False(t, gold.Provider.Retired, "an implausible roster flags no bound plan")
 		recs := iw.records(t, first.ID)
 		for _, s := range schedules {
 			require.Equal(t, billing.PSPImportRead, recs[s].State, "an implausible roster takes no record into its import")

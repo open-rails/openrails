@@ -28,8 +28,6 @@ export type OpenRailsErrorCode =
   | "catalog_revision_conflict"
   | "checkout_session_not_expirable"
   | "checkout_session_not_payable"
-  | "collection_attempt_closed"
-  | "collection_attempt_expired"
   | "consumption_not_found"
   | "credential_expired"
   | "credential_revoked"
@@ -233,8 +231,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
   checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or its payment is processing." },
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired." },
-  collection_attempt_closed: { status: 409, type: "invalid_request_error", meaning: "The collection attempt already completed or was canceled." },
-  collection_attempt_expired: { status: 410, type: "invalid_request_error", meaning: "The collection attempt expired before it was paid." },
   consumption_not_found: { status: 404, type: "invalid_request_error", meaning: "No consumption has this id." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
@@ -338,8 +334,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   product_tier_group_conflict: { status: 409, type: "invalid_request_error", meaning: "A customer holds live subscriptions to more than one product of the tier group." },
   product_tier_group_in_use: { status: 409, type: "invalid_request_error", meaning: "The tier group cannot change while a subscription has a plan change in flight." },
   provider_outcome_unknown: { status: 409, type: "api_error", meaning: "The provider did not confirm the outcome; read the resource before retrying." },
-  provider_price_unreadable: { status: 502, type: "api_error", meaning: "The provider did not answer for the provider price's terms; retry." },
-  provider_writes_disabled: { status: 503, type: "api_error", meaning: "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)." },
+  provider_price_unreadable: { status: 502, type: "api_error", meaning: "The provider did not answer for its prices or a price's terms; retry." },
+  provider_writes_disabled: { status: 503, type: "api_error", meaning: "Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture." },
   provider_writes_held: { status: 409, type: "invalid_request_error", meaning: "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open." },
   psp_claim_requires_proof: { status: 403, type: "authorization_error", meaning: "Claiming a provider account needs credentials that prove control of it." },
   psp_credentials_rejected: { status: 400, type: "invalid_request_error", meaning: "The provider rejected the credentials, or answered that they are not in the PSP's declared environment." },

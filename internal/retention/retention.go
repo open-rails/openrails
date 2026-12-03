@@ -25,25 +25,23 @@ const (
 	EventLog = 90 * Day
 	// SubscriptionChanges keeps a subscription's change log 25 months.
 	SubscriptionChanges = 761 * Day
-	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) and an
-	// operation log entry 25 months.
+	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) 25
+	// months.
 	ProviderWrites = 761 * Day
 	// PaymentAttempts keeps payment attempts, and so the renewals they make,
 	// and NMI history months 25 months.
 	PaymentAttempts = 761 * Day
-	// ExpiredCollectionAttempts keeps a collection attempt that expired without
-	// reaching a provider 90 days past its expiry.
-	ExpiredCollectionAttempts = 90 * Day
+	// AbandonedCollections keeps a Stripe page or Solana wallet collection
+	// (AbandonedCollectionTypes) that expired with nothing paid 90 days past
+	// its expiry.
+	AbandonedCollections = 90 * Day
 	// AbandonedCheckouts keeps an expired checkout session with no payment and
-	// no collection attempt 397 days past its expiry: the checkout funnel
+	// no collection 397 days past its expiry: the checkout funnel
 	// compares a month with the same month a year before.
 	AbandonedCheckouts = 397 * Day
 	// MetricCounters keeps a daily webhook-health count 13 months: a month is
 	// compared with a year before.
 	MetricCounters = 397 * Day
-	// OrphanState keeps the deployment-global lease of a periodic kind no
-	// fleet has scheduled for 30 days.
-	OrphanState = 30 * Day
 	// LimitWindows keeps a first-use window's start a day past its end:
 	// nothing reads a window once it is over (late usage counts toward no
 	// window that ended), and the day covers clock skew between OpenRails and
@@ -65,8 +63,10 @@ const (
 	// ResolvedFindings keeps a resolved reconciliation finding 12 months past
 	// its resolution and its last sighting.
 	ResolvedFindings = 366 * Day
-	// ReleasedParks keeps a released park 90 days past its release.
-	ReleasedParks = 90 * Day
+	// KeptFacts keeps a provider event's or charge's body an orphan record
+	// holds for its cause 540 days past its last sighting, the longest card
+	// network dispute window; placing it drops it at once.
+	KeptFacts = 540 * Day
 	// CustomerMessages keeps delivery records for two years for processor case review.
 	CustomerMessages = 731 * Day
 )
@@ -82,6 +82,14 @@ func Days(period time.Duration) int32 {
 	}
 	return int32(days)
 }
+
+// AbandonedCollectionTypes are the waiting collections that, expired with
+// nothing paid, can no longer take money: a Stripe Checkout Session closes
+// with its page, and a Solana reference stops being watched. A CCBill
+// FlexForm link never expires, so its collection is kept for a sale on it.
+// provider_intents_abandoned_idx and DeleteAbandonedCollectionsBefore list the
+// same types.
+var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 
 // OutboxIntentTypes are the provider intents that only carried an instruction
 // to a provider: once finished, nothing reads them back, and they are deleted

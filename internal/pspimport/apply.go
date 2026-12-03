@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingimport"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -28,7 +30,8 @@ const applyCustomers = 50
 // subscriptions on the provider prices mapping their plans, ended ones as the
 // provider ended them. Their history is read from the provider afterwards
 // (psp_reads). A book the import refuses is retried one customer at a time,
-// so one customer's refusal blocks only its own records.
+// so one customer's refusal blocks only its own records. What did not land
+// becomes orphans of its causes (handOff).
 func (im *Importer) Apply(ctx context.Context, id billing.PSPImportID) error {
 	row, err := im.row(ctx, id)
 	if err != nil || row.Status != string(billing.PSPImportApplying) {
@@ -64,7 +67,14 @@ func (im *Importer) Apply(ctx context.Context, id billing.PSPImportID) error {
 		}
 		after = customers[len(customers)-1]
 	}
-	return im.DB.Gen(ctx).SetPSPImportApplied(ctx, gen.SetPSPImportAppliedParams{MerchantID: row.MerchantID, ID: row.ID, AppliedAt: im.now()})
+	// Applied, its review queue hands what did not land to its orphans.
+	return im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := im.DB.NewWithPgxTx(tx)
+		if err := d.Gen(ctx).SetPSPImportApplied(ctx, gen.SetPSPImportAppliedParams{MerchantID: row.MerchantID, ID: row.ID, AppliedAt: im.now()}); err != nil {
+			return err
+		}
+		return im.handOff(ctx, d, row)
+	})
 }
 
 // priceTerms are a provider price and the terms it caches.
@@ -111,7 +121,7 @@ func (im *Importer) providerPrices(ctx context.Context, row gen.BillingImport) (
 		return nil, recurring, nil
 	}
 	out := map[string]priceTerms{}
-	plans, err := im.DB.Gen(ctx).ListPSPImportPlans(ctx, gen.ListPSPImportPlansParams{MerchantID: row.MerchantID, ImportID: row.ID})
+	plans, err := im.DB.Gen(ctx).ListPSPImportLinkedPlans(ctx, gen.ListPSPImportLinkedPlansParams{MerchantID: row.MerchantID, ImportID: row.ID})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -193,7 +203,7 @@ func (l *lander) land(ctx context.Context, groups []customerGroup) error {
 		for _, g := range groups {
 			for _, r := range g.records {
 				if r.State == string(billing.PSPImportLinked) {
-					blocked[r.ID] = "the book refused this customer: " + refusal.Error()
+					blocked[r.ID] = blockedRecord{customer: g.customer, reason: "the book refused this customer: " + refusal.Error()}
 				}
 			}
 		}
@@ -213,12 +223,12 @@ func (l *lander) land(ctx context.Context, groups []customerGroup) error {
 // declare is the book of the groups' linked records: each customer's cards
 // and customer object at the PSP, and its subscriptions. blocked says why a
 // subscription is not in it.
-func (l *lander) declare(groups []customerGroup) (billing.DeclaredBilling, []uuid.UUID, map[uuid.UUID]string, error) {
+func (l *lander) declare(groups []customerGroup) (billing.DeclaredBilling, []uuid.UUID, map[uuid.UUID]blockedRecord, error) {
 	pspID := billing.PSPID(l.scope.ID)
 	psp := billing.PSPRef{ID: &pspID}
 	book := billing.DeclaredBilling{AsOf: l.asOf, DefaultPSP: psp}
 	var customers []uuid.UUID
-	blocked := map[uuid.UUID]string{}
+	blocked := map[uuid.UUID]blockedRecord{}
 	for _, g := range groups {
 		customer := billing.CustomerID(g.customer)
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
@@ -247,7 +257,7 @@ func (l *lander) declare(groups []customerGroup) (billing.DeclaredBilling, []uui
 					return book, nil, nil, err
 				}
 				if reason != "" {
-					blocked[r.ID] = reason
+					blocked[r.ID] = blockedRecord{customer: g.customer, reason: reason}
 					continue
 				}
 				book.Subscriptions = append(book.Subscriptions, sub)
@@ -356,17 +366,25 @@ func providerCancelType(kind string) billing.CancelType {
 	return ""
 }
 
+// blockedRecord is a linked record that did not land: its customer, kept so
+// that clearing its cause (a plan mapped) makes it linked again, and why.
+type blockedRecord struct {
+	customer uuid.UUID
+	reason   string
+}
+
 // writeBlocked records why linked records did not land.
-func (im *Importer) writeBlocked(ctx context.Context, row gen.BillingImport, blocked map[uuid.UUID]string) error {
+func (im *Importer) writeBlocked(ctx context.Context, row gen.BillingImport, blocked map[uuid.UUID]blockedRecord) error {
 	if len(blocked) == 0 {
 		return nil
 	}
 	p := gen.SetPSPImportRecordLinksParams{MerchantID: row.MerchantID, ImportID: row.ID}
-	for id, reason := range blocked {
+	for id, b := range blocked {
+		reason := b.reason
 		if len(reason) > 2000 {
 			reason = reason[:2000]
 		}
-		p.Ids, p.States, p.CustomerIds = append(p.Ids, id), append(p.States, string(billing.PSPImportBlocked)), append(p.CustomerIds, uuid.Nil)
+		p.Ids, p.States, p.CustomerIds = append(p.Ids, id), append(p.States, string(billing.PSPImportBlocked)), append(p.CustomerIds, b.customer)
 		p.LinkedVias, p.Reasons = append(p.LinkedVias, ""), append(p.Reasons, reason)
 	}
 	return im.DB.Gen(ctx).SetPSPImportRecordLinks(ctx, p)
@@ -458,7 +476,7 @@ func (l *lander) priceOf(r gen.BillingImportRecord, plan string, stated *statedT
 		if price, ok := l.prices[plan]; ok {
 			return price, ""
 		}
-		return priceTerms{}, fmt.Sprintf("plan %q is unmapped: map it, then link and apply again", plan)
+		return priceTerms{}, blocks.UnmappedPlanReason(plan)
 	}
 	const pick = "pick its price with LinkPSPImport prices"
 	if r.ManualPriceID != nil {

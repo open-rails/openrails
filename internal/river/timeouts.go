@@ -5,6 +5,9 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/eventnotice"
+	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/pspreads"
 
 	"github.com/riverqueue/river"
 
@@ -52,6 +55,8 @@ var kinds = map[string]time.Duration{
 	merchantconfig.TierRefreshKind:       DefaultTimeout,
 	alerting.DeliveryKind:                DefaultTimeout,
 	billingfact.SendKind:                 DefaultTimeout,
+	notice.JobKind:                       DefaultTimeout,
+	eventnotice.Kind:                     DefaultTimeout,
 	wake.Kind:                            DefaultTimeout,
 	paymentmethods.KindStoredCardRefresh: DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,
@@ -64,10 +69,12 @@ var kinds = map[string]time.Duration{
 	KindMerchantHealth:                   time.Hour,
 	KindFindingAlerts:                    DefaultTimeout,
 	KindBlockRecheck:                     DefaultTimeout,
+	KindReplicaSet:                       DefaultTimeout,
 	blocks.DueKind:                       DefaultTimeout,
+	blocks.PlaceKind:                     DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,
-	reconcile.KindPSPReads:               time.Hour,
+	pspreads.Kind:                        time.Hour,
 	reconcile.KindPSPHistory:             time.Hour,
 	reconcile.KindPSPTransactions:        time.Hour,
 	KindStripeWebhookReconcile:           DefaultTimeout,

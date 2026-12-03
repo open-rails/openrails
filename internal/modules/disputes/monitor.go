@@ -24,9 +24,6 @@ const (
 	// FindingCustomerReview asks staff to review a customer a chargeback was
 	// filed against: only the disputed card is blocked.
 	FindingCustomerReview reconcile.FindingType = "life.disputes.customer_review"
-	// FindingUnknownCharge is a dispute or fraud warning on a charge OpenRails
-	// has no record of.
-	FindingUnknownCharge reconcile.FindingType = "life.disputes.unknown_charge"
 )
 
 // Evaluate settles the findings of psp's programs in the current month, and

@@ -44,7 +44,7 @@ const (
 	CodeInternalError          ErrorCode = "internal_error"
 	CodeServiceUnavailable     ErrorCode = "service_unavailable"
 	// CodeProviderWritesDisabled: the merchant's write posture holds its
-	// provider writes; the message names why.
+	// provider writes.
 	CodeProviderWritesDisabled ErrorCode = "provider_writes_disabled"
 	CodeIdempotencyKeyReused   ErrorCode = "idempotency_key_reused"
 	CodeIdempotencyKeyInUse    ErrorCode = "idempotency_key_in_use"
@@ -212,15 +212,13 @@ const (
 	CodeRefundFailed                   ErrorCode = "refund_failed"
 )
 
-// Pay URL and collection attempt codes.
+// Pay URL codes.
 const (
-	CodePayURLNotFound           ErrorCode = "pay_url_not_found"
-	CodePayURLExpired            ErrorCode = "pay_url_expired"
-	CodePayURLUnavailable        ErrorCode = "pay_url_unavailable"
-	CodePayURLAttemptsExhausted  ErrorCode = "pay_url_attempts_exhausted"
-	CodeEmbedOriginsRequired     ErrorCode = "embed_origins_required"
-	CodeCollectionAttemptClosed  ErrorCode = "collection_attempt_closed"
-	CodeCollectionAttemptExpired ErrorCode = "collection_attempt_expired"
+	CodePayURLNotFound          ErrorCode = "pay_url_not_found"
+	CodePayURLExpired           ErrorCode = "pay_url_expired"
+	CodePayURLUnavailable       ErrorCode = "pay_url_unavailable"
+	CodePayURLAttemptsExhausted ErrorCode = "pay_url_attempts_exhausted"
+	CodeEmbedOriginsRequired    ErrorCode = "embed_origins_required"
 )
 
 // Subscription codes.
@@ -324,7 +322,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeRateLimitExceeded, 429, limit, "Too many requests; Retry-After says when to try again."},
 	{CodeInternalError, 500, fault, "OpenRails failed; request_id identifies the failure in its logs."},
 	{CodeServiceUnavailable, 503, fault, "A dependency is temporarily unavailable; retry."},
-	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)."},
+	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture."},
 	{CodeIdempotencyKeyReused, 422, invalid, "The idempotency key already committed with different terms."},
 	{CodeIdempotencyKeyInUse, 409, invalid, "The request first sent with this Idempotency-Key is still running; retry once it finishes."},
 	{CodeInsufficientCredits, 402, card, "The customer's credit balance does not cover the operation."},
@@ -407,8 +405,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePayURLUnavailable, 400, invalid, "This deployment serves no checkout origin, or the invoice cannot take a pay URL."},
 	{CodePayURLAttemptsExhausted, 409, invalid, "The pay URL took its most card attempts; the merchant creates a new invoice."},
 	{CodeEmbedOriginsRequired, 400, invalid, "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins."},
-	{CodeCollectionAttemptClosed, 409, invalid, "The collection attempt already completed or was canceled."},
-	{CodeCollectionAttemptExpired, 410, invalid, "The collection attempt expired before it was paid."},
 
 	// Invoices.
 	{CodeAlreadyOwned, 409, invalid, "The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume."},
@@ -481,7 +477,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePriceKeyNotFound, 404, invalid, "No price holds this key."},
 	{CodePriceKeyCadenceConflict, 409, invalid, "The product's default price key is held by a price on another cadence."},
 	{CodePriceNotSellable, 400, invalid, "None of the price's methods can sell it."},
-	{CodeProviderPriceUnreadable, 502, fault, "The provider did not answer for the provider price's terms; retry."},
+	{CodeProviderPriceUnreadable, 502, fault, "The provider did not answer for its prices or a price's terms; retry."},
 	{CodeTrialUnsupportedOnRail, 400, invalid, "This rail cannot run a trial first phase."},
 	{CodeProductTierGroupConflict, 409, invalid, "A customer holds live subscriptions to more than one product of the tier group."},
 	{CodeProductTierGroupInUse, 409, invalid, "The tier group cannot change while a subscription has a plan change in flight."},

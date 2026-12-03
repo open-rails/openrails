@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
@@ -46,7 +45,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		a.clock.Advance(8 * 24 * time.Hour)
 		second := startWorkerProcess(t, a.world, nil)
 		for _, old := range jobs.Jobs {
-			job, err := queue.Insert(t.Context(), replayedOperation{Payload: old.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			job, err := queue.Insert(t.Context(), replayedOperation{Payload: old.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 			require.Eventually(t, func() bool {
 				row, err := queue.JobGet(t.Context(), job.Job.ID)
@@ -82,11 +81,11 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		a.clock.Advance(20 * time.Minute)
 		third := startWorkerProcess(t, a.world, nil)
-		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		for _, original := range jobs.Jobs {
 			for range 2 {
-				_, err := queue.Insert(t.Context(), replayedOperation{Payload: original.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+				_, err := queue.Insert(t.Context(), replayedOperation{Payload: original.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 				require.NoError(t, err)
 			}
 		}
@@ -120,6 +119,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		require.NotNil(t, revoked.Subscription)
 		require.Equal(t, billing.SubscriptionCanceled, revoked.Subscription.Status)
+		require.Equal(t, "payment agreement revoked", cancelReason(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID()), "the revoke's cancel says why on its decision")
 		object := p.core.PaymentIntent(p.effects(t)[0].Operation)
 		body := stripeNotice(t, "evt_late_after_revoke", "payment_intent.succeeded", object)
 		for range 2 {
@@ -144,7 +144,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 	t.Run("OR-J17-S05/cancel-after-paid-boundary-has-no-resume-or-new-charge", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Hour)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Cancel after purchased access ended"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
@@ -168,9 +168,9 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		due := *sub.CurrentPeriodEndsAt
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		cancel := func(reason string) {
+		cancel := func() {
 			t.Helper()
-			status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": reason})
+			status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var canceled billing.Subscription
 			require.NoError(t, json.Unmarshal(raw, &canceled))
@@ -179,7 +179,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			require.Equal(t, due, *canceled.CurrentPeriodEndsAt)
 		}
 		a.clock.Advance(4 * 24 * time.Hour)
-		cancel("Pause renewal")
+		cancel()
 		a.clock.Advance(time.Hour)
 		status, raw := a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -193,7 +193,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.True(t, held.Entitlements["nmi:member"], "renewal grace returns at the paid boundary")
 		resumedAt := a.clock.Now()
 		a.clock.Advance(time.Hour)
-		cancel("Pause renewal again")
+		cancel()
 		for _, sample := range []struct {
 			at      time.Time
 			allowed bool
@@ -211,7 +211,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		armDestructive(t, a, true)
 		fleet := startFleet(t, a.world)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond,
 			"the cancel reaches Stripe")
@@ -219,22 +219,34 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, false, stripe.Subscription(remote)["cancel_at_period_end"], "the resume reaches Stripe with the request")
 		subscriptionState(t, a, sub.ID, "active")
-		// The write is an operation of record, logged as every provider write is.
-		var operation, state string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id::text, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&operation, &state))
-		require.Equal(t, "succeeded", state)
-		var logged int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+
-			" WHERE merchant_id = $1 AND operation_id = $2::uuid", a.alpha.MerchantID().UUID(), operation).Scan(&logged))
-		require.Positive(t, logged)
+		// Each write is its intent's record: what was sent, who asked and when
+		// Stripe took it.
+		rows, err := a.pool.Query(t.Context(), "SELECT intent_type, status, origin, actor, executed_at FROM "+
+			pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type IN ('stripe_cancel_subscription', 'stripe_resume_subscription')",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NoError(t, err)
+		written := map[string]bool{}
+		for rows.Next() {
+			var kind, state, origin string
+			var actor *string
+			var executed *time.Time
+			require.NoError(t, rows.Scan(&kind, &state, &origin, &actor, &executed))
+			require.Equal(t, "succeeded", state, kind)
+			require.Equal(t, "user", origin, "%s: the member asked", kind)
+			require.NotNil(t, actor, kind)
+			require.NotEmpty(t, *actor, kind)
+			require.NotNil(t, executed, "%s: when Stripe took it", kind)
+			written[kind] = true
+		}
+		require.NoError(t, rows.Err())
+		require.Equal(t, map[string]bool{"stripe_cancel_subscription": true, "stripe_resume_subscription": true}, written)
 		// Finished, the resume was only an instruction to Stripe, as a cancel
 		// is: retention deletes it once it is older than its period.
 		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+intents+" SET updated_at = $3 WHERE merchant_id = $1 AND subscription_id = $2", a.alpha.MerchantID().UUID(), sub.ID.UUID(), a.clock.Now().Add(-800*24*time.Hour))
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+intents+" SET updated_at = $3 WHERE merchant_id = $1 AND subscription_id = $2", a.alpha.MerchantID().UUID(), sub.ID.UUID(), a.clock.Now().Add(-800*24*time.Hour))
 		require.NoError(t, err)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		rows, err := a.pool.Query(t.Context(), "SELECT intent_type FROM "+intents+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		rows, err = a.pool.Query(t.Context(), "SELECT intent_type FROM "+intents+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NoError(t, err)
 		kept, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -244,11 +256,14 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		a, accounts, sub := stripeMembership(t, func(w *world) { w.posture = "readonly" })
 		stripe := accounts.accounts["sk_test_old"].core
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodeProviderWritesDisabled))
+		require.Contains(t, string(raw), "the merchant is not taking payments right now", "the customer reads the customer-safe refusal")
+		require.NotContains(t, string(raw), "provider writes are off")
+		require.NotContains(t, string(raw), "openrails merchant writes", "staff's reason and fix are not the customer's")
 		subscriptionState(t, a, sub.ID, "canceled")
 		var resumes int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
@@ -267,7 +282,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		t.Cleanup(held.Release)
 		fleet := startFleet(t, a.world)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		select {
 		case <-held.Arrived():
@@ -278,15 +293,13 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		subscriptionState(t, a, sub.ID, "active")
-		// Waiting is no attempt: the resume is pending, unattempted and unlogged.
+		// Waiting is no attempt: the resume is pending and unattempted.
 		var state string
-		var attempts, logged int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.status, i.attempts, (SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+
-			" l WHERE l.merchant_id = i.merchant_id AND l.operation_id = i.id) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" i WHERE i.merchant_id = $1 AND i.subscription_id = $2 AND i.intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&state, &attempts, &logged))
+		var attempts int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status, attempts FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&state, &attempts))
 		require.Equal(t, "pending", state)
 		require.Zero(t, attempts)
-		require.Zero(t, logged, "a waiting resume writes no operation entry")
 		held.Release()
 		require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond, "the cancel lands")
 		a.clock.Advance(2 * time.Minute)
@@ -309,7 +322,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		path := "/v1/me/subscriptions/" + sub.ID.String()
 		cancel := func() {
 			t.Helper()
-			status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+			status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}
 		cancel()
@@ -346,7 +359,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		stripe := accounts.accounts["sk_test_old"].core
 		remote := *sub.RailSubscriptionID
 		fleet := startFleet(t, a.world)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		subscriptionState(t, a, sub.ID, "canceled")
 		// A Stripe notice converges the subscription while its cancel waits for
@@ -354,7 +367,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
 		job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "stripe", SubscriptionReference: remote},
-			&river.InsertOpts{Queue: openrails.QueueBilling})
+			&river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		deadline := time.After(20 * time.Second)
 	converged:
@@ -385,7 +398,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			status, raw := a.request(t, http.MethodPost, path+"/"+action, a.aliceToken, body)
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}
-		cancel := func() { request("cancel", map[string]any{"reason": "Taking a break from it"}) }
+		cancel := func() { request("cancel", map[string]any{}) }
 		atStripe := func(want bool, why string) {
 			t.Helper()
 			require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == want }, 20*time.Second, 20*time.Millisecond, why)
@@ -471,7 +484,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 	t.Run("OR-J17-S22/a-customers-cancel-of-a-past-due-stripe-subscription-ends-it-at-stripe-and-is-not-resumable", func(t *testing.T) {
 		tw, sub, remote, end, _ := pastDueStripeMember(t)
 		path := "/v1/me/subscriptions/" + sub.String()
-		status, raw := tw.request(t, http.MethodPost, path+"/cancel", tw.aliceToken, map[string]any{"reason": "Customer stops renewing"})
+		status, raw := tw.request(t, http.MethodPost, path+"/cancel", tw.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
@@ -520,7 +533,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		// Stripe failed a payment OpenRails has not heard of: the row is active.
 		stripe.SetSubscriptionStatus(remote, "past_due", true)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))

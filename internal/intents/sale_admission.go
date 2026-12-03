@@ -40,7 +40,7 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 		return row, err
 	}
 	customer, err := uuid.Parse(terms.UserID)
-	if err != nil || customer == uuid.Nil || (terms.InvoiceID == uuid.Nil) == (terms.CheckoutSessionID == uuid.Nil) || p.PriceID != nil || terms.Instrument.PSPID != target {
+	if err != nil || customer == uuid.Nil || (terms.InvoiceID == uuid.Nil) == (terms.CheckoutSessionID == uuid.Nil) || p.PriceID != nil || terms.Instrument.PSPID != target || p.OperationID == uuid.Nil {
 		return row, errors.New("sale admission coordinates contradict requested purchase")
 	}
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -55,7 +55,7 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 			if err != nil {
 				return err
 			}
-			if !sameSaleAdmission(accepted, terms) {
+			if previous.ID != p.OperationID || !sameSaleAdmission(accepted, terms) {
 				return apperr.Conflictf("purchase key belongs to another accepted purchase")
 			}
 			row = previous
@@ -80,8 +80,25 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 				return err
 			}
 		}
+		p.operationID = p.OperationID
 		row, err = store.enqueue(ctx, p)
 		if err != nil {
+			return err
+		}
+		if row.ID != p.OperationID {
+			return apperr.Conflictf("purchase key belongs to another accepted purchase")
+		}
+		// The sale is its payable's collection from the start: the live
+		// collection index refuses a second while it runs.
+		n, err := d.Gen(ctx).BindCollection(ctx, gen.BindCollectionParams{MerchantID: p.MerchantID, ID: row.ID, CustomerID: customer,
+			InvoiceID: uuidPtrOrNil(terms.InvoiceID), CheckoutSessionID: uuidPtrOrNil(terms.CheckoutSessionID), Amount: terms.Amount, Currency: terms.Currency, Now: row.CreatedAt})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return apperr.Conflictf("purchase key belongs to another accepted purchase")
+		}
+		if row, err = store.Get(ctx, row.ID); err != nil {
 			return err
 		}
 		accepted, err := payments.DecodeNMISalePayload(row)
@@ -97,7 +114,7 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 }
 
 func sameSaleAdmission(accepted, terms payments.NMISalePayload) bool {
-	return accepted.CollectionAttemptID == terms.CollectionAttemptID && accepted.InvoiceID == terms.InvoiceID &&
+	return accepted.InvoiceID == terms.InvoiceID &&
 		accepted.CheckoutSessionID == terms.CheckoutSessionID && accepted.UserID == terms.UserID &&
 		accepted.RequestFingerprint == terms.RequestFingerprint && accepted.PaymentMethodID == terms.PaymentMethodID &&
 		accepted.Instrument.PSPID == terms.Instrument.PSPID

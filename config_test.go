@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/google/uuid"
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
@@ -21,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/mirror"
-	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
 const (
@@ -34,7 +34,6 @@ func TestConfigValuesAreTheEngines(t *testing.T) {
 	for public, engine := range map[string]string{
 		string(billing.EnvironmentLive): config.EnvironmentLive, string(billing.EnvironmentTest): config.EnvironmentTest, string(billing.EnvironmentSandbox): config.EnvironmentSandbox,
 		string(billing.EnvironmentMainnet): config.EnvironmentMainnet, string(billing.EnvironmentDevnet): config.EnvironmentDevnet, string(billing.EnvironmentTestnet): config.EnvironmentTestnet,
-		QueueBilling: riverjobs.QueueBilling, QueuePSPImport: riverjobs.QueuePSPImport,
 	} {
 		if public != engine {
 			t.Errorf("%q is %q in the engine", public, engine)
@@ -70,17 +69,14 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	redisClient := redis.NewClient(&redis.Options{})
 	defer redisClient.Close()
 	var sent Email
-	var recipient NotificationRecipient
+	merchant := billing.MerchantID(uuid.New())
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, MerchantGroups: stub{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
 		Email: emailCapture{&sent}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
 		MessageRenderer: func(context.Context, billing.MessageData) (billing.MessageContent, bool, error) {
 			return billing.MessageContent{}, false, nil
 		},
-		Notifications: &NotificationChannel{Sink: stub{}, Recipient: func(_ context.Context, r NotificationRecipient) (string, bool, error) {
-			recipient = r
-			return "account", true, nil
-		}},
+		Notifications:   Notifications(stub{}, merchant, "https://accounts.example"),
 		CheckoutAssets:  fstest.MapFS{"index.html": {}},
 		StripeTransport: http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
 		Clock: clockwork.NewFakeClock(),
@@ -104,13 +100,8 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	for _, field := range mirror.Zero(sent, rootPkg) {
 		t.Errorf("the host's EmailSender gets %s zero", field)
 	}
-	var r config.NotificationRecipient
-	mirror.Fill(&r)
-	if _, _, err := out.Notifications.Recipient(t.Context(), r); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range mirror.Zero(recipient, rootPkg) {
-		t.Errorf("the host's Recipient gets %s zero", field)
+	if c := out.Notifications.Channel(merchant); c == nil || c.Publisher == nil || !c.Addresses("https://accounts.example") {
+		t.Errorf("the host's channel reaches the engine as %+v", c)
 	}
 	if none := engineDeps(Deps{}); none.EmailSender != nil || none.Notifications != nil {
 		t.Error("an unset hook must stay nil")

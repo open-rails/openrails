@@ -34,7 +34,7 @@ transport and TanStack Query cache. It reads `GET /v1/admin/access`
 (`src/admin/lib/capabilities.ts`), or takes the host's read as `access`, and shows only the areas the caller may use:
 customer support (customers, subscriptions, payments, invoices), catalog, merchant
 configuration (settings, ops: findings, proposals, PSP imports, records, provider
-prices, parked) and metrics (dashboard, reports). Hidden areas grant nothing; the
+prices) and metrics (dashboard, reports). Hidden areas grant nothing; the
 API checks every request. Requests go through `src/admin/lib/api` (`AdminClient`,
 `ApiError` with registry codes); most bodies use the generated wire types, while
 metrics and dashboard types are hand-written in `src/admin/lib/api/metrics.ts`. The
@@ -67,13 +67,13 @@ when the customer entry pulls in admin modules or styles.
 
 ### 1. Exactly-once provider calls
 The client retries only GETs; its one write resend, after `401 credential_expired`,
-is safe because the gate refused before the route ran. Pays and card saves carry an `Idempotency-Key`. The payment form can read the original collection attempt after a lost response. A deliberate new attempt after a failure uses a new key.
+is safe because the gate refused before the route ran. Pays and card saves carry an `Idempotency-Key`. The payment form can read the original collection after a lost response. A deliberate new payment after a failure uses a new key.
 
 Checks:
 - `send()` in `src/client/client.ts` sets one retry for GET and none for any other method.
 - The 401 path resends only on `credential_expired`, only once, only with a `tokenSource`.
 - OR-J04-S03 and OR-J04-S04 drive both through a real browser and server.
-- The console's refund keeps one `Idempotency-Key` for its terms until it succeeds (`src/admin/pages/payments/detail.tsx`); OR-J38-S125 retries one whose answer was lost.
+- The console's refund keeps one `Idempotency-Key` until billing settles it, whatever is edited meanwhile, in session storage per payment so a reload keeps it too, and reloads the payment after every answer (`src/admin/pages/payments/detail.tsx`). On `idempotency_key_reused` it follows `metadata.state`: `refunded` closes the dialog as already sent; `no_effect` says nothing was refunded and frees a new key; `in_progress`, or none, says the first try is still processing and keeps the key, sending nothing new. Otherwise only a decline (`refund_failed`) starts a new key. OR-J38-S125 retries a refund whose answer was lost, after a reload, after an edit, and after a lost Stripe decline, and retries an answered decline; OR-J38-S129 edits one whose first try still waits.
 
 ### 2. Agreement with providers
 Does not apply: the UI renders OpenRails' state; `onPaid` is a hint, and hosts confirm access from their own API.
@@ -137,6 +137,7 @@ access says what the customer loses.
 Checks:
 - `TypedConfirmDialog` guards an import's Apply (`src/admin/pages/imports/detail.tsx`), ending a membership (`src/admin/pages/subscriptions/detail.tsx`) and deleting an alert webhook (`src/admin/pages/settings/notifications.tsx`).
 - OR-J38-S41: ending access states its effect; clearing a hold confirms it.
+- OR-J38-S128: an erasure hold says the waiting contact erasures run once it is cleared, permanently deleting their contacts, message logs and notification history, and that clearing it needs both configuration's and customer support's manage: the console clears every hold through the hold route, which also takes the root unlock.
 
 ## Tests
 
@@ -144,7 +145,7 @@ Checks:
   `critical/client.spec.ts` in Chromium against an OpenRails engine over real HTTP
   and PostgreSQL.
 - `TestMerchantConsole` (OR-J38-S30, OR-J38-S33, OR-J38-S34, OR-J38-S41, OR-J38-S53 to
-  OR-J38-S58, OR-J38-S85, OR-J38-S99 to OR-J38-S101, OR-J38-S120 to OR-J38-S126) runs
+  OR-J38-S58, OR-J38-S85, OR-J38-S99 to OR-J38-S101, OR-J38-S120 to OR-J38-S126, OR-J38-S128, OR-J38-S129) runs
   `critical/admin/console.spec.ts` against the built admin. `TestConsoleRefresh`
   (OR-J38-S49, OR-J38-S50, OR-J42-S49, OR-J42-S50, OR-J42-S53, OR-J42-S55, OR-J42-S56),
   `TestDashboardReports` (OR-J38-S62 to OR-J38-S64), `TestKnownThroughMetrics`

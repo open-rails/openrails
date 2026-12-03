@@ -43,7 +43,7 @@ func PSPSecretName(rail, environment, accountID, key string) (string, error) {
 	return path.Join("psps", rail, environment, url.PathEscape(accountID), key), nil
 }
 
-// CustodianSecretName is the custody sibling of PSPSecretName (or#880):
+// CustodianSecretName is the custody sibling of PSPSecretName:
 // custodians/<kind>/<environment>/<account_id>/<key>.
 func CustodianSecretName(kind, environment, accountID, key string) (string, error) {
 	d, err := custodians.Require(kind)
@@ -115,7 +115,7 @@ func ParsePSPSecretName(name string) (rail, environment, accountID, key string, 
 }
 
 // NormalizePSPSecretKey canonicalizes manifest/admin secret keys for
-// a PSP against the rail's registry-declared slots (#669). It
+// a PSP against the rail's registry-declared slots. It
 // deliberately returns key fragments, not legacy broad merchant secret names.
 func NormalizePSPSecretKey(rail, key string) (string, error) {
 	rail = normalizeProviderSecretType(rail)

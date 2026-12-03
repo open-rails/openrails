@@ -20,7 +20,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	eventloghelpers "github.com/open-rails/helpers/eventlog"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/open-rails/helpers/smtp"
 	"github.com/open-rails/helpers/smtp/smtptest"
 	"github.com/open-rails/openrails"
@@ -825,22 +824,14 @@ func TestCustomerMessages(t *testing.T) {
 			w.deps.UserInfo = nil
 			w.deps.Email = mail
 		})
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased-customer", "displayName": "Erased Customer",
-			"emails": []any{map[string]any{"value": "erased@directory.invalid", "primary": true}}, "active": true}
-		status, raw := a.request(t, http.MethodPost, "/v1/app/scim/v2/Users", provisioner.Token, user)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		customer := billing.CustomerID(uuid.MustParse(id))
+		customer := keptCustomer(t, a, "erased")
 		paidExternally(t, a, customer, messageSale(t, a), "erased-receipt")
 		startFleet(t, a.world)
 		log := settledMessages(t, a.world, customer, 1)
 		require.Equal(t, billing.MessageSent, log[0].Status)
 		require.Len(t, mail.to("erased@directory.invalid"), 1)
-		status, raw = a.request(t, http.MethodDelete, "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
-		log, err = customerMessages(t, a.alpha, customer)
+		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), customer))
+		log, err := customerMessages(t, a.alpha, customer)
 		require.NoError(t, err)
 		require.Empty(t, log, "erasure deletes the customer's message log")
 	})
@@ -898,7 +889,7 @@ func TestCustomerMessages(t *testing.T) {
 		t.Run("the-customer-canceled", func(t *testing.T) {
 			mail := &alertMailbox{}
 			a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Moving on"})
+			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			liveMoney(t, a.world)
 			startFleet(t, a.world)
@@ -1096,25 +1087,35 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, ofType(log, "subscription_canceled"), "access ended with the cancel: one fact, one confirmation")
 	})
-	t.Run("OR-J39-S15/an-access-end-a-refund-caused-sends-no-confirmation-by-default", func(t *testing.T) {
+	t.Run("OR-J39-S15/a-refund-that-revokes-access-sends-its-receipt-and-no-ending", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
 		a.clock.Advance(time.Hour)
 		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
-		_, err = a.alpha.RefundPayment(t.Context(), "refund-and-end", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund and end"})
+		_, err = a.alpha.RefundPayment(t.Context(), "refund-not-cancel", paid.Items[0].ID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"})
 		require.NoError(t, err)
-		subscriptionState(t, a, sub.ID, "canceled")
+		current := subscriptionState(t, a, sub.ID, "active")
+		require.Nil(t, current.CanceledAt, "a refund never cancels")
+		// The convergence notify pass records the revoked period's end.
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		alice := customerOf(a.alice).UUID()
+		_, err = converge.NewConvergeEngine(database, a.clock).Converge(merchant.WithID(t.Context(), a.alpha.MerchantID()), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &alice})
+		require.NoError(t, err)
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
 		require.Contains(t, receipt.Text, "We refunded 10.00 USD")
-		log, err := customerMessages(t, a.alpha, customerOf(a.alice))
-		require.NoError(t, err)
-		ends := ofType(log, "premium_ended")
-		require.Len(t, ends, 1)
-		require.Equal(t, billing.MessageDisabled, ends[0].Status, "a refund's access end sends nothing by default")
+		var log []billing.CustomerMessage
+		require.Eventually(t, func() bool {
+			log, err = customerMessages(t, a.alpha, customerOf(a.alice))
+			return err == nil && len(ofType(log, "premium_ended")) > 0
+		}, 20*time.Second, 50*time.Millisecond, "the refunded period's access end is recorded")
+		for _, end := range ofType(log, "premium_ended") {
+			require.Equal(t, billing.MessageDisabled, end.Status, "a refund's access end confirms nothing by default")
+		}
 		require.Empty(t, ofType(log, "subscription_canceled"))
 		for _, email := range mail.to(a.alice.Email) {
 			require.NotContains(t, []string{"Your subscription to Alpha has ended", "Your subscription to Alpha was canceled", "Your subscription to Alpha is canceled"}, email.Subject)
@@ -1528,14 +1529,7 @@ func TestCustomerMessages(t *testing.T) {
 			w.deps.UserInfo = nil
 			w.deps.Email = &alertMailbox{}
 		})
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased-facts", "displayName": "Erased Facts",
-			"emails": []any{map[string]any{"value": "erased-facts@directory.invalid", "primary": true}}, "active": true}
-		status, raw := a.request(t, http.MethodPost, "/v1/app/scim/v2/Users", provisioner.Token, user)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		erased, alice := billing.CustomerID(uuid.MustParse(id)), customerOf(a.alice)
+		erased, alice := keptCustomer(t, a, "erased-facts"), customerOf(a.alice)
 		paidExternally(t, a, erased, messageSale(t, a), "erased-facts")
 		paidExternally(t, a, alice, messageSale(t, a), "kept-facts")
 		receipts := billing.EventListParams{Types: []string{receiptEvent}, Limit: 1}
@@ -1545,8 +1539,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, erased.String(), page.Events[0].Subject.ID)
 		require.True(t, page.HasMore, "the reader's cursor rests on the erased customer's fact")
 		require.True(t, invoiceCompletedFor(t, a.alpha, erased))
-		status, raw = a.request(t, http.MethodDelete, "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), erased))
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "erasure clears the customer's notification facts from the log")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice), "another customer's facts stay")
 		require.True(t, invoiceCompletedFor(t, a.alpha, erased), "its billing facts stay")
@@ -1698,16 +1691,9 @@ func settledMessages(t *testing.T, w *world, customer billing.CustomerID, n int)
 func heldFleet(t *testing.T, w *world) (*river.Client[pgx.Tx], *heldMessages) {
 	t.Helper()
 	held := &heldMessages{}
-	fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}},
-		Middleware: []rivertype.Middleware{held}}, w.engine.RiverJobs())
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = fleet.StopAndCancel(ctx)
-	})
+	fleet := engineRiver(t, w.engine, billingWorkers(2), func(c *river.Config) { c.Middleware = []rivertype.Middleware{held} })
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, fleet.Start(t.Context()))
+	require.NoError(t, w.engine.Start(t.Context()))
 	return fleet, held
 }
 
@@ -1901,16 +1887,11 @@ func (*offlineMailbox) Send(context.Context, openrails.Email) error {
 // periodic pass, so a message reaches its last attempt within a scenario.
 func promptFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
-	fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}},
-		RetryPolicy: retryAtOnce{}, FetchCooldown: 5 * time.Millisecond, FetchPollInterval: 20 * time.Millisecond}, w.engine.RiverJobs())
-	require.NoError(t, err)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, fleet.Start(t.Context()))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = fleet.StopAndCancel(ctx)
+	fleet := engineRiver(t, w.engine, billingWorkers(2), func(c *river.Config) {
+		c.RetryPolicy, c.FetchCooldown, c.FetchPollInterval = retryAtOnce{}, 5*time.Millisecond, 20*time.Millisecond
 	})
+	fleet.PeriodicJobs().Clear()
+	require.NoError(t, w.engine.Start(t.Context()))
 	return fleet
 }
 

@@ -153,21 +153,17 @@ func sameBill(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, b
 // A platform renewal can settle on its accepted attempt's account. An observed
 // provider bill or another engine operation cannot relax subscription binding.
 func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoice gen.BillingInvoice, b Bill) error {
-	if invoice.AttemptID == nil || !sameID(invoice.SubscriptionID, b.SubscriptionID) || invoice.PeriodStartsAt == nil || !invoice.PeriodStartsAt.Equal(b.PeriodStart) || invoice.PeriodEndsAt == nil || !invoice.PeriodEndsAt.Equal(b.PeriodEnd) {
+	if invoice.OperationID == nil || !sameID(invoice.SubscriptionID, b.SubscriptionID) || invoice.PeriodStartsAt == nil || !invoice.PeriodStartsAt.Equal(b.PeriodStart) || invoice.PeriodEndsAt == nil || !invoice.PeriodEndsAt.Equal(b.PeriodEnd) {
 		return ErrConflict
 	}
-	attempt, err := q.GetCollectionAttemptByID(ctx, gen.GetCollectionAttemptByIDParams{MerchantID: merchantID, ID: *invoice.AttemptID})
+	in, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: merchantID, ID: *invoice.OperationID})
 	if err != nil {
 		return err
 	}
-	if attempt.InvoiceID == nil || *attempt.InvoiceID != invoice.ID || attempt.CustomerID != b.CustomerID || attempt.PspID != b.PSPID || attempt.Amount == nil || *attempt.Amount != b.Total || attempt.Currency == nil || *attempt.Currency != b.Currency || attempt.Rail != string(b.Payment.Rail) {
+	if in.InvoiceID == nil || *in.InvoiceID != invoice.ID || in.CustomerID == nil || *in.CustomerID != b.CustomerID || in.Amount == nil || *in.Amount != b.Total || in.Currency == nil || *in.Currency != b.Currency || in.Rail != string(b.Payment.Rail) {
 		return ErrConflict
 	}
-	in, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: merchantID, ID: attempt.ID})
-	if err != nil {
-		return err
-	}
-	if in.IntentType != "subscription_collection" || !sameID(in.SubscriptionID, b.SubscriptionID) || in.PspID == nil || *in.PspID != b.PSPID || in.Rail != attempt.Rail || in.CustodianID == nil {
+	if in.IntentType != "subscription_collection" || !sameID(in.SubscriptionID, b.SubscriptionID) || in.PspID == nil || *in.PspID != b.PSPID || in.CustodianID == nil {
 		return ErrConflict
 	}
 	custodian, err := q.GetCustodian(ctx, gen.GetCustodianParams{MerchantID: merchantID, ID: *in.CustodianID})

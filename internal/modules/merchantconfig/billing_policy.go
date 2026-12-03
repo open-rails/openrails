@@ -10,10 +10,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// Billing-policy shape (or#897). ONE validator serves both declaration paths —
+// Billing-policy shape. ONE validator serves both declaration paths —
 // the mode-1 manifest and the mode-2 config API — so a policy that boots cannot
 // be a policy the API would have refused, and vice versa. Same contract as
-// NormalizePSPRouting (or#288): it REJECTS rather than repairs, because a
+// NormalizePSPRouting: it REJECTS rather than repairs, because a
 // silently-dropped limit is a spend cap nobody chose.
 
 // MaxBillingPolicyNameLength bounds a policy name. Names are merchant-chosen

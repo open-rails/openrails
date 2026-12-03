@@ -2,9 +2,9 @@ package solana
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"math"
 	"strconv"
 	"strings"
@@ -15,8 +15,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/alerting"
 )
 
 // ReferenceKind says what a landed transaction on a reference means.
@@ -27,16 +27,9 @@ const (
 	ReferenceSubscribe ReferenceKind = "subscribe"
 )
 
-// watchWindow keeps a settled purchase reference watched, so a second or late
-// transfer to it is recorded rather than lost.
+// watchWindow keeps a purchase's reference watched past its credit deadline,
+// so a second or late transfer to it is recorded rather than lost.
 const watchWindow = 7 * 24 * time.Hour
-
-// Reference statuses.
-const (
-	ReferencePending   = "pending"
-	ReferenceConfirmed = "confirmed"
-	ReferenceExpired   = "expired"
-)
 
 type Disposition string
 
@@ -59,16 +52,13 @@ const (
 	ReasonUnreadable    = "unreadable"
 	ReasonSettleFailed  = "settle_failed"
 	// ReasonClaimedElsewhere accompanies a duplicate: the same transfer
-	// already settled another reference.
+	// already settled another collection.
 	ReasonClaimedElsewhere = "claimed_elsewhere"
 )
 
-var (
-	// ErrSignatureClaimed: the transfer is already credited or reviewed on
-	// another reference. One on-chain transfer settles at most one purchase.
-	ErrSignatureClaimed = errors.New("solana: transfer already recorded on another reference")
-	ErrUnknownReference = errors.New("solana: unknown pay reference")
-)
+// ErrSignatureClaimed: the transfer already settled another collection. One
+// on-chain transfer settles at most one purchase.
+var ErrSignatureClaimed = errors.New("solana: transfer already settled another collection")
 
 // ObservedTransfer is one landed transaction as read from the chain.
 type ObservedTransfer struct {
@@ -85,7 +75,10 @@ type ObservedTransfer struct {
 	Unreadable bool
 }
 
-// Receipt is the durable record of one signature on one reference.
+// Receipt is what OpenRails did with one transfer on a reference. A credit is
+// its payment; money not credited is a record of the merchant's
+// consistency.ledger.unbooked finding (RaiseReview); an ignored transfer is
+// not recorded.
 type Receipt struct {
 	Reference      string
 	Signature      string
@@ -101,9 +94,83 @@ type Receipt struct {
 	PaymentID      *uuid.UUID
 }
 
-// Decide classifies a transfer on a purchase reference. Callers resolve the
-// same signature seen before (idempotency) first.
-func Decide(ref gen.BillingSolanaPayReference, sessionOpen bool, expected uint64, t ObservedTransfer, now time.Time) (Disposition, string) {
+// Watch is a Solana Pay collection's watch of its reference, kept on the
+// collection: its credit deadline (expires_at), next read (next_attempt_at),
+// the transaction that settled it (transaction_id), and in rail_state how
+// long it is watched and how far its history is read.
+type Watch struct {
+	ID, MerchantID uuid.UUID
+	Reference      string
+	Kind           ReferenceKind
+	// ExpiresAt is the credit deadline: a transfer landing later is late.
+	ExpiresAt time.Time
+	// EndsAt ends the watch; zero once it ended.
+	EndsAt    time.Time
+	Signature string
+	SeenUntil string
+	ScanStack []string
+	ScanBelow string
+	// Built is the transaction offered to the wallet, landable through
+	// block height BuiltValidHeight.
+	Built            string
+	BuiltValidHeight *int64
+	CreatedAt        time.Time
+}
+
+// Paid reports a collection a transaction settled.
+func (w Watch) Paid() bool { return w.Signature != "" }
+
+// Pending reports a collection still waiting for its transfer at now.
+func (w Watch) Pending(now time.Time) bool { return !w.Paid() && !now.After(w.ExpiresAt) }
+
+// WatchOf reads a Solana Pay collection's watch.
+func WatchOf(row gen.BillingProviderIntent) (Watch, error) {
+	w := Watch{ID: row.ID, MerchantID: row.MerchantID, Kind: ReferencePurchase, CreatedAt: row.CreatedAt}
+	if row.IntentType != models.CollectionSolanaPay || row.Reference == nil || row.ExpiresAt == nil {
+		return w, fmt.Errorf("solana: collection %s is not a Solana Pay collection", row.ID)
+	}
+	w.Reference, w.ExpiresAt = *row.Reference, *row.ExpiresAt
+	if row.TransactionID != nil {
+		w.Signature = *row.TransactionID
+	}
+	var state struct {
+		Flow             string   `json:"flow"`
+		WatchEndsAt      string   `json:"watch_ends_at"`
+		SeenUntil        string   `json:"seen_until"`
+		ScanStack        []string `json:"scan_stack"`
+		ScanBelow        string   `json:"scan_below"`
+		Built            string   `json:"built_transaction"`
+		BuiltValidHeight string   `json:"built_valid_height"`
+	}
+	if len(row.RailState) > 0 {
+		if err := json.Unmarshal(row.RailState, &state); err != nil {
+			return w, fmt.Errorf("solana: collection %s state: %w", row.ID, err)
+		}
+	}
+	if state.Flow == string(ReferenceSubscribe) {
+		w.Kind = ReferenceSubscribe
+	}
+	if state.WatchEndsAt != "" {
+		ends, err := time.Parse(time.RFC3339Nano, state.WatchEndsAt)
+		if err != nil {
+			return w, fmt.Errorf("solana: collection %s watch end: %w", row.ID, err)
+		}
+		w.EndsAt = ends
+	}
+	w.SeenUntil, w.ScanStack, w.ScanBelow, w.Built = state.SeenUntil, state.ScanStack, state.ScanBelow, state.Built
+	if state.BuiltValidHeight != "" {
+		h, err := strconv.ParseInt(state.BuiltValidHeight, 10, 64)
+		if err != nil {
+			return w, fmt.Errorf("solana: collection %s built height: %w", row.ID, err)
+		}
+		w.BuiltValidHeight = &h
+	}
+	return w, nil
+}
+
+// Decide classifies a transfer on a purchase's reference. Callers resolve a
+// transfer seen before (SettleSolanaTransfer) first.
+func Decide(w Watch, sessionOpen bool, expected uint64, t ObservedTransfer, now time.Time) (Disposition, string) {
 	landed := now
 	if t.LandedAt != nil {
 		landed = *t.LandedAt
@@ -119,9 +186,9 @@ func Decide(ref gen.BillingSolanaPayReference, sessionOpen bool, expected uint64
 		return Ignored, ""
 	case expected == 0:
 		return Review, ReasonSettleFailed
-	case ref.Status == ReferenceConfirmed:
+	case w.Paid():
 		return Review, ReasonAlreadyPaid
-	case landed.After(ref.ExpiresAt):
+	case landed.After(w.ExpiresAt):
 		return Review, ReasonLate
 	case !sessionOpen:
 		return Review, ReasonSessionClosed
@@ -133,116 +200,73 @@ func Decide(ref gen.BillingSolanaPayReference, sessionOpen bool, expected uint64
 	return Credited, ""
 }
 
-// PayLedger owns the solana_pay_* rows. Bind it to a transaction to make its
-// writes part of a settlement.
-type PayLedger struct{ db *db.DB }
-
-func NewPayLedger(d *db.DB) *PayLedger { return &PayLedger{db: d} }
-
-// Register gives a collection attempt its reference. A second call for the same
-// attempt returns the existing row; a different reference is refused.
-func (l *PayLedger) Register(ctx context.Context, kind ReferenceKind, sessionID uuid.UUID, reference string, quoteExpiresAt, now time.Time) (gen.BillingSolanaPayReference, error) {
+// StartWatch puts the collection's reference under the poller's watch: a
+// purchase's until a week past its credit deadline, a subscribe's until the
+// deadline. A watched collection keeps its watch.
+func StartWatch(ctx context.Context, d *db.DB, kind ReferenceKind, collectionID uuid.UUID, reference string, deadline, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingSolanaPayReference{}, err
+		return err
 	}
-	// A transfer is credited at the quoted amount until the late window
-	// closes; later money is recorded for review, never credited.
-	settle := quoteExpiresAt.Add(solanarpc.LateSettlementWindow)
-	watch := settle
+	ends := deadline
 	if kind == ReferencePurchase {
-		watch = settle.Add(watchWindow)
+		ends = ends.Add(watchWindow)
 	}
-	row, err := l.db.Gen(ctx).RegisterSolanaPayReference(ctx, gen.RegisterSolanaPayReferenceParams{
-		MerchantID: mid.UUID(), Reference: reference, CollectionAttemptID: sessionID, Kind: string(kind),
-		ExpiresAt: settle, WatchEndsAt: watch, Now: now,
-	})
-	if err != nil {
-		return row, err
+	n, err := d.Gen(ctx).WatchSolanaPayCollection(ctx, gen.WatchSolanaPayCollectionParams{MerchantID: mid.UUID(), ID: collectionID,
+		Reference: reference, WatchEndsAt: ends.UTC().Format(time.RFC3339Nano), Now: now})
+	if err != nil || n == 0 {
+		return err
 	}
-	if row.Reference != reference {
-		return row, fmt.Errorf("collection attempt %s already has Solana Pay reference %s", sessionID, row.Reference)
-	}
-	// The poller sleeps until its next due reference: a new one wakes it.
-	return row, db.Notify(ctx, l.db.Gen(ctx), wakeChannel, "")
+	// The poller sleeps until its next due watch: a new one wakes it.
+	return db.Notify(ctx, d.Gen(ctx), wakeChannel, "")
 }
 
-func (l *PayLedger) Get(ctx context.Context, reference string) (gen.BillingSolanaPayReference, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return gen.BillingSolanaPayReference{}, err
-	}
-	return l.db.Gen(ctx).GetSolanaPayReference(ctx, gen.GetSolanaPayReferenceParams{MerchantID: mid.UUID(), Reference: reference})
-}
-
-// Lock takes the reference row for the rest of the caller's transaction:
+// LockWatch takes the collection for the rest of the caller's transaction:
 // every settlement of one reference is serialized behind it.
-func (l *PayLedger) Lock(ctx context.Context, reference string) (gen.BillingSolanaPayReference, error) {
+func LockWatch(ctx context.Context, d *db.DB, collectionID uuid.UUID) (Watch, gen.BillingProviderIntent, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingSolanaPayReference{}, err
+		return Watch{}, gen.BillingProviderIntent{}, err
 	}
-	row, err := l.db.Gen(ctx).LockSolanaPayReference(ctx, gen.LockSolanaPayReferenceParams{MerchantID: mid.UUID(), Reference: reference})
-	if db.IsNotFound(err) {
-		return row, ErrUnknownReference
+	row, err := d.Gen(ctx).LockSolanaPayCollection(ctx, gen.LockSolanaPayCollectionParams{MerchantID: mid.UUID(), ID: collectionID})
+	if err != nil {
+		return Watch{}, row, err
 	}
-	return row, err
+	w, err := WatchOf(row)
+	return w, row, err
 }
 
-func (l *PayLedger) Receipt(ctx context.Context, reference, signature string) (*Receipt, error) {
+// ScheduleWatch sets a watched collection's next read.
+func ScheduleWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid.UUID, at time.Time) error {
+	return q.ScheduleSolanaPayWatch(ctx, gen.ScheduleSolanaPayWatchParams{MerchantID: merchantID, ID: collectionID, NextAttemptAt: at})
+}
+
+// SaveScan stores how far the reference's signature history is read.
+func SaveScan(ctx context.Context, d *db.DB, collectionID uuid.UUID, seenUntil string, stack []string, below string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	row, err := l.db.Gen(ctx).GetSolanaPayReceipt(ctx, gen.GetSolanaPayReceiptParams{MerchantID: mid.UUID(), Reference: reference, Signature: signature})
-	if db.IsNotFound(err) {
-		return nil, nil
+	scan := map[string]any{}
+	if seenUntil != "" {
+		scan["seen_until"] = seenUntil
 	}
+	if len(stack) > 0 {
+		scan["scan_stack"] = stack
+	}
+	if below != "" {
+		scan["scan_below"] = below
+	}
+	raw, err := json.Marshal(scan)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return receiptFromRow(row), nil
+	return d.Gen(ctx).SaveSolanaPayScan(ctx, gen.SaveSolanaPayScanParams{MerchantID: mid.UUID(), ID: collectionID, Scan: raw})
 }
 
-func (l *PayLedger) KnownSignatures(ctx context.Context, reference string) (map[string]bool, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	sigs, err := l.db.Gen(ctx).ListSolanaPayReceiptSignatures(ctx, gen.ListSolanaPayReceiptSignaturesParams{MerchantID: mid.UUID(), Reference: reference})
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]bool, len(sigs))
-	for _, s := range sigs {
-		out[s] = true
-	}
-	return out, nil
-}
-
-// Confirm moves pending|expired -> confirmed with the credited signature.
-func (l *PayLedger) Confirm(ctx context.Context, reference, signature string, now time.Time) (bool, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	n, err := l.db.Gen(ctx).ConfirmSolanaPayReference(ctx, gen.ConfirmSolanaPayReferenceParams{MerchantID: mid.UUID(), Reference: reference, Signature: signature, Now: now})
-	return n == 1, err
-}
-
-// Expire moves pending -> expired once nothing can be credited any more.
-func (l *PayLedger) Expire(ctx context.Context, reference string, now time.Time) (bool, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	n, err := l.db.Gen(ctx).ExpireSolanaPayReference(ctx, gen.ExpireSolanaPayReferenceParams{MerchantID: mid.UUID(), Reference: reference, Now: now})
-	return n == 1, err
-}
-
-// StoreBuilt records the transaction offered to the wallet, replacing only the
-// build the caller saw (previous nil = none).
-func (l *PayLedger) StoreBuilt(ctx context.Context, reference, tx string, validHeight uint64, previous *int64, now time.Time) (bool, error) {
+// StoreBuilt records the transaction offered to the wallet, replacing only
+// the build the caller saw (previous nil = none).
+func StoreBuilt(ctx context.Context, d *db.DB, collectionID uuid.UUID, tx string, validHeight uint64, previous *int64, now time.Time) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
@@ -251,108 +275,72 @@ func (l *PayLedger) StoreBuilt(ctx context.Context, reference, tx string, validH
 	if err != nil {
 		return false, err
 	}
-	n, err := l.db.Gen(ctx).StoreSolanaPayBuiltTransaction(ctx, gen.StoreSolanaPayBuiltTransactionParams{
-		MerchantID: mid.UUID(), Reference: reference, BuiltTransaction: tx, BuiltValidHeight: height, PreviousValidHeight: previous, Now: now,
+	n, err := d.Gen(ctx).StoreSolanaPayBuiltTransaction(ctx, gen.StoreSolanaPayBuiltTransactionParams{
+		MerchantID: mid.UUID(), ID: collectionID, BuiltTransaction: tx, BuiltValidHeight: height, PreviousValidHeight: previous, Now: now,
 	})
 	return n == 1, err
 }
 
-// SaveScan stores how far the reference's signature history is processed.
-func (l *PayLedger) SaveScan(ctx context.Context, reference string, seenUntil *string, stack []string, below *string) error {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	if stack == nil {
-		stack = []string{}
-	}
-	return l.db.Gen(ctx).SaveSolanaPayScan(ctx, gen.SaveSolanaPayScanParams{MerchantID: mid.UUID(), Reference: reference, SeenUntil: seenUntil, ScanStack: stack, ScanBelow: below})
+// EndWatch stops reading the collection's reference.
+func EndWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid.UUID, now time.Time) error {
+	return q.EndSolanaPayWatch(ctx, gen.EndSolanaPayWatchParams{MerchantID: merchantID, ID: collectionID, Now: now})
 }
 
-// Resolve closes a review receipt once its money is refunded or otherwise
-// settled by an operator. It reports whether an open review was closed.
-func (l *PayLedger) Resolve(ctx context.Context, signature, resolution string, now time.Time) (bool, error) {
+// ClaimDue hands this replica the watches due for a chain read, across
+// merchants, leasing each until leaseUntil.
+func ClaimDue(ctx context.Context, d *db.DB, now, leaseUntil time.Time, batch int32) ([]gen.BillingProviderIntent, error) {
+	return d.GenDirectory().ClaimDueSolanaPayWatches(ctx, gen.ClaimDueSolanaPayWatchesParams{Now: now, LeaseUntil: leaseUntil, Batch: batch})
+}
+
+// TransferSubject is the finding record of a transfer not credited.
+func TransferSubject(signature string) string { return "solana-pay:" + signature }
+
+// TransferRecorded reports a transfer already judged not credited: a record
+// of the merchant's consistency.ledger.unbooked finding, open or not.
+func TransferRecorded(ctx context.Context, d *db.DB, signature string) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
 	}
-	if strings.TrimSpace(resolution) == "" {
-		return false, errors.New("solana pay review resolution is required")
-	}
-	n, err := l.db.Gen(ctx).ResolveSolanaPayReview(ctx, gen.ResolveSolanaPayReviewParams{MerchantID: mid.UUID(), Signature: signature, Resolution: strings.TrimSpace(resolution), Now: now})
-	return n > 0, err
+	return d.Gen(ctx).SolanaTransferRecorded(ctx, gen.SolanaTransferRecordedParams{MerchantID: mid.UUID(),
+		FindingType: string(alerting.FindingLedgerUnbooked), SubjectKey: TransferSubject(signature)})
 }
 
-func (l *PayLedger) Schedule(ctx context.Context, reference string, at time.Time) error {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return l.db.Gen(ctx).ScheduleSolanaPayPoll(ctx, gen.ScheduleSolanaPayPollParams{MerchantID: mid.UUID(), Reference: reference, NextPollAt: at})
-}
-
-// Record writes a receipt. ErrSignatureClaimed when the signature is already
-// credited or reviewed elsewhere; the caller's transaction must roll back.
-func (l *PayLedger) Record(ctx context.Context, r Receipt, now time.Time) error {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	expected, err := toInt64(r.ExpectedAmount)
-	if err != nil {
-		return err
-	}
-	received, err := toInt64(r.ReceivedAmount)
-	if err != nil {
-		return err
-	}
-	n, err := l.db.Gen(ctx).InsertSolanaPayReceipt(ctx, gen.InsertSolanaPayReceiptParams{
-		MerchantID: mid.UUID(), Reference: r.Reference, Signature: r.Signature, CollectionAttemptID: r.SessionID,
-		Disposition: string(r.Disposition), ReviewReason: optional(r.ReviewReason), Recipient: r.Recipient, TokenMint: r.TokenMint,
-		ExpectedAmount: expected, ReceivedAmount: received, Payer: optional(r.Payer), LandedAt: r.LandedAt,
-		PaymentID: r.PaymentID, Now: now,
-	})
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrSignatureClaimed
-	}
-	return nil
-}
-
-// RaiseReview surfaces money that needs a refund or an operator decision.
-// Idempotent per signature.
-func (l *PayLedger) RaiseReview(ctx context.Context, r Receipt, customerID string, now time.Time) error {
+// RaiseReview records money a transfer brought that was not credited (or an
+// overpayment's excess) as a record of the merchant's
+// consistency.ledger.unbooked finding, under the transfer: its record keeps
+// the chain facts a refund needs. A person settles it and dismisses the
+// record with how. Idempotent per transfer.
+func RaiseReview(ctx context.Context, d *db.DB, r Receipt, customerID string, now time.Time) error {
 	if r.ReviewReason == "" {
 		return nil
 	}
 	meta := map[string]any{
-		"reference":             r.Reference,
-		"collection_attempt_id": r.SessionID.String(),
-		"review_reason":         r.ReviewReason,
-		"recipient":             r.Recipient,
-		"token_mint":            r.TokenMint,
-		"expected_amount":       strconv.FormatUint(r.ExpectedAmount, 10),
-		"received_amount":       strconv.FormatUint(r.ReceivedAmount, 10),
-		"payer":                 r.Payer,
+		"reference":       r.Reference,
+		"operation_id":    r.SessionID.String(),
+		"review_reason":   r.ReviewReason,
+		"recipient":       r.Recipient,
+		"token_mint":      r.TokenMint,
+		"expected_amount": strconv.FormatUint(r.ExpectedAmount, 10),
+		"received_amount": strconv.FormatUint(r.ReceivedAmount, 10),
+		"payer":           r.Payer,
 	}
 	if r.LandedAt != nil {
 		meta["landed_at"] = r.LandedAt.UTC().Format(time.RFC3339)
 	}
 	var action string
 	if r.ReviewReason == ReasonClaimedElsewhere {
-		action = fmt.Sprintf("Solana transfer %s already settled another payment reference, which credited it; this reference credited nothing. Do not refund it: that would refund a paid purchase. Check the other reference, then resolve this finding.", r.Signature)
+		action = fmt.Sprintf("Solana transfer %s already settled another collection, which credited it; this one credited nothing. Do not refund it: that would refund a paid purchase. Check the other collection, then dismiss this record.", r.Signature)
 	} else {
-		action = fmt.Sprintf("Refund what this transfer is owed (for an overpayment, only the excess) or otherwise settle it, then record how with `openrails solana-pay resolve --merchant NAME --signature %s --resolution TEXT`.", r.Signature)
+		action = fmt.Sprintf("Refund what Solana transfer %s is owed from the merchant wallet (for an overpayment, only the excess) or otherwise settle it, then dismiss this record with a note saying how.", r.Signature)
 	}
-	return alerting.RecordLedgerRepair(ctx, l.db, now, alerting.LedgerRepair{
+	return alerting.RecordLedgerRepair(ctx, d, now, alerting.LedgerRepair{
 		Provider:          string(models.RailSolana),
 		Operation:         "solana_pay_" + r.ReviewReason,
 		Action:            action,
 		TransactionID:     r.Signature,
 		CustomerID:        customerID,
-		IdempotencyKey:    "solana-pay-review:" + r.Reference + ":" + r.Signature,
+		IdempotencyKey:    TransferSubject(r.Signature),
 		OriginalPaymentID: r.PaymentID,
 		Err:               fmt.Errorf("solana transfer %s: %s (expected %d, received %d)", r.Signature, r.ReviewReason, r.ExpectedAmount, r.ReceivedAmount),
 		Metadata:          meta,
@@ -381,54 +369,20 @@ func RecordLateSettlement(ctx context.Context, database *db.DB, landedAt time.Ti
 		IdempotencyKey: "solana-late:" + signature,
 		Err:            fmt.Errorf("transfer landed %s after its quote expired", landedAt.Sub(late.ExpiresAt).Round(time.Second)),
 		Metadata: map[string]any{
-			"reference":             reference,
-			"collection_attempt_id": strings.TrimSpace(late.SessionID),
-			"price_id":              late.PriceID,
-			"quote_expired_at":      late.ExpiresAt.UTC().Format(time.RFC3339),
-			"landed_at":             landedAt.UTC().Format(time.RFC3339),
-			"token":                 late.Token,
-			"token_amount":          strconv.FormatUint(late.TokenAmount, 10),
-			"fiat_amount":           strconv.FormatInt(late.Amount, 10),
-			"currency":              late.Currency,
+			"reference":        reference,
+			"operation_id":     strings.TrimSpace(late.SessionID),
+			"price_id":         late.PriceID,
+			"quote_expired_at": late.ExpiresAt.UTC().Format(time.RFC3339),
+			"landed_at":        landedAt.UTC().Format(time.RFC3339),
+			"token":            late.Token,
+			"token_amount":     strconv.FormatUint(late.TokenAmount, 10),
+			"fiat_amount":      strconv.FormatInt(late.Amount, 10),
+			"currency":         late.Currency,
 		},
 	}); err != nil {
 		return fmt.Errorf("record late Solana settlement alert: %w", err)
 	}
 	return nil
-}
-
-// ClaimDue hands this replica the references due for a chain read, across
-// merchants, leasing each until leaseUntil.
-func ClaimDue(ctx context.Context, d *db.DB, now, leaseUntil time.Time, batch int32) ([]gen.BillingSolanaPayReference, error) {
-	return d.GenDirectory().ClaimDueSolanaPayReferences(ctx, gen.ClaimDueSolanaPayReferencesParams{Now: now, LeaseUntil: leaseUntil, Batch: batch})
-}
-
-// DeleteSettled removes up to batch settled references past their watch window.
-func DeleteSettled(ctx context.Context, d *db.DB, now time.Time, batch int32) (int64, error) {
-	return d.GenDirectory().DeleteSettledSolanaPayReferences(ctx, gen.DeleteSettledSolanaPayReferencesParams{Now: now, Batch: batch})
-}
-
-func receiptFromRow(r gen.BillingSolanaPayReceipt) *Receipt {
-	out := &Receipt{
-		Reference: r.Reference, Signature: r.Signature, SessionID: r.CollectionAttemptID,
-		Disposition: Disposition(r.Disposition), Recipient: r.Recipient, TokenMint: r.TokenMint,
-		ExpectedAmount: uint64(max(r.ExpectedAmount, 0)), ReceivedAmount: uint64(max(r.ReceivedAmount, 0)),
-		LandedAt: r.LandedAt, PaymentID: r.PaymentID,
-	}
-	if r.ReviewReason != nil {
-		out.ReviewReason = *r.ReviewReason
-	}
-	if r.Payer != nil {
-		out.Payer = *r.Payer
-	}
-	return out
-}
-
-func optional(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
 }
 
 func toInt64(v uint64) (int64, error) {
@@ -452,10 +406,10 @@ func RecordOrphanedFirstPull(ctx context.Context, database *db.DB, now time.Time
 		IdempotencyKey: "solana-subscribe-slot-taken:" + signature,
 		Err:            fmt.Errorf("first pull %s landed but the customer already holds this product's subscription; refund it", signature),
 		Metadata: map[string]any{
-			"collection_attempt_id": strings.TrimSpace(late.SessionID),
-			"price_id":              late.PriceID,
-			"token":                 late.Token,
-			"token_amount":          strconv.FormatUint(late.TokenAmount, 10),
+			"operation_id": strings.TrimSpace(late.SessionID),
+			"price_id":     late.PriceID,
+			"token":        late.Token,
+			"token_amount": strconv.FormatUint(late.TokenAmount, 10),
 		},
 	})
 }

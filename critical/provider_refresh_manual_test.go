@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -49,7 +48,7 @@ func TestManualProviderRefresh(t *testing.T) {
 			return providerDown.Load()
 		}, http.StatusServiceUnavailable, 100)
 		providerDown.Store(true)
-		require.NoError(t, a.engine.Start(ctx, openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(ctx))
 		require.NoError(t, fleet.Start(ctx))
 		require.Eventually(t, func() bool {
 			jobs, err := fleet.JobList(ctx, river.NewJobListParams().Kinds("openrails.billing_pass").States(rivertype.JobStateCompleted))

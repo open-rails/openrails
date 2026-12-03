@@ -3,7 +3,6 @@ package subscriptions
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -14,23 +13,24 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// A subscription's one pending change of its own (Subscription.scheduled_change):
-// a price, a seat count, or both, applied at its first renewal on or after
-// EffectiveAt, from the customer or staff. Every writer holds the
-// subscription's row lock, the same lock renewal admission and completion
-// take. A price migration's move is its rule's (price_migration.go), read
+// A subscription's one pending change of its own (Subscription.Pending, its
+// pending_ columns): a price, a seat count, or both, applied at its first
+// renewal on or after EffectiveAt, from the customer or staff. Every writer
+// holds the subscription's row lock, the same lock renewal admission and
+// completion take, and records the change as a pending_change subscription
+// change. A price migration's move is its rule's (price_migration.go), read
 // beside it.
 
 var (
 	ErrChangeAlreadyScheduled = apperr.New(http.StatusConflict, billing.CodeScheduledChangeExists, "the subscription already has a scheduled change")
 	// ErrScheduledChangeNotFound: CancelPendingChange found nothing pending.
 	ErrScheduledChangeNotFound = errors.New("the subscription has no scheduled change")
-	// errChangeNotScheduled: a status-predicated transition lost to another.
+	// errChangeNotScheduled: a transition lost to another.
 	errChangeNotScheduled = errors.New("scheduled change is no longer scheduled")
 )
 
@@ -54,34 +54,35 @@ func requireTx(d *db.DB) error {
 	return nil
 }
 
-// ScheduleChange records sub's pending change. d is the caller's transaction,
-// in which sub was locked (GetByIDForUpdate). It refuses
-// ErrChangeAlreadyScheduled while another is pending and
-// ErrRebillTermsCommitted while an accepted renewal owns the terms.
-func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c NewScheduledChange, now time.Time) (*models.ScheduledChange, error) {
+// ScheduleChange makes c sub's pending change and answers the change that
+// records it. d is the caller's transaction, in which sub was locked
+// (GetByIDForUpdate). It refuses ErrChangeAlreadyScheduled while another is
+// pending and ErrRebillTermsCommitted while an accepted renewal owns the
+// terms.
+func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c NewScheduledChange, now time.Time) (uuid.UUID, error) {
 	if err := requireTx(d); err != nil {
-		return nil, err
+		return uuid.Nil, err
 	}
 	q := d.Gen(ctx)
 	for _, priceID := range []uuid.UUID{sub.PriceID, c.PriceID} {
 		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: priceID})
 		if err != nil {
-			return nil, err
+			return uuid.Nil, err
 		}
 		if sub.CollectionPolicy == models.CollectionPolicyEngine && price.BillingIntervalMonths != nil {
-			return nil, apperr.Invalidf("calendar subscription plan changes are not supported")
+			return uuid.Nil, apperr.Invalidf("calendar subscription plan changes are not supported")
 		}
 		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: sub.MerchantID, ID: price.ProductID})
 		if err != nil {
-			return nil, err
+			return uuid.Nil, err
 		}
 		if len(product.CreditGrant) > 0 && string(product.CreditGrant) != "null" {
-			return nil, apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeRefused,
+			return uuid.Nil, apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeRefused,
 				"credit subscriptions cannot change plans or seats; cancel and purchase the new plan")
 		}
 	}
 	if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
-		return nil, err
+		return uuid.Nil, err
 	}
 	return insertChange(ctx, d, sub, c, now)
 }
@@ -89,57 +90,60 @@ func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c N
 // RecordProviderChange records a tier change the provider already holds (its
 // schedule was moved when the change was accepted), in the caller's
 // transaction on the locked subscription.
-func RecordProviderChange(ctx context.Context, d *db.DB, sub *models.Subscription, priceID uuid.UUID, now time.Time) (*models.ScheduledChange, error) {
-	return insertChange(ctx, d, sub, NewScheduledChange{PriceID: priceID}, now)
+func RecordProviderChange(ctx context.Context, d *db.DB, sub *models.Subscription, priceID uuid.UUID, now time.Time) error {
+	_, err := insertChange(ctx, d, sub, NewScheduledChange{PriceID: priceID}, now)
+	return err
 }
 
 // insertChange records a change whose provider side was already decided
 // (an accepted in-place tier change): no rebill-ownership refusal.
-func insertChange(ctx context.Context, d *db.DB, sub *models.Subscription, c NewScheduledChange, now time.Time) (*models.ScheduledChange, error) {
-	if err := requireTx(d); err != nil {
-		return nil, err
-	}
+func insertChange(ctx context.Context, d *db.DB, sub *models.Subscription, c NewScheduledChange, now time.Time) (uuid.UUID, error) {
 	if c.PriceID == uuid.Nil || (c.Quantity != nil && *c.Quantity < 1) || (c.Staff != nil && !c.Staff.valid()) {
-		return nil, errors.New("scheduled change is incomplete")
+		return uuid.Nil, errors.New("scheduled change is incomplete")
 	}
-	pending, err := PendingChange(ctx, d, sub.ID)
-	if err != nil {
-		return nil, err
-	}
-	if pending != nil {
-		return nil, ErrChangeAlreadyScheduled
+	if sub.Pending != nil {
+		return uuid.Nil, ErrChangeAlreadyScheduled
 	}
 	effective := c.EffectiveAt
 	if effective.IsZero() {
 		effective = now
 	}
-	var quantity *int32
-	if c.Quantity != nil {
-		q := int32(*c.Quantity) // #nosec G115 -- bounded by the seat bounds
-		quantity = &q
+	change := &models.ScheduledChange{FromPriceID: sub.PriceID, PriceID: c.PriceID, Quantity: CloneQuantity(c.Quantity),
+		EffectiveAt: effective.UTC().Truncate(time.Microsecond), Source: billing.ScheduledChangeChange, CreatedAt: now.UTC().Truncate(time.Microsecond)}
+	id, err := setPending(ctx, d, sub, change, "scheduled", c.Staff, now)
+	if errors.Is(err, errChangeNotScheduled) {
+		return uuid.Nil, ErrChangeAlreadyScheduled
 	}
-	unit, err := PriceUnitMRR(ctx, d.Gen(ctx), sub.MerchantID, c.PriceID)
-	if err != nil {
-		return nil, err
-	}
-	row, err := d.Gen(ctx).CreateScheduledChange(ctx, gen.CreateScheduledChangeParams{
-		MerchantID: sub.MerchantID, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, PriceID: c.PriceID,
-		Quantity: quantity, UnitMrr: unit, EffectiveAt: effective.UTC(),
-		Invoker:   staffField(c.Staff, func(s *StaffChange) string { return s.Invoker }),
-		Reason:    staffField(c.Staff, func(s *StaffChange) string { return s.Reason }),
-		CreatedAt: now.UTC(),
-	})
-	if db.IsUniqueViolation(err) {
-		return nil, ErrChangeAlreadyScheduled
-	}
-	if err != nil {
-		return nil, err
-	}
-	return models.ScheduledChangeFromGen(row), nil
+	return id, err
 }
 
-// PriceUnitMRR is what one seat of the price adds to MRR, which a scheduled
-// change of it records.
+// setPending makes change sub's pending change, or clears it (nil), and
+// answers the pending_change that records it with decision.
+func setPending(ctx context.Context, d *db.DB, sub *models.Subscription, change *models.ScheduledChange, decision string, staff *StaffChange, now time.Time) (uuid.UUID, error) {
+	if err := requireTx(d); err != nil {
+		return uuid.Nil, err
+	}
+	by := history.FromContext(ctx)
+	p := gen.SetPendingChangeParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Now: now.UTC(), Decision: decision,
+		Origin: optional(by.Origin), Actor: optional(by.Actor), Executor: optional(by.Executor), OperationID: by.OperationID}
+	if staff != nil {
+		p.Actor, p.Reason = &staff.Invoker, &staff.Reason
+	}
+	if change != nil {
+		p.PriceID, p.Quantity, p.EffectiveAt = &change.PriceID, models.IntPtrTo32(change.Quantity), &change.EffectiveAt
+	}
+	id, err := d.Gen(ctx).SetPendingChange(ctx, p)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, errChangeNotScheduled
+	}
+	if err == nil {
+		sub.Pending = change
+	}
+	return id, err
+}
+
+// PriceUnitMRR is what one seat of the price adds to MRR, which a price
+// migration records.
 func PriceUnitMRR(ctx context.Context, q *gen.Queries, merchant, priceID uuid.UUID) (int64, error) {
 	price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: merchant, ID: priceID})
 	if err != nil {
@@ -148,70 +152,16 @@ func PriceUnitMRR(ctx context.Context, q *gen.Queries, merchant, priceID uuid.UU
 	return mrrhistory.UnitMRR(&price), nil
 }
 
-func staffField(s *StaffChange, field func(*StaffChange) string) *string {
-	if s == nil {
-		return nil
-	}
-	v := field(s)
-	return &v
-}
-
-// PendingChange is the subscription's own scheduled change, or nil.
-func PendingChange(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) (*models.ScheduledChange, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	row, err := d.Gen(ctx).GetPendingScheduledChange(ctx, gen.GetPendingScheduledChangeParams{MerchantID: mid.UUID(), SubscriptionID: subscriptionID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return models.ScheduledChangeFromGen(row), nil
-}
-
-// PendingChanges are the own scheduled changes of several subscriptions, by
-// subscription.
-func PendingChanges(ctx context.Context, d *db.DB, subscriptionIDs []uuid.UUID) (map[uuid.UUID]*models.ScheduledChange, error) {
-	out := map[uuid.UUID]*models.ScheduledChange{}
-	if len(subscriptionIDs) == 0 {
-		return out, nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := d.Gen(ctx).ListPendingScheduledChanges(ctx, gen.ListPendingScheduledChangesParams{MerchantID: mid.UUID(), SubscriptionIds: subscriptionIDs})
-	if err != nil {
-		return nil, err
-	}
-	priceIDs := make([]uuid.UUID, 0, len(rows))
-	for _, row := range rows {
-		priceIDs = append(priceIDs, row.PriceID)
-	}
-	refs, err := db.PriceReferences(ctx, d.Gen(ctx), priceIDs)
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range models.ScheduledChangesFromGen(rows) {
-		c.PublicPriceID = refs[c.PriceID]
-		out[c.SubscriptionID] = c
-	}
-	return out, nil
-}
-
 // LoadScheduledChanges fills each subscription's ScheduledChange for the
 // wire: its own change, else its price migration's move.
 func LoadScheduledChanges(ctx context.Context, d *db.DB, subs []*models.Subscription) error {
-	ids := make([]uuid.UUID, 0, len(subs))
+	var priceIDs []uuid.UUID
 	for _, sub := range subs {
-		if sub != nil {
-			ids = append(ids, sub.ID)
+		if sub != nil && sub.Pending != nil {
+			priceIDs = append(priceIDs, sub.Pending.PriceID)
 		}
 	}
-	pending, err := PendingChanges(ctx, d, ids)
+	refs, err := db.PriceReferences(ctx, d.Gen(ctx), priceIDs)
 	if err != nil {
 		return err
 	}
@@ -223,8 +173,9 @@ func LoadScheduledChanges(ctx context.Context, d *db.DB, subs []*models.Subscrip
 		if sub == nil {
 			continue
 		}
-		sub.ScheduledChange = pending[sub.ID]
-		if move := moves[sub.ID]; sub.ScheduledChange == nil && move != nil && move.Blocked == "" {
+		if sub.ScheduledChange = sub.Pending; sub.Pending != nil {
+			sub.Pending.PublicPriceID = refs[sub.Pending.PriceID]
+		} else if move := moves[sub.ID]; move != nil && move.Blocked == "" {
 			sub.ScheduledChange = move.Change()
 		}
 	}
@@ -232,101 +183,43 @@ func LoadScheduledChanges(ctx context.Context, d *db.DB, subs []*models.Subscrip
 }
 
 // CancelPendingChange cancels sub's scheduled change in the caller's
-// transaction (sub locked) and answers it, or ErrScheduledChangeNotFound. A
-// change back to the subscription's current price and seats calls it.
-func CancelPendingChange(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (*models.ScheduledChange, error) {
-	if err := requireTx(d); err != nil {
-		return nil, err
-	}
-	pending, err := PendingChange(ctx, d, sub.ID)
-	if err != nil {
-		return nil, err
-	}
-	if pending == nil {
-		return nil, ErrScheduledChangeNotFound
+// transaction (sub locked) and answers the change that records it, or
+// ErrScheduledChangeNotFound. A change back to the subscription's current
+// price and seats calls it.
+func CancelPendingChange(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (uuid.UUID, error) {
+	if sub.Pending == nil {
+		return uuid.Nil, ErrScheduledChangeNotFound
 	}
 	if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
-		return nil, err
+		return uuid.Nil, err
 	}
-	if err := cancelChange(ctx, d, pending.ID, now); err != nil {
-		return nil, err
-	}
-	return pending, nil
+	return setPending(ctx, d, sub, nil, "canceled", nil, now)
 }
 
-// ApplyChange marks a scheduled change applied once the subscription bills
-// it: at the renewal it applies to, or when a provider moved it. Call in the
+// ApplyChange clears sub's pending change once the subscription bills it: at
+// the renewal it applies to, or when a provider moved it. Call in the
 // transaction that moves the subscription.
-func ApplyChange(ctx context.Context, d *db.DB, id uuid.UUID, now time.Time) error {
-	if err := requireTx(d); err != nil {
-		return err
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return resolved(d.Gen(ctx).ApplyScheduledChange(ctx, gen.ApplyScheduledChangeParams{MerchantID: mid.UUID(), ID: id, Now: now.UTC()}))
+func ApplyChange(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) error {
+	_, err := setPending(ctx, d, sub, nil, "applied", nil, at)
+	return err
 }
 
 // ProviderMovedPrice settles the pending change when the provider (Stripe)
 // moved the subscription to priceID: the change asking for it is applied; one
 // asking for another price is dropped.
-func ProviderMovedPrice(ctx context.Context, d *db.DB, subscriptionID, priceID uuid.UUID, now time.Time) error {
-	if err := requireTx(d); err != nil {
-		return err
+func ProviderMovedPrice(ctx context.Context, d *db.DB, sub *models.Subscription, priceID uuid.UUID, now time.Time) error {
+	if sub.Pending != nil && sub.Pending.PriceID == priceID {
+		return ApplyChange(ctx, d, sub, now)
 	}
-	pending, err := PendingChange(ctx, d, subscriptionID)
-	switch {
-	case err != nil || pending == nil:
-		return err
-	case pending.PriceID == priceID:
-		return ApplyChange(ctx, d, pending.ID, now)
-	}
-	return cancelChange(ctx, d, pending.ID, now)
+	return dropPendingChange(ctx, d, sub, now)
 }
 
 // dropPendingChange cancels sub's scheduled change, if any, when the
 // subscription itself moved on (superseded, changed tier in place).
-func dropPendingChange(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, now time.Time) error {
-	pending, err := PendingChange(ctx, d, subscriptionID)
-	if err != nil || pending == nil {
-		return err
+func dropPendingChange(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) error {
+	if sub.Pending == nil {
+		return nil
 	}
-	return cancelChange(ctx, d, pending.ID, now)
-}
-
-func cancelChange(ctx context.Context, d *db.DB, id uuid.UUID, now time.Time) error {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return resolved(d.Gen(ctx).CancelScheduledChange(ctx, gen.CancelScheduledChangeParams{MerchantID: mid.UUID(), ID: id, Now: now.UTC()}))
-}
-
-// resolved follows a status-predicated transition out of scheduled. A
-// transition that matched no row lost to another.
-func resolved(_ gen.BillingScheduledChange, err error) error {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errChangeNotScheduled
-	}
+	_, err := setPending(ctx, d, sub, nil, "canceled", nil, now)
 	return err
-}
-
-// ScheduleChange locks the subscription, checks it still bills expectedPrice
-// and records c (see the package function).
-func (r *SubscriptionRepo) ScheduleChange(ctx context.Context, subscriptionID, expectedPrice uuid.UUID, c NewScheduledChange, now time.Time) (*models.ScheduledChange, error) {
-	var out *models.ScheduledChange
-	err := r.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := r.db.NewWithPgxTx(tx)
-		sub, err := NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscriptionID)
-		if err != nil {
-			return err
-		}
-		if sub.PriceID != expectedPrice {
-			return fmt.Errorf("%w: the subscription's price changed", ErrChangeAlreadyScheduled)
-		}
-		out, err = ScheduleChange(ctx, d, sub, c, now)
-		return err
-	})
-	return out, err
 }

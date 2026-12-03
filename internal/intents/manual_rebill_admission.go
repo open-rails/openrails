@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 
@@ -108,11 +109,15 @@ func (h *ManualRebillHandler) enqueueRebill(ctx context.Context, subscriptionID,
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if !customer && sub.ResumedAt != nil && sub.LastRetryAt == nil && sub.TransientRetries == 0 {
+		c, _, err := subscriptions.LockCase(ctx, d, sub)
+		if err != nil {
+			return err
+		}
+		if !customer && c.ResumedAt != nil && !c.Attempted() {
 			// A resumed case's window runs from its first own attempt.
 			at := now
-			sub.ResumedAt = &at
-			if err := subscriptions.NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
+			c.ResumedAt = &at
+			if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
 				return err
 			}
 		}
@@ -127,7 +132,7 @@ func (h *ManualRebillHandler) enqueueRebill(ctx context.Context, subscriptionID,
 		}
 		key := subscriptions.ManualRebillIdempotencyKey(sub.ID, *sub.CurrentPeriodEndsAt, string(sub.Rail), quote.payload.Attempt)
 		origin, reason := OriginSystem, "scheduled recurring recovery"
-		if sub.ResumedAt != nil {
+		if c.ResumedAt != nil {
 			reason = ResumedRecoveryReason(now)
 		}
 		actor := ""
@@ -195,8 +200,12 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
 		return quote, ErrRebillUnsupported
 	}
+	c, hasCase, err := subscriptions.CaseFor(ctx, d, sub)
+	if err != nil {
+		return quote, err
+	}
 	retryable := sub.Status == models.StatusPastDue || (customer && sub.Status == models.StatusAwaitingMethod)
-	if !retryable || sub.CurrentPeriodEndsAt == nil || (!customer && sub.NextRetryAt != nil && sub.NextRetryAt.After(now)) {
+	if !retryable || sub.CurrentPeriodEndsAt == nil || (!customer && c.NextAttemptAt != nil && c.NextAttemptAt.After(now)) {
 		return quote, ErrRebillNotRetryable
 	}
 	ordinal := 0
@@ -210,10 +219,7 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return quote, err
 	}
-	failures := 0
-	if sub.RetryAttempts != nil {
-		failures = *sub.RetryAttempts
-	}
+	failures := c.Declines
 	initiator := charge.InitiatorMerchant
 	if customer {
 		initiator = charge.InitiatorCustomer
@@ -243,10 +249,13 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
-	if method.CustomerID != sub.CustomerID || !method.ChargeableOn(sub.PspID) || method.Rail != sub.Rail {
+	if method.CustomerID != sub.CustomerID || method.Rail != sub.Rail {
 		return quote, errors.New("rebill method is not owned by this customer and provider account")
 	}
-	if customer && (!rails.IsNMI(sub.Rail) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianPSP) {
+	if err := charge.MayCharge(ctx, d.Gen(ctx), methodRow, sub.PspID); err != nil {
+		return quote, err
+	}
+	if customer && (!rails.IsNMI(sub.Rail) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianNMI) {
 		return quote, ErrRebillUnsupported
 	}
 	minor, err := moneyutil.NativeToRailMinorExact(terms.Currency, terms.Amount)
@@ -258,11 +267,14 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 		return quote, fmt.Errorf("rebill: %w", err)
 	}
 	p := subscriptions.ManualRebillPayload{Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Renewal: terms, PaymentMethodID: method.ID, Instrument: instrument, Rail: string(sub.Rail), RailSubscriptionID: sub.RailSubscriptionID, OrderReference: subscriptions.ObligationOrderReference(sub.ID, terms.PeriodStart), Attempt: ordinal, FailureCount: failures, AmountMinor: minor}
-	policy, err := subscriptions.CasePolicy(ctx, d, sub)
+	policy, err := subscriptions.DunningPolicy(ctx, d)
 	if err != nil {
 		return quote, err
 	}
-	windowEnd, err := subscriptions.CaseEnd(ctx, d, policy, sub, terms.PeriodStart, int(terms.PeriodEnd.Sub(terms.PeriodStart)/time.Hour))
+	if !hasCase {
+		c = collection.Case{Due: terms.PeriodStart, PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd, Renewal: true}
+	}
+	windowEnd, err := c.End(policy)
 	if err != nil {
 		return quote, err
 	}

@@ -51,19 +51,19 @@ func TestFindingIncidents(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1, "one finding for the one unmapped price")
 		finding := page.Items[0]
-		require.Equal(t, "price_gold", finding.CauseKey)
+		require.Equal(t, "price.unmapped:"+tw.psp(t, "stripe").UUID().String()+":price_gold", finding.CauseKey)
 		records := findingRecords(t, tw.alpha, finding.ID)
 		for _, sub := range subs {
-			require.Contains(t, records, sub, "each parked subscription is a record of the price's finding")
+			require.Contains(t, records, "subscription:"+sub, "each waiting subscription is a record of the price's finding")
 		}
-		unattributed, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.subscription.unattributed"})
+		unlinked, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.unlinked"})
 		require.NoError(t, err)
-		require.Empty(t, unattributed.Items, "the unmapped price is the one cause")
+		require.Empty(t, unlinked.Items, "the unmapped price is the one cause")
 
 		database := incidentDB(t, tw.world)
 		sweepAlerts(t, tw.world, database)
 		sweepAlerts(t, tw.world, database)
-		require.Equal(t, 1, fleetFindingAlerts(t, tw.fleet, finding.ID), "one alert for the cause, however many subscriptions it parks")
+		require.Equal(t, 1, fleetFindingAlerts(t, tw.fleet, finding.ID), "one alert for the cause, however many subscriptions wait on it")
 	})
 
 	t.Run("OR-J06-S12/an-ended-subscription-raises-nothing-and-leaves-its-finding", func(t *testing.T) {
@@ -80,18 +80,18 @@ func TestFindingIncidents(t *testing.T) {
 		tw.invoicePaid(t, ended)
 		completedOnce(t, tw.fleet, kindConverge)
 		finding := tw.findings(t, "catalog.price.unmapped")["price_gold"]
-		require.Contains(t, findingRecords(t, tw.alpha, finding.ID), ended)
+		require.Contains(t, findingRecords(t, tw.alpha, finding.ID), "subscription:"+ended)
 
 		tw.send(t, "customer.subscription.deleted", tw.stripe.EndSubscription(ended, "cancellation_requested"))
 		completedOnce(t, tw.fleet, kindConverge)
 		records := findingRecords(t, tw.alpha, finding.ID)
-		require.NotContains(t, records, ended, "an ended subscription leaves its cause's finding")
-		require.Contains(t, records, live)
-		for _, kind := range []string{"catalog.price.unmapped", "life.subscription.unattributed"} {
+		require.NotContains(t, records, "subscription:"+ended, "an ended subscription leaves its cause's finding")
+		require.Contains(t, records, "subscription:"+live)
+		for _, kind := range []string{"catalog.price.unmapped", "life.customer.unlinked", "life.subscription.unattributed"} {
 			page, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind})
 			require.NoError(t, err)
 			for _, f := range page.Items {
-				require.NotContains(t, findingRecords(t, tw.alpha, f.ID), ended, "an ended subscription raises nothing")
+				require.NotContains(t, findingRecords(t, tw.alpha, f.ID), "subscription:"+ended, "an ended subscription raises nothing")
 			}
 		}
 	})

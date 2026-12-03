@@ -63,12 +63,12 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 	out := joined{set: set}
 	custodianIDs := map[string]uuid.UUID{}
 	for _, row := range custodianRows {
-		scope := CustodianScope{ID: row.ID, Key: row.Key, Kind: row.Kind, Environment: row.Environment, AccountID: row.AccountID, Archived: true}
-		if doc, ok := set.Custodians[strings.ToLower(row.Key)]; ok && custodianDocNames(doc.Value, row) {
+		scope := CustodianScope{ID: row.ID, Key: models.DerefStr(row.Key), Kind: row.Kind, Environment: models.DerefStr(row.Environment), AccountID: models.DerefStr(row.AccountID), Archived: true}
+		if doc, ok := set.Custodians[strings.ToLower(scope.Key)]; ok && custodianDocNames(doc.Value, scope) {
 			scope.Settings, scope.Archived, scope.Revision, scope.secrets = doc.Value.Settings, doc.Value.Archived, doc.Revision, doc.Value.Secrets
-			custodianIDs[strings.ToLower(row.Key)] = row.ID
+			custodianIDs[strings.ToLower(scope.Key)] = row.ID
 		}
-		if row.Kind == models.CustodianPlatform && row.Key == config.PlatformCustodianKey && s.platformVault != nil && row.AccountID == config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
+		if row.Kind == models.CustodianPlatform && scope.Key == config.PlatformCustodianKey && s.platformVault != nil && scope.AccountID == config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
 			scope.Archived = false
 			custodianIDs[config.PlatformCustodianKey] = row.ID
 		}
@@ -112,8 +112,8 @@ func pspDocNames(p merchantdocs.PSP, row gen.BillingPsp) bool {
 	return strings.EqualFold(p.Rail, row.Rail) && config.LiveEnvironment(p.Rail, p.Environment) == row.Live && strings.TrimSpace(p.AccountID) == row.AccountID
 }
 
-func custodianDocNames(c merchantdocs.Custodian, row gen.BillingCustodian) bool {
-	return strings.EqualFold(c.Kind, row.Kind) && c.Environment == row.Environment && strings.TrimSpace(c.AccountID) == row.AccountID
+func custodianDocNames(c merchantdocs.Custodian, vault CustodianScope) bool {
+	return strings.EqualFold(c.Kind, vault.Kind) && c.Environment == vault.Environment && strings.TrimSpace(c.AccountID) == vault.AccountID
 }
 
 func normalizedKeys(in map[string]string) map[string]string {

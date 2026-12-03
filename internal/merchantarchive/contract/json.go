@@ -41,7 +41,7 @@ var acceptedRenewalJSON = object(map[string]jsonRule{
 	"from_price_id": uuidValue, "from_product_id": uuidValue, "price_id": uuidValue, "product_id": uuidValue,
 	"product_name": textValue, "quantity": integerValue, "amount": moneyStringValue, "currency": textValue,
 	"period_start": textValue, "period_end": textValue, "access_duration_hours": nullable(integerValue), "provider_access_default": booleanValue,
-	"scheduled_change_id": uuidValue, "price_migration_id": uuidValue, "recurring_interval_months": integerValue, "calendar_anchor": textValue, "calendar_access_default": booleanValue,
+	"scheduled_change_at": textValue, "price_migration_id": uuidValue, "recurring_interval_months": integerValue, "calendar_anchor": textValue, "calendar_access_default": booleanValue,
 })
 
 var refundPayloadJSON = object(map[string]jsonRule{"original_payment_id": uuidValue, "reservation_id": uuidValue, "amount_cents": integerValue, "currency": textValue,
@@ -353,7 +353,7 @@ var jsonRules = map[string]jsonRule{
 
 	// The completed collection operation retains its frozen instrument and
 	// accepted terms for replay; none of these fields contains card data.
-	"provider_intents.order_collection.payload": object(map[string]jsonRule{
+	"provider_intents.invoice_collection.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),
 		"initiator":              textValue,
 		"order_id":               uuidValue, "invoice_id": uuidValue, "customer_id": uuidValue, "payment_id": uuidValue, "payment_method_id": uuidValue,
@@ -361,7 +361,7 @@ var jsonRules = map[string]jsonRule{
 		"hyperswitch": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
 		"instrument":  object(map[string]jsonRule{"psp_id": uuidValue, "custodian": textValue, "custodian_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue, "mandate": mandateJSON}),
 	}),
-	"provider_intents.order_collection.result_evidence": nullable(object(map[string]jsonRule{
+	"provider_intents.invoice_collection.result_evidence": nullable(object(map[string]jsonRule{
 		"qualified_receipt": collectedReceiptJSON,
 
 		"transaction_id": textValue, "external_invoice_id": textValue, "rail": textValue,
@@ -420,13 +420,13 @@ var jsonRules = map[string]jsonRule{
 		}),
 		"rebill_decline": object(map[string]jsonRule{"declined_at": textValue, "binding": receiptBindingJSON, "response_code": integerValue, "provider_reference": textValue, "issuer_code": textValue, "issuer_text": textValue, "card_bin": textValue, "response_text": textValue}),
 	})),
-	"payments.metadata":        metadataJSON,
-	"payment_methods.capture":  nullable(captureJSON),
-	"payment_methods.metadata": metadataJSON,
+	"payments.metadata":       metadataJSON,
+	"payment_methods.capture": nullable(captureJSON),
+	"payment_methods.billing_details": nullable(object(map[string]jsonRule{"name": textValue, "email": textValue, "phone": textValue,
+		"address": object(map[string]jsonRule{"line1": textValue, "line2": textValue, "city": textValue, "state": textValue, "postal_code": textValue, "country": textValue})})),
 	// Retained sale payloads include the terms the qualified receipt binds.
 	"provider_intents.nmi_sale.payload": object(map[string]jsonRule{
 		"order_captcha_subjects": array(textValue),
-		"order_attempt_id":       uuidValue,
 		"request_fingerprint":    sha256Value, "provider": textValue, "psp": textValue, "amount": moneyStringValue, "currency": textValue, "description": textValue, "user_id": uuidValue, "e2e_run_id": textValue,
 		"payment_method_id": uuidValue, "payment_id": uuidValue, "accepted_at": textValue,
 		"instrument":     frozenInstrumentJSON,
@@ -446,7 +446,6 @@ var jsonRules = map[string]jsonRule{
 		"avs_response": textValue, "cvv_response": textValue, "decline_transaction_id": textValue, "card_brand": textValue, "card_last4": textValue,
 	})),
 	"provider_intents.initial_membership.payload": object(map[string]jsonRule{
-		"order_attempt_id":    uuidValue,
 		"terms":               initialMembershipTermsJSON,
 		"instrument":          object(map[string]jsonRule{"psp_id": uuidValue, "custodian": textValue, "custodian_id": uuidValue, "rail_customer_ref": textValue, "rail_method_ref": textValue, "mandate": mandateJSON}),
 		"native_schedule":     object(map[string]jsonRule{"plan_id": textValue, "start_date": textValue, "day_frequency": integerValue, "plan_payments": integerValue, "card": object(map[string]jsonRule{"FirstName": textValue, "LastName": textValue, "Address1": textValue, "City": textValue, "State": textValue, "Zip": textValue, "Country": textValue})}),
@@ -473,8 +472,9 @@ var jsonRules = map[string]jsonRule{
 		"keys":   array(textValue), "from": textValue, "to": textValue, "price_id": textValue, "archived": booleanValue}),
 	"catalog_applications.result": object(map[string]jsonRule{"application_id": textValue, "catalog_id": textValue, "base_revision": integerValue, "applied_revision": integerValue, "replayed": booleanValue, "products_changed": integerValue, "prices_changed": integerValue}),
 	// The model's legacy gateway_response column stores arbitrary subscription metadata.
-	"subscriptions.gateway_response":       metadataJSON,
-	"subscriptions.dunning_policy":         dunningPolicyJSON,
+	"subscriptions.gateway_response": metadataJSON,
+	"subscriptions.rail_state":       nullable(object(map[string]jsonRule{"subscriber_wallet": solanaAddress, "plan_created_at": unsignedText})),
+
 	"checkout_sessions.last_payment_error": object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
 	"checkout_session_lines.credit_grant":  nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),
 	"invoices.last_payment_error":          object(map[string]jsonRule{"reason": textValue, "message": textValue, "field": textValue}),
@@ -487,21 +487,21 @@ var jsonRules = map[string]jsonRule{
 	"customers.low_balance_amounts": lowBalanceAmountsJSON,
 	"usage_receipts.lines": array(object(map[string]jsonRule{"period_starts_at": textValue, "period_ends_at": textValue, "meter_key": textValue, "cell": textValue, "print": textValue,
 		"requests": integerValue, "quantity": integerValue, "stated": integerValue, "amount": integerValue, "forgiven": integerValue})),
-	"usage_receipts.charges":          array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
-	"usage_card_prints.card":          metadataJSON,
-	"event_store.usage_events.event":  metadataJSON,
-	"collection_attempts.metadata":    metadataJSON,
-	"collection_attempts.rail_fields": nullable(object(map[string]jsonRule{"rail": textValue, "psp": textValue, "payment_method_id": textValue, "token_symbol": textValue, "flow": textValue, "wallet": textValue, "email": textValue, "name_on_card": textValue, "first_name": textValue, "last_name": textValue, "address1": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue})),
-	// An attempt's operation, hosted page (Stripe Checkout, or a CCBill
-	// FlexForm with what it sold), Solana quote, Solana subscribe or the
-	// signed execution of a Solana pull.
-	"collection_attempts.rail_state": nullable(object(map[string]jsonRule{
-		"operation_id": uuidValue, "solana_execution": solanaExecution, "flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": textValue,
+	"usage_receipts.charges":         array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
+	"usage_card_prints.card":         metadataJSON,
+	"event_store.usage_events.event": metadataJSON,
+	// A page or wallet collection's state: its hosted page (Stripe Checkout,
+	// or a CCBill FlexForm with what it sold), Solana quote or subscribe.
+	"provider_intents.rail_state": nullable(object(map[string]jsonRule{
+		"flow": textValue, "return_url": textValue, "checkout_session_id": textValue, "checkout_url": textValue,
 		"flex_id": textValue, "recurring_billing_option_id": textValue, "username": textValue, "interval_hours": hoursText, "price_id": uuidValue,
 		"token_symbol": textValue, "token_mint": textValue, "token_decimals": textValue, "recipient": textValue, "token_amount": moneyStringValue,
 		"token_price_usd": numberValue, "fx_rate": numberValue, "fx_currency": textValue, "quoted_at": textValue, "quote_expires_at": textValue,
 		"plan_id": solanaPlanIDValue, "mint_symbol": textValue, "amount_base_units": moneyStringValue, "period_hours": textValue, "plan_created_at": textValue,
 		"payer": textValue, "subscriber_wallet": textValue, "subscription_pda": textValue, "plan_owner": textValue, "treasury": textValue,
+		// A Solana Pay collection's watch of its reference.
+		"watch_ends_at": instantValue, "seen_until": textValue, "scan_stack": array(textValue), "scan_below": textValue,
+		"built_transaction": textValue, "built_valid_height": unsignedText,
 	})),
 	"provider_intents.solana_pull.payload":         solanaPullPayloadJSON,
 	"provider_intents.solana_pull.result_evidence": solanaPullEvidenceJSON,
@@ -512,7 +512,7 @@ var jsonRules = map[string]jsonRule{
 	"provider_intents.stripe_refund.payload":         refundPayloadJSON,
 	"provider_intents.nmi_refund.result_evidence":    refundEvidenceJSON,
 	"provider_intents.stripe_refund.result_evidence": refundEvidenceJSON,
-	"provider_intents.result_evidence":               nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue})),
+	"provider_intents.result_evidence":               nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue, "operator_resolution": operatorResolutionJSON})),
 	// A Solana plan change's frozen agreement, and how its chain outcome ended.
 	"provider_intents.solana_tier_change.payload": object(map[string]jsonRule{
 		"reference": textValue, "last_valid_block_height": unsignedValue, "old_subscription_id": uuidValue, "customer_id": uuidValue, "old_period_ends_at": nullable(textValue),
@@ -521,7 +521,7 @@ var jsonRules = map[string]jsonRule{
 		"amount": integerValue, "currency": textValue, "upgrade": booleanValue, "first_charge_base_units": unsignedValue, "first_charge_micros": integerValue, "prepared_at": textValue,
 	}),
 	"provider_intents.solana_tier_change.result_evidence": nullable(object(map[string]jsonRule{
-		"transaction_id": textValue, "never_landed": textValue,
+		"transaction_id": textValue, "never_landed": textValue, "operator_resolution": operatorResolutionJSON,
 	})),
 }
 

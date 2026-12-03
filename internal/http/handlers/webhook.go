@@ -427,7 +427,7 @@ func resolveWebhookCustodianAccount(r *httprequest.Request, kind, tenantID strin
 		sig, version := r.Header(basistheory.SignatureHeader), r.Header(basistheory.SignatureVersionHeader)
 		var won []merchants.CustodianIdentity
 		for _, c := range candidates {
-			if basisTheoryVerifier(c.Environment).Verify(ctx, body, sig, version) == nil {
+			if basisTheoryVerifier(r, c.Environment).Verify(ctx, body, sig, version) == nil {
 				won = append(won, c)
 			}
 		}

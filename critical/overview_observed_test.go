@@ -215,7 +215,7 @@ func membersByState(t *testing.T) {
 	carolToken, daveToken, frankToken := user(), user(), user()
 	cancel := func(token string, sub *billing.Subscription) {
 		t.Helper()
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", token, map[string]any{"reason": "stops renewing"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", token, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 	}
 	alice := buyCard(t, a, p, a.aliceToken, plan, "members-alice", "4242")

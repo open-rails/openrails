@@ -102,9 +102,6 @@ func (s *AdminSubscriptionService) ListSubscriptions(ctx context.Context, f GetS
 	if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), subs.Items); err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, err
 	}
-	if err := LoadProviderTerms(ctx, s.SubscriptionService.Database(), subs.Items, s.now()); err != nil {
-		return billing.ListPage[*AdminSubscriptionResponse]{}, err
-	}
 	dunning, err := DunningViews(ctx, s.SubscriptionService.Database(), s.postures, subs.Items, prices)
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, fmt.Errorf("failed to load subscription dunning: %w", err)
@@ -180,9 +177,6 @@ func (s *AdminSubscriptionService) GetSubscriptionByID(ctx context.Context, subs
 	}
 
 	if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), []*models.Subscription{subscription}); err != nil {
-		return nil, err
-	}
-	if err := LoadProviderTerms(ctx, s.SubscriptionService.Database(), []*models.Subscription{subscription}, s.now()); err != nil {
 		return nil, err
 	}
 	response := &AdminSubscriptionResponse{Subscription: subscription}

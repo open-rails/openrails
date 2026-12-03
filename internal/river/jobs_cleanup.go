@@ -13,18 +13,19 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
+	"github.com/riverqueue/river"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/opsmetric"
-	"github.com/riverqueue/river"
 )
 
 const KindCleanupExpiredData = "openrails.cleanup_expired_data"
@@ -126,12 +127,10 @@ type CleanupResult struct {
 
 	Carts                  int64
 	IdempotencyKeys        int64
-	SolanaPayReferences    int64
-	RunLeases              int64
 	WebhookEvents          int64
 	PaymentAttempts        int64
 	SubscriptionChanges    int64
-	CollectionAttempts     int64
+	AbandonedCollections   int64
 	AbandonedCheckouts     int64
 	LimitWindows           int64
 	Consumptions           int64
@@ -141,9 +140,8 @@ type CleanupResult struct {
 	WebhookHealthDays      int64
 	ReconciliationFindings int64
 	ProviderIntents        int64
-	OperationLog           int64
-	ReleasedParks          int64
 	CustomerMessages       int64
+	KeptFacts              int64
 	// MerchantsBudgetCapped counts merchants whose backlog exceeded one pass's
 	// row budget. Nonzero over many passes = the retention window is losing to
 	// the write rate.
@@ -198,20 +196,20 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 
 	dueWork := func(after *uuid.UUID, limit int32) ([]uuid.UUID, error) {
 		merchants, err := directory.ListRetentionWorkMerchants(ctx, gen.ListRetentionWorkMerchantsParams{
-			WebhookCutoff:            now.Add(-config.WebhookEventRetention),
-			AttemptCutoff:            now.Add(-config.PaymentAttemptRetention),
-			SubscriptionChangeCutoff: now.Add(-retention.SubscriptionChanges),
-			CollectionAttemptCutoff:  now.Add(-retention.ExpiredCollectionAttempts),
-			AbandonedCheckoutCutoff:  now.Add(-retention.AbandonedCheckouts),
-			CounterCutoff:            now.Add(-retention.MetricCounters),
-			FindingCutoff:            now.Add(-retention.ResolvedFindings),
-			ProviderWriteCutoff:      now.Add(-retention.ProviderWrites),
-			ParkCutoff:               now.Add(-retention.ReleasedParks),
-			LimitWindowCutoff:        now.Add(-retention.LimitWindows),
-			ReplayCutoff:             now.Add(-retention.Leases),
-			UsageTotalsCutoff:        now.Add(-retention.UsageTotals),
-			After:                    after,
-			MerchantLimit:            limit,
+			WebhookCutoff:             now.Add(-config.WebhookEventRetention),
+			AttemptCutoff:             now.Add(-config.PaymentAttemptRetention),
+			SubscriptionChangeCutoff:  now.Add(-retention.SubscriptionChanges),
+			AbandonedCollectionCutoff: now.Add(-retention.AbandonedCollections),
+			AbandonedCheckoutCutoff:   now.Add(-retention.AbandonedCheckouts),
+			CounterCutoff:             now.Add(-retention.MetricCounters),
+			FindingCutoff:             now.Add(-retention.ResolvedFindings),
+			KeptCutoff:                now.Add(-retention.KeptFacts),
+			ProviderWriteCutoff:       now.Add(-retention.ProviderWrites),
+			LimitWindowCutoff:         now.Add(-retention.LimitWindows),
+			ReplayCutoff:              now.Add(-retention.Leases),
+			UsageTotalsCutoff:         now.Add(-retention.UsageTotals),
+			After:                     after,
+			MerchantLimit:             limit,
 		})
 		if err != nil {
 			return nil, err
@@ -247,7 +245,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "run_leases", result.RunLeases, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "collection_attempts", result.CollectionAttempts, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "leases", result.Leases, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
+	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "leases", result.Leases, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "customer_messages", result.CustomerMessages, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -270,7 +268,6 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 		}
 	}
 
-	directory := w.DB.GenDirectory()
 	// Indexed, bounded deletes across merchants.
 	global := func(name string, total *int64, fn func(limit int32) (int64, error)) {
 		for range cleanupIndexedMaxBatches {
@@ -292,13 +289,6 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 	// Expiry is checked when a key is claimed; this only reclaims storage.
 	global("delete expired idempotency keys", &result.IdempotencyKeys, func(limit int32) (int64, error) {
 		return idempotency.DeleteExpired(ctx, w.DB, limit)
-	})
-	// Pending references and credited or review receipts are never selected.
-	global("delete settled Solana Pay references", &result.SolanaPayReferences, func(limit int32) (int64, error) {
-		return solanamodule.DeleteSettled(ctx, w.DB, now, limit)
-	})
-	global("delete orphan run leases", &result.RunLeases, func(limit int32) (int64, error) {
-		return directory.DeleteOrphanRunLeases(ctx, gen.DeleteOrphanRunLeasesParams{RetentionDays: retention.Days(retention.OrphanState), RowLimit: limit})
 	})
 }
 
@@ -372,13 +362,6 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 		}
 	}
 
-	sweep("delete operation log entries", &result.OperationLog, guarded("operation_log",
-		func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-			return q.DeleteOperationLogPastRetention(ctx, gen.DeleteOperationLogPastRetentionParams{
-				MerchantID: mid, RetentionDays: retention.Days(retention.ProviderWrites), RowLimit: limit,
-			})
-		}))
-
 	// Subscription change log.
 	sweep("delete subscription changes", &result.SubscriptionChanges, guarded("subscription_changes",
 		func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
@@ -387,14 +370,14 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 			})
 		}))
 
-	// Collection attempts that expired without reaching a provider, then the
-	// expired checkouts that never started one.
-	sweep("delete abandoned collection attempts", &result.CollectionAttempts, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteAbandonedCollectionAttemptsBefore(ctx, gen.DeleteAbandonedCollectionAttemptsBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.ExpiredCollectionAttempts), RowLimit: limit,
+	// Payment pages and wallets that expired without reaching a provider,
+	// then the expired checkouts left with no collection.
+	sweep("delete abandoned collections", &result.AbandonedCollections, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return q.DeleteAbandonedCollectionsBefore(ctx, gen.DeleteAbandonedCollectionsBeforeParams{
+			MerchantID: mid, Cutoff: now.Add(-retention.AbandonedCollections), RowLimit: limit,
 		})
 	})
-	sweep("delete expired checkouts without an attempt", &result.AbandonedCheckouts, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+	sweep("delete expired checkouts without a collection", &result.AbandonedCheckouts, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteExpiredUnattemptedCheckouts(ctx, gen.DeleteExpiredUnattemptedCheckoutsParams{
 			MerchantID: mid, Before: now.Add(-retention.AbandonedCheckouts), RowLimit: limit,
 		})
@@ -443,18 +426,16 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 		})
 	})
 
+	// Kept provider facts past their retention.
+	sweep("expire kept provider facts", &result.KeptFacts, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return blocks.ExpireKeptFacts(ctx, q, mid, now.Add(-retention.KeptFacts), limit)
+	})
+
 	// Finished outbox intents. Intents that are the
 	// record of money, a membership or an erasure are not outbox types.
 	sweep("delete finished outbox intents", &result.ProviderIntents, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteFinishedOutboxIntentsBefore(ctx, gen.DeleteFinishedOutboxIntentsBeforeParams{
 			MerchantID: mid, Cutoff: now.Add(-retention.ProviderWrites), RowLimit: limit,
-		})
-	})
-
-	// 13. Released parks.
-	sweep("delete released parks", &result.ReleasedParks, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteReleasedParksBefore(ctx, gen.DeleteReleasedParksBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.ReleasedParks), RowLimit: limit,
 		})
 	})
 

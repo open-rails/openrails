@@ -28,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/paymentpage"
-	"github.com/open-rails/openrails/internal/scim"
 )
 
 // Options is what an assembly supplies to mount catalog routes.
@@ -44,7 +43,7 @@ type Options struct {
 	// value derived from configured PSPs.
 	ProviderRoutes *routesurface.ProviderRoutes
 
-	// AdminLimiter is the #111 per-human-admin operation limiter. It runs after
+	// AdminLimiter is the per-human-admin operation limiter. It runs after
 	// the staff gate, so counters key the authorized actor rather than an
 	// untrusted token claim or source IP.
 	AdminLimiter *middleware.AdminOperationLimiter
@@ -90,33 +89,13 @@ type Env struct {
 	admit func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) error
 	// live reports an active merchant of the directory.
 	live func(context.Context, billing.MerchantID) (bool, error)
-	// scim is the assembly's SCIM server, built once.
-	scim *scim.Server
 	// payURL scopes customer routes to the invoice a pay URL's secret
 	// opened (the checkout origin).
 	payURL bool
-	// applicationPermissions are the mounted application and provisioning
-	// routes' permission pairs.
+	// applicationPermissions are the mounted application routes' permission
+	// pairs.
 	applicationPermissions []Pair
 	Log                    *slog.Logger
-}
-
-// scimServer is the assembly's SCIM server, acting for the merchant its
-// gate admitted.
-func (e *Env) scimServer() *scim.Server {
-	if e.Runtime == nil {
-		return nil
-	}
-	if e.scim == nil {
-		rt := e.Runtime
-		e.scim = &scim.Server{DB: rt.DB, Authenticate: e.scimMerchant, Admissions: rt.DestructiveAdmissions, Now: func() time.Time {
-			if rt.Clock != nil {
-				return rt.Clock.Now()
-			}
-			return time.Now()
-		}, Log: e.Log}
-	}
-	return e.scim
 }
 
 func newEnv(logger *slog.Logger, rt *app.Runtime, opts Options) *Env {
@@ -129,7 +108,7 @@ func newEnv(logger *slog.Logger, rt *app.Runtime, opts Options) *Env {
 	}
 	seen := map[Pair]bool{}
 	for _, route := range Catalog() {
-		if (route.Auth == AuthApplication || route.Auth == AuthProvisioning) && env.on(route) && env.enabled(route.When) && !seen[route.Needs()] {
+		if route.Auth == AuthApplication && env.on(route) && env.enabled(route.When) && !seen[route.Needs()] {
 			seen[route.Needs()] = true
 			env.applicationPermissions = append(env.applicationPermissions, route.Needs())
 		}
@@ -162,8 +141,6 @@ func (e *Env) enabled(f Feature) bool {
 		return e.providers.StripePortal
 	case FeatureMerchantConfigManages:
 		return rt.MerchantConfigManageable()
-	case FeatureCustomerProvisioning:
-		return rt != nil && !rt.HostUserInfo && e.Groups.Programmatic
 	}
 	panic("routes: unknown feature " + string(f))
 }
@@ -200,7 +177,7 @@ func (e *Env) gates(route Route) []router.Middleware {
 	var conn []router.Middleware
 	if e.Runtime != nil && e.Runtime.DB != nil && !route.NoConn {
 		// Pin a merchant-scoped DB connection for the request so
-		// merchant-owned queries share one merchant session (#227).
+		// merchant-owned queries share one merchant session.
 		conn = append(conn, middleware.MerchantDBConnMW(e.Runtime.DB))
 	}
 	var mw []router.Middleware
@@ -210,8 +187,6 @@ func (e *Env) gates(route Route) []router.Middleware {
 		mw = append(append(e.publicMerchant(route), e.cardAttack(route)...), conn...)
 	case AuthProvider:
 		mw = conn
-	case AuthProvisioning:
-		mw = []router.Middleware{e.provisioningGate(route)}
 	case AuthApplication:
 		mw = append(e.appGates(route), conn...)
 	case AuthCustomer:
@@ -431,17 +406,13 @@ func RegisterWebhookRoutes(rr *router.Router, rt *app.Runtime) {
 
 // RegisterAppRoutes mounts the programmatic routes, with
 // opts.Groups.Programmatic, each behind its permission, on a router rooted
-// at /v1: SCIM provisioning too, unless the runtime reads the host's user
-// directory instead of keeping a pushed copy.
+// at /v1.
 func RegisterAppRoutes(rr *router.Router, rt *app.Runtime, opts Options) {
 	env := newEnv(rt.Log, rt, opts)
 	env.mount(rr, "/v1", in(App, func(r Route) bool {
-		return env.on(r) && (r.Auth == AuthApplication || r.Auth == AuthProvisioning)
+		return env.on(r) && r.Auth == AuthApplication
 	}))
 }
-
-// SCIMRoot is where the SCIM routes are, beneath the API root.
-const SCIMRoot = "/v1/app/scim/v2"
 
 // SelfRoutePrefix is the customer surface's path: one stable /me, whatever
 // credential the mount's Auth accepts.

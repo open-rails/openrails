@@ -26,8 +26,8 @@ import (
 )
 
 // The two-level default: a priced card subscription charges its own card,
-// else its customer's default card. The rule is also
-// billing.subscription_payment_method_id, which SQL reads use.
+// else its customer's default card. SQL reads use the card_subscription
+// column, written at insert from CardSubscription.
 
 // FollowsDefault reports whether sub, having no card of its own, charges its
 // customer's default card: an NMI subscription, or a Stripe one OpenRails
@@ -36,12 +36,9 @@ func FollowsDefault(sub *models.Subscription) bool {
 	return sub.PaymentMethodID == nil && CardSubscription(sub)
 }
 
-// CardSubscription reports whether sub is paid by a saved card OpenRails
-// chooses: an NMI subscription (OpenRails or an NMI schedule collects it), or
-// a Stripe one OpenRails collects.
+// CardSubscription is models.CardSubscription of sub.
 func CardSubscription(sub *models.Subscription) bool {
-	return (sub.Rail == models.RailNMI || sub.Rail == models.RailStripe) &&
-		(sub.CollectionPolicy == models.CollectionPolicyEngine || sub.CollectionPolicy == models.CollectionPolicyNMISchedule)
+	return models.CardSubscription(sub.Rail, sub.CollectionPolicy)
 }
 
 // PaymentMethodOf is the card sub charges: its own, else the default it
@@ -56,7 +53,7 @@ func PaymentMethodOf(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 	}
 	return q.ResolveSubscriptionPaymentMethodID(ctx, gen.ResolveSubscriptionPaymentMethodIDParams{
 		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PriceID: price,
-		Rail: string(sub.Rail), CollectionPolicy: string(sub.CollectionPolicy),
+		CardSubscription: CardSubscription(sub),
 	})
 }
 
@@ -117,7 +114,7 @@ func paymentMethodsOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 }
 
 // followsPricedDefault: sub follows its customer's default and has a price,
-// as billing.subscription_payment_method_id requires.
+// as SQL reads of card_subscription require.
 func followsPricedDefault(sub *models.Subscription) bool {
 	return FollowsDefault(sub) && sub.PriceID != uuid.Nil
 }
@@ -316,8 +313,10 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 			if !sub.Status.Live() || (previous != nil && *previous == method.ID) {
 				continue
 			}
-			if ValidatePaymentMethodProviderAccount(card, sub) != nil {
-				return nil, nil, fmt.Errorf("%w: subscription %s", ErrCardNotForSubscription, billing.SubscriptionID(sub.ID))
+			if err := ValidatePaymentMethodProviderAccount(ctx, q, card, sub); errors.Is(err, ErrPaymentMethodProviderAccountMismatch) {
+				return nil, nil, fmt.Errorf("%w: subscription %s: %w", ErrCardNotForSubscription, billing.SubscriptionID(sub.ID), err)
+			} else if err != nil {
+				return nil, nil, err
 			}
 			if err := ValidatePaymentMethodSourceCustody(card); err != nil {
 				return nil, nil, err

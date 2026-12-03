@@ -510,8 +510,8 @@ func (h *StripeTierChangeIntentHandler) requireFrozenSubscription(ctx context.Co
 	if (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) || sub.PriceID != p.OldPriceID || sub.RailSubscriptionID != p.StripeSubscriptionID {
 		return errors.New("subscription changed before submission")
 	}
-	if pending, err := subscriptions.PendingChange(ctx, h.Purchases.SubscriptionService.Database(), sub.ID); err != nil || pending != nil {
-		return errors.Join(errors.New("subscription changed before submission"), err)
+	if sub.Pending != nil {
+		return errors.New("subscription changed before submission")
 	}
 	return nil
 }
@@ -553,7 +553,7 @@ func (h *StripeTierChangeIntentHandler) finalizeUpgrade(ctx context.Context, in 
 				return completion.commit(ctx)
 			}
 		case p.OldPriceID:
-			if err := subscriptions.ProviderMovedPrice(ctx, bound, sub.ID, p.PriceID, now); err != nil {
+			if err := subscriptions.ProviderMovedPrice(ctx, bound, sub, p.PriceID, now); err != nil {
 				return err
 			}
 			sub.PriceID, sub.ProductID = p.PriceID, p.ProductID
@@ -600,11 +600,7 @@ func (h *StripeTierChangeIntentHandler) finalizeDowngrade(ctx context.Context, i
 			}
 			return completion.commit(ctx)
 		}
-		pending, err := subscriptions.PendingChange(ctx, bound, sub.ID)
-		if err != nil {
-			return err
-		}
-		if pending != nil {
+		if pending := sub.Pending; pending != nil {
 			if pending.PriceID == p.PriceID {
 				return commit()
 			}
@@ -613,7 +609,7 @@ func (h *StripeTierChangeIntentHandler) finalizeDowngrade(ctx context.Context, i
 		if sub.PriceID != p.OldPriceID {
 			return fmt.Errorf("subscription %s is on price %s, not the frozen predecessor %s", sub.ID, sub.PriceID, p.OldPriceID)
 		}
-		if _, err := subscriptions.RecordProviderChange(ctx, bound, sub, p.PriceID, now); err != nil {
+		if err := subscriptions.RecordProviderChange(ctx, bound, sub, p.PriceID, now); err != nil {
 			return err
 		}
 		return commit()

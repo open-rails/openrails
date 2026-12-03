@@ -122,9 +122,14 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingOpera
 		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
 		return gen.BillingOperatorFinding{}, fmt.Errorf("lock %s findings: %w", o.FindingType, err)
 	}
-	// A record a person dismissed stays closed: seen again, it raises nothing.
+	// A record a person dismissed stays closed: seen again, it raises
+	// nothing. A kept fact's still stores what it is seen with.
+	var kept []byte
+	if spec.Kept {
+		kept = recordEvidence(o, status)
+	}
 	if dismissed, err := q.SeeDismissedFindingSubject(ctx, gen.SeeDismissedFindingSubjectParams{MerchantID: o.MerchantID, FindingType: o.FindingType,
-		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
+		PspID: o.PspID, CauseKey: cause, SubjectKey: subject, Evidence: kept}); err != nil {
 		return gen.BillingOperatorFinding{}, fmt.Errorf("read %s dismissal of %q: %w", o.FindingType, subject, err)
 	} else if len(dismissed) > 0 {
 		return dismissed[0], nil
@@ -294,7 +299,7 @@ func Dismiss(ctx context.Context, q *gen.Queries, merchantID, findingID uuid.UUI
 		if err := q.LockFindings(ctx, gen.LockFindingsParams{MerchantID: merchantID, FindingIds: []uuid.UUID{findingID}}); err != nil {
 			return fmt.Errorf("lock dismissed finding: %w", err)
 		}
-		rows, err := q.DismissFindingSubject(ctx, gen.DismissFindingSubjectParams{MerchantID: merchantID, FindingID: findingID, SubjectKey: subject, DismissedBy: actor})
+		rows, err := q.DismissFindingSubject(ctx, gen.DismissFindingSubjectParams{MerchantID: merchantID, FindingID: findingID, SubjectKey: subject, DismissedBy: actor, Notes: notes})
 		if err != nil {
 			return err
 		}

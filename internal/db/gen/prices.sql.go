@@ -1395,8 +1395,8 @@ SELECT (
     OR EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = $1::uuid AND price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = $1::uuid AND from_price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = $1::uuid AND to_price_id = ANY($2::uuid[]))
-    OR EXISTS (SELECT 1 FROM billing.scheduled_changes WHERE merchant_id = $1::uuid AND price_id = ANY($2::uuid[]))
-    OR EXISTS (SELECT 1 FROM billing.scheduled_changes WHERE merchant_id = $1::uuid AND from_price_id = ANY($2::uuid[]))
+    OR EXISTS (SELECT 1 FROM billing.subscription_changes WHERE merchant_id = $1::uuid AND kind = 'pending_change'
+        AND (to_price_id = ANY($2::uuid[]) OR from_price_id = ANY($2::uuid[])))
     OR EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = $1::uuid AND price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_psp_bindings WHERE merchant_id = $1::uuid AND price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.import_records WHERE merchant_id = $1::uuid AND manual_price_id = ANY($2::uuid[]))

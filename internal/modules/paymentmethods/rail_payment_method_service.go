@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -47,12 +48,12 @@ type RailPaymentMethodService struct {
 	Config          *billing.Config
 	DB              *db.DB
 	// DeleteIntents routes DeletePaymentMethod through the durable nmi_vault_delete
-	// provider intent (#674 tail); wired at runtime assembly.
+	// provider intent; wired at runtime assembly.
 	DeleteIntents PaymentMethodDeleteExecutor
 	clock         clockwork.Clock
 
 	// CardVaults routes a card the server received through the durable
-	// nmi_card_vault provider intent (#1129); wired at runtime assembly.
+	// nmi_card_vault provider intent; wired at runtime assembly.
 	CardVaults CardVaultExecutor
 	Log        *slog.Logger
 }
@@ -114,16 +115,17 @@ type CreatePaymentMethodRequest struct {
 	Email      string
 	Company    string
 	Address2   string
-	Metadata   map[string]any
+	// BillingDetails are kept with the card and shown back.
+	BillingDetails *billing.BillingDetails
 	// AttemptTarget and AttemptOwner place the card's verification in its
-	// purchase (#1110): the price being bought, or attempts.CardSave.
+	// purchase: the price being bought, or attempts.CardSave.
 	AttemptTarget string
 	AttemptOwner  attempts.Owner
 	// ClientNetwork is the keyed hash of the network the customer entered
 	// the card from, which its verification records.
 	ClientNetwork string
 
-	// Card is the card itself, for a PSP whose card_entry is server (#1129);
+	// Card is the card itself, for a PSP whose card_entry is server;
 	// never beside PaymentToken. It is wiped before CreatePaymentMethod returns.
 	Card *cardguard.Card
 }
@@ -223,12 +225,9 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 
 	firstName, lastName := nmiNameParts(req.FirstName, req.LastName, req.NameOnCard)
 	canonicalName := cardholdername.Canonical(req.NameOnCard, req.FirstName, req.LastName)
-	metadata := req.Metadata
+	details := models.MergeBillingDetails(req.BillingDetails, nil)
 	if canonicalName != "" {
-		if metadata == nil {
-			metadata = map[string]any{}
-		}
-		metadata["name_on_card"] = canonicalName
+		details = models.MergeBillingDetails(details, &billing.BillingDetails{Name: &canonicalName})
 	}
 	// NMI sandbox accounts refuse any customer email that is not the account
 	// owner's own address (403 E_ACCESS_DENIED), which fails vault creation
@@ -318,11 +317,10 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	}
 
 	pm := &models.PaymentMethod{
-		Custodian:  models.CustodianPSP,
 		ID:         methodID,
 		CustomerID: identity.CustomerIDFromString(userID).UUID(),
 		Rail:       models.Rail(rail),
-		// #682 minting policy (deliberate): ONE NMI vault customer PER CARD —
+		// Minting policy (deliberate): ONE NMI vault customer PER CARD —
 		// the vault id is an instrument-scoped handle, never a person. NMI has
 		// no person-level identity in our model (see rails registry
 		// HasRemoteCustomer=false); the person is the local customer_id UUID.
@@ -331,19 +329,19 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		RailCustomerRef: nmiResponse.CustomerVaultID,
 		RailMethodRef:   nmiResponse.BillingID,
 
-		CreatedAt: s.now(),
-		UpdatedAt: s.now(),
-		Card:      vaultedCard(nmiResponse.Card, req.Card),
-		Metadata:  metadata,
-		PspID:     pspID,
+		CreatedAt:      s.now(),
+		UpdatedAt:      s.now(),
+		Card:           vaultedCard(nmiResponse.Card, req.Card),
+		BillingDetails: details,
+		PspID:          pspID,
 	}
 
 	databaseStartedAt := time.Now()
 	if err := s.PaymentMethodService.CreateStored(ctx, pm, charge.Mandate{Kind: charge.AgreementCardOnFile, InitialTransactionID: agreementRef}, s.now()); err != nil {
 		databaseDuration = time.Since(databaseStartedAt)
 		s.Log.ErrorContext(ctx, "Failed to store payment method locally", logx.Err(err), "user_id", userID, "vault_id", nmiResponse.CustomerVaultID)
-		// Best-effort direct remote cleanup — deliberately NOT intent-routed
-		// (#674 tail): the vault was created milliseconds ago and is referenced
+		// Best-effort direct remote cleanup — deliberately NOT intent-routed:
+		// the vault was created milliseconds ago and is referenced
 		// nowhere; losing this delete leaves only an inert orphan entry at NMI.
 		_ = client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: nmiResponse.CustomerVaultID})
 		return nil, fmt.Errorf("failed to store payment method locally: %w", err)
@@ -674,10 +672,11 @@ func (s *RailPaymentMethodService) DeletePaymentMethod(ctx context.Context, pm *
 	if pm == nil {
 		return errors.New("payment method is required")
 	}
-	if pm.Custodian != models.CustodianPSP && pm.Custodian != models.CustodianHyperSwitch && !models.BasisTheoryCustody(pm.Custodian) {
+	custodian, ok := custodians.Of(pm.Custodian)
+	if !ok {
 		return ErrPaymentMethodCustodianUnsupported
 	}
-	if pm.Custodian == models.CustodianPSP && !rails.SupportsPaymentMethodCRUD(models.Rail(strings.ToLower(string(pm.Rail)))) {
+	if custodian.DeleteOperation() == "" {
 		return RailPaymentMethodsUnsupported(string(pm.Rail))
 	}
 	live, err := s.countLiveSubscriptionsUsingPaymentMethod(ctx, pm)
@@ -760,7 +759,7 @@ func (s *RailPaymentMethodService) countLiveSubscriptionsUsingPaymentMethod(ctx 
 // payment method's rail + declared PSP — the surface the
 // nmi_vault_delete intent handler executes through.
 func (s *RailPaymentMethodService) ResolveClientForPaymentMethod(ctx context.Context, pm *models.PaymentMethod) (*nmi.NMIClient, error) {
-	if pm == nil || pm.Custodian != models.CustodianPSP {
+	if pm == nil || pm.Custodian != models.CustodianNMI {
 		return nil, ErrPaymentMethodCustodianUnsupported
 	}
 
@@ -777,7 +776,7 @@ func (s *RailPaymentMethodService) GetUserPaymentMethods(ctx context.Context, us
 	return s.PaymentMethodService.GetByUserID(ctx, userID)
 }
 
-// recordVerification records the new card's verification answer (#1110). The
+// recordVerification records the new card's verification answer. The
 // answer already reached the buyer; a failed write is logged, never returned.
 func (s *RailPaymentMethodService) recordVerification(ctx context.Context, userID string, pspID *uuid.UUID, req *CreatePaymentMethodRequest, a attempts.Attempt) {
 	merchantID, ok := merchant.FromContext(ctx)

@@ -276,7 +276,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.EqualValues(t, 10_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
 		require.Empty(t, s.unbooked(t))
 	})
-	t.Run("OR-J37-S68/a-pull-the-old-subscription-refuses-while-its-change-is-pending-cancels-nothing", func(t *testing.T) {
+	t.Run("OR-J37-S68/a-pull-due-while-its-change-is-pending-waits-for-it-and-cancels-nothing", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
 		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
@@ -289,15 +289,15 @@ func TestSolanaPlanChanges(t *testing.T) {
 		sig, err := s.node.LandConfirmed(tx, s.clock.Now())
 		require.NoError(t, err)
 
-		// The old period ends: the chain refuses the old subscription's pull
-		// as canceled, which the change did.
+		// The old period ends: its pull waits for the pending change, which
+		// may take the period, and signs nothing.
 		sends := s.wire.sends()
 		s.look(t, fleet, sub.CurrentPeriodEndsAt.Add(pullMargin).Sub(s.clock.Now()))
-		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the old subscription's pull is sent and refused")
 		settleOperations(t, fleet)
+		require.Equal(t, sends, s.wire.sends(), "the old subscription's pull waits for the pending change")
 		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionActive, current.Status, "a refusal while a plan change is pending is no cancellation")
+		require.Equal(t, billing.SubscriptionActive, current.Status, "a pull waiting on a plan change is no cancellation")
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:paid"))
 		require.Equal(t, []string{"pending"}, s.changeOperations(t))
 
@@ -307,6 +307,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		s.changedTo(t, sub, gold)
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
 		settleOperations(t, fleet)
+		require.Equal(t, sends, s.wire.sends(), "the old period is never pulled")
 		require.Empty(t, s.unbooked(t))
 	})
 	t.Run("OR-J37-S79/an-upgrade-after-a-pulled-renewal-credits-what-the-pull-paid", func(t *testing.T) {
@@ -338,4 +339,78 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.Equal(t, "now", change.Effective)
 		require.EqualValues(t, 35_000_000, change.AmountDueNow, "$40 less the pulled period's unused $5")
 	})
+	t.Run("OR-J37-S85/a-plan-change-and-the-renewal-pull-never-both-take-a-period", func(t *testing.T) {
+		t.Run("a-change-prepared-before-the-pull", func(t *testing.T) {
+			s := newSolanaWorld(t, true)
+			_, sub := s.subscribe(t)
+			gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+			fleet := startFleet(t, s.world)
+			settleOperations(t, fleet)
+			sends := s.wire.sends()
+			// Thirty seconds past the period end, before its pull is due, the
+			// customer prepares an upgrade.
+			s.clock.Advance(sub.CurrentPeriodEndsAt.Add(30 * time.Second).Sub(s.clock.Now()))
+			change, tx := s.prepareChange(t, sub, gold)
+			// The pull comes due and waits for the pending change.
+			s.look(t, fleet, 30*time.Second)
+			settleOperations(t, fleet)
+			require.Equal(t, sends, s.wire.sends(), "the pull signs nothing while the change may take the period")
+			// The change lands fifteen seconds later.
+			s.clock.Advance(15 * time.Second)
+			sig, err := s.node.Land(tx, s.clock.Now())
+			require.NoError(t, err)
+			s.look(t, fleet, 10*time.Second)
+			s.changedTo(t, sub, gold)
+			// Past the pull's wait: the subscription it would renew is canceled.
+			s.look(t, fleet, 10*time.Minute)
+			settleOperations(t, fleet)
+			require.Equal(t, sends, s.wire.sends(), "the old plan's period is never pulled")
+			require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()))
+			require.EqualValues(t, 10_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc), "the period is paid once, by the change")
+			require.Zero(t, s.pulls(t, "succeeded"))
+		})
+		t.Run("a-change-asked-while-the-pull-is-signed", func(t *testing.T) {
+			s := newSolanaWorld(t, true)
+			_, sub := s.subscribe(t)
+			gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+			due := *sub.CurrentPeriodEndsAt
+			s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+			gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
+			defer gate.unblock()
+			s.wire.mu.Lock()
+			s.wire.gate = gate
+			s.wire.mu.Unlock()
+			sends := s.wire.sends()
+			fleet := startFleet(t, s.world)
+			select {
+			case <-gate.arrived:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the pull never reached its send")
+			}
+			<-s.wire.signed
+			// The pull is signed and on its way: a change now is refused.
+			status, raw := s.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", s.aliceToken, map[string]any{"price_id": gold.ID})
+			require.Equal(t, http.StatusConflict, status, string(raw))
+			require.Contains(t, string(raw), string(billing.CodeSubscriptionChangeProviderConflict))
+			require.Empty(t, s.changeOperations(t), "nothing is prepared")
+			gate.unblock()
+			s.renewed(t, sub, due.Add(pullMargin).Add(168*time.Hour))
+			settleOperations(t, fleet)
+			require.Equal(t, sends+1, s.wire.sends(), "one pull for the period")
+			require.Equal(t, 1, s.pulls(t, "succeeded"))
+			// Settled, the change is offered with the pulled period's credit.
+			change, _ := s.prepareChange(t, sub, gold)
+			require.Equal(t, "now", change.Effective)
+			require.Less(t, change.AmountDueNow, int64(40_000_000), "the pulled period is credited")
+		})
+	})
+}
+
+// pulls counts the Solana pull operations in status.
+func (s *solanaWorld) pulls(t *testing.T, status string) int {
+	t.Helper()
+	var n int
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		" WHERE intent_type = 'solana_pull' AND status = $1", status).Scan(&n))
+	return n
 }

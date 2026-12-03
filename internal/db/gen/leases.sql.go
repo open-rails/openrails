@@ -126,6 +126,57 @@ func (q *Queries) InsertLease(ctx context.Context, arg InsertLeaseParams) (Billi
 	return i, err
 }
 
+const listBalanceHeld = `-- name: ListBalanceHeld :many
+SELECT h.customer_id, h.unit AS currency, LEAST(SUM(h.amount), 9223372036854775807)::bigint AS held
+FROM billing.usage_holds h
+JOIN billing.leases l ON l.merchant_id = h.merchant_id AND l.id = h.lease_id
+WHERE h.merchant_id = $1::uuid AND h.customer_id = ANY($2::uuid[])
+  AND h.limit_key = 'balance'
+  AND l.closed_at IS NULL AND l.last_sync_at > $3::timestamptz
+  AND ($4::uuid IS NULL OR h.lease_id <> $4::uuid)
+GROUP BY h.customer_id, h.unit
+`
+
+type ListBalanceHeldParams struct {
+	MerchantID     uuid.UUID
+	CustomerIds    []uuid.UUID
+	LeaseLiveSince time.Time
+	ExceptLease    *uuid.UUID
+}
+
+type ListBalanceHeldRow struct {
+	CustomerID uuid.UUID
+	Currency   string
+	Held       int64
+}
+
+// What the usage holds of live gates other than except_lease claim of each
+// customer's balance, by currency. A total saturates.
+func (q *Queries) ListBalanceHeld(ctx context.Context, arg ListBalanceHeldParams) ([]ListBalanceHeldRow, error) {
+	rows, err := q.db.Query(ctx, listBalanceHeld,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.LeaseLiveSince,
+		arg.ExceptLease,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBalanceHeldRow
+	for rows.Next() {
+		var i ListBalanceHeldRow
+		if err := rows.Scan(&i.CustomerID, &i.Currency, &i.Held); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunningRatesOf = `-- name: ListRunningRatesOf :many
 SELECT customer_id, currency, SUM(rate_per_hour)::bigint AS rate_per_hour FROM billing.running_charges
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND stopped_at IS NULL

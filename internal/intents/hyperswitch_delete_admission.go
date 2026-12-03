@@ -41,8 +41,10 @@ func deletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID
 	return nil
 }
 
+// sameDeletionTarget reports whether a neutral vault's card is still the one
+// its removal was asked for.
 func sameDeletionTarget(row gen.BillingPaymentMethod, pm *models.PaymentMethod) bool {
-	return row.ID == pm.ID && row.CustomerID == pm.CustomerID && row.PspID == pm.PspID && row.Custodian == pm.Custodian && row.CustodianID != nil && pm.CustodianID != nil && *row.CustodianID == *pm.CustodianID && models.DerefStr(row.RailMethodRef) == pm.RailMethodRef && models.DerefStr(row.RailCustomerRef) == pm.RailCustomerRef
+	return row.ID == pm.ID && row.CustomerID == pm.CustomerID && row.PspID == nil && pm.PspID == nil && row.Custodian == pm.Custodian && row.CustodianID == pm.CustodianID && models.DerefStr(row.RailMethodRef) == pm.RailMethodRef && models.DerefStr(row.RailCustomerRef) == pm.RailCustomerRef
 }
 
 func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error) {
@@ -51,11 +53,11 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 	if err != nil {
 		return operation, err
 	}
-	if pm == nil || pm.CustomerID == uuid.Nil || pm.Custodian != models.CustodianHyperSwitch || pm.CustodianID == nil || pm.RailCustomerRef == "" || pm.RailMethodRef == "" || h.Rails == nil {
+	if pm == nil || pm.CustomerID == uuid.Nil || pm.Custodian != models.CustodianHyperSwitch || pm.CustodianID == uuid.Nil || pm.RailCustomerRef == "" || pm.RailMethodRef == "" || h.Rails == nil {
 		return operation, paymentmethods.ErrPaymentMethodDeleteUnsafe
 	}
 	origin, actor := paymentMethodDeleteAuthority(ctx, pm.CustomerID)
-	key := manualMethodDeleteKey(TypeHyperSwitchMethodDelete, pm.ID)
+	key := MethodDeleteKey(pm.ID)
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.DB.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
@@ -64,7 +66,7 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 		}
 		scoped := store.withTxDB(d)
 		prior, err := scoped.GetByIdempotencyKey(ctx, key)
-		if err == nil {
+		if err == nil && !revivable(prior) {
 			p, err := DecodeHyperSwitchMethodDelete(prior)
 			if err != nil {
 				return err
@@ -75,10 +77,10 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 			operation = prior
 			return nil
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		handle := paymentmethods.CustodianHandle{Custodian: *pm.CustodianID, Method: pm.RailMethodRef}
+		handle := paymentmethods.CustodianHandle{Custodian: pm.CustodianID, Method: pm.RailMethodRef}
 		if err := paymentmethods.LockCustodianHandles(ctx, q, mid.UUID(), handle); err != nil {
 			return err
 		}
@@ -95,21 +97,21 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 		if err := deletionMethodUnused(ctx, q, mid.UUID(), pm.ID, 0); err != nil {
 			return err
 		}
-		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: mid.UUID(), CustodianID: *pm.CustodianID, MethodRef: pm.RailMethodRef, CustomerID: pm.CustomerID})
+		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: mid.UUID(), CustodianID: pm.CustodianID, MethodRef: pm.RailMethodRef, CustomerID: pm.CustomerID})
 		if err != nil {
 			return err
 		}
 		if aliases.ForeignCustomers != 0 || aliases.Total == 0 {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
 		}
-		if _, err := q.LockCustodianDeletionAccount(ctx, gen.LockCustodianDeletionAccountParams{MerchantID: mid.UUID(), ID: *pm.CustodianID}); err != nil {
+		if _, err := q.LockCustodianDeletionAccount(ctx, gen.LockCustodianDeletionAccountParams{MerchantID: mid.UUID(), ID: pm.CustodianID}); err != nil {
 			return err
 		}
 		configuration := merchants.Of(h.DB)
 		if configuration == nil {
 			return merchants.ErrConfigUnavailable
 		}
-		account, ok, err := configuration.CustodianScopeByID(ctx, mid, *pm.CustodianID)
+		account, ok, err := configuration.CustodianScopeByID(ctx, mid, pm.CustodianID)
 		if err != nil {
 			return err
 		}
@@ -120,26 +122,19 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 		if err != nil {
 			return errors.Join(paymentmethods.ErrPaymentMethodProviderUnavailable, err)
 		}
-		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: models.CustodianHyperSwitch, CustodianID: *pm.CustodianID, IntentType: TypeHyperSwitchMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now().UTC(), Inline: true, Payload: HyperSwitchMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, DetachOnly: aliases.Total > 1, Instrument: charge.FreezeCustody(current), Binding: binding, Environment: account.Environment}})
+		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: models.CustodianHyperSwitch, CustodianID: pm.CustodianID, IntentType: TypeHyperSwitchMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now().UTC(), Inline: true, Payload: HyperSwitchMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, DetachOnly: aliases.Total > 1, Instrument: charge.FreezeCustody(current), Binding: binding, Environment: account.Environment}})
 		if err != nil {
 			return err
 		}
 		if _, err := DecodeHyperSwitchMethodDelete(operation); err != nil {
 			return err
 		}
-		n, err := q.FencePaymentMethodDeletion(ctx, gen.FencePaymentMethodDeletionParams{MerchantID: mid.UUID(), ID: pm.ID, OperationID: operation.ID, Now: h.Clock.Now().UTC()})
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
-		}
-		return nil
+		return removalEnds(ctx, q, mid.UUID(), pm.ID, h.Clock.Now().UTC())
 	})
 	return operation, err
 }
 
-func (h *HyperSwitchMethodDeleteHandler) checkFence(ctx context.Context, in gen.BillingProviderIntent, p HyperSwitchMethodDeletePayload) error {
+func (h *HyperSwitchMethodDeleteHandler) checkRemoval(ctx context.Context, in gen.BillingProviderIntent, p HyperSwitchMethodDeletePayload) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {
@@ -153,7 +148,7 @@ func (h *HyperSwitchMethodDeleteHandler) checkFence(ctx context.Context, in gen.
 		if err != nil {
 			return err
 		}
-		if row.CustomerID != p.CustomerID || models.DerefStr(row.ParkReason) != "delete:"+in.ID.String() || p.Instrument.Matches(row) != nil {
+		if row.CustomerID != p.CustomerID || !removalOf(in, row) || p.Instrument.Matches(row) != nil {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
 		}
 		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: in.MerchantID, CustodianID: *in.CustodianID, MethodRef: p.Instrument.RailMethodRef, CustomerID: p.CustomerID})

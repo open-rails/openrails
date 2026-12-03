@@ -14,10 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -116,17 +118,17 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 		}
 	}
 	var held *nmiproxy.Charger
-	if p.Instrument.Custodian == models.CustodianBasisTheory || p.Instrument.Custodian == models.CustodianPlatform {
+	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolBasisTheory {
 		if h.Sale.Config == nil {
 			return intents.Parked("Basis Theory sale writes unavailable")
 		}
 		if posture := (controls.View{DB: h.database()}).Posture(ctx, in.MerchantID); posture.ReadOnly() {
 			return intents.Parked("Basis Theory sale writes unavailable: " + posture.Reason)
 		}
-		if p.Instrument.CustodianID == nil {
+		if p.Instrument.CustodianID == uuid.Nil {
 			return intents.Parked("accepted custody is missing")
 		}
-		cfg, proxy, bt, err := h.Sale.Custody.basisTheory(db.WithCustodianID(ctx, *p.Instrument.CustodianID), *in.PspID)
+		cfg, proxy, bt, err := h.Sale.Custody.basisTheory(db.WithCustodianID(ctx, p.Instrument.CustodianID), *in.PspID)
 		if err != nil {
 			return intents.Parked("Basis Theory custody cannot be armed: " + err.Error())
 		}
@@ -562,6 +564,9 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: in.IntentType, Operation: in.ID}); err != nil {
+		return intents.Ambiguous(err.Error())
+	}
 	ctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	ctx = db.WithPSPID(ctx, *in.PspID)
@@ -760,7 +765,7 @@ func salePayable(p payments.NMISalePayload) (string, string) {
 // saleTokenType is the credential form a sale presents: the PSP's own stored
 // card, or a custodian-held card through its proxy.
 func saleTokenType(p payments.NMISalePayload) string {
-	if p.Instrument.CustodianHeld() {
+	if p.Instrument.Proxied() {
 		return payments.DefaultTokenType("nmi", p.Instrument.Custodian)
 	}
 	return charge.TokenTypePSPToken

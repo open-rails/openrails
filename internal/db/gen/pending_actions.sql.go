@@ -16,32 +16,35 @@ const approveProviderIntents = `-- name: ApproveProviderIntents :many
 UPDATE billing.provider_intents
 SET approved_at = $1::timestamptz,
     approved_by = $2::text,
+    approval_reason = $3::text,
     next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
                            THEN LEAST(next_attempt_at, $1::timestamptz) ELSE next_attempt_at END,
     blocked_by = CASE WHEN blocked_by IN ('merchant.limited', 'merchant.rebills') THEN NULL ELSE blocked_by END,
     updated_at = now()
-WHERE merchant_id = $3::uuid
-  AND id = ANY($4::uuid[])
+WHERE merchant_id = $4::uuid
+  AND id = ANY($5::uuid[])
   AND origin = 'system' AND approved_at IS NULL
   AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at, blocked_by
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token
 `
 
 type ApproveProviderIntentsParams struct {
-	Now        time.Time
-	ApprovedBy string
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
+	Now            time.Time
+	ApprovedBy     string
+	ApprovalReason string
+	MerchantID     uuid.UUID
+	Ids            []uuid.UUID
 }
 
-// A person approves the named waiting system operations: each runs as that
-// person's request from now. One held, or blocked on the merchant's limited
+// A person approves the named waiting system operations, saying why: each
+// runs as that person's request from now. One held, or blocked on the merchant's limited
 // writes or held rebills (which hold only the system's), is due again at once.
 // One that is running, approved before, or not the system's is left.
 func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProviderIntentsParams) ([]BillingProviderIntent, error) {
 	rows, err := q.db.Query(ctx, approveProviderIntents,
 		arg.Now,
 		arg.ApprovedBy,
+		arg.ApprovalReason,
 		arg.MerchantID,
 		arg.Ids,
 	)
@@ -83,8 +86,22 @@ func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProvide
 			&i.SentAttempt,
 			&i.ApprovedAt,
 			&i.ApprovedBy,
+			&i.ApprovalReason,
+			&i.CanceledAt,
+			&i.CanceledBy,
+			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
+			&i.BoundAt,
+			&i.ClaimToken,
 		); err != nil {
 			return nil, err
 		}
@@ -97,7 +114,7 @@ func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProvide
 }
 
 const listPendingActions = `-- name: ListPendingActions :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, admitted_at, blocked_by FROM billing.provider_intents i
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token FROM billing.provider_intents i
 WHERE i.merchant_id = $1::uuid
   AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
   AND ($2::uuid[] IS NULL OR i.id = ANY($2::uuid[]))
@@ -190,8 +207,22 @@ func (q *Queries) ListPendingActions(ctx context.Context, arg ListPendingActions
 			&i.SentAttempt,
 			&i.ApprovedAt,
 			&i.ApprovedBy,
+			&i.ApprovalReason,
+			&i.CanceledAt,
+			&i.CanceledBy,
+			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
+			&i.BoundAt,
+			&i.ClaimToken,
 		); err != nil {
 			return nil, err
 		}

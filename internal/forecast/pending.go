@@ -61,7 +61,7 @@ func blockersOf(causes []blocks.Cause) []billing.PendingActionBlocker {
 // viewOf is in on the wire under the merchant's controls c, read through d.
 func viewOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, c controls.Controls) (billing.PendingAction, error) {
 	v := billing.PendingAction{ProviderIntent: intents.View(in), Category: billing.ForecastProviderWrite, NextAttemptAt: in.NextAttemptAt.UTC(), ExpiresAt: in.ExpiresAt,
-		Blockers: Blockers(ctx, in, c), ApprovedBy: in.ApprovedBy, ApprovedAt: in.ApprovedAt, Approvable: intents.Approvable(in), Deniable: intents.Cancelable(in)}
+		Blockers: Blockers(ctx, in, c), ApprovedBy: in.ApprovedBy, ApprovedAt: in.ApprovedAt, ApprovalReason: in.ApprovalReason, Approvable: intents.Approvable(in), Deniable: intents.Cancelable(in)}
 	if slices.Contains(chargeTypes, in.IntentType) {
 		v.Category = billing.ForecastCharge
 	}
@@ -135,7 +135,7 @@ func termsOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent) (froze
 			return frozenTerms{}, nil
 		}
 		out := frozenTerms{amount: terms.Amount, currency: terms.Currency, customer: terms.CustomerID}
-		if row, err := d.Gen(ctx).GetSolanaSubscriptionBySubscriptionID(ctx, gen.GetSolanaSubscriptionBySubscriptionIDParams{MerchantID: in.MerchantID, SubscriptionID: sub.ID}); err == nil {
+		if row, err := solanasubs.NewSolanaSubscriptionRepo(d).GetBySubscriptionID(ctx, sub.ID); err == nil {
 			out.wallet = row.SubscriberWallet
 		}
 		return out, nil

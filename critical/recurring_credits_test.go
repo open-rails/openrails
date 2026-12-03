@@ -118,7 +118,7 @@ func recurringCredits(t *testing.T) {
 	require.Equal(t, refund.ID, replay.ID)
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
 
-	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop future credit purchases"})
+	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
 	a.clock.Advance(first.ExpiresAt.Sub(a.clock.Now()))

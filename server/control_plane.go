@@ -25,8 +25,8 @@ func (s *Server) ProvisionMerchant(ctx context.Context, req billing.ProvisionMer
 	return operator.ProvisionMerchant(ctx, s.cp, req)
 }
 
-// ListMerchantsForSubject returns the live merchants where subject is a
-// customer.
+// ListMerchantsForSubject returns the live merchants where subject signed in
+// as a customer; a customer row a merchant made under the id lists nothing.
 func (s *Server) ListMerchantsForSubject(ctx context.Context, subject string) ([]billing.MerchantRef, error) {
 	return operator.ListMerchantsForSubject(ctx, s.cp, subject)
 }

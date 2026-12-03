@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
@@ -94,9 +93,9 @@ func TestMerchantCardRemoval(t *testing.T) {
 				var intents int
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $2", a.alpha.MerchantID().UUID(), methodID.String()).Scan(&intents))
 				require.Zero(t, intents)
-				var parkReason *string
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&parkReason))
-				require.Nil(t, parkReason)
+				var cardStatus string
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&cardStatus))
+				require.Equal(t, "active", cardStatus, "a refused removal leaves the card as it was")
 				require.Equal(t, before, journal.core.Vault(vaultID), "the provider keeps the vault exactly as it was")
 				status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
 				require.Equal(t, http.StatusOK, status, string(raw))
@@ -236,13 +235,14 @@ func TestMerchantCardRemoval(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			removal := readCardRemoval(t, raw)
-			var operationStatus, parkReason string
+			var operationStatus, cardStatus string
+			var operation uuid.UUID
 			intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
 			methods := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-			err = a.pool.QueryRow(t.Context(), `SELECT i.status, m.park_reason FROM `+intents+` i JOIN `+methods+` m ON m.id::text = i.payload->>'payment_method_id' AND m.merchant_id = i.merchant_id WHERE i.intent_type = 'nmi_vault_delete' AND m.id = $1`, method.ID.UUID()).Scan(&operationStatus, &parkReason)
+			err = a.pool.QueryRow(t.Context(), `SELECT i.id, i.status, m.status FROM `+intents+` i JOIN `+methods+` m ON i.idempotency_key = 'payment_method_delete:' || m.id::text AND m.merchant_id = i.merchant_id WHERE i.intent_type = 'nmi_vault_delete' AND m.id = $1`, method.ID.UUID()).Scan(&operation, &operationStatus, &cardStatus)
 			require.NoError(t, err)
-			require.True(t, strings.HasPrefix(parkReason, "delete:"), "an unresolved erasure retains its fence")
-			require.Equal(t, "delete:"+removal.Reference.UUID().String(), parkReason)
+			require.Equal(t, "removed", cardStatus, "an admitted removal ends the card while its erasure is unresolved")
+			require.Equal(t, removal.Reference.UUID(), operation, "the card finds its removal by its key")
 			if failReadBeforeDelete {
 				require.Equal(t, "failed_retryable", operationStatus)
 				require.Zero(t, deletes.Load(), "a missing preflight does not send a delete")
@@ -553,7 +553,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 		require.NoError(t, err)

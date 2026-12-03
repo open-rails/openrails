@@ -60,7 +60,7 @@ func voluntaryCancelsByDay(t *testing.T) {
 	a.clock.Advance(2 * day)
 	customerCancel(t, a, alice.ID)
 	aliceDay := a.clock.Now()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+bob.ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+bob.ID.String()+"/cancel", a.bobToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	a.clock.Advance(time.Hour)
 	_, err := a.alpha.ResumeSubscription(t.Context(), bob.ID)
@@ -195,7 +195,7 @@ func rangeTiles(t *testing.T) {
 	plan, other := mrrPlan(t, a.alpha, "range-monthly", monthly), mrrPlan(t, a.alpha, "range-other", monthly)
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 	carol := buyCard(t, a, p, carolToken, plan, "range-carol", "4444")
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+carol.ID.String()+"/cancel", carolToken, map[string]any{"reason": "stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+carol.ID.String()+"/cancel", carolToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	a.clock.Advance(30*day + time.Hour)
 	alice := buyCard(t, a, p, a.aliceToken, plan, "range-alice", "4242")

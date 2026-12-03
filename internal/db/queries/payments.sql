@@ -167,6 +167,21 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND reversal_kind = 'refund' AND status IN ('pending', 'failed')
   AND deleted_at IS NULL;
 
+-- A chargeback decides its charge: OpenRails' refunds of it that never left
+-- for their provider (no refund_sent_at fence) are released, so the
+-- chargeback books and they are never sent. Call under LockPaymentForRefund.
+-- name: ReleaseUnsentRefundReservations :many
+UPDATE billing.payments r SET status = 'failed'
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
+  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+  AND EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
+      AND i.intent_type IN ('nmi_refund', 'stripe_refund')
+      AND i.payload->>'reservation_id' = r.id::text
+      AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
+RETURNING r.id;
+
 -- name: ListPaymentsPage :many
 -- One page of payments, newest first, after a (created_at, id) cursor; every
 -- filter is optional. kind is charge, refund, chargeback or dispute_reversal.
@@ -202,13 +217,14 @@ ORDER BY created_at DESC, id DESC;
 -- name: MatchChargebackPayments :many
 -- NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 -- (subscription or one-time) matched by amount + card last4 within ±7d of the
--- chargeback date, preferring unreversed charges nearest its calendar day.
--- Match only one customer's unique best unreversed charge, or a sole reversed charge.
+-- chargeback date, unreversed charges nearest its calendar day first.
+-- same_day counts the candidates inside that day; one_subscription is whether
+-- every candidate is one subscription's charge.
 -- The batch names no currency: (currencies, amounts) is every registered
 -- reading of its amount, and a charge matches in its own currency.
 SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
        user_id, amount, currency, occurred_at, card_last4,
-       day_distance, unreversed, candidates, customer_candidates
+       day_distance, unreversed, candidates, customer_candidates, same_day, one_subscription
 FROM (
   SELECT p.id AS payment_id,
          p.transaction_id AS payment_transaction_id,
@@ -229,7 +245,11 @@ FROM (
                       WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
                         AND r.deleted_at IS NULL AND r.status <> 'failed') > 0)::boolean AS unreversed,
          count(*) OVER () AS candidates,
-         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates
+         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates,
+         count(*) FILTER (WHERE p.occurred_at >= sqlc.arg(day_start)::timestamptz
+                            AND p.occurred_at < sqlc.arg(day_end)::timestamptz) OVER () AS same_day,
+         (count(p.subscription_id) OVER () = count(*) OVER ()
+          AND min(p.subscription_id::text) OVER () = max(p.subscription_id::text) OVER ())::boolean AS one_subscription
   FROM billing.payments p
   -- The charge's card snapshot takes precedence over the customer's current cards.
   CROSS JOIN LATERAL (
@@ -238,8 +258,9 @@ FROM (
   LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
     AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
     AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
+  LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
   LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sub.merchant_id
-    AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)
+    AND pm.id = COALESCE(sub.payment_method_id, cu.default_payment_method_id)
   -- A lateral probe, not EXISTS under OR, which plans as a hash of every merchant's cards.
   LEFT JOIN LATERAL (
     SELECT cpm.id FROM billing.payment_methods cpm
@@ -256,7 +277,7 @@ FROM (
     AND p.amount > 0
     AND (p.currency, p.amount) IN (
       SELECT reading.currency, reading.amount
-      FROM unnest(sqlc.arg(currencies)::text[], sqlc.arg(amounts)::bigint[]) AS reading(currency, amount))
+      FROM ROWS FROM (unnest(sqlc.arg(currencies)::text[]), unnest(sqlc.arg(amounts)::bigint[])) AS reading(currency, amount))
     AND (charged_card.last4 = sqlc.arg(last4)::text
       OR (charged_card.last4 IS NULL AND (pm.card_last4 = sqlc.arg(last4)::text OR customer_card.id IS NOT NULL)))
     AND p.occurred_at >= sqlc.arg(from_at)::timestamptz

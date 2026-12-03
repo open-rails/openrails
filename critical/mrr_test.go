@@ -173,7 +173,7 @@ func buyMRRPlan(t *testing.T, a *authorityWorld, provider *providerLedger, price
 // customerCancel is alice canceling sub at the end of its period.
 func customerCancel(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Customer stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 }
 
@@ -209,9 +209,9 @@ func ghostCCBillMembership(t *testing.T, w *world, customer billing.CustomerID, 
 			return err
 		}
 		var id uuid.UUID
-		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
 			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, $4, 'canceled', 'ccbill', 'provider', $5, $6, $7, $7, $8, $9, $8, 'user', $10, $10) RETURNING id",
+			" VALUES ($1, $2, $3, $4, 'canceled', 'ccbill', 'provider', false, $5, $6, $7, $7, $8, $9, $8, 'user', $10, $10) RETURNING id",
 			w.alpha.MerchantID().UUID(), customer.UUID(), product, price, ref, psp, start, paid, canceled, w.clock.Now()).Scan(&id); err != nil {
 			return err
 		}
@@ -661,14 +661,13 @@ func TestMRR(t *testing.T) {
 			require.Equal(t, "completed", receipts[0].Status)
 			// The run records the one instant every row it hid carries.
 			var affected struct {
-				Subscriptions      int       `json:"subscriptions"`
-				Payments           int       `json:"payments"`
-				CollectionAttempts int       `json:"collection_attempts"`
-				ProductAccess      int       `json:"product_access"`
-				DeletedAt          time.Time `json:"deleted_at"`
+				Subscriptions int       `json:"subscriptions"`
+				Payments      int       `json:"payments"`
+				ProductAccess int       `json:"product_access"`
+				DeletedAt     time.Time `json:"deleted_at"`
 			}
 			require.NoError(t, json.Unmarshal(receipts[0].Affected, &affected))
-			require.Equal(t, [4]int{1, 0, 0, 0}, [4]int{affected.Subscriptions, affected.Payments, affected.CollectionAttempts, affected.ProductAccess})
+			require.Equal(t, [3]int{1, 0, 0}, [3]int{affected.Subscriptions, affected.Payments, affected.ProductAccess})
 			var deleted time.Time
 			require.NoError(t, w.pool.QueryRow(ctx, "SELECT deleted_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 				w.alpha.MerchantID().UUID(), pruned.ID.UUID()).Scan(&deleted))

@@ -4,8 +4,9 @@
 // verification, the stored-card check it needs, the park it closes, its MRR
 // facts and cancel decisions (mrrhistory), its revenue schedules' end (books)
 // and its ended renewals (renewals). Every writer of billing.subscriptions
-// goes through Write; a merchant archive restore writes rows as archived and
-// calls none of it.
+// goes through Write but those of its terms and pending change, which record
+// their own; a merchant archive restore writes rows as archived and calls
+// none of it.
 package subscriptionlog
 
 import (
@@ -17,10 +18,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/invoices/renewals"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -130,7 +131,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 		return err
 	}
 	if old == nil {
-		if err := closeLandedPark(ctx, q, s); err != nil {
+		if err := landed(ctx, q, s); err != nil {
 			return err
 		}
 	}
@@ -189,18 +190,6 @@ func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubs
 		p.FromPaymentMethodID, p.ToPaymentMethodID = old.PaymentMethodID, s.PaymentMethodID
 		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 			return fmt.Errorf("record card selection of %s: %w", s.ID, err)
-		}
-	}
-	if !sameTime(old.NextRetryAt, s.NextRetryAt) || !sameTime(old.LastRetryAt, s.LastRetryAt) || !sameInt(old.RetryAttempts, s.RetryAttempts) ||
-		old.TransientRetries != s.TransientRetries || !sameTime(old.GraceEndsAt, s.GraceEndsAt) {
-		p := change(s, "retry_schedule", by)
-		p.FromNextRetryAt, p.ToNextRetryAt = old.NextRetryAt, s.NextRetryAt
-		p.FromLastRetryAt, p.ToLastRetryAt = old.LastRetryAt, s.LastRetryAt
-		p.FromRetryAttempts, p.ToRetryAttempts = old.RetryAttempts, s.RetryAttempts
-		p.FromTransientRetries, p.ToTransientRetries = &old.TransientRetries, &s.TransientRetries
-		p.FromGraceEndsAt, p.ToGraceEndsAt = old.GraceEndsAt, s.GraceEndsAt
-		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
-			return fmt.Errorf("record retry schedule of %s: %w", s.ID, err)
 		}
 	}
 	return nil
@@ -276,20 +265,13 @@ func Card(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) (*uuid
 	return card, err
 }
 
-// closeLandedPark releases the park of a provider subscription that landed,
-// and its records on its park's findings.
-func closeLandedPark(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) error {
+// landed places a provider subscription that landed: its orphan records
+// clear and the events kept for it apply (blocks.Landed).
+func landed(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) error {
 	if s.RailSubscriptionKey == nil || s.DeletedAt != nil {
 		return nil
 	}
-	refs, err := q.ReleaseLandedParks(ctx, gen.ReleaseLandedParksParams{MerchantID: s.MerchantID, PspID: s.PspID, RailSubscriptionKey: *s.RailSubscriptionKey})
-	if err != nil || len(refs) == 0 {
-		return err
-	}
-	_, err = findings.ClearWith(ctx, q, s.MerchantID, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
-		return q.ListLandedParkSubjects(ctx, gen.ListLandedParkSubjectsParams{MerchantID: s.MerchantID, PspID: s.PspID, SubscriptionRefs: refs})
-	})
-	return err
+	return blocks.Landed(ctx, q, s.MerchantID, s.PspID, *s.RailSubscriptionKey)
 }
 
 func text(s string) *string {

@@ -69,7 +69,7 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 	if err != nil {
 		return History{}, err
 	}
-	versions, err := q.ListProviderTerms(ctx, gen.ListProviderTermsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return History{}, err
 	}

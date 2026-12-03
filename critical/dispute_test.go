@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -48,21 +49,22 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S13/a-restored-book-has-the-sources-program-standings", disputeStandingsRestore)
 	t.Run("OR-J46-S14/refunds-carry-their-reason-and-count-in-no-ratio", disputeRefundReasons)
 	t.Run("OR-J46-S15/a-chargeback-blocks-the-charged-card-only", disputeChargedCardOnly)
-	t.Run("OR-J46-S16/a-report-on-an-unknown-charge-is-answered", disputeUnknownCharge)
+	t.Run("OR-J46-S16/a-report-on-an-unknown-charge-is-answered-and-kept-for-it", disputeUnknownCharge)
 	t.Run("OR-J46-S17/an-unmatched-nmi-chargeback-is-attached-by-the-operator", disputeNMIAttach)
 	t.Run("OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding", disputeNMIRefunded)
 	t.Run("OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final", disputeOtherScheduleFinal)
 	t.Run("OR-J46-S20/a-stripe-subscription-ended-by-a-chargeback-is-not-resumable", disputeStripeChargebackFinal)
 	t.Run("OR-J46-S21/every-notice-of-an-unbookable-stripe-chargeback-is-one-finding", disputeUnbookableOnce)
-	t.Run("OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest", disputeNMIClosest)
+	t.Run("OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-one-inside-its-day", disputeNMIClosest)
 	t.Run("OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits", disputeCCBillFallback)
-	t.Run("OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse", disputeNMISameDay)
+	t.Run("OR-J46-S24/an-nmi-chargeback-matches-the-one-charge-inside-its-calendar-day", disputeNMISameDay)
 	t.Run("OR-J46-S26/a-reprocessed-nmi-batch-books-an-entry-without-an-id-once", disputeNMIReprocessed)
 	t.Run("OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once", disputeNMIMatchFails)
 	t.Run("OR-J46-S28/a-chargeback-takes-its-credit-from-credit-bought-with-another-card", disputeOtherCardCredits)
 	t.Run("OR-J46-S29/another-provider-billed-subscription-on-the-card-keeps-its-paid-period", disputeOtherKeepsPaidPeriod)
 	t.Run("OR-J46-S30/a-chargeback-draws-other-lots-soonest-expiry-first-and-stops-at-zero", disputeCreditsOneBalance)
 	t.Run("OR-J46-S31/the-program-ratios-are-read-from-the-records", disputeRatiosFromRecords)
+	t.Run("OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness", disputeNMINotByNearness)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -147,8 +149,9 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	require.Equal(t, "nmi_schedule", other.CollectionPolicy)
 	require.Equal(t, billing.SubscriptionActive, other.Status, "NMI's read settles the schedule")
 	var bills *uuid.UUID
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT "+pgx.Identifier{a.schema, "subscription_payment_method_id"}.Sanitize()+"(merchant_id, customer_id, payment_method_id, price_id, rail, collection_policy) FROM "+
-		pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), other.ID.UUID()).Scan(&bills))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(s.payment_method_id, cu.default_payment_method_id) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" s LEFT JOIN "+
+		pgx.Identifier{a.schema, "customers"}.Sanitize()+" cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription"+
+		" WHERE s.merchant_id = $1 AND s.id = $2", a.alpha.MerchantID().UUID(), other.ID.UUID()).Scan(&bills))
 	require.NotNil(t, bills, "the schedule bills a card OpenRails holds")
 	require.Equal(t, card, *bills, "the schedule bills the charged card its NMI vault holds")
 	require.True(t, entitled(t, a.alpha, customer, "nmi:other"), "NMI's read grants the schedule's paid period")
@@ -218,7 +221,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	fleet := quietFleet(t, c.a.world)
 	wakeJobs(t, fleet, "openrails.psp_reads")
 	require.Eventually(t, func() bool {
-		return c.stored(t, ann).Read != nil && c.stored(t, extra).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+		return c.stored(t, ann).Read != nil && c.stored(t, extra).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 	}, 3*time.Minute, 100*time.Millisecond, "the schedules' first reads finish")
 	customer := ann.customer.UUID()
 	require.Equal(t, 1, c.count(t, "payment_methods", "customer_id = $2", customer), "one card")
@@ -749,8 +752,8 @@ func disputeCCBillFallback(t *testing.T) {
 				require.Len(t, findings.Items, 1)
 				finding := findings.Items[0]
 				require.Equal(t, "high", finding.Severity)
-				require.Equal(t, "ccbill:chargeback_unmatched:chargeback:0812233445566779999:"+payment.PSPID.UUID().String(), finding.SubjectKey)
-				require.Contains(t, *finding.RecommendedAction, "CCBill chargeback 0812233445566779999 (25.00 USD, subscription 0334455667788990011) names no recorded charge that can hold it")
+				require.Equal(t, "ccbill:chargeback_unmatched:chargeback:812233445566779999:"+payment.PSPID.UUID().String(), finding.SubjectKey)
+				require.Contains(t, *finding.RecommendedAction, "CCBill chargeback 812233445566779999 (25.00 USD, subscription 0334455667788990011) names no recorded charge that can hold it")
 				require.Contains(t, *finding.RecommendedAction, "OpenRails books nothing for it and will not book it later")
 				require.Contains(t, *finding.RecommendedAction, "the subscription was canceled and its access ended")
 				require.Contains(t, *finding.RecommendedAction, "review the chargeback in CCBill (OpenRails has no command to attach a CCBill chargeback to a charge)")
@@ -1478,7 +1481,8 @@ func disputeChargedCardOnly(t *testing.T) {
 }
 
 // A dispute update or an early fraud warning on a charge OpenRails does not
-// know is answered, and a finding names it; it is never retried.
+// know is answered, and kept as a record of the charge's finding until the
+// charge is recorded; within its race it asks no person.
 func disputeUnknownCharge(t *testing.T) {
 	m := newDisputedMembership(t)
 	d := m.dispute("dp_unknown_charge", "needs_response", "chargeback", "fraudulent")
@@ -1486,10 +1490,12 @@ func disputeUnknownCharge(t *testing.T) {
 	m.notice(t, "evt_unknown_update", "charge.dispute.updated", d)
 	m.notice(t, "evt_unknown_efw", "radar.early_fraud_warning.created", stripemock.Object{"id": "issfr_unknown", "object": "radar.early_fraud_warning",
 		"charge": "ch_unknown", "payment_intent": "pi_unknown", "fraud_type": "misc", "actionable": true, "created": m.a.clock.Now().Unix()})
-	page, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.disputes.unknown_charge"})
+	page, err := m.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.charge.unknown"})
 	require.NoError(t, err)
-	require.Len(t, page.Items, 1, "one finding for the PSP's unknown charges")
-	require.ElementsMatch(t, []string{"dp_unknown_charge", "issfr_unknown"}, findingRecords(t, m.a.alpha, page.Items[0].ID), "each unbooked report is a record of it")
+	require.Len(t, page.Items, 1, "one finding for the one unknown charge")
+	require.Equal(t, "ch_unknown", causeRef(page.Items[0].CauseKey))
+	require.Equal(t, billing.FindingStatus("reconcile_required"), page.Items[0].Status, "it may yet appear: no person is asked within its race")
+	require.ElementsMatch(t, []string{"event:dp_unknown_charge", "event:issfr_unknown"}, findingRecords(t, m.a.alpha, page.Items[0].ID), "each kept report is a record of it")
 }
 
 // An NMI batch records every entry with its code. A matched entry is its
@@ -1911,7 +1917,9 @@ func disputeNMISameDay(t *testing.T) {
 			}
 			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 			require.NoError(t, err)
-			if name == "two-kept" {
+			// Two charges inside the day are ambiguous, even when one was
+			// refunded: a refunded charge is disputed too.
+			if name != "afternoon" {
 				require.Nil(t, dispute.PaymentID)
 				require.Nil(t, dispute.ReversalPaymentID)
 				require.Zero(t, paymentB.AmountRefunded)
@@ -1933,11 +1941,94 @@ func disputeNMISameDay(t *testing.T) {
 	}
 }
 
+// disputeNMINotByNearness: a chargeback dated outside every one of a
+// customer's identical charges is matched only when they are all one
+// subscription's charges; nearness alone matches nothing.
+func disputeNMINotByNearness(t *testing.T) {
+	t.Run("one-offs-around-its-day", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		var payments [2]billing.Payment
+		for i, key := range []string{"near-a", "near-b"} {
+			if i == 1 {
+				a.clock.Advance(4 * 24 * time.Hour)
+			}
+			product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-" + key, DisplayName: "NMI " + key})
+			require.NoError(t, err)
+			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
+			require.NoError(t, err)
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(true),
+				Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
+			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			invoice := paidCheckoutInvoice(t, a, raw)
+			require.Equal(t, billing.InvoicePaid, invoice.Status)
+			require.NotNil(t, invoice.Payment.PaymentID)
+			payment, err := a.alpha.GetPayment(t.Context(), *invoice.Payment.PaymentID)
+			require.NoError(t, err)
+			payments[i] = *payment
+		}
+		startFleet(t, a.world)
+		// Three days after A, the day before B's: B is nearer, which proves nothing.
+		day := payments[0].CreatedAt.UTC().AddDate(0, 0, 3).Format(time.DateOnly)
+		status, body := nmiSignedDelivery(t, a, map[string]any{"event_id": "near-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+			"chargebacks": []map[string]string{{"id": "cb-near", "date": day, "cc_number": "************4242", "amount": "9.99", "reason_code": "10.4", "reason": "Fraud"}}}}, "near-chargeback")
+		require.Equal(t, http.StatusOK, status, body)
+		waitDisputeJobs(t, a)
+		cases, err := a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
+		require.NoError(t, err)
+		require.Len(t, cases.Items, 1)
+		require.Nil(t, cases.Items[0].PaymentID, "no charge is guessed")
+		require.Nil(t, cases.Items[0].ReversalPaymentID)
+		for _, payment := range payments {
+			read, err := a.alpha.GetPayment(t.Context(), payment.ID)
+			require.NoError(t, err)
+			require.Zero(t, read.AmountRefunded)
+			require.Empty(t, read.Refunds)
+		}
+		require.NotContains(t, cardStatuses(t, a, payments[0].CustomerID), "disputed")
+		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		require.NoError(t, err)
+		require.Len(t, findings.Items, 1)
+		require.Contains(t, *findings.Items[0].RecommendedAction, "openrails disputes attach")
+	})
+	t.Run("one-membership-around-its-day", func(t *testing.T) {
+		a, _, sub := nmiEngineMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
+		require.Eventually(t, func() bool {
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			return err == nil && current.CurrentPeriodStartsAt.Equal(due)
+		}, 20*time.Second, 20*time.Millisecond)
+		charges, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge})
+		require.NoError(t, err)
+		require.Len(t, charges.Items, 2)
+		// Between the two weekly charges, inside neither's day: both are the
+		// membership's, so its chargeback ends it whichever it reverses.
+		first := charges.Items[1]
+		day := first.CreatedAt.UTC().AddDate(0, 0, 3).Format(time.DateOnly)
+		status, body := nmiSignedDelivery(t, a, map[string]any{"event_id": "membership-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+			"chargebacks": []map[string]string{{"id": "cb-membership", "date": day, "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "membership-chargeback")
+		require.Equal(t, http.StatusOK, status, body)
+		waitDisputeJobs(t, a)
+		cases, err := a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
+		require.NoError(t, err)
+		require.Len(t, cases.Items, 1)
+		require.NotNil(t, cases.Items[0].PaymentID)
+		require.Contains(t, []billing.PaymentID{charges.Items[0].ID, charges.Items[1].ID}, *cases.Items[0].PaymentID)
+		require.NotNil(t, cases.Items[0].ReversalPaymentID)
+		canceled := subscriptionState(t, a, sub.ID, "canceled")
+		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+	})
+}
+
 // nmiTwoCharges is a membership's NMI charge and, two days later, the same
 // customer's one-off charge of the same amount on the same card.
-func nmiTwoCharges(t *testing.T) (*authorityWorld, billing.Payment, billing.PaymentID) {
+func nmiTwoCharges(t *testing.T, configure ...func(*world)) (*authorityWorld, billing.Payment, billing.PaymentID) {
 	t.Helper()
-	a, p, sub := nmiEngineMembership(t)
+	a, p, sub := nmiEngineMembership(t, configure...)
 	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
@@ -2048,19 +2139,23 @@ func disputeNMIReprocessed(t *testing.T) {
 // A match that fails answers retryable and records nothing, never success with
 // the entry dropped; NMI's next delivery books it once.
 func disputeNMIMatchFails(t *testing.T) {
-	a, payment, otherPayment := nmiTwoCharges(t)
+	logs := &capturedLogs{}
+	a, payment, otherPayment := nmiTwoCharges(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
 
-	// The match reads a subscription charge's card through this function; it
-	// fails for this customer until restored. Nothing else runs meanwhile.
-	signature := pgx.Identifier{a.schema, "subscription_payment_method_id"}.Sanitize() + "(p_merchant uuid, p_customer uuid, p_own uuid, p_price uuid, p_rail text, p_policy text)"
-	var original string
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT pg_get_functiondef(to_regprocedure($1))",
-		pgx.Identifier{a.schema}.Sanitize()+".subscription_payment_method_id(uuid, uuid, uuid, uuid, text, text)").Scan(&original))
-	_, err := a.pool.Exec(t.Context(), "CREATE OR REPLACE FUNCTION "+signature+" RETURNS uuid LANGUAGE plpgsql STABLE AS $$ BEGIN "+
-		"IF p_customer = '"+payment.CustomerID.UUID().String()+"' THEN RAISE EXCEPTION 'critical match fault'; END IF; RETURN p_own; END $$")
+	// The match reads a subscription charge's card, its customer's default
+	// among them, and no SQL function a fault could replace: with the column
+	// renamed every statement naming it fails until restored. Nothing else
+	// runs meanwhile, and the logged failure is the match's.
+	customers := pgx.Identifier{a.schema, "customers"}.Sanitize()
+	_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+customers+" RENAME COLUMN default_payment_method_id TO critical_match_fault")
 	require.NoError(t, err)
+	restored := false
 	restore := func(ctx context.Context) error {
-		_, err := a.pool.Exec(ctx, original)
+		if restored {
+			return nil
+		}
+		restored = true
+		_, err := a.pool.Exec(ctx, "ALTER TABLE "+customers+" RENAME COLUMN critical_match_fault TO default_payment_method_id")
 		return err
 	}
 	t.Cleanup(func() { require.NoError(t, restore(context.Background())) })
@@ -2068,6 +2163,11 @@ func disputeNMIMatchFails(t *testing.T) {
 	status, body := nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
 	require.Equal(t, http.StatusInternalServerError, status, "a failed match is retried, not answered: %s", body)
 	require.Empty(t, nmiEntryCases(t, a), "nothing is recorded from a failed match")
+	failed := logged(t, logs, "merchant nmi webhook processing failed")
+	require.NotEmpty(t, failed, logs.text())
+	for _, record := range failed {
+		require.Contains(t, record["error"], "match NMI chargeback", "the chargeback match is what failed")
+	}
 
 	require.NoError(t, restore(t.Context()))
 	startFleet(t, a.world)

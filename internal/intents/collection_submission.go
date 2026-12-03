@@ -18,6 +18,10 @@ type CollectionNonexecutionProof struct {
 	binding      receiptBinding
 	submittedAt  string
 	code, reason string
+	// claim is the token of the claim that made the proof: it seals only
+	// while that claim holds, so a stalled executor's proof never closes an
+	// operation a later claim sent again. Zero on a proof read back sealed.
+	claim int32
 }
 
 func (p CollectionNonexecutionProof) permits(in gen.BillingProviderIntent) bool {
@@ -39,7 +43,7 @@ func (s *Store) BeginCollectedPayment(ctx context.Context, in gen.BillingProvide
 	if err != nil || !first {
 		return CollectionNonexecutionProof{}, false, err
 	}
-	return CollectionNonexecutionProof{binding: binding, submittedAt: marker}, true, nil
+	return CollectionNonexecutionProof{binding: binding, submittedAt: marker, claim: in.ClaimToken}, true, nil
 }
 
 // ConfirmCollectedPaymentNotExecuted preserves the existing positive provider-read
@@ -71,7 +75,7 @@ func (s *Store) ConfirmCollectedPaymentNotExecuted(ctx context.Context, in gen.B
 	if err := verifier.ConfirmCollectionNotExecuted(ctx, current); err != nil {
 		return CollectionNonexecutionProof{}, err
 	}
-	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(current, "submitted_at")}, nil
+	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(current, "submitted_at"), claim: in.ClaimToken}, nil
 }
 
 // Both collected-payment kinds share this sealed-proof key.
@@ -126,7 +130,7 @@ func (s *Store) RetainCollectionNonexecution(ctx context.Context, in gen.Billing
 	if binding != proof.binding || !validCollectionNonexecutionCode(code) || reason == "" {
 		return errors.New("invalid collection nonexecution capability")
 	}
-	current, err := s.retainQualifiedEvidence(ctx, in, qualifiedCollectionNonexecutionKey, collectionNonexecution{proof.binding, proof.submittedAt, code, reason})
+	current, err := s.retainClaimedEvidence(ctx, in, qualifiedCollectionNonexecutionKey, collectionNonexecution{proof.binding, proof.submittedAt, code, reason}, &proof.claim)
 	if err != nil {
 		return err
 	}

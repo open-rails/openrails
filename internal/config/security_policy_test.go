@@ -51,7 +51,4 @@ func TestTheDerivedRiverSchemaFitsRiver(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "database.schema") || !strings.Contains(err.Error(), "at most 46") {
 		t.Fatalf("one character more: %v", err)
 	}
-	if err := ValidateDatabase(billing.DatabaseConfig{Schema: fits + "s", RiverSchema: "river"}); err != nil {
-		t.Fatalf("a named River schema is its own: %v", err)
-	}
 }

@@ -414,7 +414,7 @@ func gateClients(ctx context.Context, w *worker) ([]*openrails.Client, func(), e
 // embeddedConfig is the engine every embedded process and the coordinator
 // open on a world's schema, declaring the same merchants.
 func embeddedConfig(schema, chdb string, slugs []string) openrails.Config {
-	cfg := openrails.Config{Database: billing.DatabaseConfig{Schema: schema, RiverSchema: schema}, ClickHouse: billing.ClickHouseConfig{Database: chdb},
+	cfg := openrails.Config{Database: billing.DatabaseConfig{Schema: schema}, ClickHouse: billing.ClickHouseConfig{Database: chdb},
 		RateLimits: billing.RateLimitsConfig{}}
 	for _, s := range slugs {
 		cfg.Merchants = append(cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{Slug: s, DisplayName: strings.ToUpper(s)}})

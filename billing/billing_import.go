@@ -152,9 +152,9 @@ type DeclaredSubscription struct {
 
 // DeclaredEnd is how a subscription ended, as its source recorded it. Each
 // field is optional: what the source did not record stays unknown, never
-// defaulted. A later book's CancelType, Feedback and CanceledAt replace an
-// earlier one's; At applies only while no read of the provider has settled
-// the subscription. An end of a subscription a read holds live ends nothing:
+// defaulted. A later book's CancelType and CanceledAt replace an earlier
+// one's; At applies only while no read of the provider has settled the
+// subscription. An end of a subscription a read holds live ends nothing:
 // it is kept for when a read ends it (ImportReasonLiveAtProvider). A book
 // older (AsOf) than the subscription's latest applied declaration moves no
 // end and only fills what that left unrecorded (ImportReasonSuperseded).
@@ -163,10 +163,9 @@ type DeclaredEnd struct {
 	At time.Time `json:"at,omitzero"`
 	// CanceledAt is when the cancel was decided, never after AsOf or At.
 	CanceledAt *time.Time `json:"canceled_at,omitempty"`
-	// CancelType is why it ended.
+	// CancelType is why it ended. A customer's own words are not billing
+	// facts: the host records them in User Intelligence, never here.
 	CancelType CancelType `json:"cancel_type,omitempty"`
-	// Feedback is what the customer said when they left, verbatim.
-	Feedback string `json:"feedback,omitempty"`
 }
 
 // CancelType is why a subscription ended. A book states one of the first
@@ -280,13 +279,13 @@ const (
 	// first; the book's end time was not applied.
 	ImportReasonProviderRead ImportReason = "provider_read"
 	// ImportReasonLiveAtProvider: the book ends a subscription its provider's
-	// read holds live. Why it ended and the feedback are kept for when a read
-	// ends it, the subscription is read again, and an operator finding says so.
+	// read holds live. Why it ended is kept for when a read ends it, the
+	// subscription is read again, and an operator finding says so.
 	ImportReasonLiveAtProvider ImportReason = "live_at_provider"
 	// ImportReasonSuperseded: a declaration of the subscription newer than
 	// the book's AsOf landed first. The book's end was not applied; why it
-	// ended, the feedback and when the cancel was decided fill only what that
-	// left unrecorded, now or, while it is live, when its provider ends it.
+	// ended and when the cancel was decided fill only what that left
+	// unrecorded, now or, while it is live, when its provider ends it.
 	ImportReasonSuperseded ImportReason = "superseded"
 	// ImportReasonPSPCustomerKept: the customer already maps another customer
 	// object on this PSP, which is kept.

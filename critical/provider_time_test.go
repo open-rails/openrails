@@ -39,7 +39,7 @@ import (
 
 // nmiPrune runs `openrails prune` of alpha's NMI PSP over [since, until]:
 // a plan, or applied with expect.
-func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *int) reconcile.PruneResult {
+func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *int, wrap ...func(reconcile.RailFetcher) reconcile.RailFetcher) reconcile.PruneResult {
 	t.Helper()
 	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
@@ -52,9 +52,13 @@ func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *i
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	binding := reconcile.PSPBinding{ID: psp.ID.UUID(), Rail: "nmi", AccountID: psp.GatewayID}
+	var fetcher reconcile.RailFetcher = reconcile.NewNMIFetcher(client)
+	for _, w := range wrap {
+		fetcher = w(fetcher)
+	}
 	var res reconcile.PruneResult
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-		res, err = reconcile.PrunePSPExcess(ctx, database, reconcile.NewNMIFetcher(client), reconcile.ProviderNMI, binding,
+		res, err = reconcile.PrunePSPExcess(ctx, database, fetcher, reconcile.ProviderNMI, binding,
 			reconcile.PruneParams{Since: since, Until: until, Apply: expect != nil, ExpectedRows: expect, Actor: "critical operator"})
 		return err
 	}))
@@ -503,12 +507,12 @@ func TestProviderTime(t *testing.T) {
 		members, rebills := ccbillRebills(t, w, dataLink, times)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
 		for txn, customer := range members {
-			require.EqualValues(t, 10_000_000, ccbillPayments(t, w, customer)[txn], "the pull records the rebill of %s", rebills[txn])
+			require.EqualValues(t, 10_000_000, ccbillPayments(t, w, customer)[ccbill.TransactionID(txn)], "the pull records the rebill of %s", rebills[txn])
 		}
 		require.Empty(t, dataLink.Unexpected(), "no export spans more than 24 hours")
 		// The pull's exports (every type) cover the nine days without a gap.
@@ -569,14 +573,14 @@ func TestProviderTime(t *testing.T) {
 		require.Equal(t, time.Hour, snooze.Duration)
 		require.Equal(t, []string{"live DataLink request within 60 minutes of the last"}, dataLink.Unexpected())
 		for txn, customer := range members {
-			require.Zero(t, ccbillPayments(t, w, customer)[txn], "nothing is read yet")
+			require.Zero(t, ccbillPayments(t, w, customer)[ccbill.TransactionID(txn)], "nothing is read yet")
 		}
 		w.clock.Advance(snooze.Duration)
 
 		// A day of transactions an hour, from 90 days back, then the roster.
 		passes := drainPaced(t, w, run)
 		for txn, customer := range members {
-			require.EqualValues(t, 10_000_000, ccbillPayments(t, w, customer)[txn], "the paced refresh records rebill %s", txn)
+			require.EqualValues(t, 10_000_000, ccbillPayments(t, w, customer)[ccbill.TransactionID(txn)], "the paced refresh records rebill %s", txn)
 		}
 		live := liveRequestsAnHourApart(t, dataLink)
 		require.Equal(t, "ACTIVEMEMBERS", live[len(live)-1].Types, "the roster is read once the days are")

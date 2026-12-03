@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -117,7 +118,7 @@ type ReconcileOptions struct {
 	Refuse func(subject string, err error)
 }
 
-// ProvisionMerchantParams provisions one manifest merchant (#527).
+// ProvisionMerchantParams provisions one manifest merchant.
 type ProvisionMerchantParams struct {
 	// MerchantID is an already resolved, explicit host binding. The outer name
 	// boundary must verify the supplied name before passing this immutable scope.
@@ -128,7 +129,10 @@ type ProvisionMerchantParams struct {
 	Merchants    *merchants.Service
 	Slug         string
 	Merchant     MerchantConfig
-	Insert       bool
+	// Ignored are the fields its manifest entry names and OpenRails does not
+	// read: stale ones are noted, a typo-like one refuses its document.
+	Ignored []configdocument.Ignored
+	Insert  bool
 	// Tolerate refuses a document the merchant cannot serve alone, instead
 	// of failing.
 	Tolerate bool
@@ -152,6 +156,19 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 	}
 	if manifest.Version != merchantbootstrap.BootstrapManifestVersion {
 		return fmt.Errorf("merchant bootstrap: manifest version must be %d", merchantbootstrap.BootstrapManifestVersion)
+	}
+	for _, key := range slices.Sorted(maps.Keys(manifest.Ignored)) {
+		for _, field := range manifest.Ignored[key] {
+			path := field.Path
+			if key != "" {
+				path = "merchants." + key + "." + path
+			}
+			if field.Refuses() {
+				logger.ErrorContext(ctx, "merchant config manifest: a field looks like a typo; its document is not served", "field", path, "reason", field.Reason())
+				continue
+			}
+			logger.WarnContext(ctx, "merchant config manifest: ignoring a field OpenRails does not read", "field", path, "reason", field.Reason())
+		}
 	}
 	merchantsDeclared := maps.Clone(manifest.Merchants)
 	for _, slug := range slices.Sorted(maps.Keys(merchantsDeclared)) {
@@ -182,6 +199,7 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 		tn, err := ProvisionMerchant(ctx, ProvisionMerchantParams{
 			Config: cfg, ControlPlane: cp, Database: database, Merchants: opts.Merchants,
 			Slug: slug, Merchant: merchantsDeclared[slug], Insert: opts.Insert,
+			Ignored:  manifest.Ignored[slug],
 			Tolerate: opts.Refuse != nil,
 		})
 		if err != nil && opts.Refuse != nil {
@@ -240,7 +258,7 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 	}
 	tn, refused, err := merchantbootstrap.ProvisionMerchant(ctx, merchantbootstrap.ProvisionMerchantParams{
 		MerchantID: id, Config: req.Config, Database: req.Database, Merchants: req.Merchants,
-		Slug: slug, Merchant: mt.MerchantDocument,
+		Slug: slug, Merchant: mt.MerchantDocument, Ignored: req.Ignored,
 	})
 	if err != nil {
 		return nil, err
@@ -291,7 +309,7 @@ func provisionMerchantIdentity(ctx context.Context, database *db.DB, cp *control
 		return &merchants.Merchant{ID: id, Slug: slug}, nil
 	}
 
-	// #567: the merchant IS a top-level permission-group (child of root). When
+	// The merchant IS a top-level permission-group (child of root). When
 	// the merchant declares a remote_application, AuthKit nests it under the
 	// merchant group with the `owner` role so host-app delegated tokens
 	// administer this merchant only. It is configured before the name is

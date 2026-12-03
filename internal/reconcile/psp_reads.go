@@ -10,10 +10,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -26,15 +25,17 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/open-rails/openrails/internal/wakejobs"
 )
 
 // What OpenRails must read of a subscription at its PSP waits in psp_reads,
-// never read inline: one job per PSP reads the due rows, oldest first, in
-// its rail's batches (PSPReader), paced per account. Whatever the rail, the
-// read settles through the same writers and decider.
+// never read inline: one row per subscription, the reasons it was queued for
+// a set. One job per PSP reads the due rows, oldest first, in its rail's
+// batches (PSPReader), paced per account. Whatever the rail, the read
+// settles through the same writers and decider.
 
 // PSPReadImport is a subscription an import landed: what its source did not
 // know (price, start, end) and its history (charges, declines, refunds,
@@ -69,33 +70,12 @@ func QueueRequestedReads(ctx context.Context, d *db.DB, merchantID, psp uuid.UUI
 	return len(ids), err
 }
 
-// KindPSPReads reads one PSP's due rows.
-const KindPSPReads = "openrails.psp_reads"
-
 // pspReadsPerRun bounds one run of a PSP's job; it continues while rows are due.
 const pspReadsPerRun = 1000
 
 // bootstrapRows is the most rows a run reads as live reads do, a record at a
 // time; a larger run is a bootstrap's.
 const bootstrapRows = 100
-
-// PSPReadsArgs names the PSP whose due rows a job reads.
-type PSPReadsArgs struct {
-	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
-	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
-	// Again follows a run that was running when a read was queued: that run
-	// may have checked its queue before the read, so this one reads after it.
-	Again bool `json:"again,omitzero" river:"unique"`
-}
-
-func (PSPReadsArgs) Kind() string { return KindPSPReads }
-
-// InsertOpts: one job per PSP, so its reads keep one pace.
-func (PSPReadsArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
-		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
-		rivertype.JobStateRetryable, rivertype.JobStateScheduled}}}
-}
 
 // A PSPReader reads one PSP's subscriptions at its provider, as many to a
 // request as the provider allows. It writes nothing.
@@ -190,27 +170,11 @@ func queuePSPReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, reason s
 			continue
 		}
 		psps = append(psps, psp)
-		if err := WakePSPReads(ctx, d, merchantID, psp); err != nil {
+		if err := pspreads.Wake(ctx, d.Gen(ctx), merchantID, psp); err != nil {
 			return nil, fmt.Errorf("queue the PSP's reads: %w", err)
 		}
 	}
 	return psps, nil
-}
-
-// WakePSPReads runs the PSP's reads job now, in d's transaction: one asleep
-// until a later row is due is woken; one running, which may have checked its
-// queue already, is followed by another run (Again), which waits for it.
-func WakePSPReads(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID) error {
-	res, err := d.InsertRiverJobTx(ctx, d.Tx(), PSPReadsArgs{MerchantID: merchantID, PSPID: psp}, nil)
-	if err != nil || res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil {
-		return err
-	}
-	if res.Job.State == rivertype.JobStateRunning {
-		return d.QueueRiverJobNowTx(ctx, d.Tx(), PSPReadsArgs{MerchantID: merchantID, PSPID: psp, Again: true}, nil)
-	}
-	// Asleep until a later row is due (scheduled, retrying, or a short
-	// snooze River keeps available): it runs now.
-	return d.RetryRiverJobTx(ctx, d.Tx(), res.Job.ID)
 }
 
 // QueueImportReads queues a read of each of ids an import landed whose rail
@@ -272,11 +236,16 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 				verify = append(verify, row)
 			}
 		}
+		if arming == PSPUnarmed {
+			// Its credentials are missing: its rows wait on them, polling
+			// nothing, until their release wakes this job.
+			return v.blockReads(ctx, mid.UUID(), psp, blocks.PSPCredentials(psp))
+		}
 		// A run of many full reads is a bootstrap's: its reader may read the
 		// provider's rosters whole, once, rather than a record at a time.
 		reader := v.pspReader(provider, armed, mid.UUID(), psp, len(full) > bootstrapRows)
-		if arming != PSPArmed || reader == nil {
-			v.Log.WarnContext(ctx, "psp reads: the PSP cannot be read; its rows wait", "psp_id", psp, "rail", provider, "armed", arming == PSPArmed)
+		if reader == nil {
+			v.Log.WarnContext(ctx, "psp reads: the PSP's rail has no reader; its rows wait", "psp_id", psp, "rail", provider)
 			at := now.Add(time.Hour)
 			next = &at
 			return nil
@@ -383,12 +352,35 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 	return &wait, nil
 }
 
+// BlockReads makes the PSP's queued reads wait on cause, which its owner
+// fixes (a held PSP's credentials): none is read and nothing polls them
+// until the cause's release (blocks.Release) wakes the PSP's job; the cause's
+// finding counts them.
+func (v *Verifier) BlockReads(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, cause blocks.Cause) error {
+	v.init()
+	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		return v.blockReads(ctx, mid.UUID(), psp, cause)
+	})
+}
+
+func (v *Verifier) blockReads(ctx context.Context, mid, psp uuid.UUID, cause blocks.Cause) error {
+	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := v.DB.NewWithPgxTx(tx).Gen(ctx)
+		n, err := q.BlockPSPReads(ctx, gen.BlockPSPReadsParams{MerchantID: mid, PspID: psp, Cause: string(cause)})
+		if err != nil || n == 0 {
+			return err
+		}
+		v.Log.InfoContext(ctx, "psp reads: the PSP's reads wait on their cause until it is released", "psp_id", psp, "cause", cause, "reads", n)
+		return blocks.RaiseOnce(ctx, q, mid, cause)
+	})
+}
+
 // A PSPRosterWalker reads its provider's live roster whole and lands what
 // the book lacks.
 type PSPRosterWalker interface {
 	// WalkRoster lands each live subscription the book neither holds nor
-	// parks that it can land on its customer, and answers those it landed
-	// and those it left to converge.
+	// keeps unplaced that it can land on its customer, and answers those it
+	// landed and those it left to converge.
 	WalkRoster(ctx context.Context, psp uuid.UUID, now time.Time) (landed []uuid.UUID, converge []string, err error)
 }
 
@@ -403,9 +395,8 @@ const rosterWalkSlack = time.Hour
 // is not archived (it takes no new subscriptions; its own drain through
 // their reads), and marks the walk (psp_refresh_watermarks, roster). A gap
 // the walk cannot land is converged as a webhook naming it would be:
-// converge parks it on its cause (an unmapped plan, a provider customer
-// linked to no customer) with that cause's finding, and a fix of the cause
-// wakes it. Absence from the roster ends nothing; a roster not read is not
+// converge keeps it as an orphan of its cause (an unmapped plan, a provider
+// customer linked to no customer), and the cause's fix places it. Absence from the roster ends nothing; a roster not read is not
 // marked, and the next daily read walks it.
 func (v *Verifier) walkRoster(ctx context.Context, reader PSPReader, mid billing.MerchantID, psp uuid.UUID, now time.Time) ([]uuid.UUID, []string) {
 	w, ok := reader.(PSPRosterWalker)
@@ -660,7 +651,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		failed.Add("import reads", err)
 	}
 	// A full read answers each of its rows' reasons; a decision read only
-	// their verifications, an import's or a person's read waiting for its own.
+	// their verifications, a reason queued meanwhile waiting for its own.
 	full := mode == readFull
 	var done, inconclusive []uuid.UUID
 	for _, row := range due {
@@ -699,11 +690,11 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := v.DB.NewWithPgxTx(tx)
 			q := txdb.Gen(ctx)
-			if err := q.CompleteOtherPSPReads(ctx, gen.CompleteOtherPSPReadsParams{MerchantID: mid.UUID(), Ids: done, FullRead: full}); err != nil {
+			if err := q.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: done, FullRead: full}); err != nil {
 				return err
 			}
-			// A row still unverified keeps its verification, its age kept:
-			// read again in an hour.
+			// A row still unverified keeps its verification: read again in
+			// an hour.
 			if len(inconclusive) > 0 {
 				if _, err := subscriptionlog.Write(ctx, q, mid.UUID(), inconclusive, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 					return q.MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: inconclusive, ReadAt: now})
@@ -928,7 +919,7 @@ func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, bil
 		id = uuidutil.NewV7()
 		brand, last4, month, year := billed.Card.Columns()
 		if _, err := q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{ID: id, MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, Rail: string(sub.Rail),
-			RailCustomerRef: billed.CustomerRef, RailMethodRef: billed.MethodRef, PspID: &psp, Custodian: models.CustodianPSP,
+			RailCustomerRef: billed.CustomerRef, RailMethodRef: billed.MethodRef, PspID: &psp,
 			CardBrand: brand, CardLast4: last4, CardExpMonth: month, CardExpYear: year, CreatedAt: now, UpdatedAt: now}); err != nil {
 			return err
 		}

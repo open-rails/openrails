@@ -231,7 +231,7 @@ func replayRunningChargeStart(row gen.BillingRunningCharge, in billing.StartRunn
 	return charge, false, err
 }
 
-// StopRunningChargeInTx stops a charge at the host's instant, in a
+// StopRunningChargeInTx stops a charge at the host's instant (or now), in a
 // caller-owned transaction, and posts nothing: what it accrued since its last
 // posting stays in the balance until the next posting takes it. Stopping a
 // stopped charge at the same instant answers it.
@@ -268,11 +268,13 @@ func (s *MoneyService) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, r
 		}
 		return runningChargeFromRow(row, now)
 	}
-	stoppedAt := now
+	// A stop naming no instant stops now, or where another replica, its
+	// clock ahead, already posted it through.
+	stoppedAt := later(now, row.PostedThroughAt)
 	if in.StoppedAt != nil {
 		stoppedAt = instant(*in.StoppedAt)
 	}
-	if stoppedAt.After(now.Add(runningChargeClockSkew)) {
+	if in.StoppedAt != nil && stoppedAt.After(now.Add(runningChargeClockSkew)) {
 		return nil, runningChargeInvalid("stopped_at", "stopped_at is more than %d seconds ahead", int(runningChargeClockSkew/time.Second))
 	}
 	if stoppedAt.Before(row.StartedAt) {

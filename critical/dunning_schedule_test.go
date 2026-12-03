@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
 
@@ -120,13 +121,18 @@ func TestDunningSchedule(t *testing.T) {
 				creates, effects, seen := paymentIntentCreates(p), p.effects(t), held("requires_review").LastSeenAt
 				var version int64
 				var grace, advice *time.Time
+				var wait *string
 				read := func() {
-					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT row_version, grace_ends_at, retry_advised_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&version, &grace, &advice))
+					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT row_version FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&version))
+					// The held case is on its renewal invoice.
+					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT dunning_ends_at, dunning_advised_at, dunning_wait FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
+						" WHERE subscription_id = $1 AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open'", sub.ID.UUID()).Scan(&grace, &advice, &wait))
 				}
 				read()
 				require.NotNil(t, grace)
 				require.True(t, grace.Equal(a.clock.Now()))
 				require.Nil(t, advice)
+				require.Equal(t, "held", *wait)
 				heldVersion := version
 				if route != "new-card" {
 					for range 3 {
@@ -221,7 +227,7 @@ func TestDunningSchedule(t *testing.T) {
 				current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(4*day))
 		}, 20*time.Second, 20*time.Millisecond)
 	})
-	t.Run("OR-J16-S51/a-merchants-customer-retry-cap-is-honoured", func(t *testing.T) {
+	t.Run("OR-J16-S88/a-merchants-customer-retry-cap-is-honoured", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			setting *int
@@ -239,12 +245,6 @@ func TestDunningSchedule(t *testing.T) {
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				subscriptionState(t, a, sub.ID, "awaiting_method")
-				// The case keeps the cap in force at its first decline.
-				var frozen *int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT (dunning_policy->>'customer_retries')::int FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
-					sub.ID.UUID()).Scan(&frozen))
-				require.NotNil(t, frozen)
-				require.Equal(t, tc.limit, *frozen)
 				invoice := myRenewalInvoice(t, a, sub.ID)
 				for i := range tc.limit {
 					status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, fmt.Sprintf("corrected-address-%d", i))
@@ -318,18 +318,17 @@ func TestDunningSchedule(t *testing.T) {
 		require.Len(t, state.DunningPolicy.Tiers, 3)
 		require.Equal(t, daily, state.DunningPolicy.Tiers[2].RetryAfterHours)
 	})
-	t.Run("OR-J16-S53/an-omitted-transient-ladder-is-the-built-in-one-and-an-empty-list-is-none", func(t *testing.T) {
+	t.Run("OR-J16-S89/an-omitted-transient-ladder-is-the-built-in-one-and-an-empty-list-is-none", func(t *testing.T) {
 		for _, tc := range []struct {
-			name     string
-			policy   billing.DunningPolicy
-			recorded string
-			next     time.Duration
-			left     int
+			name   string
+			policy billing.DunningPolicy
+			next   time.Duration
+			left   int
 		}{
 			// A try-again answer is retried five minutes on and spends no retry.
-			{"omitted", billing.DunningPolicy{CustomerRetries: ptr(2)}, "[5, 30]", 5 * time.Minute, 3},
+			{"omitted", billing.DunningPolicy{CustomerRetries: ptr(2)}, 5 * time.Minute, 3},
 			// With no ladder it is an ordinary failure on the weekly schedule.
-			{"empty", billing.DunningPolicy{CustomerRetries: ptr(2), TransientRetryMinutes: ptr([]int{})}, "[]", 24 * time.Hour, 2},
+			{"empty", billing.DunningPolicy{CustomerRetries: ptr(2), TransientRetryMinutes: ptr([]int{})}, 24 * time.Hour, 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, p, sub := purchasedMembershipWith(t, 7*24, dunningPolicy(tc.policy))
@@ -343,13 +342,167 @@ func TestDunningSchedule(t *testing.T) {
 				require.Equal(t, 1, declined.Dunning.Attempts)
 				require.Equal(t, due.Add(tc.next), *declined.Dunning.NextRetryAt)
 				require.Equal(t, tc.left, *declined.Dunning.RetriesLeft)
-				// The case records the ladder it runs under, the default written out.
-				var recorded string
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT (dunning_policy->'transient_retry_minutes')::text FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
-					sub.ID.UUID()).Scan(&recorded))
-				require.Equal(t, tc.recorded, recorded)
 				require.Len(t, p.effects(t), 1)
 			})
 		}
 	})
+	// The owner's examples: open cases follow the merchant's current policy
+	// from their next step.
+	weekly := func(hours ...int) billing.DunningPolicy {
+		return billing.DunningPolicy{Tiers: []billing.DunningTier{{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: hours}, {RetryAfterHours: []int{48, 96, 144, 216}}},
+			TransientRetryMinutes: ptr([]int{})}
+	}
+	setPolicy := func(t *testing.T, a *authorityWorld, policy billing.DunningPolicy) {
+		t.Helper()
+		_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
+		require.NoError(t, err)
+	}
+	// declineThrough runs the pass at each due retry until the case has
+	// charged n declines, each retry spaced as next gives it.
+	declineThrough := func(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], sub *billing.Subscription, n int, next func(int) time.Time) *billing.Subscription {
+		t.Helper()
+		var current *billing.Subscription
+		for failures := 1; failures <= n; failures++ {
+			runRegistered(t, fleet, "openrails.billing_pass", 2)
+			require.Eventually(t, func() bool {
+				var err error
+				current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+				return err == nil && current.Dunning != nil && current.Dunning.Attempts == failures &&
+					current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(next(failures))
+			}, 20*time.Second, 20*time.Millisecond, "decline %d and its retry", failures)
+			require.NotNil(t, current.Dunning.InvoiceID, "the case is on the renewal invoice")
+			if failures < n {
+				a.clock.Advance(current.Dunning.NextRetryAt.Sub(a.clock.Now()))
+			}
+		}
+		return current
+	}
+	t.Run("OR-J16-S51/a-lowered-policy-drops-a-retry-past-it-and-ends-the-case-when-it-was-due", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, dunningPolicy(weekly(12, 24, 36, 48)), func(w *world) { w.clock.Advance(-15 * 24 * time.Hour) })
+		enableLifecycleMaintenance(t, a)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		fleet := startFleet(t, a.world)
+		// The first charge and retries 1 to 3 decline: retry 4 waits.
+		waiting := declineThrough(t, a, fleet, sub, 4, func(f int) time.Time { return due.Add(time.Duration(12*f) * time.Hour) })
+		charges := p.effects(t)
+		// Lowered to three retries: nothing ends when the policy is saved.
+		setPolicy(t, a, weekly(12, 24, 36))
+		subscriptionState(t, a, sub.ID, "past_due")
+		require.True(t, waiting.Dunning.NextRetryAt.Equal(due.Add(48*time.Hour)))
+		a.clock.Advance(due.Add(48*time.Hour).Sub(a.clock.Now()) - time.Minute)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		subscriptionState(t, a, sub.ID, "past_due")
+		// When retry 4 was due, the case ends: retry 4 is never attempted.
+		a.clock.Advance(2 * time.Minute)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		ended := subscriptionState(t, a, sub.ID, "canceled")
+		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
+		require.Equal(t, charges, p.effects(t), "retry 4 never reached the provider")
+	})
+	t.Run("OR-J16-S53/a-raised-policy-gives-an-open-case-more-retries-at-its-new-spacing", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, dunningPolicy(weekly(12, 24, 36, 48)), func(w *world) { w.clock.Advance(-15 * 24 * time.Hour) })
+		enableLifecycleMaintenance(t, a)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		fleet := startFleet(t, a.world)
+		// The first charge and retries 1 and 2 decline: retry 3 waits for
+		// due+36h.
+		declineThrough(t, a, fleet, sub, 3, func(f int) time.Time { return due.Add(time.Duration(12*f) * time.Hour) })
+		// Raised to five retries with shorter gaps: retry 3 moves to the new
+		// spacing from the last decline (due+24h), and two more follow it.
+		setPolicy(t, a, weekly(12, 24, 30, 40, 50))
+		moved := subscriptionState(t, a, sub.ID, "past_due")
+		require.True(t, moved.Dunning.NextRetryAt.Equal(due.Add(30*time.Hour)), "retry 3 at %v", moved.Dunning.NextRetryAt)
+		require.Equal(t, 3, *moved.Dunning.RetriesLeft)
+		a.clock.Advance(due.Add(30 * time.Hour).Sub(a.clock.Now()))
+		for i, at := range []time.Duration{40 * time.Hour, 50 * time.Hour} {
+			runRegistered(t, fleet, "openrails.billing_pass", 2)
+			require.Eventually(t, func() bool {
+				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				return err == nil && current.Dunning != nil && current.Dunning.Attempts == 4+i &&
+					current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(at))
+			}, 20*time.Second, 20*time.Millisecond, "retry %d declines and the next follows", 3+i)
+			a.clock.Advance(due.Add(at).Sub(a.clock.Now()))
+		}
+		// Retry 5 declines: the raised schedule is spent.
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		require.Eventually(t, func() bool {
+			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			return err == nil && current.Status == billing.SubscriptionStatus("canceled")
+		}, 20*time.Second, 20*time.Millisecond)
+		require.Len(t, p.effects(t), 7, "enrollment, the first charge and five retries")
+	})
+
+	t.Run("OR-J16-S90/a-declined-renewal-retries-on-its-invoices-schedule-recovers-and-access-follows", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.clock.Advance(-15 * 24 * time.Hour) })
+		enableLifecycleMaintenance(t, a)
+		due := *sub.CurrentPeriodEndsAt
+		const day = 24 * time.Hour
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		fleet := startFleet(t, a.world)
+		invoices := pgx.Identifier{a.schema, "invoices"}.Sanitize()
+		caseOf := func(id billing.InvoiceID) (declines int, next *time.Time) {
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT dunning_declines, next_collection_attempt_at FROM "+invoices+" WHERE id = $1", id.UUID()).Scan(&declines, &next))
+			return declines, next
+		}
+		// Two declines: each is charged against the renewal invoice's case and
+		// schedules its next retry there, a day and then two after the due.
+		var invoice billing.InvoiceID
+		for failures, retry := range []time.Duration{day, 2 * day} {
+			runRegistered(t, fleet, "openrails.billing_pass", 2)
+			var current *billing.Subscription
+			require.Eventually(t, func() bool {
+				var err error
+				current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+				return err == nil && current.Dunning != nil && current.Dunning.Attempts == failures+1 &&
+					current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(retry))
+			}, 20*time.Second, 20*time.Millisecond, "decline %d", failures+1)
+			require.Equal(t, billing.SubscriptionStatus("past_due"), current.Status)
+			require.NotNil(t, current.Dunning.InvoiceID)
+			invoice = *current.Dunning.InvoiceID
+			declines, next := caseOf(invoice)
+			require.Equal(t, failures+1, declines, "the invoice carries the case")
+			require.True(t, next.Equal(due.Add(retry)))
+			require.True(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "dunning keeps access")
+			a.clock.Advance(due.Add(retry).Sub(a.clock.Now()))
+		}
+		// The second retry is paid: the invoice is, its schedule clears, and the
+		// member renews into the next period with access.
+		p.core.SetDecline("4242", "")
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		renewed := subscriptionState(t, a, sub.ID, "active")
+		require.Nil(t, renewed.Dunning)
+		require.True(t, renewed.CurrentPeriodEndsAt.After(due))
+		paid, err := a.alpha.GetInvoice(t.Context(), invoice)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
+		declines, next := caseOf(invoice)
+		require.Equal(t, 2, declines, "the counts stay as evidence")
+		require.Nil(t, next)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"))
+		// History still shows each try, every one naming the renewal invoice.
+		named := 0
+		for page := (billing.PageRequest{Limit: 50}); ; {
+			history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub.ID, page)
+			require.NoError(t, err)
+			for _, e := range history.Events.Items {
+				if e.Attempt != nil && e.Attempt.InvoiceID != nil && *e.Attempt.InvoiceID == invoice {
+					named++
+				}
+				if e.Change != nil {
+					require.NotEqual(t, "retry_schedule", e.Change.Kind)
+				}
+			}
+			if history.Events.Next == "" {
+				break
+			}
+			page.Cursor = history.Events.Next
+		}
+		require.Equal(t, 3, named, "two declines and the paid retry")
+	})
+
 }

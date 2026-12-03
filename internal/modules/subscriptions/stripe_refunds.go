@@ -34,9 +34,35 @@ const StripeRefundMetadataKey = "openrails_idempotency_key"
 type StripeAPICallError struct {
 	StatusCode int
 	Message    string
+	// Type and Code are Stripe's error.type and error.code.
+	Type, Code string
 }
 
 func (e *StripeAPICallError) Error() string { return e.Message }
+
+// KeyConflict reports Stripe refusing the request over its idempotency key:
+// another request with the key is executing (409 idempotency_key_in_use) or
+// the key names other parameters (idempotency_error). Neither says what the
+// key's own request did.
+func (e *StripeAPICallError) KeyConflict() bool {
+	return e.StatusCode == http.StatusConflict || e.Code == "idempotency_key_in_use" || e.Type == "idempotency_error"
+}
+
+// stripeCallError is the typed error of a Stripe answer of status with body.
+func stripeCallError(status int, body []byte, fallback string) *StripeAPICallError {
+	var out struct {
+		Error struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &out)
+	msg := ParseStripeAPIError(body)
+	if msg == "" {
+		msg = fallback
+	}
+	return &StripeAPICallError{StatusCode: status, Message: msg, Type: out.Error.Type, Code: out.Error.Code}
+}
 
 type StripeRefundService struct {
 	StripeClients *stripeapi.Factory
@@ -57,6 +83,7 @@ type RefundResult struct {
 	Amount        int64             `json:"amount"`
 	Currency      string            `json:"currency"`
 	ChargeID      string            `json:"charge"`
+	PaymentIntent string            `json:"payment_intent"`
 	Status        string            `json:"status"`
 	Reason        string            `json:"reason"`
 	FailureReason string            `json:"failure_reason"`
@@ -125,11 +152,7 @@ func (s *StripeRefundService) CreateRefund(ctx context.Context, params RefundPar
 		return nil, fmt.Errorf("read stripe refund response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		msg := ParseStripeAPIError(body)
-		if msg == "" {
-			msg = fmt.Sprintf("stripe refund failed (%d)", resp.StatusCode)
-		}
-		return nil, &StripeAPICallError{StatusCode: resp.StatusCode, Message: msg}
+		return nil, stripeCallError(resp.StatusCode, body, fmt.Sprintf("stripe refund failed (%d)", resp.StatusCode))
 	}
 
 	var result RefundResult
@@ -184,19 +207,73 @@ func metadataStringValue(metadata map[string]any, key string) string {
 // charge's (or payment intent's) refunds and matches the metadata mirror of
 // the idempotency key. An incomplete lookup returns an error.
 func (s *StripeRefundService) FindRefundByIdempotencyKey(ctx context.Context, chargeID, idempotencyKey string) (*RefundResult, bool, error) {
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	if idempotencyKey == "" {
+		return nil, false, errors.New("charge_id and idempotency key are required")
+	}
+	var found *RefundResult
+	err := s.eachRefund(ctx, chargeID, func(re RefundResult) bool {
+		if re.Metadata[StripeRefundMetadataKey] == idempotencyKey {
+			found = &re
+			return false
+		}
+		return true
+	})
+	return found, found != nil, err
+}
+
+// ListChargeRefunds is every refund Stripe lists of the charge (or payment
+// intent), all pages; an incomplete read is an error.
+func (s *StripeRefundService) ListChargeRefunds(ctx context.Context, chargeID string) ([]RefundResult, error) {
+	var out []RefundResult
+	err := s.eachRefund(ctx, chargeID, func(re RefundResult) bool {
+		out = append(out, re)
+		return true
+	})
+	return out, err
+}
+
+// GetRefund reads one refund by its id.
+func (s *StripeRefundService) GetRefund(ctx context.Context, refundID string) (*RefundResult, error) {
 	if s == nil {
-		return nil, false, fmt.Errorf("stripe refund service is not initialized")
+		return nil, fmt.Errorf("stripe refund service is not initialized")
 	}
 	_, secretKey, err := RequireStripeSecretKey(ctx, s.Rails)
 	if err != nil {
-		return nil, false, err
+		return nil, err
+	}
+	refundID = strings.TrimSpace(refundID)
+	if !strings.HasPrefix(refundID, "re_") && !strings.HasPrefix(refundID, "pyr_") {
+		return nil, fmt.Errorf("%q is not a Stripe refund id", refundID)
+	}
+	body, err := s.get(ctx, "/v1/refunds/"+url.PathEscape(refundID), secretKey, "stripe refund read")
+	if err != nil {
+		return nil, err
+	}
+	var result RefundResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse stripe refund: %w", err)
+	}
+	if result.ID != refundID {
+		return nil, fmt.Errorf("Stripe answered refund %q for %q", result.ID, refundID)
+	}
+	return &result, nil
+}
+
+// eachRefund pages the charge's (or payment intent's) refunds until visit
+// answers false or the list ends.
+func (s *StripeRefundService) eachRefund(ctx context.Context, chargeID string, visit func(RefundResult) bool) error {
+	if s == nil {
+		return fmt.Errorf("stripe refund service is not initialized")
+	}
+	_, secretKey, err := RequireStripeSecretKey(ctx, s.Rails)
+	if err != nil {
+		return err
 	}
 	chargeID = strings.TrimSpace(chargeID)
-	idempotencyKey = strings.TrimSpace(idempotencyKey)
-	if chargeID == "" || idempotencyKey == "" {
-		return nil, false, errors.New("charge_id and idempotency key are required")
+	if chargeID == "" {
+		return errors.New("charge_id is required")
 	}
-
 	values := url.Values{"limit": {"100"}}
 	if strings.HasPrefix(chargeID, "pi_") {
 		values.Set("payment_intent", chargeID)
@@ -207,22 +284,22 @@ func (s *StripeRefundService) FindRefundByIdempotencyKey(ctx context.Context, ch
 	for {
 		page, err := s.refundPage(ctx, values, secretKey)
 		if err != nil {
-			return nil, false, err
+			return err
 		}
-		for i := range page.Data {
-			if page.Data[i].Metadata[StripeRefundMetadataKey] == idempotencyKey {
-				return &page.Data[i], true, nil
+		for _, re := range page.Data {
+			if !visit(re) {
+				return nil
 			}
 		}
 		if !page.HasMore {
-			return nil, false, nil
+			return nil
 		}
 		if len(page.Data) == 0 {
-			return nil, false, errors.New("Stripe refund list has more results but no cursor")
+			return errors.New("Stripe refund list has more results but no cursor")
 		}
 		cursor := page.Data[len(page.Data)-1].ID
 		if cursor == "" || seen[cursor] {
-			return nil, false, errors.New("Stripe refund list cursor did not advance")
+			return errors.New("Stripe refund list cursor did not advance")
 		}
 		seen[cursor] = true
 		values.Set("starting_after", cursor)
@@ -236,31 +313,10 @@ type refundPage struct {
 
 func (s *StripeRefundService) refundPage(ctx context.Context, values url.Values, secretKey string) (refundPage, error) {
 	var page refundPage
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+"/v1/refunds?"+values.Encode(), nil)
+	body, err := s.get(ctx, "/v1/refunds?"+values.Encode(), secretKey, "stripe refund list")
 	if err != nil {
 		return page, err
 	}
-	req.Header.Set("Authorization", "Bearer "+secretKey)
-
-	client := s.StripeClients.Client(0)
-	resp, err := client.Do(req)
-	if err != nil {
-		return page, fmt.Errorf("stripe refund list failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return page, fmt.Errorf("read stripe refund list response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		msg := ParseStripeAPIError(body)
-		if msg == "" {
-			msg = fmt.Sprintf("stripe refund list failed (%d)", resp.StatusCode)
-		}
-		return page, &StripeAPICallError{StatusCode: resp.StatusCode, Message: msg}
-	}
-
 	if err := json.Unmarshal(body, &page); err != nil {
 		return page, fmt.Errorf("failed to parse stripe refund list response: %w", err)
 	}
@@ -268,4 +324,27 @@ func (s *StripeRefundService) refundPage(ctx context.Context, values url.Values,
 		return page, errors.New("Stripe refund list did not include its data")
 	}
 	return page, nil
+}
+
+// get reads path through the Stripe choke-point client; a non-2xx answer is
+// a StripeAPICallError.
+func (s *StripeRefundService) get(ctx context.Context, path, secretKey, what string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+secretKey)
+	resp, err := s.StripeClients.Client(0).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s failed: %w", what, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read %s response: %w", what, err)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, stripeCallError(resp.StatusCode, body, fmt.Sprintf("%s failed (%d)", what, resp.StatusCode))
+	}
+	return body, nil
 }

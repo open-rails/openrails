@@ -1401,6 +1401,7 @@ SELECT s.id, s.customer_id, s.product_id, s.status,
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
+  AND ($3::uuid IS NULL OR s.id = $3::uuid)
   AND s.deleted_at IS NULL
   -- Engine card access is authored only by its atomic accepted-payment writer.
   AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
@@ -1409,29 +1410,30 @@ WHERE s.merchant_id = $1::uuid
   AND s.current_period_ends_at IS NOT NULL
   -- A period of unknown start that ended by held_at with no paid bill of it
   -- grants nothing: derive declines it, so it is no finding.
-  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= $3::timestamptz
+  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= $4::timestamptz
        AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
        AND NOT EXISTS (SELECT 1 FROM billing.invoices b
                         WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'paid'
                           AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
-  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= $4::timestamptz
+  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= $5::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at) >= $4::timestamptz))
+       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at) >= $5::timestamptz))
   AND NOT EXISTS (
       SELECT 1 FROM billing.product_access pa
       WHERE pa.merchant_id = s.merchant_id
         AND pa.source_type = 'subscription' AND pa.source_id = s.id::text
   )
 ORDER BY s.current_period_ends_at, s.id
-LIMIT $5::int
+LIMIT $6::int
 `
 
 type ListUngrantedSubscriptionsParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	HeldAt     time.Time
-	ScanSince  time.Time
-	RowLimit   int32
+	MerchantID     uuid.UUID
+	CustomerID     *uuid.UUID
+	SubscriptionID *uuid.UUID
+	HeldAt         time.Time
+	ScanSince      time.Time
+	RowLimit       int32
 }
 
 type ListUngrantedSubscriptionsRow struct {
@@ -1458,6 +1460,7 @@ func (q *Queries) ListUngrantedSubscriptions(ctx context.Context, arg ListUngran
 	rows, err := q.db.Query(ctx, listUngrantedSubscriptions,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.SubscriptionID,
 		arg.HeldAt,
 		arg.ScanSince,
 		arg.RowLimit,

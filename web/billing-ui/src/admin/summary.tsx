@@ -304,7 +304,7 @@ export async function loadBillingConfirmWarnings(
 const permissionAreas: Record<string, string> = {
   "customer:read": "Read customers, subscriptions, payments, and invoices.",
   "customer:manage":
-    "Change customer billing, including refunds, cancellations, and credits.",
+    "Change customer billing, including refunds, cancellations, credits, and erasures.",
   "catalog:manage": "Change products, prices, meters, and catalog migrations.",
   "catalog:read": "Read products, prices, meters, and catalog migrations.",
   "config:read":
@@ -321,9 +321,6 @@ const permissionAreas: Record<string, string> = {
     "Read retained billing events through the application API.",
   "invoices:manage":
     "Preview, create, and withdraw merchant invoices through the application API.",
-  "provisioning:read": "Read the customer directory over SCIM.",
-  "provisioning:manage":
-    "Push and erase the customer directory over SCIM; an erasure spends the destructive budget.",
 }
 
 /** Descriptions for a host's role editor; permissions are enforced by the API. */

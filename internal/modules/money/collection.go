@@ -51,9 +51,9 @@ func NewScopedCharger(database *db.DB, adapters map[string]CollectionAdapter) *S
 	return &ScopedCharger{db: database, adapters: cp}
 }
 
-// SetAdapterResolver arms per-merchant store resolution (#725/#788). Once
+// SetAdapterResolver arms per-merchant store resolution. Once
 // armed it is the ONLY source of collection adapters: a merchant with no
-// declared account on the rail has nothing to charge with (or#893).
+// declared account on the rail has nothing to charge with.
 func (c *ScopedCharger) SetAdapterResolver(r *MerchantCollectionAdapterBuilder) {
 	if c != nil {
 		c.resolver = r
@@ -75,7 +75,7 @@ func (c *ScopedCharger) Prepare(ctx context.Context, req ChargeRequest) (Prepare
 	if strings.TrimSpace(req.IdempotencyKey) == "" {
 		return nil, fmt.Errorf("idempotency_key required")
 	}
-	// or#864: an absent currency is refused here, once, before any credential
+	// An absent currency is refused here, once, before any credential
 	// is resolved. Registry-validated, not merely non-blank.
 	req.Currency = normalizeCurrency(req.Currency)
 	if err := moneyutil.RequireFiatCurrency(req.Currency); err != nil {

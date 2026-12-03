@@ -32,7 +32,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Open RC → master → tag. `OPEN.md` names the one open RC, `rc/X.Y.Z` for the version it becomes (cut from master, deleted once merged); work lands on it, never on master.
 - Commit straight to the RC after a quick local build; rebase, never force-push. Every push runs the push check (`Push check`, never `CI Gate`): the light tier over the pushed range, blocking nothing. A newer push cancels the older check; whoever turns it red fixes it first.
 - Dispatch full or focused runs on the RC ref: `gh workflow run Validate --ref rc/X.Y.Z [-f critical="J24 OR-J04-S80"]`. Each dispatch is its own concurrency group, cancels nothing and reads the RC's caches; a focused run qualifies nothing.
-- PRs into the RC are optional. A ready one runs the light tier (the suites `scripts/ci-scope.py` selects from its changed paths, no `critical/`, no gosec; drafts run nothing); `gh pr merge N --squash` queues it, and each merge group runs the light suites over its combined changes on top of the RC. Groups also run the whole critical suite (`QUEUE_RUNS_CRITICAL` in `scripts/ci-scope.py`; off while the RC is red, or every group fails). The queue is the `RC merge queue` ruleset, which names the open RC: point it at each new one. `--admin` skips the gate and the queue.
+- Integration (owner, 2026-12-01): review each branch's diff yourself, merge it into the RC (`git merge --no-ff`, or `gh pr merge N --merge --admin` for a PR), then run one full dispatch on the merged RC and fix forward on it. No merge queue (the `RC merge queue` ruleset is disabled) and no per-branch CI; a ready PR into the RC runs the light tier, a draft nothing.
 - The RC → master PR and an unselected dispatch run everything: every suite, gosec, and the critical suite on `CRITICAL_SHARDS` runners balanced by `critical/durations.json`; `Critical coverage` proves every scenario ran once. `CI Gate` needs every selected job.
 - Only pushes to `rc/**` and master save `actions/cache` entries, one per family and branch; pull requests restore their base's.
 - Go jobs share a remote build cache: `.github/actions/go-remote-cache` sets GOCACHEPROG to cacheprog over the R2 bucket `go-build-cache`, with `-trimpath` (`scripts/go-remote-cache.sh`). Pushes to `rc/**` and `master` write (`GO_REMOTE_CACHE_RW`); PRs, merge groups and dispatches read (`GO_REMOTE_CACHE_RO`); a fork's PR, an unreachable bucket or a failed setup falls back to `actions/cache`. Locally: `scripts/go-remote-cache.sh run CMD` (key from Vault `openrails-prod/kv/infra/go-build-cache/read-write`). Off: delete both secrets.
@@ -46,7 +46,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   HTTP API, and the database schema. `api/go.txt` lists both modules.
 - Each has a generated snapshot: `api/go.txt`, `api/openapi.json`, `api/schema.txt`, and the
   event store's `api/clickhouse.txt`. `go run ./scripts/contracts` verifies them (CI runs it with
-  `-dsn` and `-clickhouse`); `-write` rewrites them with `compatibility/contract.json` and the files
+  `-dsn` and `-clickhouse`); `-write` rewrites them and the files
   generated from the route catalog. The schema lists need `-dsn` (or `OPENRAILS_E2E_DSN`) naming a
   disposable PostgreSQL 18 and `-clickhouse` a disposable ClickHouse 26.8.
   Never hand-merge them.
@@ -106,7 +106,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Wire: lists are `{data, next_cursor}` (cursor only); DELETE answers 204; nulls are
   present; times are RFC 3339 UTC; unknown request fields are refused; error codes
   come from the registry (`billing.ErrorCodes()`); IDs are prefixed (`psp_`, `in_`, …).
-- Customer messages: OpenRails holds each customer's contact (read live from the host's directory, or the SCIM copy on the customer row) and emails customers their billing messages (`internal/modules/messages`, through `Deps.Email`); the merchant's `messages` document turns each event type on or off. In-app notices go to User Intelligence's inbox (`Deps.Notifications`, built by `openrails.Notifications` from a `user-intelligence/notify.Publisher`); OpenRails keeps no inbox, and AuthKit has none. Removing customer email is the owner's call, never a side effect of other work.
+- Customer messages: OpenRails holds each customer's contact (read live from the host's directory, or the copy on the customer row that imports and verified sign-in claims keep) and emails customers their billing messages (`internal/modules/messages`, through `Deps.Email`); the merchant's `messages` document turns each event type on or off. In-app notices are facts in the merchant's event log, delivered after commit by the `openrails.customer_notice` job with the fact's sequence to the merchant's channel: `Deps.Notifications` (`openrails.Notifications` over a `user-intelligence/notify.Publisher`) or a standalone merchant's signed `notifications` destination; publications wait while the merchant is read-only. OpenRails keeps no inbox, and AuthKit has none. A merchant's `event_notices` destination is told its event log moved (`openrails.event_notice`: a signed Standard Webhooks POST naming the log's position, no event data, a burst told once), held while the merchant is read-only; the host then reads on from its cursor. Removing customer email is the owner's call, never a side effect of other work.
 - Vocabulary: customer (not payer or user); subject (the native account acted as), invoker (the party actually acting, may be foreign), credential (how it was proven); `canceled`.
 
 ## Money
@@ -158,6 +158,12 @@ through `host-four`; these are placeholders, not customer or repository names.
   credentials under `psps.<key>.secrets`. Merchant configuration is that file (read-only)
   or, with `vault.kv_mount`, Vault: one document per object
   (`<scope_prefix>/merchants/<merchant-id>/psps/<key>`); never Postgres.
+- Loaded configuration (the server file, the manifest, merchant documents) warns about and
+  ignores unknown or retired keys, with a finding naming them; a near-miss of a real key is
+  refused ("did you mean"), the document keeping its previous revision. Operator actions
+  (catalog apply, the CLI configuration update) and HTTP bodies refuse unknown fields.
+- Every saved card has one custodian; a PSP's own vault is a custodian bound to that PSP.
+  `charge.MayCharge` decides which PSPs may charge a card, before any provider call.
 - Each rail names its account in its own terms (joined with `-` into the internal
   account its id and webhook path use):
   - **NMI** — `gateway_id`, the dashboard **"Gateway ID"**, which IS the merchant account
@@ -214,23 +220,31 @@ through `host-four`; these are placeholders, not customer or repository names.
   every one against PostgreSQL.
 - Every table has a retention class (`internal/retention`: permanent, rows, state),
   stated in its table comment; the `retention` package doc lists the periods.
-- External writes are `provider_intents` and their write-ahead `operation_log`; per-PSP state is
-  `psp_customers` and `psp_refresh_watermarks`. Every bill is an `invoices` row (`in_`)
-  with its `invoice_lines` (`il_`), provider-run renewals included (`billing.Invoice`'s doc);
-  an `invoice_attempts` row (`iat_`) is a provider attempt; a host
-  charges its own metered price with a `running_charges` row.
+- An external write is a `provider_intents` row, its whole record: what was sent and where,
+  who asked, approved or canceled it, its claim (committed before the call) and outcome. A
+  collection (card sale, renewal or usage charge, payment page, wallet) is the row naming the
+  invoice or checkout session it pays; a page or wallet waits in `requires_action`, which only
+  its settlement or expiry moves, and the runner owns every other unfinished status.
+  Per-PSP state is `psp_customers` and `psp_refresh_watermarks`. Every bill is an `invoices`
+  row (`in_`) with its `invoice_lines` (`il_`), provider-run renewals included; a renewal's
+  tries are its `payment_attempts` (`renewal_due_at`); a host charges its own metered price
+  with a `running_charges` row.
+- A provider fact OpenRails cannot place (an unmapped price, an unlinked customer, an unknown
+  charge or subscription) is a record under its cause's finding; fixing the cause places it.
+  Nothing acts on an unplaced fact.
 - A `payments` row is money that moved: a charge is written in the transaction that learns it
   settled, never before its provider call, and has no status; a reversal's status is `pending`,
-  `succeeded` or `failed`. Trying to charge and declines are attempts (`collection_attempts`,
-  `payment_attempts`); what a charge bought is its invoice's lines.
+  `succeeded` or `failed`. Trying to charge is an operation and declines are its attempts: a
+  collection is the `provider_intents` row naming the invoice or checkout session it pays (one
+  live per payable), and each PSP answer a `payment_attempts` row; what a charge bought is its
+  invoice's lines.
 - Spellings matched against stored or provider records keep their old words: NMI's `orderid` and order references, Stripe metadata `order_id`/`order_attempt_id`, intent payload keys, the `waive_order` destructive kind, idempotency and derived-id namespaces, balance transaction sources (`order`, `order_line`), and the spend scope value `payer` (hashed into spend window keys). Never rename them; River kinds and Go names are free to rename.
 - A new table also goes in the merchant archive's `ownedTables` (the restore reads its emptiness from it).
 - Usage events live in ClickHouse (`Deps.ClickHouse`, `internal/eventstore`, its own embedded migrations): raw events for 90 days, the 15-minute history and limit counters. Money stays in PostgreSQL: intake prices each item once into `usage_totals`, which is the balance's pending; a posting (daily at midnight in `accounting.timezone`, and before any other movement of the balance) posts usage and running charges together: each period's total price less what it already posted (its posted `usage_totals` row), as balance transactions and one immutable `usage_receipts` row per posting. A running charge's stop posts nothing; the next posting takes it. No posting reads ClickHouse. Whether `Deps.ClickHouse` is set decides usage: without it the event-backed routes (`Route.EventStore`), catalog declarations and settings answer 409 `event_store_required`.
 - User-facing records soft-delete: `deleted_at`, and reads filter `deleted_at IS NULL`.
   Hard deletes only for privacy erasure and derived or short-lived rows.
 - Abuse state (rate limits, lockouts, captcha, card-testing counts, replay ids) and
-  caches (FX rates) live in Redis, or in process memory without Redis; never in Postgres.
-  Several instances need Redis. Destructive-command admissions and holds are the
+  caches (FX rates) live in Redis, or in process memory without Redis; never in Postgres. Destructive-command admissions and holds are the
   deliberate exception (`DestructiveActionLimitsConfig`'s doc).
 - The Redis-protocol store is called Redis everywhere (service names, docs, messages),
   whichever compatible server runs it; only the image reference names the server.
@@ -248,6 +262,8 @@ through `host-four`; these are placeholders, not customer or repository names.
   a subscription it cannot confirm is `unverified`, and `unverified` keeps access.
 - Libraries never read the environment; only binaries and config loaders do. Environment
   variables are configuration and secrets, never logic gates.
+- Every process on one billing database is one replica set, embedded in any host or standalone: it shares that database, its Redis, its event store and each merchant's declared configuration, checked through `billing.replicas` (a disagreement holds the merchant's writes; differing versions only raise a finding). OpenRails owns its River queue, `<billing schema>_river`; hosts keep their own jobs in their own River and never register OpenRails'.
+- Every lease, claim and expiry compares against the database's `now()`, never a process clock.
 
 ## Trackers (issues)
 - The tracker is the separate `open-rails/tracker` repository. OpenRails issues are one

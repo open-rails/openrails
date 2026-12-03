@@ -1,29 +1,39 @@
 -- billing.payment_methods.
 
--- name: CreatePaymentMethod :execrows
--- A PSP-held card names its PSP; a custodian-held card names its custodian
--- and no PSP. A new method is active, or requires_action while setup_ref
--- awaits the customer.
+-- name: CreatePaymentMethod :one
+-- A card is saved into one vault: custodian_id names a neutral vault, else
+-- psp_id the PSP whose own vault holds it. Its custodian and psp_id are that
+-- vault's kind and PSP; no row is written when the merchant has no such vault.
+-- A new method is active, or requires_action while setup_ref awaits the
+-- customer.
 INSERT INTO billing.payment_methods (
     id, merchant_id, customer_id, rail, rail_customer_ref, rail_method_ref,
     card_brand, card_last4, card_exp_month, card_exp_year,
-    metadata, created_at, updated_at, psp_id,
+    billing_details, created_at, updated_at, psp_id,
     custodian, custodian_id, fingerprint, network_token_id, network_token_status,
     network_token_par, charge_via, status, setup_ref
-) VALUES (
-    $1, sqlc.arg(merchant_id)::uuid, $2, $3, NULLIF(sqlc.arg(rail_customer_ref)::text, ''), NULLIF(sqlc.arg(rail_method_ref)::text, ''),
+)
+SELECT
+    sqlc.arg(id)::uuid, c.merchant_id, sqlc.arg(customer_id)::uuid, sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_customer_ref)::text, ''), NULLIF(sqlc.arg(rail_method_ref)::text, ''),
     sqlc.narg(card_brand)::text, sqlc.narg(card_last4)::text, sqlc.narg(card_exp_month)::smallint, sqlc.narg(card_exp_year)::smallint,
-    sqlc.narg(metadata),
+    sqlc.narg(billing_details)::jsonb,
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    sqlc.narg(psp_id)::uuid,
-    sqlc.arg(custodian)::text,
-    sqlc.narg(custodian_id)::uuid,
+    c.psp_id, c.kind, c.id,
     NULLIF(sqlc.arg(fingerprint)::text, ''), NULLIF(sqlc.arg(network_token_id)::text, ''),
     NULLIF(sqlc.arg(network_token_status)::text, ''), NULLIF(sqlc.arg(network_token_par)::text, ''),
     COALESCE(NULLIF(sqlc.arg(charge_via)::text, ''), 'pan_proxy'),
     CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text
-);
+FROM billing.custodians c
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (c.id = sqlc.narg(custodian_id)::uuid
+       OR (sqlc.narg(custodian_id)::uuid IS NULL AND c.psp_id = sqlc.narg(psp_id)::uuid))
+RETURNING custodian, custodian_id;
+
+-- name: GetPSPVault :one
+-- The custodian a PSP's own vault is.
+SELECT * FROM billing.custodians
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
 
 -- name: GetPaymentMethodByID :one
 SELECT * FROM billing.payment_methods WHERE payment_methods.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1;
@@ -53,16 +63,15 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
 FOR SHARE OF p, c;
 
 -- name: ListPaymentMethodsByCustomer :many
+-- A customer's cards, but none its vault has erased (its removal succeeded).
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
-  AND NOT COALESCE(pm.park_reason LIKE 'removed:%', false)
-  AND NOT (pm.custodian = 'platform' AND EXISTS (
+  AND NOT EXISTS (
     SELECT 1 FROM billing.provider_intents d
     WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key IN ('platform_method_delete:' || pm.id::text, 'manual:platform_method_delete:' || pm.id::text)
-      AND d.intent_type = 'platform_method_delete' AND d.status = 'succeeded'
-  ))
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
+  )
 ORDER BY pm.created_at DESC, pm.id DESC;
 
 -- name: ListPaymentMethodsByCustomerPage :many
@@ -73,25 +82,23 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
   AND (sqlc.narg(after_at)::timestamptz IS NULL
        OR (pm.created_at, pm.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
-  AND NOT COALESCE(pm.park_reason LIKE 'removed:%', false)
-  AND NOT (pm.custodian = 'platform' AND EXISTS (
+  AND NOT EXISTS (
     SELECT 1 FROM billing.provider_intents d
     WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key IN ('platform_method_delete:' || pm.id::text, 'manual:platform_method_delete:' || pm.id::text)
-      AND d.intent_type = 'platform_method_delete' AND d.status = 'succeeded'
-  ))
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
+  )
 ORDER BY pm.created_at DESC, pm.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: GetPaymentMethodByRailMethodRefForPSP :one
 -- Provider webhook folds must bind the instrument to the exact account whose
--- credentials verified the event. The same merchant may run multiple accounts
--- on one rail, so a rail-only lookup is not sufficient for provider truth.
+-- credentials verified the event: a card in that PSP's own vault. The same
+-- merchant may run multiple accounts on one rail, so a rail-only lookup is
+-- not sufficient for provider truth.
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.rail = sqlc.arg(rail)
   AND pm.psp_id = sqlc.arg(psp_id)::uuid
-  AND pm.custodian_id IS NOT DISTINCT FROM sqlc.narg(custodian_id)::uuid
   AND pm.rail_method_ref = sqlc.arg(rail_method_ref)::text
 LIMIT 1;
 
@@ -110,7 +117,7 @@ UPDATE billing.payment_methods SET
     card_last4 = sqlc.narg(card_last4)::text,
     card_exp_month = sqlc.narg(card_exp_month)::smallint,
     card_exp_year = sqlc.narg(card_exp_year)::smallint,
-    metadata = sqlc.narg(metadata),
+    billing_details = sqlc.narg(billing_details)::jsonb,
     updated_at = sqlc.arg(updated_at)
 WHERE payment_methods.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1;
 
@@ -122,7 +129,7 @@ SET rail_customer_ref=sqlc.arg(rail_customer_ref)::text, updated_at=sqlc.arg(now
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid
  AND customer_id=sqlc.arg(customer_id)::uuid AND psp_id=sqlc.arg(psp_id)::uuid
  AND rail='stripe' AND rail_method_ref=sqlc.arg(rail_method_ref)::text
- AND rail_customer_ref IS NULL AND custodian='psp' AND custodian_id IS NULL AND park_reason IS NULL;
+ AND rail_customer_ref IS NULL;
 
 -- name: ListCustomerPaymentMethodsByIDs :many
 SELECT * FROM billing.payment_methods
@@ -134,13 +141,11 @@ ORDER BY created_at DESC, id DESC;
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.customer_id = $1
   AND pm.rail = ANY(sqlc.arg(rails)::text[])
-  AND NOT COALESCE(pm.park_reason LIKE 'removed:%', false)
-  AND NOT (pm.custodian = 'platform' AND EXISTS (
+  AND NOT EXISTS (
     SELECT 1 FROM billing.provider_intents d
     WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key IN ('platform_method_delete:' || pm.id::text, 'manual:platform_method_delete:' || pm.id::text)
-      AND d.intent_type = 'platform_method_delete' AND d.status = 'succeeded'
-  ))
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
+  )
 ORDER BY pm.created_at DESC;
 
 -- name: CountPaymentMethodForUser :one
@@ -148,8 +153,8 @@ SELECT count(*) FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = $1 AND pm.customer_id = $2;
 
 -- name: ListLatestChargeByPaymentMethodIDs :many
--- #589 derived health: each payment method's most recent charge attempt
--- (#1111), approved or not.
+-- Derived health: each payment method's most recent charge attempt,
+-- approved or not.
 SELECT DISTINCT ON (a.payment_method_id)
     a.payment_method_id, a.attempted_at, a.outcome
 FROM billing.payment_attempts a
@@ -164,36 +169,24 @@ ORDER BY a.payment_method_id, a.attempted_at DESC, a.id DESC;
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
-  AND pm.custodian = sqlc.arg(custodian)
   AND pm.custodian_id = sqlc.arg(custodian_id)::uuid
   AND pm.status = 'active'
   AND pm.fingerprint = sqlc.arg(fingerprint)::text
 ORDER BY pm.created_at
 LIMIT 1;
 
--- name: ParkPaymentMethodByMethodRef :many
--- #795 cancellation-last-resort: a custody-side instrument problem (token
--- deleted/expired, closed account) PARKS the instrument — charges fail loudly,
--- the operator is notified, and nothing is terminally canceled. Idempotent:
--- an already-parked instrument keeps its first park. Keyed on the custodian
--- that reported the problem (or#879), since the method ref is its token id.
-UPDATE billing.payment_methods SET
-    park_reason = sqlc.arg(park_reason)::text,
-    parked_at = now(),
-    updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND custodian_id = sqlc.arg(custodian_id)::uuid
-  AND custodian = sqlc.arg(custodian)
-  AND rail_method_ref = sqlc.arg(rail_method_ref)::text
-  AND park_reason IS NULL
-RETURNING id, customer_id, psp_id;
-
 -- name: ListVaultPaymentMethods :many
--- #1115: the stored cards on one NMI vault of one PSP.
-SELECT * FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND rail = 'nmi'
-  AND rail_customer_ref = sqlc.arg(rail_customer_ref)::text AND (park_reason IS NULL OR park_reason NOT LIKE 'delete:%')
-ORDER BY created_at, id;
+-- The stored cards on one NMI vault of one PSP, but none whose removal has
+-- not yet erased it.
+SELECT * FROM billing.payment_methods pm
+WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.psp_id = sqlc.arg(psp_id)::uuid AND pm.rail = 'nmi'
+  AND pm.rail_customer_ref = sqlc.arg(rail_customer_ref)::text
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.provider_intents d
+    WHERE d.merchant_id = pm.merchant_id
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status <> 'succeeded'
+  )
+ORDER BY pm.created_at, pm.id;
 
 -- name: GetPaymentMethodForUpdate :one
 SELECT * FROM billing.payment_methods
@@ -201,34 +194,34 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 FOR UPDATE;
 
 -- name: GetPaymentMethodByPSPRefs :one
--- The payment_methods_psp_instrument_key identity: an empty ref is the stored
--- NULL, which the key treats as a value. OR, unlike IS NOT DISTINCT FROM,
--- keeps each ref an index condition.
+-- A card in the PSP's own vault by the payment_methods_custodian_instrument_key
+-- identity: an empty ref is the stored NULL, which the key treats as a value.
+-- OR, unlike IS NOT DISTINCT FROM, keeps each ref an index condition.
 SELECT id, customer_id, rail FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND custodian_id IS NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
   AND (rail_customer_ref = NULLIF(sqlc.arg(rail_customer_ref)::text, '') OR (rail_customer_ref IS NULL AND sqlc.arg(rail_customer_ref)::text = ''))
   AND (rail_method_ref = NULLIF(sqlc.arg(rail_method_ref)::text, '') OR (rail_method_ref IS NULL AND sqlc.arg(rail_method_ref)::text = ''));
 
 -- name: CustomerHasVaultedPaymentMethod :one
 SELECT EXISTS (
     SELECT 1 FROM billing.payment_methods
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'active' AND parked_at IS NULL
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'active'
 );
 
 -- name: GetPaymentMethodByCustodianRef :one
--- A customer's custodian-held card by its custodian token.
+-- A customer's card in a neutral vault by its token there.
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
-  AND pm.custodian <> 'psp'
+  AND pm.psp_id IS NULL
   AND pm.custodian_id = sqlc.arg(custodian_id)::uuid
   AND pm.rail_method_ref = sqlc.arg(rail_method_ref)::text
 ORDER BY pm.created_at, pm.id
 LIMIT 1;
 
--- name: SetPaymentMethodMetadata :execrows
+-- name: SetPaymentMethodBillingDetails :execrows
 -- The billing details the customer edited on a live card.
-UPDATE billing.payment_methods SET metadata = sqlc.narg(metadata), updated_at = sqlc.arg(updated_at)::timestamptz
+UPDATE billing.payment_methods SET billing_details = sqlc.narg(billing_details)::jsonb, updated_at = sqlc.arg(updated_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'active';
 
 -- name: CompletePaymentMethodSetup :execrows
@@ -271,8 +264,6 @@ UPDATE billing.payment_methods SET
     network_token_par = sqlc.narg(network_token_par)::text,
     status = sqlc.arg(status)::text,
     contact_cardholder_at = sqlc.narg(contact_cardholder_at)::timestamptz,
-    park_reason = sqlc.narg(park_reason)::text,
-    parked_at = sqlc.narg(parked_at)::timestamptz,
     card_changed_at = sqlc.narg(card_changed_at)::timestamptz,
     card_change_source = sqlc.narg(card_change_source)::text,
     version = version + 1,
@@ -282,16 +273,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 -- name: ListPaymentMethodsByCustodianRef :many
 -- The methods a custodian token names, live or not.
 SELECT id FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND custodian <> 'psp'
-  AND custodian_id = sqlc.arg(custodian_id)::uuid AND custodian = sqlc.arg(custodian)::text
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND custodian_id = sqlc.arg(custodian_id)::uuid
   AND rail_method_ref = sqlc.arg(rail_method_ref)::text
 ORDER BY created_at, id;
 
 -- name: ListPaymentMethodsByNetworkToken :many
 -- The methods a custodian's network token stands in for.
 SELECT id FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND custodian <> 'psp'
-  AND custodian_id = sqlc.arg(custodian_id)::uuid AND custodian = sqlc.arg(custodian)::text
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND custodian_id = sqlc.arg(custodian_id)::uuid
   AND network_token_id = sqlc.arg(network_token_id)::text
 ORDER BY created_at, id;
 
@@ -303,3 +292,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'stripe'
   AND psp_id = sqlc.arg(psp_id)::uuid AND rail_method_ref = sqlc.arg(rail_method_ref)::text
   AND status = 'active'
 RETURNING id;
+
+-- name: ListVaultOwners :many
+-- The customers holding live cards in one vault of the PSP; adoption needs
+-- exactly one.
+SELECT DISTINCT customer_id FROM billing.payment_methods
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+  AND rail_customer_ref = sqlc.arg(vault)::text AND status <> 'removed'
+ORDER BY customer_id
+LIMIT 2;

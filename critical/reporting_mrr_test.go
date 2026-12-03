@@ -36,7 +36,7 @@ func TestReportingMRR(t *testing.T) {
 	t.Run("OR-J53-S07/the-chargeback-ratio-tile-and-charts-carry-the-dispute-programs-levels", programLevels)
 	t.Run("OR-J42-S30/every-mrr-measure-reads-its-facts-in-one-index-only-range-scan-bounded-by-their-instant", mrrOnFacts)
 	t.Run("OR-J42-S32/mrr-leaving-a-product-a-currency-and-a-customer-settles", mrrLeaves)
-	t.Run("OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once", mrrRefunded)
+	t.Run("OR-J42-S33/a-refund-that-revokes-access-keeps-the-mrr-and-the-cancel-takes-the-customer-out-once", mrrRefunded)
 	t.Run("OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan", metricsWithoutJIT)
 	t.Run("OR-J42-S52/one-batch-answers-each-query-as-it-alone-would-the-pages-currency-applied-and-settled-first", metricsBatch)
 	t.Run("OR-J53-S31/a-level-reads-each-day-as-it-ends-its-last-point-its-figure", levelsAsDaysEnd)
@@ -187,9 +187,9 @@ func distinctCustomers(t *testing.T, w *world) int64 {
 	return n
 }
 
-// A full refund that revokes access ends a subscription whose MRR counted
-// its customer: the refund finalizes, its replay returns it, and the
-// customer leaves the distinct customers once, as one churn.
+// A full refund that revokes access is not a churn: the membership keeps
+// renewing and its MRR stays. The refund finalizes and its replay returns
+// it; the cancel that follows takes the customer out once, as one churn.
 func mrrRefunded(t *testing.T) {
 	a, _, sub := purchasedMembershipWith(t, 7*24)
 	require.EqualValues(t, 1, distinctCustomers(t, a.world))
@@ -197,16 +197,21 @@ func mrrRefunded(t *testing.T) {
 	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
-	params := billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund and end"}
-	refund, err := a.alpha.RefundPayment(t.Context(), "refund-and-leave", paid.Items[0].ID, params)
+	params := billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"}
+	refund, err := a.alpha.RefundPayment(t.Context(), "refund-and-stay", paid.Items[0].ID, params)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the refund finalizes")
-	subscriptionState(t, a, sub.ID, "canceled")
-	replay, err := a.alpha.RefundPayment(t.Context(), "refund-and-leave", paid.Items[0].ID, params)
+	subscriptionState(t, a, sub.ID, "active")
+	replay, err := a.alpha.RefundPayment(t.Context(), "refund-and-stay", paid.Items[0].ID, params)
 	require.NoError(t, err)
 	require.Equal(t, refund.ID, replay.ID)
 	require.Equal(t, billing.PaymentSucceeded, replay.Status)
+	require.EqualValues(t, 1, distinctCustomers(t, a.world), "a refund is not a churn: the membership renews")
+	require.Equal(t, []string{mrrKind("USD", "new", weeklyTenMRR)}, mrrKinds(mrrMoves(t, a.world, a.alpha, customerOf(a.alice))))
 
+	// Cancelling is its own action, and its end churns the customer once.
+	_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends it", RevokeAccess: true})
+	require.NoError(t, err)
 	require.EqualValues(t, 0, distinctCustomers(t, a.world), "the customer left once")
 	moves := mrrMoves(t, a.world, a.alpha, customerOf(a.alice))
 	require.Equal(t, []string{mrrKind("USD", "new", weeklyTenMRR), mrrKind("USD", "churn", -weeklyTenMRR)}, mrrKinds(moves), "one churn")
@@ -495,7 +500,7 @@ func recurringMeasures(t *testing.T) {
 	}
 
 	// Bob's cancel at period end schedules its churn; the resume takes it back.
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+back.ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "Bob stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+back.ID.String()+"/cancel", a.bobToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	ahead := &billing.MetricsRange{From: a.clock.Now().Format(time.RFC3339), To: back.CurrentPeriodEndsAt.Add(time.Second).Format(time.RFC3339)}
 	scheduled := func() map[string]int64 {
@@ -615,7 +620,7 @@ func mrrOnFacts(t *testing.T) {
 	// provider refused) are read from now; checkouts and card testing read
 	// the attempts in their window, each with the first line of the invoice
 	// or checkout session it tried to pay.
-	readable := []string{"mrr_log", "subscriptions", "customers", "money_accounts", "payment_methods", "scheduled_changes", "price_migrations",
+	readable := []string{"mrr_log", "subscriptions", "customers", "money_accounts", "payment_methods", "subscription_changes", "price_migrations",
 		"prices", "products", "provider_intents", "payment_attempts", "invoice_lines", "checkout_session_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",

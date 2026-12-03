@@ -397,7 +397,7 @@ func TestRevenueRecognition(t *testing.T) {
 		status, body := ccbillNotice(t, a, "NewSaleSuccess", sale)
 		require.Equal(t, http.StatusOK, status, body)
 		var late uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND transaction_id='0812233445566778831'",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND transaction_id='812233445566778831'",
 			a.alpha.MerchantID().UUID()).Scan(&late))
 		require.Empty(t, invoiceServices(t, a.world, abandoned.ID.UUID()))
 		require.Len(t, invoiceServices(t, a.world, card.ID.UUID()), 1)
@@ -755,9 +755,10 @@ func fixtureSubscription(t *testing.T, w *world, customer, product, price, psp u
 		if ended != nil {
 			status, cancel = "canceled", ptr("user")
 		}
-		return tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type)"+
-			" VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $12, $13) RETURNING id",
-			w.alpha.MerchantID().UUID(), customer, product, price, status, rail, policy, ref, psp, start, end, ended, cancel).Scan(&id)
+		return tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type)"+
+			" VALUES ($1, $2, $3, $4, $5, $6, $7, $14, $8, $9, $10, $10, $11, $12, $12, $13) RETURNING id",
+			w.alpha.MerchantID().UUID(), customer, product, price, status, rail, policy, ref, psp, start, end, ended, cancel,
+			models.CardSubscription(models.Rail(rail), models.CollectionPolicy(policy))).Scan(&id)
 	}))
 	return id
 }

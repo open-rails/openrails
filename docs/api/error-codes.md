@@ -33,8 +33,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
 | `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or its payment is processing. |
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired. |
-| `collection_attempt_closed` | 409 | `invalid_request_error` | The collection attempt already completed or was canceled. |
-| `collection_attempt_expired` | 410 | `invalid_request_error` | The collection attempt expired before it was paid. |
 | `consumption_not_found` | 404 | `invalid_request_error` | No consumption has this id. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
@@ -138,8 +136,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `product_tier_group_conflict` | 409 | `invalid_request_error` | A customer holds live subscriptions to more than one product of the tier group. |
 | `product_tier_group_in_use` | 409 | `invalid_request_error` | The tier group cannot change while a subscription has a plan change in flight. |
 | `provider_outcome_unknown` | 409 | `api_error` | The provider did not confirm the outcome; read the resource before retrying. |
-| `provider_price_unreadable` | 502 | `api_error` | The provider did not answer for the provider price's terms; retry. |
-| `provider_writes_disabled` | 503 | `api_error` | Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture). |
+| `provider_price_unreadable` | 502 | `api_error` | The provider did not answer for its prices or a price's terms; retry. |
+| `provider_writes_disabled` | 503 | `api_error` | Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture. |
 | `provider_writes_held` | 409 | `invalid_request_error` | The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open. |
 | `psp_claim_requires_proof` | 403 | `authorization_error` | Claiming a provider account needs credentials that prove control of it. |
 | `psp_credentials_rejected` | 400 | `invalid_request_error` | The provider rejected the credentials, or answered that they are not in the PSP's declared environment. |

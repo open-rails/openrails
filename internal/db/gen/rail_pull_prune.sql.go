@@ -176,8 +176,9 @@ WHERE merchant_id = $1::uuid
   AND (reversal_kind IS DISTINCT FROM 'chargeback' OR $3::boolean)
   AND cardinality($4::text[]) > 0
   AND transaction_id <> ALL($4::text[])
-  AND ($5::timestamptz IS NULL OR occurred_at >= $5::timestamptz)
-  AND ($6::timestamptz IS NULL OR occurred_at <= $6::timestamptz)
+  AND created_at < $5::timestamptz
+  AND ($6::timestamptz IS NULL OR occurred_at >= $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR occurred_at <= $7::timestamptz)
 `
 
 type ListExcessPaymentsForPSPParams struct {
@@ -185,6 +186,7 @@ type ListExcessPaymentsForPSPParams struct {
 	PspID             uuid.UUID
 	CoversChargebacks bool
 	PresentTxns       []string
+	ReadFrom          time.Time
 	Since             *time.Time
 	Until             *time.Time
 }
@@ -199,6 +201,7 @@ func (q *Queries) ListExcessPaymentsForPSP(ctx context.Context, arg ListExcessPa
 		arg.PspID,
 		arg.CoversChargebacks,
 		arg.PresentTxns,
+		arg.ReadFrom,
 		arg.Since,
 		arg.Until,
 	)
@@ -221,33 +224,34 @@ func (q *Queries) ListExcessPaymentsForPSP(ctx context.Context, arg ListExcessPa
 }
 
 const listExcessSubscriptionsForPSP = `-- name: ListExcessSubscriptionsForPSP :many
-
 SELECT s.id FROM billing.psps p JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id = p.id
 WHERE p.merchant_id = $1::uuid
   AND p.id = $2::uuid
   AND s.rail_subscription_id IS NOT NULL
   AND s.deleted_at IS NULL
-  AND cardinality($3::text[]) > 0
-  AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) AS r(ref)
+  AND s.created_at < $3::timestamptz
+  AND cardinality($4::text[]) > 0
+  AND NOT EXISTS (SELECT 1 FROM unnest($4::text[]) AS r(ref)
       WHERE billing.rail_subscription_key(p.rail, r.ref) = s.rail_subscription_key)
 `
 
 type ListExcessSubscriptionsForPSPParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
+	ReadFrom   time.Time
 	PresentIds []string
 }
 
-// openrails prune: excess detection and soft deletion. Excess =
-// a local row of the pulled psp_id whose provider key is absent from the fresh
-// snapshot. Every row belongs to exactly one PSP and matching fails closed: a
-// row whose PSP was not pulled is out of scope. Nothing here DELETEs: a prune
-// sets deleted_at and records the run on the affected rows.
 // An empty present_ids proves nothing, yet `x <> ALL('{}')` is true for every
 // row: the cardinality guard makes it match nothing, so even a caller that
 // skipped its own refusal cannot wipe a PSP's book.
 func (q *Queries) ListExcessSubscriptionsForPSP(ctx context.Context, arg ListExcessSubscriptionsForPSPParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listExcessSubscriptionsForPSP, arg.MerchantID, arg.PspID, arg.PresentIds)
+	rows, err := q.db.Query(ctx, listExcessSubscriptionsForPSP,
+		arg.MerchantID,
+		arg.PspID,
+		arg.ReadFrom,
+		arg.PresentIds,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +353,7 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_lots c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = $1::uuid AND r.id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid AND r.deleted_at IS NULL)
-  OR EXISTS(SELECT 1 FROM billing.collection_attempts cs WHERE cs.merchant_id = $1::uuid AND cs.payment_id = $2::uuid AND cs.deleted_at IS NULL)
+  OR EXISTS(SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = $1::uuid AND pi.payment_id = $2::uuid)
   AS protected
 `
 
@@ -358,13 +362,33 @@ type PaymentHasProtectedDependentsParams struct {
 	PaymentID  uuid.UUID
 }
 
-// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or collection attempt is
+// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or an operation is
 // retracted through convergence, never pruned.
 func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg PaymentHasProtectedDependentsParams) (*bool, error) {
 	row := q.db.QueryRow(ctx, paymentHasProtectedDependents, arg.MerchantID, arg.PaymentID)
 	var protected *bool
 	err := row.Scan(&protected)
 	return protected, err
+}
+
+const pruneReadFrom = `-- name: PruneReadFrom :one
+
+SELECT clock_timestamp()::timestamptz AS read_from
+`
+
+// openrails prune: excess detection and soft deletion. Excess =
+// a local row of the pulled psp_id whose provider key is absent from the fresh
+// snapshot. Every row belongs to exactly one PSP and matching fails closed: a
+// row whose PSP was not pulled is out of scope. Nothing here DELETEs: a prune
+// sets deleted_at and records the run on the affected rows.
+// When a prune begins to read its provider, on the clock that stamps rows'
+// created_at: a row created after it was landed by a pull or webhook the
+// snapshot may predate, and is never pruned.
+func (q *Queries) PruneReadFrom(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, pruneReadFrom)
+	var read_from time.Time
+	err := row.Scan(&read_from)
+	return read_from, err
 }
 
 const pruneSoftDeleteAccessBySubscription = `-- name: PruneSoftDeleteAccessBySubscription :many
@@ -404,29 +428,6 @@ func (q *Queries) PruneSoftDeleteAccessBySubscription(ctx context.Context, arg P
 	return items, nil
 }
 
-const pruneSoftDeleteCollectionAttemptsBySubscription = `-- name: PruneSoftDeleteCollectionAttemptsBySubscription :execrows
-UPDATE billing.collection_attempts
-SET deleted_at = $1::timestamptz,
-    updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid
-  AND subscription_id = $3::uuid
-  AND deleted_at IS NULL
-`
-
-type PruneSoftDeleteCollectionAttemptsBySubscriptionParams struct {
-	Now            time.Time
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-func (q *Queries) PruneSoftDeleteCollectionAttemptsBySubscription(ctx context.Context, arg PruneSoftDeleteCollectionAttemptsBySubscriptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneSoftDeleteCollectionAttemptsBySubscription, arg.Now, arg.MerchantID, arg.SubscriptionID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const pruneSoftDeletePaymentByID = `-- name: PruneSoftDeletePaymentByID :execrows
 UPDATE billing.payments
 SET deleted_at = $1::timestamptz
@@ -458,7 +459,7 @@ SET deleted_at = $1::timestamptz,
 WHERE merchant_id = $2::uuid
   AND id = $3::uuid
   AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at
 `
 
 type PruneSoftDeleteSubscriptionByIDParams struct {
@@ -483,19 +484,15 @@ func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg Prune
 			&i.Status,
 			&i.Rail,
 			&i.CollectionPolicy,
+			&i.CardSubscription,
 			&i.RailSubscriptionID,
 			&i.PaymentMethodID,
 			&i.CurrentPeriodStartsAt,
 			&i.CurrentPeriodEndsAt,
 			&i.StartedAt,
 			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
 			&i.CanceledAt,
 			&i.CancelType,
-			&i.CancelFeedback,
 			&i.GatewayResponse,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -505,20 +502,30 @@ func (q *Queries) PruneSoftDeleteSubscriptionByID(ctx context.Context, arg Prune
 			&i.CustomerID,
 			&i.PspID,
 			&i.DeletedAt,
-			&i.TransientRetries,
 			&i.LifecycleRev,
 			&i.RowVersion,
-			&i.DunningPolicy,
 			&i.AccessDurationHoursSnapshot,
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
 			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ResumedAt,
 			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
 		); err != nil {
 			return nil, err
 		}

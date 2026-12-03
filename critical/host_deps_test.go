@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/assert"
@@ -49,7 +50,7 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
-	t.Run("OR-J04-S106/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
+	t.Run("OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
 		w := newWorld(t)
 		t.Cleanup(func() {
 			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
@@ -143,7 +144,7 @@ func TestHostDeps(t *testing.T) {
 		require.Positive(t, redisWarnings, "the Redis internal log is preserved as a structured warning")
 		require.Equal(t, 1, readinessWarnings, "readiness warns once when its state changes")
 	})
-	t.Run("OR-J04-S105/a-prune-whose-log-directory-cannot-be-written-refuses-before-it-reads-or-changes-anything", func(t *testing.T) {
+	t.Run("OR-J04-S118/a-prune-whose-log-directory-cannot-be-written-refuses-before-it-reads-or-changes-anything", func(t *testing.T) {
 		w := newWorld(t)
 		file := filepath.Join(t.TempDir(), "file")
 		require.NoError(t, os.WriteFile(file, []byte("not a directory"), 0600))
@@ -162,7 +163,7 @@ func TestHostDeps(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, logs, "a prune that fails before its report leaves no empty log")
 	})
-	t.Run("OR-J04-S104/the-metrics-report-the-event-store-as-an-optional-dependency-that-goes-down-and-comes-back", func(t *testing.T) {
+	t.Run("OR-J04-S117/the-metrics-report-the-event-store-as-an-optional-dependency-that-goes-down-and-comes-back", func(t *testing.T) {
 		w := newWorld(t)
 		proxy := newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"))
 		address := proxy.listener.Addr().String()
@@ -212,7 +213,7 @@ func TestHostDeps(t *testing.T) {
 			return metric(1)
 		}, 45*time.Second, 200*time.Millisecond, "the event store is reported up again: %s", log)
 	})
-	t.Run("OR-J04-S101/a-config-file-the-operator-names-that-does-not-exist-refuses-boot", func(t *testing.T) {
+	t.Run("OR-J04-S115/a-config-file-the-operator-names-that-does-not-exist-refuses-boot", func(t *testing.T) {
 		w := newWorld(t)
 		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
 		require.NotEmpty(t, binary)
@@ -243,7 +244,7 @@ func TestHostDeps(t *testing.T) {
 			require.Contains(t, string(out), missing)
 		}
 	})
-	t.Run("OR-J04-S102/OPENRAILS_CONFIG-names-the-configuration-file-when-config-is-unset", func(t *testing.T) {
+	t.Run("OR-J04-S116/OPENRAILS_CONFIG-names-the-configuration-file-when-config-is-unset", func(t *testing.T) {
 		w := newWorld(t)
 		binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
 		require.NotEmpty(t, binary)
@@ -407,7 +408,30 @@ func TestHostDeps(t *testing.T) {
 			require.True(t, time.Now().Before(served), "not served once the login completed: %v", state)
 		}
 	})
-	t.Run("OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-is-refused", func(t *testing.T) {
+	t.Run("OR-J04-S101/an-embedded-merchant-document-ignores-stale-keys-and-refuses-a-near-miss", func(t *testing.T) {
+		document := func(extra string) []byte { return []byte("slug: alpha\ndisplay_name: Alpha Embedded\n" + extra) }
+		// A host's file from before the keys were retired, and a stale one.
+		merchant, ignored, err := openrails.ParseMerchantDocument(document("card_vault: platform\ncharge_psps: [stripe]\nmonthly_floor: \"5000000\"\n"))
+		require.NoError(t, err, "stale and retired keys never stop the host")
+		require.Len(t, ignored, 3)
+		all := strings.Join(ignored, "\n")
+		require.Contains(t, all, "card_vault: retired:", "a retired key names what replaced it")
+		require.Contains(t, all, "charge_psps: retired:")
+		require.Contains(t, all, "monthly_floor: unknown field, ignored")
+		// The engine serves what the document declares.
+		a := newAuthorityWorld(t, func(w *world) {
+			declared := cfgMerchant(w.cfg, "alpha")
+			declared.DisplayName = merchant.DisplayName
+			setCfgMerchant(&w.cfg, "alpha", declared)
+		})
+		state, err := a.alpha.GetMerchantConfiguration(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "Alpha Embedded", state.DisplayName)
+		// A typo of a PSP key refuses the document.
+		_, _, err = openrails.ParseMerchantDocument(document("psps:\n  main:\n    rail: stripe\n    environment: test\n    acount_id: acct_typo\n"))
+		require.ErrorContains(t, err, `did you mean "account_id"`)
+	})
+	t.Run("OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-loads-without-it", func(t *testing.T) {
 		t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
 		t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
 		vault := vaulttest.New(t)
@@ -419,16 +443,16 @@ func TestHostDeps(t *testing.T) {
 			}
 		})
 		vault.Put(t, "openrails/merchants/"+w.alpha.MerchantID().UUID().String()+"/merchant", map[string]any{"display_name": "Alpha", "monthly_floor": "5000000"})
-		// The next process to load it refuses it, naming the key.
+		// The next process to load it serves it without the key, and names it.
 		// The configuration loads after New returns.
 		engine, err := openrails.New(t.Context(), w.cfg, w.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
-		const want = `unknown field "monthly_floor"`
 		require.Eventually(t, func() bool {
-			err := probe.Check(t.Context())
-			return err != nil && strings.Contains(err.Error(), want)
-		}, 30*time.Second, 50*time.Millisecond, want)
+			page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
+			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
+		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
+		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
 	})
 }

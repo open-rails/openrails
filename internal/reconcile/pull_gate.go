@@ -27,11 +27,3 @@ func OverwriteHeld(ctx context.Context, database *db.DB, cfg *billing.Config, me
 	}
 	return "", verdict.EnforceArmed
 }
-
-// LockMerchantPull takes the merchant's pull lease: one mutating pull per
-// merchant at a time, across every replica and the operator's CLI. It is nil
-// while another pull holds it. The pull runs under its Context, which ends if
-// the lease is lost; leases is the pool that renews it.
-func LockMerchantPull(ctx context.Context, leases *db.DB, merchantID uuid.UUID) (*db.RunLease, error) {
-	return leases.TryPullLease(ctx, merchantID, db.RunLeaseTTL)
-}

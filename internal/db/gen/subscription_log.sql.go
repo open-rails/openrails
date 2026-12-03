@@ -31,8 +31,13 @@ func (q *Queries) DropPendingImportEnd(ctx context.Context, arg DropPendingImpor
 }
 
 const forgetSubscriptionUnverified = `-- name: ForgetSubscriptionUnverified :exec
-DELETE FROM billing.psp_reads
-WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND reason = 'unverified'
+WITH gone AS (
+    DELETE FROM billing.psp_reads
+    WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND reasons = '{unverified}'
+)
+UPDATE billing.psp_reads SET reasons = array_remove(reasons, 'unverified'), updated_at = now()
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+  AND 'unverified' = ANY(reasons) AND reasons <> '{unverified}'
 `
 
 type ForgetSubscriptionUnverifiedParams struct {
@@ -40,6 +45,8 @@ type ForgetSubscriptionUnverifiedParams struct {
 	SubscriptionID uuid.UUID
 }
 
+// Its verification leaves the subscription's queued read, and a read queued
+// for nothing else goes.
 func (q *Queries) ForgetSubscriptionUnverified(ctx context.Context, arg ForgetSubscriptionUnverifiedParams) error {
 	_, err := q.db.Exec(ctx, forgetSubscriptionUnverified, arg.MerchantID, arg.SubscriptionID)
 	return err
@@ -109,20 +116,15 @@ const insertSubscriptionChange = `-- name: InsertSubscriptionChange :exec
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status, cancel_type,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id,
-     from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts,
-     from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
+     from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
      from_price_id, to_price_id, price_migration_id)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz,
         $5::text, $6::text, $7::text, $8::text,
         $9::timestamptz, $10::timestamptz,
         $11::uuid, $12::uuid,
         $13::timestamptz, $14::timestamptz,
-        $15::timestamptz, $16::timestamptz,
-        $17::int, $18::int,
-        $19::int, $20::int,
-        $21::timestamptz, $22::timestamptz,
-        $23::text, $24::text, $25::text, $26::uuid,
-        $27::uuid, $28::uuid, $29::uuid)
+        $15::text, $16::text, $17::text, $18::uuid,
+        $19::uuid, $20::uuid, $21::uuid)
 `
 
 type InsertSubscriptionChangeParams struct {
@@ -138,14 +140,6 @@ type InsertSubscriptionChangeParams struct {
 	ToCurrentPeriodEndsAt   *time.Time
 	FromPaymentMethodID     *uuid.UUID
 	ToPaymentMethodID       *uuid.UUID
-	FromNextRetryAt         *time.Time
-	ToNextRetryAt           *time.Time
-	FromLastRetryAt         *time.Time
-	ToLastRetryAt           *time.Time
-	FromRetryAttempts       *int32
-	ToRetryAttempts         *int32
-	FromTransientRetries    *int32
-	ToTransientRetries      *int32
 	FromGraceEndsAt         *time.Time
 	ToGraceEndsAt           *time.Time
 	Origin                  *string
@@ -171,14 +165,6 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.ToCurrentPeriodEndsAt,
 		arg.FromPaymentMethodID,
 		arg.ToPaymentMethodID,
-		arg.FromNextRetryAt,
-		arg.ToNextRetryAt,
-		arg.FromLastRetryAt,
-		arg.ToLastRetryAt,
-		arg.FromRetryAttempts,
-		arg.ToRetryAttempts,
-		arg.FromTransientRetries,
-		arg.ToTransientRetries,
 		arg.FromGraceEndsAt,
 		arg.ToGraceEndsAt,
 		arg.Origin,
@@ -190,53 +176,6 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.PriceMigrationID,
 	)
 	return err
-}
-
-const listLandedParkSubjects = `-- name: ListLandedParkSubjects :many
-SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.operator_finding_records s
-JOIN billing.operator_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
-WHERE s.merchant_id = $1::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
-  AND s.subject_key = ANY($2::text[]) AND s.cleared_at IS NULL
-  AND f.psp_id = $3::uuid
-`
-
-type ListLandedParkSubjectsParams struct {
-	MerchantID       uuid.UUID
-	SubscriptionRefs []string
-	PspID            uuid.UUID
-}
-
-// Select a landed subscription's open records on its PSP's park findings.
-func (q *Queries) ListLandedParkSubjects(ctx context.Context, arg ListLandedParkSubjectsParams) ([]BillingOperatorFindingRecord, error) {
-	rows, err := q.db.Query(ctx, listLandedParkSubjects, arg.MerchantID, arg.SubscriptionRefs, arg.PspID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingOperatorFindingRecord
-	for rows.Next() {
-		var i BillingOperatorFindingRecord
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
-			&i.LastSeenAt,
-			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DismissedAt,
-			&i.DismissedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listPendingImportEnds = `-- name: ListPendingImportEnds :many
@@ -274,7 +213,7 @@ func (q *Queries) ListPendingImportEnds(ctx context.Context, arg ListPendingImpo
 
 const lockSubscriptionsForChange = `-- name: LockSubscriptionsForChange :many
 
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY id
 FOR NO KEY UPDATE
@@ -305,19 +244,15 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.Status,
 			&i.Rail,
 			&i.CollectionPolicy,
+			&i.CardSubscription,
 			&i.RailSubscriptionID,
 			&i.PaymentMethodID,
 			&i.CurrentPeriodStartsAt,
 			&i.CurrentPeriodEndsAt,
 			&i.StartedAt,
 			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
 			&i.CanceledAt,
 			&i.CancelType,
-			&i.CancelFeedback,
 			&i.GatewayResponse,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -327,20 +262,30 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.CustomerID,
 			&i.PspID,
 			&i.DeletedAt,
-			&i.TransientRetries,
 			&i.LifecycleRev,
 			&i.RowVersion,
-			&i.DunningPolicy,
 			&i.AccessDurationHoursSnapshot,
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
 			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ResumedAt,
 			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
 		); err != nil {
 			return nil, err
 		}
@@ -378,8 +323,9 @@ INSERT INTO billing.subscription_changes
 SELECT s.merchant_id, s.id, 'card_version', $1::text, $2::uuid, $2::uuid,
        $3::text, $4::text, $5::text, $6::uuid
 FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE s.merchant_id = $7::uuid AND s.customer_id = $8::uuid
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = $2::uuid
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = $2::uuid
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
 `
 
@@ -482,50 +428,16 @@ func (q *Queries) ReleaseInactiveDefaults(ctx context.Context, arg ReleaseInacti
 	return items, nil
 }
 
-const releaseLandedParks = `-- name: ReleaseLandedParks :many
-UPDATE billing.parked_provider_subscriptions p
-SET released_at = now(), released_by = 'landed'
-WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid
-  AND billing.rail_subscription_key(p.rail, p.subscription_ref) = $3::text
-  AND p.released_at IS NULL
-RETURNING p.subscription_ref
-`
-
-type ReleaseLandedParksParams struct {
-	MerchantID          uuid.UUID
-	PspID               uuid.UUID
-	RailSubscriptionKey string
-}
-
-// A provider subscription that landed is no longer parked.
-func (q *Queries) ReleaseLandedParks(ctx context.Context, arg ReleaseLandedParksParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, releaseLandedParks, arg.MerchantID, arg.PspID, arg.RailSubscriptionKey)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var subscription_ref string
-		if err := rows.Scan(&subscription_ref); err != nil {
-			return nil, err
-		}
-		items = append(items, subscription_ref)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows
-INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at, created_at)
-SELECT s.merchant_id, s.id, s.psp_id, 'unverified', $1::timestamptz, $1::timestamptz
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', $1::timestamptz
 FROM billing.subscriptions s
 WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
-ON CONFLICT (merchant_id, subscription_id, reason) DO NOTHING
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE
+SET reasons = billing.psp_reads.reasons || EXCLUDED.reasons, due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), updated_at = now()
+WHERE NOT 'unverified' = ANY(billing.psp_reads.reasons)
 `
 
 type TrackSubscriptionUnverifiedParams struct {
@@ -535,7 +447,8 @@ type TrackSubscriptionUnverifiedParams struct {
 }
 
 // An unverified subscription awaits its verification read from when it
-// became unverified; a second write keeps that.
+// became unverified, a read already queued brought forward to then; a second
+// write keeps it. A blocked read stays blocked: its release reads it.
 func (q *Queries) TrackSubscriptionUnverified(ctx context.Context, arg TrackSubscriptionUnverifiedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, trackSubscriptionUnverified, arg.UnverifiedAt, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {

@@ -1,5 +1,5 @@
 -- name: RegisterUnboundMerchant :one
--- Register a merchant (billing bucket) from config, idempotently (#480). The
+-- Register a merchant (billing bucket) from config, idempotently. The
 -- merchant carries ONLY billing/rail state; NO auth. A live group-bound
 -- merchant holding the name returns no row: it is never adopted as a
 -- host-owned merchant.

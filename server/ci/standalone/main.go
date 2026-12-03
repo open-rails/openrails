@@ -51,6 +51,7 @@ func run(configPath, manifest string, lifetime time.Duration) error {
 		return err
 	}
 	slog.SetDefault(slog.New(handler))
+	cfg.WarnIgnored(slog.Default())
 	gateway := nmimock.New(nmimock.Options{})
 	defer gateway.Close()
 	opened, err := hostdeps.Open(ctx, slog.Default(), cfg)

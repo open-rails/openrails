@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/retry"
 )
 
-// ReadinessDependency is one dependency reported by Runtime.Ready (#748).
+// ReadinessDependency is one dependency reported by Runtime.Ready.
 type ReadinessDependency struct {
 	// Name identifies the dependency (e.g. "postgres", "river", "redis", "vault").
 	Name string
@@ -57,7 +57,7 @@ func (r *Runtime) Ready(ctx context.Context) ([]ReadinessDependency, error) {
 		riverErr = fmt.Errorf("River is not running: call Engine.Start")
 	}
 	add("river", false, riverErr)
-	if riverErr == nil && !r.externalRiverClient {
+	if riverErr == nil {
 		var consumerErr error
 		if !r.workerConsumerRunning.Load() {
 			consumerErr = fmt.Errorf("OpenRails' River is bound but not running: call Engine.Start")

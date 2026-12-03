@@ -33,13 +33,13 @@ func (c *Client) PreviewInvoice(ctx context.Context, params billing.PreviewParam
 	return &out, nil
 }
 
-// GetInvoiceCollectionAttempt reads one retained purchase payment attempt by
-// idempotencyKey, its original POST /me/invoices/{id}/pay Idempotency-Key.
-// It does not look up create-invoice-with-payment or renewal/usage keys,
-// retry or perform a provider write.
-func (c *Client) GetInvoiceCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.CollectionAttempt, error) {
-	var out billing.CollectionAttempt
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+// GetInvoiceCollection reads the collection one payment request made on the
+// invoice, by idempotencyKey, its original POST /me/invoices/{id}/pay
+// Idempotency-Key. It does not look up renewal or usage collections, retry
+// or perform a provider write.
+func (c *Client) GetInvoiceCollection(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.Collection, error) {
+	var out billing.Collection
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/invoices/{id}/collection", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -126,11 +126,11 @@ func (c *Client) PreviewCheckoutSession(ctx context.Context, params billing.Prev
 	return &out, nil
 }
 
-// GetCheckoutSessionCollectionAttempt reads the attempt for the original
-// checkout payment key.
-func (c *Client) GetCheckoutSessionCollectionAttempt(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.CollectionAttempt, error) {
-	var out billing.CollectionAttempt
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/checkout-sessions/{id}/collection-attempt", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
+// GetCheckoutSessionCollection reads the collection the original checkout
+// payment key made.
+func (c *Client) GetCheckoutSessionCollection(ctx context.Context, idempotencyKey string, id billing.CheckoutSessionID) (*billing.Collection, error) {
+	var out billing.Collection
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/app/checkout-sessions/{id}/collection", idempotencyKey: idempotencyKey, args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -870,9 +870,12 @@ func (c *Client) GetPayment(ctx context.Context, id billing.PaymentID) (*billing
 // Status "succeeded" once the provider confirmed it, or "pending" while the
 // durable refund operation is parked (provider write gates) or reconciling
 // an uncertain provider outcome; it settles without another call. A provider
-// refusal is a StatusError and leaves no refund recorded. idempotencyKey is
-// required: a retry with it returns the same refund and never refunds twice;
-// the same key with other terms is ErrIdempotencyKeyReused.
+// refusal is a StatusError and moves no money: its refund reads failed.
+// idempotencyKey is required: a retry with it returns the same refund and
+// never refunds twice; the same key with other terms is
+// ErrIdempotencyKeyReused, whose metadata says what the key did (state, a
+// RefundKeyState) and names the refund it made (refund_id, absent when
+// none). Send a new key only after no_effect: in_progress may still refund.
 func (c *Client) RefundPayment(ctx context.Context, idempotencyKey string, id billing.PaymentID, params billing.RefundPaymentParams) (*billing.Payment, error) {
 	var out billing.Payment
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/payments/{id}/refunds", idempotencyKey: idempotencyKey, args: []string{id.String()}, body: params}, &out); err != nil {
@@ -1184,12 +1187,12 @@ func (c *Client) PreviewBillingImport(ctx context.Context, params billing.Declar
 	return &out, nil
 }
 
-// CreatePSPImport pulls a PSP: OpenRails observes its catalog, pulls its
-// customers, saved cards, live subscriptions and transaction history (reads
-// only), and links them to customers by the import's rules. One import per
-// PSP pulls or applies at a time. The pull runs in the background;
-// GetPSPImport reports it. ListProviderCatalog with Import then lists the
-// plans to map.
+// CreatePSPImport pulls a PSP: OpenRails pulls its customers, saved cards,
+// live subscriptions and transaction history (reads only), reads again each
+// plan or price its provider prices bind, and links what it pulled to
+// customers by the import's rules. One import per PSP pulls or applies at a
+// time. The pull runs in the background; GetPSPImport reports it.
+// ListPSPImportPlans then lists the plans to map.
 func (c *Client) CreatePSPImport(ctx context.Context, params billing.CreatePSPImportParams) (*billing.PSPImport, error) {
 	var out billing.PSPImport
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/psp-imports", body: params}, &out); err != nil {
@@ -1242,6 +1245,18 @@ func (c *Client) ListPSPImportRecords(ctx context.Context, id billing.PSPImportI
 	return &out, nil
 }
 
+// ListPSPImportPlans lists the plans an import's subscriptions name, from
+// what it staged: each with the terms they state, how many name it and the
+// provider price mapping it. Map each unmapped one by creating a provider
+// price; a plan its provider no longer has maps on these terms.
+func (c *Client) ListPSPImportPlans(ctx context.Context, id billing.PSPImportID, params billing.PSPImportPlanListParams) (*billing.ListPage[billing.PSPImportPlan], error) {
+	var out billing.ListPage[billing.PSPImportPlan]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/psp-imports/{id}/plans", args: []string{id.String()}, query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // LinkPSPImport stores manual links and price picks, then relinks the import
 // in the background: every staged record not yet landed is linked again by
 // the import's rules. The import is pulling until it has; GetPSPImport
@@ -1269,24 +1284,13 @@ func (c *Client) ApplyPSPImport(ctx context.Context, id billing.PSPImportID) (*b
 	return &out, nil
 }
 
-// ListProviderCatalog lists one PSP's own catalog (Stripe products and
-// prices, NMI plans) as OpenRails last observed it, each price with the
-// provider price mapping it. With Import it lists the plans that import's
-// subscriptions name: map each by creating a provider price.
-func (c *Client) ListProviderCatalog(ctx context.Context, params billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogObject], error) {
-	var out billing.ListPage[billing.ProviderCatalogObject]
+// ListProviderCatalog reads one PSP's prices (Stripe prices, NMI plans) from
+// the provider on each call, each with the provider price mapping it: map
+// one by creating a provider price. A provider that does not answer is
+// provider_price_unreadable; retry.
+func (c *Client) ListProviderCatalog(ctx context.Context, params billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogPrice], error) {
+	var out billing.ListPage[billing.ProviderCatalogPrice]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/provider-catalog", query: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ListParkedSubscriptions lists the live provider subscriptions OpenRails
-// could not land, newest first: open parks, or closed ones with Released.
-// Mapping a park's price or linking its customer lands it.
-func (c *Client) ListParkedSubscriptions(ctx context.Context, params billing.ParkedSubscriptionListParams) (*billing.ListPage[billing.ParkedSubscription], error) {
-	var out billing.ListPage[billing.ParkedSubscription]
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/parked-subscriptions", query: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1354,7 +1358,7 @@ func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.Destru
 // after review, recording who and why; a reset restarts the scope's windows.
 // It needs a person other than the one whose action opened it: for the
 // merchant's trip one holding merchant:config:manage, for its
-// contact-erasure hold merchant:provisioning:manage, for any
+// contact-erasure hold merchant:customer:manage too, for any
 // root:admin-rate-limits:unlock, which alone resets a deployment trip, from
 // any merchant while it is open. Over HTTP a self-acting human's own
 // credential; in process the handle ActingFor names them, once the host has
@@ -1369,7 +1373,8 @@ func (c *Client) ClearDestructiveHold(ctx context.Context, id billing.Destructiv
 
 // ClearErasureHold clears the merchant's contact-erasure hold after review,
 // recording who and why; its waiting erasures then run. It needs a person
-// holding merchant:provisioning:manage: over HTTP a self-acting human's own
+// other than the one whose erasure opened it, holding merchant:config:manage
+// and merchant:customer:manage: over HTTP a self-acting human's own
 // credential; in process the handle ActingFor names them.
 func (c *Client) ClearErasureHold(ctx context.Context, id billing.DestructiveHoldID, params billing.ClearDestructiveHoldParams) (*billing.DestructiveHold, error) {
 	var out billing.DestructiveHold
@@ -1518,8 +1523,8 @@ func (c *Client) ListFindingSubjects(ctx context.Context, id billing.FindingID, 
 // CancelProviderIntents cancels the merchant's queued provider operations
 // that never ran: those IDs, Type and OriginReason name together (at least
 // one), pending or waiting to retry. One in flight, unknown or past its
-// submission is left and reported as skipped. Each cancel records who and
-// why in the operations history; DryRun reports what would be canceled and
+// submission is left and reported as skipped. Each canceled operation's
+// reason names who and why; DryRun reports what would be canceled and
 // changes nothing. Only a person signed in, or the in-process host, cancels.
 func (c *Client) CancelProviderIntents(ctx context.Context, params billing.CancelProviderIntentsParams) (*billing.ProviderIntentCancelResult, error) {
 	var out billing.ProviderIntentCancelResult
@@ -1533,7 +1538,9 @@ func (c *Client) CancelProviderIntents(ctx context.Context, params billing.Cance
 // of its records (params.SubjectKey), or resolves the finding's episode: a
 // person handled its cause. Approving a refund, cancellation or
 // product-access recommendation also needs what that action's own route
-// needs: merchant:customer:manage.
+// needs: merchant:customer:manage. A finding of kept provider facts (an
+// orphan cause) is never resolved whole: fixing its cause places them, and
+// one is discarded only by dismissing its record with notes saying why.
 func (c *Client) ResolveFinding(ctx context.Context, id billing.FindingID, params billing.ResolveFindingParams) (*billing.FindingResolution, error) {
 	var out billing.FindingResolution
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/findings/{id}/resolve", args: []string{id.String()}, body: params}, &out); err != nil {
@@ -1569,14 +1576,14 @@ func (c *Client) ListPendingActions(ctx context.Context, params billing.PendingA
 }
 
 // ApprovePendingActions makes each waiting system operation the params name
-// the approver's request, recorded with its reason in the operations
-// history: it runs under limited writes at once, is no longer held by held
-// rebills, and under readonly runs only once writes are above readonly;
-// destructive arming still holds a destructive one. A filtered approval
-// names the number it approves (Expect); DryRun reports it and changes
-// nothing. Only a person signed in, or the in-process host, approves.
-// Proposals it names are approved as ApproveProposals approves them, needing
-// what that route and each change's own route need.
+// the approver's request, recording who approved it and why on it: it runs
+// under limited writes at once, is no longer held by held rebills, and under
+// readonly runs only once writes are above readonly; destructive arming
+// still holds a destructive one. A filtered approval names the number it
+// approves (Expect); DryRun reports it and changes nothing. Only a person
+// signed in, or the in-process host, approves. Proposals it names are
+// approved as ApproveProposals approves them, needing what that route and
+// each change's own route need.
 func (c *Client) ApprovePendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
 	var out billing.PendingActionDecision
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/approve", body: params}, &out); err != nil {
@@ -1586,10 +1593,10 @@ func (c *Client) ApprovePendingActions(ctx context.Context, params billing.Pendi
 }
 
 // DenyPendingActions cancels each operation the params name that never
-// reached its provider, recorded with its reason in the operations history,
-// as CancelProviderIntents does; one in flight, unknown, past its submission
-// or a collection is left and reported as skipped. A filtered denial names
-// the number it denies (Expect); DryRun reports it and changes nothing.
+// reached its provider, its reason naming who and why, as
+// CancelProviderIntents does; one in flight, unknown, past its submission or
+// a collection is left and reported as skipped. A filtered denial names the
+// number it denies (Expect); DryRun reports it and changes nothing.
 // Proposals it names are dismissed with the reason, as DismissProposals
 // does. Only a person signed in, or the in-process host, denies.
 func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
@@ -1633,31 +1640,4 @@ func (c *Client) DismissProposals(ctx context.Context, params billing.DismissPro
 		return nil, err
 	}
 	return &out, nil
-}
-
-// ListProvisioningTokens lists the merchant's provisioning tokens, oldest
-// first; their secrets are never read back.
-func (c *Client) ListProvisioningTokens(ctx context.Context, params billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error) {
-	var out billing.ListPage[billing.ProvisioningToken]
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/provisioning-tokens", query: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// CreateProvisioningToken mints a token the merchant's directory presents at
-// /v1/app/scim/v2 as its bearer. The answer holds the token, which is never
-// shown again.
-func (c *Client) CreateProvisioningToken(ctx context.Context, params billing.CreateProvisioningTokenParams) (*billing.CreatedProvisioningToken, error) {
-	var out billing.CreatedProvisioningToken
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/provisioning-tokens", body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// DeleteProvisioningToken revokes a provisioning token: the next request
-// presenting it is refused.
-func (c *Client) DeleteProvisioningToken(ctx context.Context, id billing.ProvisioningTokenID) error {
-	return c.send(ctx, routeCall{method: http.MethodDelete, path: "/v1/merchant/provisioning-tokens/{id}", args: []string{id.String()}}, nil)
 }

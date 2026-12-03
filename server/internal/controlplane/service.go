@@ -39,15 +39,15 @@ type ControlPlane struct {
 	// secondFactor: AuthKit's accounts need a second factor (TwoFactor is not
 	// disabled).
 	secondFactor bool
-	// merchantCreation is the hosted policy for user-claimed merchant names
-	// (or#914); nil otherwise.
+	// merchantCreation is the hosted policy for user-claimed merchant names;
+	// nil otherwise.
 	merchantCreation *MerchantCreationConfig
 	// merchantCreationPattern is merchantCreation.SlugPattern compiled and
 	// anchored at construction (nil when no extra pattern is declared).
 	merchantCreationPattern *regexp.Regexp
-	// naming is the rename policy for merchant names (#1106).
+	// naming is the rename policy for merchant names.
 	naming config.NamingPolicy
-	// pool is the schema-aware wrapper for OpenRails' own tables (#471).
+	// pool is the schema-aware wrapper for OpenRails' own tables.
 	pool *db.Pool
 	// authPrefix is the path prefix AuthKit's JSON API is served beneath.
 	authPrefix string
@@ -61,8 +61,8 @@ type ControlPlane struct {
 type Options struct {
 	// Naming is the rename policy for merchant names.
 	Naming billing.NamingConfig
-	// MerchantCreation is the hosted policy for merchant names users claim
-	// (or#914); nil for operator-provisioned deployments. With it, Configure
+	// MerchantCreation is the hosted policy for merchant names users claim;
+	// nil for operator-provisioned deployments. With it, Configure
 	// may open native registration.
 	MerchantCreation *MerchantCreationConfig
 	// Console declares the admin console's OAuth client, ConsoleClientID.
@@ -131,7 +131,6 @@ func AuthKit(cfg *billing.Config, opts Options) (authkit.Config, error) {
 	}
 	a.Roles = Roles
 	a.APIKeyPrefix = APIKeyPrefix
-	a.Database.RiverSchema = config.RiverSchemaName(cfg)
 	// The billing scopes keep their fixed permission ceilings beside a
 	// hosted product's own; copies, so the globals never change.
 	scopes := make(map[string][]string, len(a.Resource.Scopes)+len(ResourceScopes))
@@ -297,7 +296,7 @@ func (c *ControlPlane) Core() *authkit.Client {
 }
 
 // Pool returns the control plane's schema-aware pgx pool over the openrails.*
-// tables (#471); Pool().Raw() is the underlying pool.
+// tables; Pool().Raw() is the underlying pool.
 func (c *ControlPlane) Pool() *db.Pool {
 	if c == nil {
 		return nil

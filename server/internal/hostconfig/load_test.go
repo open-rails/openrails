@@ -3,6 +3,7 @@ package hostconfig
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -38,26 +39,50 @@ func TestOneDatabaseSection(t *testing.T) {
 	if cfg.Server.Engine.ClickHouse.Database != "usage" || cfg.ClickHouse == nil || cfg.Redis == nil {
 		t.Errorf("clickhouse %+v (%q), redis %+v", cfg.ClickHouse, cfg.Server.Engine.ClickHouse.Database, cfg.Redis)
 	}
-	if e := cfg.Server.Engine; cfg.Database.URL != "postgres://u:p@db.internal:5432/x" || e.Database.Schema != "shop" || e.Database.RiverSchema != "shop_river" {
+	if e := cfg.Server.Engine; cfg.Database.URL != "postgres://u:p@db.internal:5432/x" || e.Database.Schema != "shop" {
 		t.Fatalf("connection %+v, engine %+v", cfg.Database, e.Database)
 	}
-	const unknown = "unknown configuration keys refuse boot: "
 	for yaml, want := range map[string]string{
-		"database:\n  urll: x\n":                                 unknown + "database.urll",
-		"redis:\n  adr: x\n":                                     unknown + "redis.adr",
-		"auth:\n  tokn: {}\n":                                    unknown + "auth.tokn",
-		"database:\n  sqltrace: true\n":                          unknown + "database.sqltrace",
-		"clickhouse:\n  url: http://events.internal\n":           "clickhouse.url (CLICKHOUSE_URL) must be clickhouse://",
-		"host: billing.internal\n":                               `invalid host "billing.internal"`,
-		"db:\n  url: x\n":                                        unknown + "db",
-		"auth:\n  keys:\n    allow_ephemeral_dev_keys: true\n":   unknown + "auth.keys.allow_ephemeral_dev_keys",
-		"auth:\n  token:\n    issuer: https://billing.example\n": unknown + "auth.token",
-		"local_sign_in: true\n":                                  unknown + "local_sign_in",
-		"admin_console:\n  issuers: {}\n":                        unknown + "admin_console.issuers",
+		"clickhouse:\n  url: http://events.internal\n": "clickhouse.url (CLICKHOUSE_URL) must be clickhouse://",
+		"host: billing.internal\n":                     `invalid host "billing.internal"`,
+		// A typo of a guarded section's key refuses boot rather than weaken it.
+		"admin_console:\n  disabel: true\n": "admin_console.disabel: did you mean admin_console.disabled?",
+		"auth:\n  key:\n    path: /x\n":     "auth.key: did you mean auth.keys?",
+		"captcha:\n  site_kye: x\n":         "captcha.site_kye: did you mean captcha.site_key?",
+		"admin_consol:\n  disabled: true\n": "admin_consol: did you mean admin_console?",
 	} {
 		if _, err := Load(write(t, yaml)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", yaml, err, want)
 		}
+	}
+	// An unknown key loads nothing and is named for the boot's warning.
+	for yaml, key := range map[string]string{
+		"database:\n  urll: x\n":                                 "database.urll",
+		"redis:\n  adr: x\n":                                     "redis.adr",
+		"auth:\n  tokn: {}\n":                                    "auth.tokn",
+		"database:\n  sqltrace: true\n":                          "database.sqltrace",
+		"db:\n  url: x\n":                                        "db",
+		"auth:\n  keys:\n    allow_ephemeral_dev_keys: true\n":   "auth.keys.allow_ephemeral_dev_keys",
+		"auth:\n  token:\n    issuer: https://billing.example\n": "auth.token",
+		"local_sign_in: true\n":                                  "local_sign_in",
+		"admin_console:\n  issuers: {}\n":                        "admin_console.issuers",
+	} {
+		cfg, err := Load(write(t, yaml))
+		if err != nil {
+			t.Errorf("%q: %v", yaml, err)
+			continue
+		}
+		if len(cfg.Ignored) != 1 || cfg.Ignored[0].Key != key || !strings.HasPrefix(cfg.Ignored[0].Why, "unknown key") {
+			t.Errorf("%q: ignored %+v, want %s", yaml, cfg.Ignored, key)
+		}
+	}
+	// Outside the guarded sections a near miss warns with its suggestion.
+	cfg, err = Load(write(t, "database:\n  urll: x\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []IgnoredKey{{Key: "database.urll", Why: "unknown key; did you mean database.url?"}}; !reflect.DeepEqual(cfg.Ignored, want) {
+		t.Errorf("ignored %+v, want %+v", cfg.Ignored, want)
 	}
 }
 
@@ -90,7 +115,7 @@ func TestPolicySectionsAreFileOnly(t *testing.T) {
 }
 
 // The auth section holds auth.keys.path alone: any other key, from the
-// file, a secret file or the environment, refuses boot.
+// file, a secret file or the environment, is ignored and named.
 func TestOnlyTheKeyPathIsAnAuthSetting(t *testing.T) {
 	configPath, _ := isolate(t)
 	t.Setenv("AUTH_KEYS_PATH", "/etc/openrails/auth")
@@ -109,9 +134,12 @@ func TestOnlyTheKeyPathIsAnAuthSetting(t *testing.T) {
 		t.Run(env, func(t *testing.T) {
 			configPath, _ := isolate(t)
 			t.Setenv(env, "true")
-			want := "unknown configuration keys refuse boot: " + key
-			if _, err := Load(configPath); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("load: %v, want %q", err, want)
+			cfg, err := Load(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []IgnoredKey{{Key: key, Why: "unknown key"}}; !reflect.DeepEqual(cfg.Ignored, want) {
+				t.Fatalf("ignored %+v, want %+v", cfg.Ignored, want)
 			}
 		})
 	}

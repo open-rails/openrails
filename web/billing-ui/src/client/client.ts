@@ -22,7 +22,7 @@ import {
   invoiceSchema,
   checkoutPreviewSchema,
   checkoutSessionSchema,
-  collectionAttemptSchema,
+  collectionSchema,
   cartSchema,
   paymentMethodSchema,
   paymentSchema,
@@ -47,7 +47,7 @@ import {
   type CheckoutPreview,
   type CheckoutSession,
   type Invoice,
-  type CollectionAttempt,
+  type Collection,
   type PaymentInput,
   type Payment,
   type PaymentMethod,
@@ -163,9 +163,6 @@ export class WalletRejectedError extends Error {
     this.name = "WalletRejectedError"
   }
 }
-
-export const CANCEL_REASON_MIN = 4
-export const CANCEL_REASON_MAX = 500
 
 /** A next action the customer's wallet completes. */
 export const isWalletAction = (next: NextAction | null | undefined): boolean =>
@@ -505,14 +502,14 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       })
     },
 
-    getCheckoutSessionCollectionAttempt(
+    getCheckoutSessionCollection(
       sessionId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<CollectionAttempt> {
+    ): Promise<Collection> {
       return json(
-        collectionAttemptSchema,
-        `/me/checkout-sessions/${id(sessionId)}/collection-attempt`,
+        collectionSchema,
+        `/me/checkout-sessions/${id(sessionId)}/collection`,
         { headers: { "Idempotency-Key": idempotencyKey }, signal }
       )
     },
@@ -578,7 +575,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
      */
     cancelSubscription(
       subscriptionId: string,
-      input: { reason: string; revokeOnChain?: boolean; signature?: string }
+      input: { revokeOnChain?: boolean; signature?: string } = {}
     ): Promise<Subscription> {
       return json(
         subscriptionSchema,
@@ -586,7 +583,6 @@ export function createBillingClient(options: BillingClientOptions = {}) {
         {
           method: "POST",
           body: {
-            reason: input.reason.trim(),
             revoke_on_chain: input.revokeOnChain,
             signature: input.signature,
           } satisfies wire.CustomerCancelSubscriptionParams,
@@ -793,15 +789,15 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       return json(invoiceSchema, `/me/invoices/${id(invoiceId)}`, { signal })
     },
 
-    /** Reads the attempt from the original payInvoice key. */
-    getInvoiceCollectionAttempt(
+    /** Reads the collection the original payInvoice key made. */
+    getInvoiceCollection(
       invoiceId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<CollectionAttempt> {
+    ): Promise<Collection> {
       return json(
-        collectionAttemptSchema,
-        `/me/invoices/${id(invoiceId)}/collection-attempt`,
+        collectionSchema,
+        `/me/invoices/${id(invoiceId)}/collection`,
         {
           headers: { "Idempotency-Key": idempotencyKey },
           signal,

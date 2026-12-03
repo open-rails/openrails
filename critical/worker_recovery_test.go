@@ -3,15 +3,12 @@
 package critical_test
 
 import (
-	"context"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	riverhelpers "github.com/open-rails/helpers/river"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -24,15 +21,7 @@ func hostFleet(t *testing.T, w *world, concurrency ...int) *river.Client[pgx.Tx]
 	if len(concurrency) > 0 {
 		workers = concurrency[0]
 	}
-	// River logs to the host's logger, as a host's fleet does.
-	fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Logger: w.deps.Logger, Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: workers}}}, w.engine.RiverJobs())
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		require.NoError(t, fleet.StopAndCancel(ctx))
-	})
-	return fleet
+	return engineRiver(t, w.engine, billingWorkers(workers))
 }
 
 func TestProviderRecovery(t *testing.T) {
@@ -71,7 +60,7 @@ func TestProviderRecovery(t *testing.T) {
 		}
 		finished, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		timer := time.NewTimer(20 * time.Second)
 		defer timer.Stop()
@@ -139,7 +128,7 @@ func TestProviderRecovery(t *testing.T) {
 		require.NoError(t, err)
 		finished, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobSnoozed, river.EventKindJobFailed)
 		defer unsubscribe()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		select {
 		case <-p.evidenceRequested:

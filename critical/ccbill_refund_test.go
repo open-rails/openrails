@@ -24,7 +24,7 @@ func TestCCBillRefunds(t *testing.T) {
 			page, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: alice})
 			require.NoError(t, err)
 			for _, payment := range page.Items {
-				if payment.TransactionID == sale {
+				if payment.TransactionID == sale[1:] {
 					full, err := a.alpha.GetPayment(t.Context(), payment.ID)
 					require.NoError(t, err)
 					return full

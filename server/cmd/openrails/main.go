@@ -67,6 +67,7 @@ func newRootCmd() *cobra.Command {
 			if cfg.EnvFile != "" {
 				slog.Info("config: loaded environment overrides", "path", cfg.EnvFile)
 			}
+			cfg.WarnIgnored(slog.Default())
 
 			cmd.SetContext(hostconfig.NewContext(cmd.Context(), cfg))
 			return nil
@@ -131,7 +132,7 @@ func newRootCmd() *cobra.Command {
 	migrateCmd.AddCommand(migrateUpCmd, migratePgCmd, newMigrateStatusCmd())
 	// Drop cobra's auto-generated `completion` subcommand.
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
-	rootCmd.AddCommand(serverCmd, workerCmd, migrateCmd, newPushAuthBootstrapCmd(), newSetupLinkCmd(), newPushMerchantConfigCmd(), newDumpMerchantConfigCmd(), newMerchantConfigurationCmd(false), newMerchantConfigurationCmd(true), newCatalogCmd(), newPruneCmd(), newProposalsCmd(), newIntentsCmd(), newDisputesCmd(), newIntentsLogCmd(), newBalanceAuditCmd(), newBillingCmd(), newSolanaPayCmd(), newBookCmd(), newMerchantCmd(), newMerchantsCmd(), newWorkersCmd(), newProviderRefreshCmd(), newAdminLockoutsCmd(), newDestructiveHoldsCmd(), newUsageCmd())
+	rootCmd.AddCommand(serverCmd, workerCmd, migrateCmd, newPushAuthBootstrapCmd(), newSetupLinkCmd(), newPushMerchantConfigCmd(), newDumpMerchantConfigCmd(), newMerchantConfigurationCmd(false), newMerchantConfigurationCmd(true), newCatalogCmd(), newPruneCmd(), newProposalsCmd(), newIntentsCmd(), newDisputesCmd(), newBalanceAuditCmd(), newBillingCmd(), newBookCmd(), newMerchantCmd(), newMerchantsCmd(), newWorkersCmd(), newProviderRefreshCmd(), newAdminLockoutsCmd(), newDestructiveHoldsCmd(), newUsageCmd())
 	rootCmd.AddCommand(versionCmd)
 	return rootCmd
 }
