@@ -55,7 +55,7 @@ func lineOf(t *testing.T, v billing.View, limit string) billing.ViewLimit {
 }
 
 // quotaPlan is a lifetime quota of work units: a gate's usage holds on it
-// count while its lease is live. The balance takes none.
+// count while its lease is live.
 const quotaPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}

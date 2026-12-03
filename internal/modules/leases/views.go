@@ -274,11 +274,14 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Spent for sure is what the balance has not taken (and, prepaid, what
+	// is owed); held is what other live gates' usage holds claim of it.
 	available, _, _ := admission.Balance(capacity)
+	held := v.usage.BalanceHeld(k.customer, k.currency)
 	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
 		Currency: catalog.Currency(k.currency), AsOf: r.now, Limits: []billing.ViewLimit{{Limit: catalog.BalanceLimit, Unit: k.currency,
-			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Held: capacity.Unposted(), Remaining: available,
-			DrainPerHour: v.rates[k]}}}}
+			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
+			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceLimit] = true
 	// A tier grant of a named-meter limit binds the customer's tier in any
 	// currency, of a rated-spend limit the tier in the limit's own.

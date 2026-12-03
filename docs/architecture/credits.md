@@ -25,7 +25,7 @@ A customer's prepaid balance in a currency is a set of credit lots: staff grants
 
 ### Spending
 
-- A gate decides a request against available less what it holds itself; the balance takes no usage hold. A lease sync takes its usage into the event store, pending at its provisional price until it posts (OR-J22-S01).
+- A gate decides a request against available (the balance less what is spent for sure and what other gates' usage holds claim) less what it holds itself; a hold moves no money. A lease sync takes its usage into the event store, pending at its provisional price until it posts (OR-J22-S01).
 - A posting (`postUsageTx`, of usage and running charges together) runs `spendBalanceThenOwedTx` once for what it takes. The balance leg is capped at what the spendable lots have available (`ListSpendableCreditLots`: started and unexpired with units left, `credit_lots_live_idx`), and `balance.Book.Spend` locks and draws them soonest expiry first, one `spend` per lot at the posting's key. The rest is owed: one `owed_accrual` per usage invoice line (each period's meter, the running charges), each dated in its period, usage revenue as it accrues; a period whose price fell gives its difference back as a new lot worth its units at face (`balance.Book.GiveBack`, a positive `spend`), a revenue adjustment. A posting of usage is never re-gated (`preAuthorized`): beyond the balance it is owed even without a credit line.
 - A spend's money is recognised on read at the lot's rate: usage revenue outside an invoice, the line's revenue for an invoice priced in the lot's unit (`balance.Book.SpendInto`). A gift's spend is no revenue.
 - Owed repaid from a lot (`owed.Repay`) is an `owed_repayment` on the lot: the balance and owed fall together. Owed accrued at face; a lot worth less paid it at a discount, a revenue adjustment, and one worth more brings the rest as usage revenue.
@@ -153,8 +153,8 @@ Staff refunds run through `destructive.Refund`. A settled cash debit posts the m
 - OR-J22-S10 a lot's view equals its balance transactions through spend, expiry, refund and recovery, and `balance-audit` names lot drift; OR-J22-S11 a refunded pack raises no refunded-source grant finding; OR-J22-S13 two lapsed lots expire only what each still holds; OR-J22-S63 a chargeback of a lapsed lot and its won dispute reconcile expired and refunded units; OR-J26-S62 a usage invoice's change is a bought lot (`TestCreditLotCounters`).
 - OR-J40-S10 a $50 pack of 55 credits is worth exactly $10 for 11 credits and the remainder with its last; OR-J40-S11 expiry; OR-J40-S12 owed repaid from a gift and from a bonus pack below face; OR-J40-S13 refunds of spent and unspent credit and a won dispute (`TestCreditBooks`).
 - OR-J22-S64 to S66: a balance is its lots and transactions, concurrent movements commit in lock order, and a unit's scale is its lots' (`TestBalance`).
-- Also: OR-J24-S22 and OR-J04-S44 (a lapsed lot is never drawn); OR-J23-S14
-  (an open ticket holds its windows, not the balance); OR-J24-S71 (usage past
+- Also: OR-J24-S22 and OR-J04-S44 (a lapsed lot is never drawn); OR-J23-S14 and OR-J23-S69 to S73
+  (an open ticket holds the balance and its windows, and moves no money); OR-J24-S71 (usage past
   the balance posts owed); OR-J25-S37, OR-J25-S40 to S42 (balance alerts); OR-J25-S47 to S49 (low amounts and exact running-charge crossings);
   OR-J34-S01 to S04 (access revocation ceilings).
 - No Go package test covers this system; `sqlc vet` prepares its queries.

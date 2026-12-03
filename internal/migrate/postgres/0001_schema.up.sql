@@ -3007,14 +3007,14 @@ CREATE TABLE billing.usage_holds (
     merchant_id uuid NOT NULL,
     lease_id uuid NOT NULL,
     customer_id uuid NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance'),
+    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
     unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
     amount bigint NOT NULL CHECK (amount > 0),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, limit_key, unit, lease_id),
     CONSTRAINT usage_holds_lease_id_fkey FOREIGN KEY (merchant_id, lease_id) REFERENCES billing.leases (merchant_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE billing.usage_holds IS 'A gate''s upper-bound claims on a customer''s limit or spend window for work it admitted and has not settled, per lease; other gates count them against the window''s capacity. Retention: rows; each sync replaces its lease''s rows, close clears them, and they go with the lease.';
+COMMENT ON TABLE billing.usage_holds IS 'A gate''s upper-bound claims on a customer''s balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per lease; other gates count them against what is left. Retention: rows; each sync replaces its lease''s rows, close clears them, and they go with the lease.';
 
 CREATE INDEX usage_holds_lease_id_idx ON billing.usage_holds (merchant_id, lease_id);
 

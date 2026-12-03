@@ -116,8 +116,8 @@ func reservation(customer billing.CustomerID, id string, amount int64) billing.A
 var computeUsage = billing.CaptureUsage{EventType: "compute", Dimensions: map[string]int64{"units": 1}}
 
 // decided is one request a gate of its own decided on a view it read for
-// it. An admitted request's usage holds on its limit windows are reported
-// before admitOne returns; the balance takes none.
+// it. An admitted request's usage holds, on the balance and its limit
+// windows, are reported before admitOne returns.
 type decided struct {
 	g *openrails.Gate
 	*openrails.Ticket
@@ -223,14 +223,16 @@ func TestLimitDecisions(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
 		const most, bound = int64(math.MaxInt64), int64(1) << 53 // limits.MaxUnits
-		// A usage hold past limits.MaxUnits claims that much: a hold lasts a
-		// moment, so the sync takes it rather than failing every customer the
-		// gate serves, and a view still answers.
+		// A usage hold past limits.MaxUnits claims that much, on a limit and
+		// the balance alike: a hold lasts a moment, so the sync takes it rather
+		// than failing every customer the gate serves, and a view still answers.
 		for _, amount := range []int64{most, bound} {
-			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount}}})
+			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount},
+				{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Amount: amount}}})
 		}
 		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{workView(customer)}})
 		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "the usage holds fill the limit")
+		require.EqualValues(t, 2*bound, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Held, "each balance hold claims at most the bound")
 
 		// A usage item counting more than limits.MaxUnits toward a limit is
 		// refused alone; the next settles.
@@ -342,15 +344,15 @@ func TestLimitDecisions(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 8000)
 
-		// An open ticket takes no usage hold on the balance: its usage counts
-		// once it settles. The spend window counts its usage hold.
+		// An open ticket holds the balance and the spend window alike; the
+		// balance's money moves only once its usage settles.
 		a := admitOne(t, w.alpha, reservation(customer, "a", 4000))
 		require.True(t, a.Allowed())
 		balance(t, w.alpha, customer, 8000, 0, 8000)
 		line := customerLimit(t, w.alpha, customer, "balance")
 		require.Equal(t, "USD", line.Unit)
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 0, Remaining: 8000}, line,
-			"balance is a limit: the prepaid balance, its pending usage and what remains")
+		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 4000, Remaining: 4000}, line,
+			"balance is a limit: the prepaid balance, what is spent, what gates hold and what remains")
 
 		refusal := requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "b", 2000)), "monthly")
 		require.NotNil(t, refusal.RetryAfterSeconds)

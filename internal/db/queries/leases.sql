@@ -81,3 +81,15 @@ SELECT (CASE WHEN sqlc.arg(current_window)::boolean THEN COALESCE((SELECT LEAST(
       AND h.limit_key = sqlc.arg(limit_key)::text
       AND l.closed_at IS NULL AND l.last_sync_at > sqlc.arg(lease_live_since)::timestamptz
       AND (sqlc.narg(except_lease)::uuid IS NULL OR h.lease_id <> sqlc.narg(except_lease)::uuid)), 0) ELSE 0 END)::bigint AS held;
+
+-- name: ListBalanceHeld :many
+-- What the usage holds of live gates other than except_lease claim of each
+-- customer's balance, by currency. A total saturates.
+SELECT h.customer_id, h.unit AS currency, LEAST(SUM(h.amount), 9223372036854775807)::bigint AS held
+FROM billing.usage_holds h
+JOIN billing.leases l ON l.merchant_id = h.merchant_id AND l.id = h.lease_id
+WHERE h.merchant_id = sqlc.arg(merchant_id)::uuid AND h.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND h.limit_key = 'balance'
+  AND l.closed_at IS NULL AND l.last_sync_at > sqlc.arg(lease_live_since)::timestamptz
+  AND (sqlc.narg(except_lease)::uuid IS NULL OR h.lease_id <> sqlc.narg(except_lease)::uuid)
+GROUP BY h.customer_id, h.unit;
