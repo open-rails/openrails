@@ -114,6 +114,27 @@ type MerchantConfig interface {
 	// MerchantEventNotices is where the merchant document tells its host of
 	// new events; nil when it names nowhere.
 	MerchantEventNotices(ctx context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error)
+	// LoadMerchantConfig loads the merchant's configuration unless it has
+	// loaded, waiting within ctx.
+	LoadMerchantConfig(ctx context.Context, id billing.MerchantID) error
+}
+
+// loadMerchantConfig loads merchant id's configuration as work of the
+// merchant begins, before it holds anything. A first load writes in
+// transactions of its own (the merchant's row, for its trust rules), so one
+// first asked for inside a transaction holding that row would wait on the
+// transaction waiting on it. Inside a transaction it is too late to wait. A
+// failed load leaves its error to the reads that need the configuration.
+func (b *runtimeBinding) loadMerchantConfig(ctx context.Context, id billing.MerchantID) {
+	if b == nil || id.IsZero() || InCallerTransaction(ctx) {
+		return
+	}
+	b.mu.RLock()
+	config := b.config
+	b.mu.RUnlock()
+	if config != nil {
+		_ = config.LoadMerchantConfig(ctx, id)
+	}
 }
 
 // SetMerchantConfig binds the merchant configuration every handle derived

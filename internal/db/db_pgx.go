@@ -174,6 +174,8 @@ func (d *DB) BindMerchantTx(ctx context.Context, tx pgx.Tx, id billing.MerchantI
 		return ctx, nil, &ErrUnscopedMerchantWork{Op: "BindMerchantTx", Want: id, Got: got}
 	}
 	if got == "" {
+		// Nothing of OpenRails' is held in the transaction yet.
+		d.river.loadMerchantConfig(ctx, id)
 		if err := setMerchantLocalGUCPgx(ctx, tx, id); err != nil {
 			return ctx, nil, err
 		}
