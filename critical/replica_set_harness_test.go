@@ -94,22 +94,8 @@ func newReplicaSet(t *testing.T, w *world, n int, configure func(i int, cfg *ope
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
 		}
-		r := &replica{engine: e, hostSchema: w.schema + "_host" + string(rune('a'+i)), chores: &hostChoreWorker{ran: make(chan int64, 16)}}
-		t.Cleanup(func() {
-			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{r.hostSchema}.Sanitize()+" CASCADE")
-			require.NoError(t, err)
-		})
-		require.NoError(t, riverhelpers.ApplyMigrations(t.Context(), w.pool, riverhelpers.MigrationOptions{Schema: r.hostSchema}))
-		workers := river.NewWorkers()
-		river.AddWorker(workers, r.chores)
-		host, err := river.NewClient(riverpgxv5.New(w.pool), &river.Config{Schema: r.hostSchema, Workers: workers, Queues: map[string]river.QueueConfig{"host": {MaxWorkers: 1}}})
-		require.NoError(t, err)
-		r.host = host
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			require.NoError(t, host.StopAndCancel(ctx))
-		})
+		r := &replica{engine: e, hostSchema: w.schema + "_host" + string(rune('a'+i))}
+		r.host, r.chores = hostRiver(t, w, r.hostSchema)
 		s.replicas = append(s.replicas, r)
 	}
 	return s
@@ -207,6 +193,38 @@ func (s *replicaSet) awaitFinal(t *testing.T, id int64) *rivertype.JobRow {
 		return job.FinalizedAt != nil
 	}, time.Minute, 50*time.Millisecond, "job %d finishes", id)
 	return row
+}
+
+// lapseClaims lets the claims of a process that died lapse, as two minutes
+// of the database's clock would: a provider operation's lease runs on it, so
+// advancing a scenario's business clock does not.
+func lapseClaims(t *testing.T, w *world) {
+	t.Helper()
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+		" SET lease_expires_at = now() - interval '1 second' WHERE status = 'in_flight' AND lease_expires_at > now()")
+	require.NoError(t, err)
+}
+
+// hostRiver is a host's own River in its own schema beside the world's, with
+// a chore worker: the host's jobs, apart from OpenRails' queue.
+func hostRiver(t *testing.T, w *world, schema string) (*river.Client[pgx.Tx], *hostChoreWorker) {
+	t.Helper()
+	t.Cleanup(func() {
+		_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+		require.NoError(t, err)
+	})
+	require.NoError(t, riverhelpers.ApplyMigrations(t.Context(), w.pool, riverhelpers.MigrationOptions{Schema: schema}))
+	chores := &hostChoreWorker{ran: make(chan int64, 16)}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, chores)
+	host, err := river.NewClient(riverpgxv5.New(w.pool), &river.Config{Schema: schema, Workers: workers, Queues: map[string]river.QueueConfig{"host": {MaxWorkers: 1}}})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, host.StopAndCancel(ctx))
+	})
+	return host, chores
 }
 
 // backdateReplicas makes every live replica's report as old as by: what it

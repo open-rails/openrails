@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"testing"
@@ -418,8 +419,14 @@ func TestBillingPass(t *testing.T) {
 		defer unlock()
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
-		passes, err := fleet.InsertMany(t.Context(), []river.InsertManyParams{{Args: billingPass{}}, {Args: billingPass{}}})
-		require.NoError(t, err)
+		var passes [2]*rivertype.JobInsertResult
+		var errs [2]error
+		var queued sync.WaitGroup
+		for i := range passes {
+			queued.Go(func() { passes[i], errs[i] = fleet.Insert(t.Context(), billingPass{}, nil) })
+		}
+		queued.Wait()
+		require.NoError(t, errors.Join(errs[:]...))
 		require.Equal(t, passes[0].Job.ID, passes[1].Job.ID, "one pass")
 		require.Eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "it scans")
 		require.Equal(t, 1, blockedBy(t, a.world, holder))

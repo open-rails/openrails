@@ -69,6 +69,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		gate.unblock()
 		require.Error(t, <-done, "the buyer's connection must actually be lost")
 		a.clock.Advance(20 * time.Minute)
+		lapseClaims(t, a.world)
 		replacement := startWorkerProcess(t, a.world, p)
 		for _, old := range jobs.Jobs {
 			for range 2 {

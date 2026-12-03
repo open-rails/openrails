@@ -131,6 +131,7 @@ func TestOperationsHistory(t *testing.T) {
 		require.Equal(t, held.Attempts, orphaned.Attempts)
 
 		a.clock.Advance(20 * time.Minute)
+		lapseClaims(t, a.world)
 		startWorkerProcess(t, a.world, p)
 		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: running.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
