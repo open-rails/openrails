@@ -43,7 +43,7 @@ func ListProviderReads(r *httprequest.Request) {
 		}
 	}
 	q := r.State.DB.Gen(ctx)
-	rows, err := q.ProviderReadProgress(ctx, gen.ProviderReadProgressParams{MerchantID: id.UUID(), PspIds: ids, Since: now.Add(-time.Hour)})
+	rows, err := q.ProviderReadProgress(ctx, gen.ProviderReadProgressParams{MerchantID: id.UUID(), PspIds: ids})
 	if err != nil {
 		r.InternalError("list provider reads", err)
 		return

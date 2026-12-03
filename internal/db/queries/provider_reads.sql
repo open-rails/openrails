@@ -1,15 +1,16 @@
 -- name: ProviderReadProgress :many
 -- Each named PSP's catch-up: its imported subscriptions still waiting for a
--- read of its provider and those read (done_recently since since), and the
--- subscriptions whose reads are queued. A verification keeps its own pace and
--- is no catch-up.
+-- read of its provider and those read (done_recently in the last hour, on the
+-- database clock that stamps a record's updated_at), and the subscriptions
+-- whose reads are queued. A verification keeps its own pace and is no
+-- catch-up.
 SELECT p.id AS psp_id,
     (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
         AND r.kind = 'subscription' AND r.state IN ('awaiting_schedule', 'awaiting_read'))::bigint AS waiting,
     (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
         AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved'))::bigint AS done,
     (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved') AND r.updated_at >= sqlc.arg(since)::timestamptz)::bigint AS done_recently,
+        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved') AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently,
     (SELECT count(*) FROM billing.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id
         AND q.reasons <> '{unverified}')::bigint AS queued
 FROM billing.psps p
