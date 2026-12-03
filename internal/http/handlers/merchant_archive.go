@@ -3,12 +3,14 @@ package handlers
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/archivewire"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -52,13 +54,33 @@ func ExportBillingArchive(r *httprequest.Request) {
 	}
 }
 
+// ImportBillingArchive spools and verifies the whole upload before Restore
+// opens its transaction, so a slow client holds no lock.
 func ImportBillingArchive(r *httprequest.Request) {
 	mid, err := merchant.Require(r.Request.Context())
 	if err != nil || r.State == nil || r.State.DB == nil {
 		writeMerchantArchiveError(r, nil)
 		return
 	}
-	result, err := merchantarchive.Restore(r.Request.Context(), r.State.DB, mid, r.BodyWithIdleTimeout())
+	file, err := os.CreateTemp("", "openrails-billing-import-*")
+	if err != nil {
+		writeMerchantArchiveError(r, nil)
+		return
+	}
+	defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
+	if _, err := archivewire.CopyVerified(file, r.BodyWithIdleTimeout()); err != nil {
+		var disk *fs.PathError
+		if !errors.As(err, &disk) {
+			err = &merchantarchive.Error{Code: "invalid_artifact", Err: err}
+		}
+		writeMerchantArchiveError(r, err)
+		return
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		writeMerchantArchiveError(r, nil)
+		return
+	}
+	result, err := merchantarchive.Restore(r.Request.Context(), r.State.DB, mid, file)
 	if err != nil {
 		writeMerchantArchiveError(r, err)
 		return

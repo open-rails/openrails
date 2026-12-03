@@ -1298,6 +1298,11 @@
       "name": "An archive import that keeps sending is read past the listener's read timeout, while a peer that stops sending is cut off"
     },
     {
+      "id": "OR-J31-S23",
+      "journey": "J31",
+      "name": "An archive upload holds no merchant lock until the whole archive has arrived: the import spools and verifies it, then restores it in one transaction"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"

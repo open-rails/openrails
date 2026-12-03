@@ -850,6 +850,9 @@
     "OR-J31-S22": [
       "TestBillingArchive/OR-J31-S22/an-archive-import-that-keeps-sending-is-read-past-the-listeners-read-timeout"
     ],
+    "OR-J31-S23": [
+      "TestBillingArchive/OR-J31-S23/an-archive-upload-holds-no-merchant-lock-until-the-whole-archive-has-arrived"
+    ],
     "OR-J32-S01": [
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
     ],
