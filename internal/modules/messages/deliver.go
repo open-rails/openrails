@@ -136,29 +136,13 @@ func (s *Service) publish(ctx context.Context, eventID string, fact gen.GetNotic
 	if change.Withdrawn {
 		err = destination.Publisher.Withdraw(ctx, []notify.Withdrawal{{RecipientID: customer.String(), ID: id, Sequence: sequence}})
 	} else {
-		var contact identity.Contact
-		if s.Contacts != nil {
-			found, err := s.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
-			if err != nil {
-				return err
-			}
-			contact = found[customer]
-		}
-		data.NoticeKind = ""
-		m, err := s.compose(ctx, mid.UUID(), change.Kind, data, fact.OccurredAt, customer, identity.Contact{Name: contact.Name, Username: contact.Username})
-		if err != nil {
+		var publication notify.Publication
+		var ok bool
+		if publication, ok, err = s.publication(ctx, change.Kind, data, fact, customer); err != nil || !ok {
 			return err
 		}
-		brand, err := q.GetLiveMerchant(ctx, mid.UUID())
-		if err != nil {
-			return err
-		}
-		raw, err := json.Marshal(contentOf(m, brand.Slug))
-		if err != nil {
-			return err
-		}
-		err = destination.Publisher.Publish(ctx, []notify.Publication{{RecipientID: customer.String(), ID: id, Sequence: sequence,
-			Kind: Category(change.Kind), Data: raw, CreatedAt: fact.OccurredAt, ActionRequested: billing.CustomerNotificationActionRequested(change.Kind)}})
+		publication.ID, publication.Sequence = id, sequence
+		err = destination.Publisher.Publish(ctx, []notify.Publication{publication})
 	}
 	if errors.Is(err, notify.ErrInvalid) || errors.Is(err, notify.ErrConflict) {
 		if raised := incidents.RecordNoticeRefused(ctx, s.DB, s.Clock.Now(), incidents.NoticeRefused{
@@ -173,6 +157,42 @@ func (s *Service) publish(ctx context.Context, eventID string, fact gen.GetNotic
 			"event_type", change.Kind, "error", err)
 	}
 	return err
+}
+
+// publication is the fact's notice of kind to customer, its id and sequence
+// unset; false when its merchant is gone.
+func (s *Service) publication(ctx context.Context, kind string, data billing.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID) (notify.Publication, bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return notify.Publication{}, false, err
+	}
+	merchantRow, err := s.DB.Gen(ctx).GetLiveMerchant(ctx, mid.UUID())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return notify.Publication{}, false, nil
+	}
+	if err != nil {
+		return notify.Publication{}, false, err
+	}
+	var contact identity.Contact
+	if s.Contacts != nil {
+		found, err := s.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
+		if err != nil {
+			return notify.Publication{}, false, err
+		}
+		contact = found[customer]
+	}
+	data.NoticeKind = ""
+	// The greeting's name only: the destination knows where to reach them.
+	m, err := s.compose(ctx, mid.UUID(), kind, data, fact.OccurredAt, customer, identity.Contact{Name: contact.Name, Username: contact.Username})
+	if err != nil {
+		return notify.Publication{}, false, err
+	}
+	raw, err := json.Marshal(contentOf(m, merchantRow.Slug))
+	if err != nil {
+		return notify.Publication{}, false, err
+	}
+	return notify.Publication{RecipientID: customer.String(), Kind: Category(kind), Data: raw, CreatedAt: fact.OccurredAt,
+		ActionRequested: billing.CustomerNotificationActionRequested(kind)}, true, nil
 }
 
 // send sends the fact's message direct, once. It sends nothing for a
