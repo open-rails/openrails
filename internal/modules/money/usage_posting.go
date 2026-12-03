@@ -1165,12 +1165,18 @@ func (s *MoneyService) billUsageTx(ctx context.Context, q *gen.Queries, merchant
 func (s *MoneyService) issueDraft(ctx context.Context, q *gen.Queries, a *usageAccount, end time.Time, mode billMode) (bool, error) {
 	draft := *a.draft
 	due := usage.Due(draft)
-	if mode != billForced && due > 0 {
-		minimum, err := s.minimumInvoice(ctx, q, a)
-		if err != nil {
-			return false, err
+	if mode != billForced {
+		// A period that cost nothing bills nothing: its draft carries, as one
+		// whose due is below the minimum invoice does.
+		carry := draft.Total == 0
+		if !carry && due > 0 {
+			minimum, err := s.minimumInvoice(ctx, q, a)
+			if err != nil {
+				return false, err
+			}
+			carry = due < minimum
 		}
-		if due < minimum {
+		if carry {
 			if mode == billEarly {
 				return false, nil
 			}
