@@ -9,7 +9,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -76,12 +75,13 @@ func dateCustomer(ctx context.Context, q *gen.Queries, merchantID, subscriptionI
 
 // applyPendingImportEnd applies what a book recorded of the subscription's
 // end while it was live, now that its provider ended it: the reason where the
-// end states none (models.CancelType.Reasoned), else only the feedback and
-// decision date it lacks. A chargeback keeps its own. The end's own write
-// applies it first (applyBookPendingEnd); this spends it, and settles an end written another way.
+// end states none (models.CancelType.Reasoned), else only a decision date it
+// lacks. A chargeback keeps its own. The end's own write applies it first
+// (applyBookPendingEnd); this spends it, and settles an end written another
+// way.
 func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID) error {
 	_, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID, Note: models.ProviderConfirmedNote})
+		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID})
 	})
 	return err
 }

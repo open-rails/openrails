@@ -372,10 +372,7 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
     await page.evaluate(() => window.fixture.upgradePrice)
   )
   const canceled = await page.evaluate(
-    (id) =>
-      window.billing.cancelSubscription(id, {
-        reason: "Customer pauses the next renewal",
-      }),
+    (id) => window.billing.cancelSubscription(id),
     subscriptionID
   )
   expect(canceled.status).toBe("canceled")

@@ -771,7 +771,6 @@ export type CustomerAmount = {
 }
 
 export type CustomerCancelSubscriptionParams = {
-  reason?: string
   revoke_on_chain?: boolean
   signature?: string
 }
@@ -920,7 +919,6 @@ export type DeclaredEnd = {
   at?: string
   canceled_at?: string
   cancel_type?: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user"
-  feedback?: string
 }
 
 export type DeclaredPSPCustomer = {
@@ -2774,7 +2772,6 @@ export type Subscription = {
   current_period_ends_at: string | null
   canceled_at: string | null
   cancel_type: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user" | null
-  cancel_feedback: string | null
   resumable: boolean
   cancel_scheduled: boolean
   cancel_mode: string

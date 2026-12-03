@@ -23,7 +23,7 @@ import (
 func TestUnarmedCancels(t *testing.T) {
 	customerCancel := func(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) billing.Subscription {
 		t.Helper()
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Moving on from it"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
@@ -148,7 +148,7 @@ func TestUnarmedCancels(t *testing.T) {
 				page, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, page.Items, 1)
-				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+page.Items[0].ID.String()+"/cancel", tokens[i], map[string]any{"reason": "Stop renewing"})
+				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+page.Items[0].ID.String()+"/cancel", tokens[i], map[string]any{})
 				require.Equal(t, http.StatusOK, status, string(raw))
 			}
 			acceptedCancel(t, a, sub.ID)
@@ -192,7 +192,7 @@ func TestUnarmedCancels(t *testing.T) {
 			alice := member(customerOf(a.alice), 0)
 			for i, customer := range customers {
 				sub := member(customer, i+1)
-				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", tokens[i], map[string]any{"reason": "Stop renewing"})
+				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", tokens[i], map[string]any{})
 				require.Equal(t, http.StatusOK, status, string(raw))
 			}
 			acceptedCancel(t, a, alice)

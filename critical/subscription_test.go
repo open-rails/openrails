@@ -117,7 +117,7 @@ func TestSubscriptions(t *testing.T) {
 		renewing := mrr()
 		require.Positive(t, renewing)
 		end := *sub.CurrentPeriodEndsAt
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Customer pauses renewal"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))

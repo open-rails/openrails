@@ -513,7 +513,7 @@ type BillingImportRecord struct {
 	ManualCustomerID *uuid.UUID
 	// The provider price the merchant picked for a roster subscription whose provider names no plan (CCBill).
 	ManualPriceID *uuid.UUID
-	// A book's end reason and feedback, held while a provider read keeps the subscription live. When its provider ends it, the reason applies where the end states none (provider, unknown) and the feedback where it has none, never to a chargeback; any other cancel that says why drops it.
+	// A book's end reason and decision date, held while a provider read keeps the subscription live. When its provider ends it, both apply where the end states no reason (provider, unknown) and the date alone where the end has none, never to a chargeback; any other cancel that says why drops it.
 	PendingEnd []byte
 	// Evidence time of the latest applied declaration of a subscription.
 	AppliedAsOf *time.Time
@@ -1547,7 +1547,6 @@ type BillingSubscription struct {
 	CanceledAt *time.Time
 	// Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).
 	CancelType      *string
-	CancelFeedback  *string
 	GatewayResponse []byte
 	CreatedAt       time.Time
 	UpdatedAt       time.Time

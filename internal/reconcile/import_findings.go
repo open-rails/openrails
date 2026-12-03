@@ -87,7 +87,7 @@ func raiseImportRecord(ctx context.Context, q *gen.Queries, merchantID, psp uuid
 // ImportConflict records an imported subscription on the PSP that a book
 // ends while a read holds it live.
 func ImportConflict(ctx context.Context, q *gen.Queries, merchantID, psp, subscription uuid.UUID, why string) error {
-	action := "The host's book ends imported subscriptions that OpenRails holds live from their provider's read. Check them at the provider: end them there if the customers left (the book's reasons and feedback then apply), or correct the host's book."
+	action := "The host's book ends imported subscriptions that OpenRails holds live from their provider's read. Check them at the provider: end them there if the customers left (the book's reasons then apply), or correct the host's book."
 	return raiseImportRecord(ctx, q, merchantID, psp, FindingImportConflict, causeLiveRead, subscription, why, action)
 }
 

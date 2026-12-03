@@ -411,6 +411,8 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 
 // CancelSubscriptionForCustomer is the customer's own cancel at the
 // period's end. Destructive arming and the card-removal budget never refuse it.
+// reason is the system's, kept on the cancel decision; the customer's own
+// cancel has none.
 func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer billing.CustomerID, sub *models.Subscription, reason string) error {
 	if sub == nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
 		return subscriptions.ErrSubscriptionNotFound

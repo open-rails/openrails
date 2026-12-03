@@ -270,8 +270,9 @@ func subscriptionsOf(responses []*CustomerSubscriptionResponse) []*models.Subscr
 
 // CancelCustomerSubscription cancels the member's named subscription at period
 // end: access stays to the paid period end and a provider schedule is deleted
-// through its durable intent before the next billing.
-func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Context, userID string, subscriptionID uuid.UUID, feedback string) error {
+// through its durable intent before the next billing. reason is the system's,
+// kept on the cancel decision.
+func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Context, userID string, subscriptionID uuid.UUID, reason string) error {
 	subscription, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -297,7 +298,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 				}
 				return err
 			}
-			_, err := lifecycle.CancelMembershipTx(ctx, db.NewWithPgxTx(s.Log, tx), &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: models.CancelTypeUser, CancelFeedback: &feedback, RefuseOwnedRenewal: true, Requested: true})
+			_, err := lifecycle.CancelMembershipTx(ctx, db.NewWithPgxTx(s.Log, tx), &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: models.CancelTypeUser, Reason: &reason, RefuseOwnedRenewal: true, Requested: true})
 			return err
 		})
 		if held != nil {
@@ -385,9 +386,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if _, err := Transition(locked, lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}, now); err != nil {
 			return fmt.Errorf("cancel subscription %s: %w", locked.ID, err)
 		}
-		if feedback != "" {
-			locked.CancelFeedback = &feedback
-		}
+		locked.SetCancelReason(reason)
 		locked.DeletionScheduledAt = subscription.DeletionScheduledAt
 		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, locked, now); err != nil {
 			return fmt.Errorf("failed to update subscription status: %w", err)

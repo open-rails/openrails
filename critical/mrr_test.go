@@ -173,7 +173,7 @@ func buyMRRPlan(t *testing.T, a *authorityWorld, provider *providerLedger, price
 // customerCancel is alice canceling sub at the end of its period.
 func customerCancel(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Customer stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.String()+"/cancel", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 }
 

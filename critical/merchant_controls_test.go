@@ -116,7 +116,7 @@ func canceledNMIMemberships(t *testing.T, a *authorityWorld, p *nmiJournal) (tim
 		sub   billing.SubscriptionID
 		token string
 	}{{sub.ID, a.aliceToken}, {bobs.Items[0].ID, a.bobToken}} {
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+cancel.sub.String()+"/cancel", cancel.token, map[string]any{"reason": "Stop renewing"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+cancel.sub.String()+"/cancel", cancel.token, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 	}
 	return sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin), []string{*sub.RailSubscriptionID, *bobs.Items[0].RailSubscriptionID}
@@ -503,7 +503,7 @@ func TestMerchantControls(t *testing.T) {
 		a, p := newNMIWorld(t)
 		sub := nmiMembershipOn(t, a, p, catalog.Value(168))
 		schedule := *sub.RailSubscriptionID
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Moving on from it"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		// The book was armed in another schema: this one is a copy.
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" SET schema_oid = 0")

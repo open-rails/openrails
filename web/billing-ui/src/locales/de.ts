@@ -178,10 +178,6 @@ export const de: BillingUiMessageBundle = {
       "Auch auf der Blockchain kündigen (erfordert Wallet-Signatur und Netzwerkgebühr).",
     solanaDescription:
       "Deine Wallet signiert eine On-Chain-Kündigung. Bereits gekaufter Zugriff bleibt bestehen.",
-    reasonLabel: "Warum kündigst du?",
-    reasonPlaceholder: "Dein Feedback hilft uns, besser zu werden.",
-    reasonHint: "{count}/{max}",
-    reasonTooShort: "Gib mindestens {min} Zeichen ein.",
     keep: "Abonnement behalten",
     confirm: "Abonnement kündigen",
     confirmWallet: "Mit Wallet signieren",

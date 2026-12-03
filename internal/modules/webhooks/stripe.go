@@ -1187,14 +1187,14 @@ func (s *StripeWebhookService) keepForCharge(ctx context.Context, psp uuid.UUID,
 // endDisputedCharge ends what a charged-back charge paid for: its
 // subscriptions at once with their access and a one-off's access. Its card is
 // blocked by the chargeback's response, under its gates.
-func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *models.Payment, feedback func(*models.Subscription) string) error {
+func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *models.Payment, why func(*models.Subscription) string) error {
 	if s.SubscriptionLifecycleService != nil && s.DB != nil {
 		subscriptionIDs, err := paymentSubscriptionIDs(ctx, s.DB, original.ID)
 		if err != nil {
 			return err
 		}
 		for _, subscriptionID := range subscriptionIDs {
-			if err := revokeStripeMembership(ctx, s.DB, s.SubscriptionLifecycleService, subscriptionID, models.CancelTypeChargeback, feedback, nil); err != nil {
+			if err := revokeStripeMembership(ctx, s.DB, s.SubscriptionLifecycleService, subscriptionID, models.CancelTypeChargeback, why, nil); err != nil {
 				return fmt.Errorf("cancel subscription after stripe dispute: %w", err)
 			}
 		}

@@ -216,7 +216,7 @@ func TestBlocks(t *testing.T) {
 		a, p := newNMIWorld(t)
 		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
 		schedule := *sub.RailSubscriptionID
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop renewing"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
 

@@ -164,9 +164,6 @@ export class WalletRejectedError extends Error {
   }
 }
 
-export const CANCEL_REASON_MIN = 4
-export const CANCEL_REASON_MAX = 500
-
 /** A next action the customer's wallet completes. */
 export const isWalletAction = (next: NextAction | null | undefined): boolean =>
   next?.type === "solana_sign_transactions" && !!next.transactions?.length
@@ -578,7 +575,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
      */
     cancelSubscription(
       subscriptionId: string,
-      input: { reason: string; revokeOnChain?: boolean; signature?: string }
+      input: { revokeOnChain?: boolean; signature?: string } = {}
     ): Promise<Subscription> {
       return json(
         subscriptionSchema,
@@ -586,7 +583,6 @@ export function createBillingClient(options: BillingClientOptions = {}) {
         {
           method: "POST",
           body: {
-            reason: input.reason.trim(),
             revoke_on_chain: input.revokeOnChain,
             signature: input.signature,
           } satisfies wire.CustomerCancelSubscriptionParams,

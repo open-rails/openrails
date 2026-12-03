@@ -144,7 +144,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 	t.Run("OR-J17-S05/cancel-after-paid-boundary-has-no-resume-or-new-charge", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Hour)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Cancel after purchased access ended"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
@@ -168,9 +168,9 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		due := *sub.CurrentPeriodEndsAt
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		cancel := func(reason string) {
+		cancel := func() {
 			t.Helper()
-			status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": reason})
+			status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var canceled billing.Subscription
 			require.NoError(t, json.Unmarshal(raw, &canceled))
@@ -179,7 +179,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			require.Equal(t, due, *canceled.CurrentPeriodEndsAt)
 		}
 		a.clock.Advance(4 * 24 * time.Hour)
-		cancel("Pause renewal")
+		cancel()
 		a.clock.Advance(time.Hour)
 		status, raw := a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -193,7 +193,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.True(t, held.Entitlements["nmi:member"], "renewal grace returns at the paid boundary")
 		resumedAt := a.clock.Now()
 		a.clock.Advance(time.Hour)
-		cancel("Pause renewal again")
+		cancel()
 		for _, sample := range []struct {
 			at      time.Time
 			allowed bool
@@ -211,7 +211,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		armDestructive(t, a, true)
 		fleet := startFleet(t, a.world)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond,
 			"the cancel reaches Stripe")
@@ -256,7 +256,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		a, accounts, sub := stripeMembership(t, func(w *world) { w.posture = "readonly" })
 		stripe := accounts.accounts["sk_test_old"].core
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
@@ -282,7 +282,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		t.Cleanup(held.Release)
 		fleet := startFleet(t, a.world)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		select {
 		case <-held.Arrived():
@@ -322,7 +322,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		path := "/v1/me/subscriptions/" + sub.ID.String()
 		cancel := func() {
 			t.Helper()
-			status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+			status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}
 		cancel()
@@ -359,7 +359,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		stripe := accounts.accounts["sk_test_old"].core
 		remote := *sub.RailSubscriptionID
 		fleet := startFleet(t, a.world)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		subscriptionState(t, a, sub.ID, "canceled")
 		// A Stripe notice converges the subscription while its cancel waits for
@@ -398,7 +398,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			status, raw := a.request(t, http.MethodPost, path+"/"+action, a.aliceToken, body)
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}
-		cancel := func() { request("cancel", map[string]any{"reason": "Taking a break from it"}) }
+		cancel := func() { request("cancel", map[string]any{}) }
 		atStripe := func(want bool, why string) {
 			t.Helper()
 			require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == want }, 20*time.Second, 20*time.Millisecond, why)
@@ -484,7 +484,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 	t.Run("OR-J17-S22/a-customers-cancel-of-a-past-due-stripe-subscription-ends-it-at-stripe-and-is-not-resumable", func(t *testing.T) {
 		tw, sub, remote, end, _ := pastDueStripeMember(t)
 		path := "/v1/me/subscriptions/" + sub.String()
-		status, raw := tw.request(t, http.MethodPost, path+"/cancel", tw.aliceToken, map[string]any{"reason": "Customer stops renewing"})
+		status, raw := tw.request(t, http.MethodPost, path+"/cancel", tw.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
@@ -533,7 +533,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		// Stripe failed a payment OpenRails has not heard of: the row is active.
 		stripe.SetSubscriptionStatus(remote, "past_due", true)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
-		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))

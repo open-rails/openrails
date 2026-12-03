@@ -38,7 +38,7 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 		Quantity: CloneQuantity(sub.Quantity),
 		PSPID:    billing.PSPID(sub.PspID), Rail: billing.Rail(sub.Rail), RailSubscriptionID: normalize.OptionalString(sub.RailSubscriptionID), Status: billing.SubscriptionStatus(sub.Status),
 		StartedAt: sub.StartedAt, EndedAt: sub.EndedAt, CurrentPeriodStartsAt: sub.CurrentPeriodStartsAt, CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt,
-		CanceledAt: sub.CanceledAt, CancelFeedback: sub.CancelFeedback, CreatedAt: sub.CreatedAt, UpdatedAt: sub.UpdatedAt,
+		CanceledAt: sub.CanceledAt, CreatedAt: sub.CreatedAt, UpdatedAt: sub.UpdatedAt,
 		PaymentMethodID: (*billing.PaymentMethodID)(sub.PaymentMethodID),
 		Resumable:       Resumable(sub, now), CancelScheduled: CancelScheduled(sub, now), CancelMode: string(CancelModeFor(sub, now)),
 		CancelPortalURL: CancelPortalURL(sub, now),

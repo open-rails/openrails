@@ -1475,7 +1475,6 @@ export const billingAdminMessages = {
   "At renewal": "At renewal",
   "Card deadline": "Card deadline",
   "Final retry": "Final retry",
-  "Member's feedback": "Member's feedback",
   "By the member": "By the member",
   "By you": "By you",
   "At its provider, no reason given": "At its provider, no reason given",

@@ -443,7 +443,6 @@ func (s *StripeConvergeService) mirrorPortalResume(ctx context.Context, txdb *db
 	if err != nil || len(effects) == 0 {
 		return err
 	}
-	sub.CancelFeedback = nil
 	if err := subscriptions.NewSubscriptionRepo(txdb).UpdateAt(ctx, sub, now); err != nil {
 		return fmt.Errorf("stripe converge: write resume: %w", err)
 	}

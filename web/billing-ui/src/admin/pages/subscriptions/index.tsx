@@ -213,7 +213,6 @@ export function SubscriptionsPage() {
           "period_ends_at",
           "ended_at",
           "canceled_at",
-          "cancel_feedback",
           "rail",
           "psp",
         ],
@@ -236,7 +235,6 @@ export function SubscriptionsPage() {
           r.current_period_ends_at,
           r.ended_at,
           r.canceled_at,
-          r.cancel_feedback,
           r.rail,
           pspKey.get(r.psp_id) ?? r.psp_id,
         ])

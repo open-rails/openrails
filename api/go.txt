@@ -2161,7 +2161,6 @@ pkg openrails/billing, type DeclaredEnd struct
 pkg openrails/billing, type DeclaredEnd struct, At time.Time `json:"at,omitzero"`
 pkg openrails/billing, type DeclaredEnd struct, CancelType CancelType `json:"cancel_type,omitempty"`
 pkg openrails/billing, type DeclaredEnd struct, CanceledAt *time.Time `json:"canceled_at,omitempty"`
-pkg openrails/billing, type DeclaredEnd struct, Feedback string `json:"feedback,omitempty"`
 pkg openrails/billing, type DeclaredPSPCustomer struct
 pkg openrails/billing, type DeclaredPSPCustomer struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredPSPCustomer struct, PSP PSPRef `json:"psp,omitzero"`
@@ -4191,7 +4190,6 @@ pkg openrails/billing, type StopRunningChargeParams struct
 pkg openrails/billing, type StopRunningChargeParams struct, StoppedAt *time.Time `json:"stopped_at,omitempty"`
 pkg openrails/billing, type Subscription struct
 pkg openrails/billing, type Subscription struct, Access *SubscriptionAccess `json:"access,omitempty"`
-pkg openrails/billing, type Subscription struct, CancelFeedback *string `json:"cancel_feedback"`
 pkg openrails/billing, type Subscription struct, CancelMode string `json:"cancel_mode"`
 pkg openrails/billing, type Subscription struct, CancelPortalURL *string `json:"cancel_portal_url,omitempty"`
 pkg openrails/billing, type Subscription struct, CancelScheduled bool `json:"cancel_scheduled"`

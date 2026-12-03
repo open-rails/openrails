@@ -104,7 +104,7 @@ products:
 		require.Equal(t, 1, preview.Blocked)
 		require.Equal(t, 0, preview.Scheduled)
 
-		status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+subID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Pause renewal"})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+subID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		resumed, err := a.alpha.ResumeSubscription(t.Context(), subID)
 		require.NoError(t, err)

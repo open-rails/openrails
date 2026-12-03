@@ -243,7 +243,7 @@ func TestCancellationCustody(t *testing.T) {
 			t.Fatal("renewal did not reach the provider acceptance boundary")
 		}
 		require.Len(t, p.effects(t), 2, "the original purchase and admitted renewal have actually debited")
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Cancel during accepted payment"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		pending, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -313,11 +313,11 @@ func TestCancellationCustody(t *testing.T) {
 				require.NoError(t, holder.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&pid))
 				canceled := make(chan error, 1)
 				go func() {
-					path, token := "/v1/me/subscriptions/", a.aliceToken
+					path, token, body := "/v1/me/subscriptions/", a.aliceToken, map[string]any{}
 					if admin {
-						path, token = "/v1/admin/subscriptions/", a.alphaKey.Secret
+						path, token, body = "/v1/admin/subscriptions/", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"}
 					}
-					status, raw, err := a.doWith(t.Context(), a.server.Client(), http.MethodPost, path+sub.ID.String()+"/cancel", token, map[string]any{"reason": "Stop future renewals"})
+					status, raw, err := a.doWith(t.Context(), a.server.Client(), http.MethodPost, path+sub.ID.String()+"/cancel", token, body)
 					if err == nil && status != http.StatusOK {
 						err = fmt.Errorf("cancel status %d: %s", status, raw)
 					}
@@ -373,11 +373,11 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				accepted, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 				require.NoError(t, err)
 				a.clock.Advance(tc.delay)
-				path, token := "/v1/me/subscriptions/", a.aliceToken
+				path, token, body := "/v1/me/subscriptions/", a.aliceToken, map[string]any{}
 				if tc.admin {
-					path, token = "/v1/admin/subscriptions/", a.alphaKey.Secret
+					path, token, body = "/v1/admin/subscriptions/", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"}
 				}
-				status, raw := a.request(t, http.MethodPost, path+sub.ID.String()+"/cancel", token, map[string]any{"reason": "Stop future renewals"})
+				status, raw := a.request(t, http.MethodPost, path+sub.ID.String()+"/cancel", token, body)
 				require.Equal(t, http.StatusOK, status, string(raw))
 				canceled := subscriptionState(t, a, sub.ID, "canceled")
 				rt := embedded.Graph(a.engine).Runtime
@@ -406,7 +406,6 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, end, *current.EndedAt)
 				require.Equal(t, canceled.CanceledAt, current.CanceledAt)
 				require.Equal(t, canceled.CancelType, current.CancelType)
-				require.Equal(t, canceled.CancelFeedback, current.CancelFeedback)
 				require.Nil(t, current.Dunning)
 				access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 				require.NoError(t, err)
@@ -465,7 +464,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				accepted, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 				require.NoError(t, err)
-				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop future renewals"})
+				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 				require.Equal(t, http.StatusOK, status, string(raw))
 				canceled := subscriptionState(t, a, sub.ID, "canceled")
 				a.clock.Advance(time.Hour)
@@ -481,7 +480,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				replacementState := "active"
 				if slot == "canceled-replacement" {
 					// A canceled replacement paid through now still holds the slot.
-					status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+replacement.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop this one too"})
+					status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+replacement.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 					require.Equal(t, http.StatusOK, status, string(raw))
 					replacementState = "canceled"
 					replacement = subscriptionState(t, a, replacement.ID, replacementState)
@@ -534,7 +533,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 			accepted, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 			require.NoError(t, err)
-			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop future renewals"})
+			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			subscriptionState(t, a, sub.ID, "canceled")
 			// An open checkout of the same product holds nothing until its
@@ -665,7 +664,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				accepted, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 				require.NoError(t, err)
-				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop future renewals"})
+				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 				require.Equal(t, http.StatusOK, status, string(raw))
 				p.core.QueryUnavailable(false)
 				rt := embedded.Graph(a.engine).Runtime

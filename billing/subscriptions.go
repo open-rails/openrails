@@ -167,7 +167,6 @@ type Subscription struct {
 	CurrentPeriodEndsAt   *time.Time      `json:"current_period_ends_at"`
 	CanceledAt            *time.Time      `json:"canceled_at"`
 	CancelType            *CancelType     `json:"cancel_type"`
-	CancelFeedback        *string         `json:"cancel_feedback"`
 	Resumable             bool            `json:"resumable"`
 	CancelScheduled       bool            `json:"cancel_scheduled"`
 	CancelMode            string          `json:"cancel_mode"`

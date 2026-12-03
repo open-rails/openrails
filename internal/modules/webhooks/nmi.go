@@ -941,7 +941,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 				if reasonDisplay == "" {
 					reasonDisplay = strings.TrimSpace(cb.Reason)
 				}
-				feedback := fmt.Sprintf(
+				reason := fmt.Sprintf(
 					"CHARGEBACK: %s (Code: %s, Dispute: %s)",
 					reasonDisplay,
 					reasonCodeDisplay,
@@ -954,7 +954,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 					Rail:           &proc,
 					SubscriptionID: &subscriptionID,
 					CancelType:     models.CancelTypeChargeback,
-					Reason:         &feedback,
+					Reason:         &reason,
 				}
 				if subProcID != "" {
 					params.RailSubscriptionID = &subProcID

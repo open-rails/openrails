@@ -54,7 +54,7 @@ func committedMRR(t *testing.T) {
 	mark()
 	customerCancel(t, a, a1.ID)
 	mark()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+b.ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "Bob stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+b.ID.String()+"/cancel", a.bobToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	mark()
 	changed, err := a.alpha.ChangeSubscription(t.Context(), "cmrr-downgrade", h.ID, billing.ChangeSubscriptionParams{PriceID: &low.ID, Reason: "Customer asked for the smaller plan"})
@@ -105,7 +105,7 @@ func expectedRenewals(t *testing.T) {
 	carolToken, daveToken, erinToken := signIn(t, a.auth, carol).AccessToken, signIn(t, a.auth, dave).AccessToken, signIn(t, a.auth, erin).AccessToken
 	cancel := func(token string, sub *billing.Subscription) {
 		t.Helper()
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", token, map[string]any{"reason": "stops renewing"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", token, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 	}
 	alice := buyCard(t, a, p, a.aliceToken, plan, "forecast-alice", "1111")

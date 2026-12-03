@@ -471,7 +471,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		existingPendingSub.StartedAt = &periodStartsAt
 		existingPendingSub.CanceledAt = nil
 		existingPendingSub.CancelType = nil
-		existingPendingSub.CancelFeedback = nil
 		existingPendingSub.EndedAt = nil
 		existingPendingSub.MarkLifecycleDecision(lifecycle.Name(lifecycle.InitialPaid{}))
 
@@ -1237,7 +1236,6 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 		if _, err := Transition(subscription, lifecycle.Resume{At: now}, now); err != nil {
 			return fmt.Errorf("resume membership %s: %w", subscription.ID, err)
 		}
-		subscription.CancelFeedback = nil
 		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
 			return fmt.Errorf("resume membership: update subscription: %w", err)
 		}
@@ -1323,7 +1321,6 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		}
 		subscription.CurrentPeriodStartsAt = periodStartsAt
 		subscription.CurrentPeriodEndsAt = &periodEndsAt
-		subscription.CancelFeedback = nil
 		subscription.ClearRetrySchedule()
 
 		if err := subService.Update(ctx, subscription); err != nil {
@@ -1370,8 +1367,7 @@ func (s *SubscriptionLifecycleService) CancelMembership(ctx context.Context, par
 	if params.SubscriptionID != nil {
 		subID = params.SubscriptionID.String()
 	}
-	cancelFeedback := normalize.FromPtr(params.CancelFeedback)
-	s.Log.DebugContext(ctx, "Starting membership cancellation flow", "subscription_id", subID, "rail", procName, "rail_subscription_id", procSub, "cancel_type", params.CancelType, "revoke_access_immediately", params.RevokeAccess, "cancel_feedback_provided", cancelFeedback != "")
+	s.Log.DebugContext(ctx, "Starting membership cancellation flow", "subscription_id", subID, "rail", procName, "rail_subscription_id", procSub, "cancel_type", params.CancelType, "revoke_access_immediately", params.RevokeAccess)
 
 	var result *CancelMembershipTxResult
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1499,7 +1495,6 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	if err := s.ApplyLocalCancellation(ctx, txDB, subscription, LocalCancellation{
 		EndedAt:       endAt,
 		CancelType:    params.CancelType,
-		Feedback:      params.CancelFeedback,
 		Reason:        params.Reason,
 		RevokeReason:  revokeReason,
 		RevokeAsOf:    now,
@@ -1574,7 +1569,6 @@ type CancelMembershipTxResult struct {
 type LocalCancellation struct {
 	EndedAt       time.Time                 // subscriptions.ended_at
 	CancelType    models.CancelType         // subscriptions.cancel_type
-	Feedback      *string                   // subscriptions.cancel_feedback: the customer's words
 	Reason        *string                   // a staff or system reason, on the cancel decision
 	RevokeReason  models.AccessRevokeReason // entitlement revoke_reason (used only when RevokeSources non-empty)
 	RevokeAsOf    time.Time                 // instant entitlements are revoked as-of (converge-not-replay)
@@ -1622,9 +1616,6 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	cancelType := c.CancelType
 	sub.EndedAt = &endedAt
 	sub.CancelType = &cancelType
-	if c.Feedback != nil {
-		sub.CancelFeedback = c.Feedback
-	}
 	sub.SetCancelReason(normalize.FromPtr(c.Reason))
 	if !wasCanceled {
 		sub.CanceledAt = &canceledAt

@@ -3320,7 +3320,7 @@
     {
       "id": "OR-J42-S60",
       "journey": "J42",
-      "name": "A cancel, a resume and a cancel keep both decisions in the MRR log, each with its own type, reason and who made it; a staff reason stays off the customer's feedback and cancellations count both"
+      "name": "A cancel, a resume and a cancel keep both decisions in the MRR log, each with its own type, reason and who made it; the customer's own cancel records no reason and cancellations count both"
     },
     {
       "id": "OR-J42-S61",
@@ -5945,12 +5945,12 @@
     {
       "id": "OR-J61-S02",
       "journey": "J61",
-      "name": "A book posted again creates what is new and fills in why a member left and their feedback, but never moves an end a read of the provider settled"
+      "name": "A book posted again creates what is new and fills in why a member left, but never moves an end a read of the provider settled"
     },
     {
       "id": "OR-J61-S03",
       "journey": "J61",
-      "name": "A book's end lands its cancel type, the customer's feedback verbatim and the decision date on the subscription and its cancellation; a reason or feedback the source did not record stays unknown"
+      "name": "A book's end lands its cancel type and the decision date on the subscription and its cancellation; a reason or date the source did not record stays unknown"
     },
     {
       "id": "OR-J61-S04",
@@ -6040,12 +6040,12 @@
     {
       "id": "OR-J61-S21",
       "journey": "J61",
-      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: no cancel but the provider's own end takes a pending end"
+      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason: no cancel but the provider's own end takes a pending end"
     },
     {
       "id": "OR-J61-S22",
       "journey": "J61",
-      "name": "A CCBill end the refresh reads keeps the member's reason and feedback from the book: a rebill that simply stopped (unknown) takes the book's user reason and feedback, and CCBill's dated member cancel (user) keeps its reason and takes the book's feedback"
+      "name": "A CCBill end the refresh reads keeps the member's reason from the book: a rebill that simply stopped (unknown) takes the book's user reason, and CCBill's dated member cancel (user) keeps its own"
     },
     {
       "id": "OR-J04-S99",
@@ -6370,7 +6370,7 @@
     {
       "id": "OR-J61-S38",
       "journey": "J61",
-      "name": "A book older than a subscription's latest applied declaration moves no end and ends nothing: it fills only the reason, feedback and decision date that declaration left unrecorded, keeps its end of a live row pending for its provider's end without a conflict, changes nothing when replayed, and a newer book still replaces what the book owns"
+      "name": "A book older than a subscription's latest applied declaration moves no end and ends nothing: it fills only the reason and decision date that declaration left unrecorded, keeps its end of a live row pending for its provider's end without a conflict, changes nothing when replayed, and a newer book still replaces what the book owns"
     },
     {
       "id": "OR-J38-S102",

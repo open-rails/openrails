@@ -890,7 +890,7 @@ func TestCustomerMessages(t *testing.T) {
 		t.Run("the-customer-canceled", func(t *testing.T) {
 			mail := &alertMailbox{}
 			a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Moving on"})
+			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			liveMoney(t, a.world)
 			startFleet(t, a.world)

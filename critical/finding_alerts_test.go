@@ -407,7 +407,7 @@ func TestFindingAlerts(t *testing.T) {
 			subs = append(subs, sub)
 		}
 		cancel := func(i int) (int, []byte) {
-			return a.request(t, http.MethodPost, "/v1/me/subscriptions/"+subs[i].ID.String()+"/cancel", tokens[i], map[string]any{"reason": "Stop renewing"})
+			return a.request(t, http.MethodPost, "/v1/me/subscriptions/"+subs[i].ID.String()+"/cancel", tokens[i], map[string]any{})
 		}
 		for i := range 6 {
 			code, raw := cancel(i)

@@ -335,7 +335,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 				a.clock.Advance(waiting.Dunning.FinalRetryAt.Sub(a.clock.Now()) + time.Microsecond)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 			} else {
-				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop renewal after the failed charge"})
+				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 				require.Equal(t, http.StatusOK, status, string(raw))
 			}
 			subscriptionState(t, a, sub.ID, "canceled")

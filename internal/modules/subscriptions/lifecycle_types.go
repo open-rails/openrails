@@ -171,11 +171,9 @@ type CancelMembershipParams struct {
 	Rail               *models.Rail
 	RailSubscriptionID *string
 	CancelType         models.CancelType
-	// CancelFeedback is the customer's own words; Reason a staff member's or
-	// the system's, kept on the cancel decision.
-	CancelFeedback *string
-	Reason         *string
-	RevokeAccess   bool
+	// Reason is a staff member's or the system's, kept on the cancel decision.
+	Reason       *string
+	RevokeAccess bool
 	// EndedReason is the premium_ended fact's reason; empty is CancelType's.
 	EndedReason PremiumEndReason
 	// RefuseOwnedRenewal refuses a customer or merchant cancel while a Solana
@@ -197,12 +195,12 @@ func RenewalFailureID(sub *models.Subscription, cause string) uuid.UUID {
 	return uuidutil.DerivedV7(at, sub.ID, key)
 }
 
-// CancelIssuerDeferred is the cancel feedback of a case the issuer's advice
+// CancelIssuerDeferred is the cancel reason of a case the issuer's advice
 // kept deferring until the next renewal: not paid, rather than a card that
 // failed.
 const CancelIssuerDeferred = "issuer_deferred"
 
-// CancelResumeCutoff is the cancel feedback of a subscription whose renewal
+// CancelResumeCutoff is the cancel reason of a subscription whose renewal
 // missed during a pause was found unpaid more than six months after its last
 // paid period began: it ends unpaid, never charged.
 const CancelResumeCutoff = "unpaid_past_resume_cutoff"

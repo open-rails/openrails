@@ -363,11 +363,6 @@ func cancelResumeCancelKeepsBoth(t *testing.T) {
 	require.Equal(t, "merchant", second.CancelType)
 	require.Equal(t, reason, second.Reason)
 	require.NotEqual(t, first.Actor, second.Actor)
-	current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-	require.NoError(t, err)
-	if current.CancelFeedback != nil {
-		require.NotEqual(t, reason, *current.CancelFeedback, "a staff reason stays off the customer's feedback")
-	}
 	counts := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cancellations"}, By: []string{"reversed"},
 		Range: &billing.MetricsRange{From: began.Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Add(time.Second).Format(time.RFC3339)}}), "reversed", "cancellations")
 	require.Equal(t, map[string]int64{"true": 1, "false": 1}, counts, "both decisions count, the first reversed")

@@ -371,11 +371,11 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			cur.GraceEndsAt = &grace
 		}
 		if cur.Status == models.StatusCanceled && before.Status != lifecycle.Canceled {
-			feedback := models.ProviderConfirmedNote + d.Reason
+			reason := models.ProviderConfirmedNote + d.Reason
 			if d.Certainty == collection.CertaintyResumeCutoff {
-				feedback = subscriptions.CancelResumeCutoff
+				reason = subscriptions.CancelResumeCutoff
 			}
-			cur.SetCancelReason(feedback)
+			cur.SetCancelReason(reason)
 			// The cancel was decided when the provider says, not when it was read.
 			if at := d.ProviderCanceledAt; at != nil && cur.CanceledAt != nil && at.Before(*cur.CanceledAt) {
 				decided := at.UTC()

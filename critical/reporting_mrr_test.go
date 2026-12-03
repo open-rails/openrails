@@ -500,7 +500,7 @@ func recurringMeasures(t *testing.T) {
 	}
 
 	// Bob's cancel at period end schedules its churn; the resume takes it back.
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+back.ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "Bob stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+back.ID.String()+"/cancel", a.bobToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	ahead := &billing.MetricsRange{From: a.clock.Now().Format(time.RFC3339), To: back.CurrentPeriodEndsAt.Add(time.Second).Format(time.RFC3339)}
 	scheduled := func() map[string]int64 {

@@ -466,7 +466,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 			require.Equal(t, http.StatusConflict, status, string(raw))
 			require.Error(t, a.alphaRemote.DeletePaymentMethod(t.Context(), method.CustomerID, method.ID), "merchant removal preserves the same active obligation guard")
-			status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]string{"reason": "Finished"})
+			status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, 200, status, string(raw))
 			require.NoError(t, a.alpha.DeletePaymentMethod(t.Context(), method.CustomerID, method.ID), "a trusted embedded host removes an unused card without impersonating its customer")
 			status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)

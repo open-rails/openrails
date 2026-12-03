@@ -19912,9 +19912,6 @@
       "CustomerCancelSubscriptionParams": {
         "type": "object",
         "properties": {
-          "reason": {
-            "type": "string"
-          },
           "revoke_on_chain": {
             "type": "boolean"
           },
@@ -20610,9 +20607,6 @@
               "upgrade",
               "user"
             ]
-          },
-          "feedback": {
-            "type": "string"
           }
         }
       },
@@ -30885,16 +30879,6 @@
               }
             ]
           },
-          "cancel_feedback": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "resumable": {
             "type": "boolean"
           },
@@ -30964,7 +30948,6 @@
           "current_period_ends_at",
           "canceled_at",
           "cancel_type",
-          "cancel_feedback",
           "resumable",
           "cancel_scheduled",
           "cancel_mode",

@@ -85,8 +85,8 @@ func (c CancelType) TerminalUnder(CollectionPolicy) bool {
 	return c.Terminal()
 }
 
-// ProviderConfirmedNote begins the note an end its provider confirmed leaves
-// in cancel_feedback: OpenRails' words, never the customer's feedback.
+// ProviderConfirmedNote begins the cancel reason an end its provider
+// confirmed records.
 const ProviderConfirmedNote = "provider-confirmed: "
 
 // Reasoned reports a cancel that says why: every kind but an end its
@@ -161,9 +161,8 @@ type Subscription struct {
 	RetryAdvisedAt *time.Time `json:"retry_advised_at"`
 
 	// Cancellation information
-	CancelFeedback *string     `json:"cancel_feedback"` // User's cancellation message
-	CancelType     *CancelType `json:"cancel_type"`     // Who/what caused cancellation
-	CanceledAt     *time.Time  `json:"canceled_at"`
+	CancelType *CancelType `json:"cancel_type"` // Who/what caused cancellation
+	CanceledAt *time.Time  `json:"canceled_at"`
 	// UnverifiedReason is why an unverified row is (awaiting_provider or
 	// unconfirmed), kept by the database; nil otherwise.
 	UnverifiedReason *string `json:"unverified_reason"`
@@ -198,8 +197,7 @@ type Subscription struct {
 	decision        string
 	historyDecision string
 	// cancelReason is a staff member's or the system's reason for the cancel
-	// being saved: its cancel decision keeps it (mrr_log), never
-	// CancelFeedback, which is the customer's own words.
+	// being saved: its cancel decision keeps it (mrr_log).
 	cancelReason string
 
 	// Relationships
@@ -240,7 +238,6 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	s.ProviderEndedAt = nil
 	s.PriceID = price.ID
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
-	s.CancelFeedback = nil
 	s.Status = StatusActive
 	s.decision = "paid_upgrade"
 

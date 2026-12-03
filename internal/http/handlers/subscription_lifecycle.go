@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -30,39 +29,24 @@ import (
 	"github.com/open-rails/openrails/internal/shared/redact"
 )
 
-// A customer's cancel carries their reason: 4 to 500 characters.
-const (
-	minCancelReasonChars = 4
-	maxCancelReasonChars = 500
-)
-
 // CustomerCancelSubscriptionParams is the customer's cancel, at period end.
+// It carries no words of theirs: those are the host's, for User Intelligence.
 // RevokeOnChain (Solana) also asks for the on-chain cancel the customer's
 // wallet signs, answered as a solana_sign_transactions next action; Signature
 // completes it with the signature of the transaction the wallet sent.
 type CustomerCancelSubscriptionParams struct {
-	Reason        string `json:"reason"`
 	RevokeOnChain bool   `json:"revoke_on_chain"`
 	Signature     string `json:"signature"`
 }
 
 // CancelSubscription cancels one of the customer's subscriptions at period
-// end and answers the subscription. A Solana cancel needs no wallet: the
-// renewal is OpenRails' own pull. With revoke_on_chain the answer carries
-// next_action, the wallet's optional on-chain cancel, which the customer
-// completes by repeating the request with its signature.
+// end and answers the subscription; its body is optional. A Solana cancel
+// needs no wallet: the renewal is OpenRails' own pull. With revoke_on_chain
+// the answer carries next_action, the wallet's optional on-chain cancel,
+// which the customer completes by repeating the request with its signature.
 func CancelSubscription(r *httprequest.Request) {
 	var req CustomerCancelSubscriptionParams
-	if !r.BindJSON(&req) {
-		return
-	}
-	reason := strings.TrimSpace(req.Reason)
-	switch n := utf8.RuneCountInString(reason); {
-	case n < minCancelReasonChars:
-		r.ErrorCode(billing.CodeInvalidParam, "Please tell us why you're canceling (at least 4 characters).")
-		return
-	case n > maxCancelReasonChars:
-		r.ErrorCode(billing.CodeInvalidParam, "The cancellation reason must be 500 characters or fewer.")
+	if !r.BindOptionalJSON(&req) {
 		return
 	}
 	userID, sub, ok := ownSubscription(r)
@@ -86,7 +70,7 @@ func CancelSubscription(r *httprequest.Request) {
 			return
 		}
 		svc := recurring.NewConfirmCancelService(r.State.SolanaRPCResolver.ChainReader(), r.State.SubscriptionLifecycleService, solanasubs.NewSolanaSubscriptionRepo(r.State.DB), r.State.SolanaRPCResolver.ChainReader())
-		if err := svc.Confirm(ctx, sub.ID, signature, reason); err != nil {
+		if err := svc.Confirm(ctx, sub.ID, signature); err != nil {
 			r.APIError(solanaClientError(r.Log, err))
 			return
 		}
@@ -115,7 +99,7 @@ func CancelSubscription(r *httprequest.Request) {
 		if !ok {
 			return
 		}
-		if err := svc.CancelSubscriptionForCustomer(ctx, billing.CustomerID(sub.CustomerID), sub, reason); err != nil {
+		if err := svc.CancelSubscriptionForCustomer(ctx, billing.CustomerID(sub.CustomerID), sub, ""); err != nil {
 			writeRefusal(r, err, "failed to cancel subscription")
 			return
 		}

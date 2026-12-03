@@ -102,7 +102,7 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 		}
 	case before.Status == lifecycle.Canceled:
 		// A pending provider stop is superseded: the schedule bills a live row.
-		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.CancelFeedback, sub.DeletionScheduledAt, sub.ProviderEndedAt = nil, nil, nil, nil, nil, nil
+		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.DeletionScheduledAt, sub.ProviderEndedAt = nil, nil, nil, nil, nil
 	}
 }
 

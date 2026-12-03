@@ -252,7 +252,6 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		NextRetryAt:           s.NextRetryAt,
 		GraceEndsAt:           s.GraceEndsAt,
 		RetryAdvisedAt:        s.RetryAdvisedAt,
-		CancelFeedback:        s.CancelFeedback,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
 		ProviderEndedAt:       s.ProviderEndedAt,
