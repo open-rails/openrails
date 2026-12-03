@@ -172,12 +172,14 @@ type ResolveIncidentParams struct {
 
 // IncidentActionParams approves one of an incident's actions, saying why.
 // Items names the items it acts on (none: the incident's one open item);
-// Operations the operations a hold holds, for release_held (none: every one)
-// and discard_held.
+// Operations the operations a hold holds, for release_held and discard_held.
+// A release_held naming none releases every operation the hold holds, which
+// must number Expect (the incident's evidence counts them as operations).
 type IncidentActionParams struct {
 	Reason     string             `json:"reason"`
 	Items      []string           `json:"items,omitzero"`
 	Operations []ProviderIntentID `json:"operations,omitzero"`
+	Expect     *int               `json:"expect,omitzero"`
 }
 
 // IncidentActionResult is the incident after an approved action and what
@@ -212,3 +214,7 @@ const (
 // states no longer hold (a charge already refunded at the PSP, a schedule
 // already stopped); nothing was sent.
 const CodeIncidentFactsMoved ErrorCode = "incident_facts_moved"
+
+// CodeExpectedCountMismatch: a release naming no operations found another
+// number held than its expect; nothing was released.
+const CodeExpectedCountMismatch ErrorCode = "expected_count_mismatch"

@@ -357,6 +357,7 @@ pkg openrails/billing, const CodeEmbedOriginsRequired ErrorCode = "embed_origins
 pkg openrails/billing, const CodeEntitlementRequired ErrorCode = "entitlement_required"
 pkg openrails/billing, const CodeEventCursorExpired ErrorCode = "event_cursor_expired"
 pkg openrails/billing, const CodeEventStoreRequired ErrorCode = "event_store_required"
+pkg openrails/billing, const CodeExpectedCountMismatch ErrorCode = "expected_count_mismatch"
 pkg openrails/billing, const CodeHostEventNotFound ErrorCode = "host_event_not_found"
 pkg openrails/billing, const CodeHostPrincipalInvalid ErrorCode = "host_principal_invalid"
 pkg openrails/billing, const CodeIdempotencyKeyInUse ErrorCode = "idempotency_key_in_use"
@@ -2293,6 +2294,7 @@ pkg openrails/billing, type IncidentActionDone struct, Operation *ProviderIntent
 pkg openrails/billing, type IncidentActionDone struct, Outcome IncidentActionOutcome `json:"outcome"`
 pkg openrails/billing, type IncidentActionOutcome string
 pkg openrails/billing, type IncidentActionParams struct
+pkg openrails/billing, type IncidentActionParams struct, Expect *int `json:"expect,omitzero"`
 pkg openrails/billing, type IncidentActionParams struct, Items []string `json:"items,omitzero"`
 pkg openrails/billing, type IncidentActionParams struct, Operations []ProviderIntentID `json:"operations,omitzero"`
 pkg openrails/billing, type IncidentActionParams struct, Reason string `json:"reason"`

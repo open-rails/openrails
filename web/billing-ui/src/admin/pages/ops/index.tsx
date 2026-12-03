@@ -747,14 +747,18 @@ function ResolveIncidentDialog({
     }
   }
 
-  // An action acts on the incident's one open item (or, for a hold, every
-  // operation it holds) and says why.
+  // An action acts on the incident's one open item (or, for a hold's
+  // release, every operation it holds, as many as it counted) and says why.
   const act = async (action: string) => {
     try {
       await acting.mutateAsync({
         id: incident.id,
         action,
         reason: reason.trim() || action,
+        expect:
+          action === "release_held"
+            ? Number(incident.evidence?.operations ?? 0)
+            : undefined,
       })
       toast.success(text("Action approved"))
       onClose()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -567,8 +568,8 @@ func cancelOperation(r *httprequest.Request, _ gen.BillingIncident, item gen.Bil
 }
 
 // actOnHeld releases (approves) or discards (cancels) the operations a hold
-// holds: those named, else, to release, every one parked on it. It has
-// answered when it returns false.
+// holds: those named, else, to release, every one parked on it, which must
+// number the person's expect. It has answered when it returns false.
 func actOnHeld(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, action incidents.Action, spec incidents.ActionSpec, req billing.IncidentActionParams, reason string) ([]billing.IncidentActionDone, bool) {
 	ctx := destructive.BindAdmissions(r.Request.Context(), r.State.DestructiveAdmissions)
 	q := r.State.DB.Gen(ctx)
@@ -582,13 +583,30 @@ func actOnHeld(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, a
 	case len(req.Operations) > billing.MaxBatchItems:
 		r.APIError(api.Coded(billing.CodeInvalidParam, fmt.Sprintf("operations names 1 to %d operations", billing.MaxBatchItems)).WithParam("operations"))
 		return nil, false
+	case len(req.Operations) > 0 && req.Expect != nil:
+		r.APIError(api.Coded(billing.CodeInvalidParam, "a release names its operations or expects every one held, not both").WithParam("expect"))
+		return nil, false
+	case len(req.Operations) == 0 && (req.Expect == nil || *req.Expect < 0):
+		r.APIError(api.Coded(billing.CodeInvalidParam, string(action)+" names its operations, or expects how many the hold holds to release every one").WithParam("expect"))
+		return nil, false
 	}
 	var ids []uuid.UUID
 	var done []billing.IncidentActionDone
 	if len(req.Operations) == 0 {
-		held, err := q.ListHeldOperations(ctx, gen.ListHeldOperationsParams{MerchantID: mid, IncidentID: row.ID, RowLimit: int32(billing.MaxBatchItems)})
+		// One past expect tells a count that grew since it was read.
+		held, err := q.ListHeldOperations(ctx, gen.ListHeldOperationsParams{MerchantID: mid, IncidentID: row.ID, RowLimit: int32(min(*req.Expect, math.MaxInt32-1) + 1)})
 		if err != nil {
 			r.InternalError("list held operations failed", err)
+			return nil, false
+		}
+		if len(held) != *req.Expect {
+			waiting, err := incidents.Held(ctx, q, row.ID)
+			if err != nil {
+				r.InternalError("count held operations failed", err)
+				return nil, false
+			}
+			r.APIError(api.Coded(billing.CodeExpectedCountMismatch, fmt.Sprintf("the hold holds %d operations, not %d; nothing was released", waiting.Operations, *req.Expect)).
+				WithParam("expect").WithMetadata(map[string]any{"count": waiting.Operations}))
 			return nil, false
 		}
 		ids = held

@@ -312,7 +312,7 @@ func TestRoutePermissions(t *testing.T) {
 		status, raw = actOn(t, a, decider, refund, incidents.ActionRefundCharge, params)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		status, raw = actOn(t, a, decider, hold, incidents.ActionReleaseHeld, params)
+		status, raw = actOn(t, a, decider, hold, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "decided", Expect: ptr(0)})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		// An action the incident's type does not offer is refused.
 		status, raw = actOn(t, a, support, refund, incidents.ActionReleaseHeld, params)

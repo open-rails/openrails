@@ -49,6 +49,7 @@ export type OpenRailsErrorCode =
   | "entitlement_required"
   | "event_cursor_expired"
   | "event_store_required"
+  | "expected_count_mismatch"
   | "host_event_not_found"
   | "host_principal_invalid"
   | "idempotency_key_in_use"
@@ -245,6 +246,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   entitlement_required: { status: 403, type: "invalid_request_error", meaning: "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks." },
   event_cursor_expired: { status: 410, type: "invalid_request_error", meaning: "The event cursor is no longer retained; resynchronize current state." },
   event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off." },
+  expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again." },
   host_event_not_found: { status: 404, type: "invalid_request_error", meaning: "The host event does not exist." },
   host_principal_invalid: { status: 401, type: "authentication_error", meaning: "The in-process host principal is bound to no merchant, or names an invalid invoker." },
   idempotency_key_in_use: { status: 409, type: "invalid_request_error", meaning: "The request first sent with this Idempotency-Key is still running; retry once it finishes." },
