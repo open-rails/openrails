@@ -146,13 +146,20 @@ jobs:
           version=0.0.0-snapshot
           [[ "$GITHUB_EVENT_NAME" == push ]] && version="${GITHUB_REF_NAME#v}"
           helm package deploy/helm/openrails --version "$version" --app-version "v$version" --destination dist/chart
+      # Registry auth times out transiently; the login and push repeat safely.
       - name: Push
         if: github.event_name == 'push'
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         env:
           GHCR_TOKEN: ${{ github.token }}
-        run: |
-          scripts/ci-retry.sh bash -c 'helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"'
-          scripts/ci-retry.sh helm push dist/chart/openrails-*.tgz oci://ghcr.io/open-rails/charts
+        with:
+          max_attempts: 5
+          timeout_minutes: 3
+          shell: bash
+          command: |
+            set -euo pipefail
+            helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"
+            helm push dist/chart/openrails-*.tgz oci://ghcr.io/open-rails/charts
 
   npm:
     name: Publish @openrails/billing-ui to npm

@@ -320,14 +320,24 @@ jobs:
       # Registry auth services time out and fail transiently; retry the logins
       # and the manifest pushes.
       - name: Login to DockerHub
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: scripts/ci-retry.sh bash -c 'docker login --username openrails --password-stdin <<<"$DOCKERHUB_TOKEN"'
+        with:
+          max_attempts: 5
+          timeout_minutes: 2
+          shell: bash
+          command: docker login --username openrails --password-stdin <<<"$DOCKERHUB_TOKEN"
 
       - name: Login to GHCR
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         env:
           GHCR_TOKEN: ${{ github.token }}
-        run: scripts/ci-retry.sh bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"'
+        with:
+          max_attempts: 5
+          timeout_minutes: 2
+          shell: bash
+          command: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"
 
       # Only needed when the arm64 cache misses.
       - name: Set up QEMU
@@ -376,24 +386,31 @@ jobs:
             org.opencontainers.image.version=${{ needs.verify-source.outputs.tag }}
           cache-from: type=gha,scope=openrails-arm64
 
+      # Both creates are idempotent, so a retry repeats the pair.
       - name: Push multi-arch manifests
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         env:
           TAG: ${{ needs.verify-source.outputs.tag }}
           MINOR: ${{ needs.verify-source.outputs.minor }}
           AMD64: ${{ steps.amd64.outputs.digest }}
           ARM64: ${{ steps.arm64.outputs.digest }}
-        run: |
-          names=("$TAG" latest)
-          if [[ -n "$MINOR" ]]; then
-            names+=("$MINOR")
-          fi
-          hub=() ghcr=()
-          for name in "${names[@]}"; do
-            hub+=(-t "${IMAGE}:${name}")
-            ghcr+=(-t "${GHCR_IMAGE}:${name}")
-          done
-          scripts/ci-retry.sh docker buildx imagetools create "${hub[@]}" "${IMAGE}@${AMD64}" "${IMAGE}@${ARM64}"
-          scripts/ci-retry.sh docker buildx imagetools create "${ghcr[@]}" "${IMAGE}:${TAG}"
+        with:
+          max_attempts: 5
+          timeout_minutes: 5
+          shell: bash
+          command: |
+            set -euo pipefail
+            names=("$TAG" latest)
+            if [[ -n "$MINOR" ]]; then
+              names+=("$MINOR")
+            fi
+            hub=() ghcr=()
+            for name in "${names[@]}"; do
+              hub+=(-t "${IMAGE}:${name}")
+              ghcr+=(-t "${GHCR_IMAGE}:${name}")
+            done
+            docker buildx imagetools create "${hub[@]}" "${IMAGE}@${AMD64}" "${IMAGE}@${ARM64}"
+            docker buildx imagetools create "${ghcr[@]}" "${IMAGE}:${TAG}"
 
       # The digest each registry serves the release tag as, attested below
       # (gh attestation verify, docs/standalone.md "Kubernetes and Helm").
