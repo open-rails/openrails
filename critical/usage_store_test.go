@@ -198,10 +198,8 @@ func TestUsageStore(t *testing.T) {
 		failAfterCommit(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
-		// Its usage awaits delivery: the balance waits rather than read less.
-		_, err = invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
-		requireUnavailable(t, err)
-		balance(t, w.alpha, other, 1000, 0, 1000)
+		// Its usage awaits delivery: the balance counts it from its envelope.
+		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{}, storeCounts(t, w))
 
 		// A separate stream cannot read an incomplete allowance. Its other
@@ -272,8 +270,7 @@ func TestUsageStore(t *testing.T) {
 		conn.refuse.Store(1 << 20)
 		retry := unitItems(customer, 4, 2)
 		settleUsage(t, w.alpha, stream, retry...)
-		_, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
-		requireUnavailable(t, err)
+		balance(t, w.alpha, customer, 995, 5, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		conn.refuse.Store(0)
 		settleUsage(t, w.alpha, stream, retry...)
@@ -751,8 +748,7 @@ products:
 		failAfterCommit(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: queued})
 		require.Error(t, err)
-		_, err = invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
-		requireUnavailable(t, err)
+		balance(t, a.alpha, customer, 700, 300, 1000)
 		envelope, delayed := pendingDelivery(t, w, stream)
 		require.Len(t, delayed, 1)
 

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
@@ -108,7 +109,7 @@ func (s *MoneyService) ViewCapacities(ctx context.Context, q *gen.Queries, custo
 		return nil, nil, err
 	}
 	cur := normalizeCurrency(currency)
-	balances, err := s.capacities(ctx, q, mid.UUID(), customers, cur)
+	balances, err := s.capacities(ctx, q, mid.UUID(), customers, cur, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -124,13 +125,20 @@ func (s *MoneyService) ViewCapacities(ctx context.Context, q *gen.Queries, custo
 }
 
 // capacities reads the customers' standings and their pending usage (the
-// event store's, for the accounts queued for posting, in one read).
-func (s *MoneyService) capacities(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, currency string) (map[uuid.UUID]AdmissionCapacity, error) {
+// event store's, for the accounts queued for posting or with usage awaiting
+// delivery, counted from awaiting, in one read).
+func (s *MoneyService) capacities(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, currency string,
+	awaiting map[uuid.UUID][]eventstore.UsageEvent) (map[uuid.UUID]AdmissionCapacity, error) {
 	out, queued, err := s.standings(ctx, q, merchantID, customers, currency)
 	if err != nil {
 		return nil, err
 	}
-	pending, err := s.pendingUsage(ctx, q, merchantID, currency, queued)
+	for _, c := range customers {
+		if !slices.Contains(queued, c) && slices.ContainsFunc(awaiting[c], func(e eventstore.UsageEvent) bool { return e.Currency == currency }) {
+			queued = append(queued, c)
+		}
+	}
+	pending, err := s.pendingUsage(ctx, q, merchantID, currency, queued, awaiting)
 	if err != nil {
 		return nil, err
 	}
@@ -182,9 +190,8 @@ func (s *MoneyService) FinishUsageActions(ctx context.Context, q *gen.Queries, c
 // balance deadline, and for usage the collection threshold, account by
 // account in (customer, currency) order, the order every transaction locks
 // money accounts in. With args.Usage only the accounts that can cross an
-// alert are checked: a first usage opens a zero balance. A customer with
-// usage awaiting delivery is left to that delivery's own check, which
-// follows it.
+// alert are checked: a first usage opens a zero balance. Usage awaiting
+// delivery counts from its envelopes.
 func (s *MoneyService) CheckUsageBalances(ctx context.Context, txDB *db.DB, args UsageBalancesArgs) error {
 	merchantID := args.MerchantID
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
@@ -196,11 +203,10 @@ func (s *MoneyService) CheckUsageBalances(ctx context.Context, txDB *db.DB, args
 	for _, a := range accounts {
 		customers = append(customers, a.Customer)
 	}
-	waiting, err := awaitingDelivery(ctx, q, merchantID, slices.Compact(customers))
+	awaiting, err := awaitingUsage(ctx, q, merchantID, slices.Compact(customers))
 	if err != nil {
 		return err
 	}
-	accounts = slices.DeleteFunc(accounts, func(a UsageAccount) bool { return waiting[a.Customer] })
 	byCurrency := map[string][]uuid.UUID{}
 	for _, a := range accounts {
 		byCurrency[a.Currency] = append(byCurrency[a.Currency], a.Customer)
@@ -208,7 +214,7 @@ func (s *MoneyService) CheckUsageBalances(ctx context.Context, txDB *db.DB, args
 	balances := make(map[UsageAccount]AdmissionCapacity, len(accounts))
 	alerted, billed := map[UsageAccount]bool{}, map[string]bool{}
 	for currency, customers := range byCurrency {
-		capacities, err := svc.capacities(ctx, q, merchantID, customers, currency)
+		capacities, err := svc.capacities(ctx, q, merchantID, customers, currency, awaiting)
 		if err != nil {
 			return err
 		}

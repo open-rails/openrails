@@ -839,12 +839,9 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 			}
 		}
 	}
-	// A failed item's charge reads pending usage as the store holds it:
-	// intake never waits for usage awaiting delivery.
-	stored := s.asStored()
 	for _, f := range b.failed {
 		it := b.items[f.item]
-		if _, _, _, err := stored.spendBalanceThenOwedTx(ctx, q, it.Customer, it.Invoker, it.Currency, it.FailedKey, f.amount, true); err != nil {
+		if _, _, _, err := s.spendBalanceThenOwedTx(ctx, q, it.Customer, it.Invoker, it.Currency, it.FailedKey, f.amount, true); err != nil {
 			return err
 		}
 		if c := (UsageAccount{Customer: it.Customer.UUID(), Currency: it.Currency}); !slices.Contains(b.settled.changed, c) {

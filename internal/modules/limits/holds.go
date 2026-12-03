@@ -182,13 +182,6 @@ func (h Holder) spent(ctx context.Context, c Claim) (int64, error) {
 	if h.Spend == nil {
 		return 0, eventstore.Required("rated spend")
 	}
-	// Usage awaiting delivery is not in the store yet: a read outside intake
-	// waits for it, as Units does.
-	if !h.Exact {
-		if err := usagedelivery.RequireVisible(ctx, h.Q, h.MerchantID, []uuid.UUID{h.CustomerID}); err != nil {
-			return 0, err
-		}
-	}
 	switch c.Reset.Kind {
 	case catalog.ResetRolling:
 		spans, err := h.Spend(ctx, c.Unit, []time.Time{RollingFrom(c.Reset.WindowSeconds, h.Now), h.Now.Add(SpendSkew)})

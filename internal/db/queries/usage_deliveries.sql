@@ -32,6 +32,13 @@ CROSS JOIN LATERAL unnest(d.customer_ids) AS ids(customer_id)
 WHERE d.merchant_id = $1 AND d.customer_ids && sqlc.arg(customer_ids)::uuid[] AND d.parked_at IS NULL
   AND ids.customer_id = ANY(sqlc.arg(customer_ids)::uuid[]);
 
+-- name: ListUsageAwaitingDelivery :many
+-- The envelopes awaiting delivery (not parked) that carry any of these
+-- customers' usage: balance and spend reads count it until the store takes
+-- it.
+SELECT events FROM billing.usage_deliveries
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_ids && sqlc.arg(customer_ids)::uuid[] AND parked_at IS NULL;
+
 -- name: HasPendingUsageDeliveries :one
 SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE merchant_id = $1 AND parked_at IS NULL);
 

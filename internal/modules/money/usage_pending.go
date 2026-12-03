@@ -3,7 +3,9 @@ package money
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -16,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/retention"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // The event store's running totals (usage_periods) are what usage counts:
@@ -71,9 +72,11 @@ type behindLine struct {
 }
 
 // readUsage reads customers' running totals in a currency from the event
-// store and their posted positions, for the periods still open to usage.
+// store, plus what awaiting holds of their usage awaiting delivery, and their
+// posted positions, for the periods still open to usage.
 // Without an event store there is no usage to read.
-func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, now time.Time) (map[uuid.UUID]*customerUsage, error) {
+func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, now time.Time,
+	awaiting map[uuid.UUID][]eventstore.UsageEvent) (map[uuid.UUID]*customerUsage, error) {
 	out := make(map[uuid.UUID]*customerUsage, len(customers))
 	for _, c := range customers {
 		out[c] = &customerUsage{total: periodTotals{}, posted: periodTotals{}, recorded: map[periodLine]time.Time{}}
@@ -119,6 +122,20 @@ func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID
 			continue
 		}
 		u.total.add(r.PeriodStartsAt, lineKey{r.Meter, r.Cell, r.PriceID}, r.Quantity, r.Stated)
+	}
+	for c, events := range awaiting {
+		u := out[c]
+		if u == nil {
+			continue
+		}
+		for _, e := range events {
+			if e.Currency != currency || e.PeriodStartsAt.Before(since) {
+				continue
+			}
+			for _, charge := range e.Charges {
+				u.total.add(e.PeriodStartsAt.UTC(), lineKey{charge.Meter, charge.Cell, charge.PriceID}, charge.Quantity, charge.Stated)
+			}
+		}
 	}
 	for _, u := range out {
 		u.settle()
@@ -203,13 +220,15 @@ func (u *customerUsage) pending(versions priceVersions) (int64, error) {
 	return out, nil
 }
 
-// pendingUsage is what each queued customer's usage in a currency costs that
-// no posting took. Only accounts queued for posting can have any, so the
-// event store is asked for those alone.
-func (s *MoneyService) pendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, queued []uuid.UUID) (map[uuid.UUID]int64, error) {
-	out := make(map[uuid.UUID]int64, len(queued))
-	for chunk := range slices.Chunk(queued, pendingChunk) {
-		usage, err := s.readUsage(ctx, q, merchantID, currency, chunk, s.now())
+// pendingUsage is what each customer's usage in a currency costs that no
+// posting took: the event store's totals, with what awaiting holds of its
+// usage awaiting delivery, less what posted. Only accounts queued for posting
+// or with usage awaiting delivery can have any, so callers name those alone.
+func (s *MoneyService) pendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID,
+	awaiting map[uuid.UUID][]eventstore.UsageEvent) (map[uuid.UUID]int64, error) {
+	out := make(map[uuid.UUID]int64, len(customers))
+	for chunk := range slices.Chunk(customers, pendingChunk) {
+		usage, err := s.readUsage(ctx, q, merchantID, currency, chunk, s.now(), awaiting)
 		if err != nil {
 			return nil, err
 		}
@@ -234,35 +253,55 @@ func (s *MoneyService) pendingUsage(ctx context.Context, q *gen.Queries, merchan
 const pendingChunk = 1000
 
 // PendingUsage is what a customer's usage in a currency costs that no posting
-// took: none unless its account is queued for posting, else priced from the
-// event store's running totals (db.UsageLedger). Usage awaiting delivery is
-// not in the store yet: while the customer has any the read waits
-// (usagedelivery.ErrPending), so no spend, refund or payment misses it.
+// took (db.UsageLedger): none unless its account is queued for posting or it
+// has usage awaiting delivery, else priced from the event store's running
+// totals with that usage counted from its envelopes. Only a store out of
+// reach fails the read.
 func (s *MoneyService) PendingUsage(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (int64, error) {
 	if pending, ok := s.known[UsageAccount{Customer: customer, Currency: currency}]; ok {
 		return pending, nil
 	}
-	if !s.stored {
-		if err := usagedelivery.RequireVisible(ctx, q, merchantID, []uuid.UUID{customer}); err != nil {
+	awaiting, err := awaitingUsage(ctx, q, merchantID, []uuid.UUID{customer})
+	if err != nil {
+		return 0, err
+	}
+	if !slices.ContainsFunc(awaiting[customer], func(e eventstore.UsageEvent) bool { return e.Currency == currency }) {
+		if _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}); errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		} else if err != nil {
 			return 0, err
 		}
 	}
-	if _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}); errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	} else if err != nil {
-		return 0, err
-	}
-	pending, err := s.pendingUsage(ctx, q, merchantID, currency, []uuid.UUID{customer})
+	pending, err := s.pendingUsage(ctx, q, merchantID, currency, []uuid.UUID{customer}, awaiting)
 	return pending[customer], err
 }
 
-// asStored reads pending usage as the store holds it, not waiting for usage
-// awaiting delivery: intake's own charges, which never wait, and reports of
-// many customers.
-func (s *MoneyService) asStored() *MoneyService {
-	c := *s
-	c.stored = true
-	return &c
+// awaitingUsage are the customers' priced events awaiting delivery, as their
+// envelopes hold them: what balance and spend reads count until the store
+// takes them. An envelope the store took and whose delete has not committed
+// is counted twice for that moment: pending usage overstated, never
+// understated.
+func awaitingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID) (map[uuid.UUID][]eventstore.UsageEvent, error) {
+	if len(customers) == 0 {
+		return nil, nil
+	}
+	rows, err := q.ListUsageAwaitingDelivery(ctx, gen.ListUsageAwaitingDeliveryParams{MerchantID: merchantID, CustomerIds: customers})
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID][]eventstore.UsageEvent{}
+	for _, raw := range rows {
+		var events []eventstore.UsageEvent
+		if err := json.Unmarshal(raw, &events); err != nil {
+			return nil, fmt.Errorf("decode usage awaiting delivery: %w", err)
+		}
+		for _, e := range events {
+			if c := e.CustomerID.UUID(); len(e.Charges) > 0 && slices.Contains(customers, c) {
+				out[c] = append(out[c], e)
+			}
+		}
+	}
+	return out, nil
 }
 
 // awaitingDelivery are the customers with usage awaiting delivery.

@@ -346,7 +346,7 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 		if err != nil {
 			return err
 		}
-		pending, err := s.pendingUsage(ctx, q, mid.UUID(), currency, queued)
+		pending, err := s.pendingUsage(ctx, q, mid.UUID(), currency, queued, nil)
 		if err != nil {
 			return err
 		}

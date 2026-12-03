@@ -222,7 +222,7 @@ type pendingUsage struct {
 // pending reads what the account has that no posting took. A store out of
 // reach fails the posting, which retries.
 func (s *MoneyService) pending(ctx context.Context, q *gen.Queries, a *usageAccount) (pendingUsage, error) {
-	usage, err := s.readUsage(ctx, q, a.merchant, a.currency, []uuid.UUID{a.customer}, a.now)
+	usage, err := s.readUsage(ctx, q, a.merchant, a.currency, []uuid.UUID{a.customer}, a.now, nil)
 	if err != nil {
 		return pendingUsage{}, err
 	}

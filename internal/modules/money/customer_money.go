@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // CustomerMoney is a customer's money: its balance in every currency it holds
@@ -76,7 +75,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 			k := key{c.CustomerID, c.Currency}
 			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], AsOf: now}
 			if hasBalance[k] {
-				row, err := balance.ReadUnposted(ctx, q, s.asStored(), mid.UUID(), k.customer, k.currency, now, nil)
+				row, err := balance.ReadUnposted(ctx, q, s, mid.UUID(), k.customer, k.currency, now, nil)
 				if err != nil {
 					return err
 				}
@@ -116,10 +115,6 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 	if err != nil {
 		return nil, err
 	}
-	// Usage awaiting delivery is not in the store yet: the read waits for it.
-	if err := usagedelivery.RequireVisible(ctx, q, mid.UUID(), []uuid.UUID{customer}); err != nil {
-		return nil, err
-	}
 	accounts, err := q.ListCustomersBalances(ctx, gen.ListCustomersBalancesParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
 	if err != nil {
 		return nil, err
@@ -143,13 +138,11 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		if err != nil {
 			return nil, err
 		}
-		var pending map[uuid.UUID]int64
-		if row.Queued {
-			if pending, err = s.pendingUsage(ctx, q, mid.UUID(), a.Currency, []uuid.UUID{customer}); err != nil {
-				return nil, err
-			}
+		pending, err := s.PendingUsage(ctx, q, mid.UUID(), customer, a.Currency)
+		if err != nil {
+			return nil, err
 		}
-		capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, pending[customer], accrued[customer]))
+		capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, pending, accrued[customer]))
 		if err != nil {
 			return nil, err
 		}

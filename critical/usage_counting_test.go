@@ -238,7 +238,7 @@ func TestUsageCounting(t *testing.T) {
 		require.Empty(t, incidentsOf(t, w.alpha, incidents.UsageDeliveryParked, "", ""))
 	})
 
-	t.Run("OR-J24-S110/usage-awaiting-delivery-makes-its-customers-balance-and-lot-expiry-wait-then-counts-once", func(t *testing.T) {
+	t.Run("OR-J24-S110/usage-awaiting-delivery-counts-in-its-customers-balance-and-a-lots-expiry-waits-for-it", func(t *testing.T) {
 		w, conn := exactlyOnceWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		expiring, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000,
@@ -247,8 +247,8 @@ func TestUsageCounting(t *testing.T) {
 		// The store refuses the envelope: its usage awaits delivery.
 		conn.refuse.Store(1 << 20)
 		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
-		_, err = invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
-		requireUnavailable(t, err)
+		// The balance counts it from its envelope.
+		balance(t, w.alpha, customer, 997, 3, 1000)
 		// At the lapse the expiry would post the usage before it first: it
 		// waits, and the lot stays.
 		fleet := quietFleet(t, w)

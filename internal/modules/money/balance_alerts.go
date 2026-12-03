@@ -192,7 +192,7 @@ func (v balanceView) project(line lowBalanceLine) balanceProjection {
 // writes and records eligible alerts together with those writes. An account
 // with usage awaiting posting, or awaiting delivery, has pending usage in the
 // event store, or not there yet, which no commit reads: its check runs once
-// the transaction has committed (CheckUsageBalances), or with the delivery.
+// the transaction has committed (CheckUsageBalances).
 func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, change db.BalanceChange) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(change.MerchantID))
 	later := UsageBalancesArgs{MerchantID: change.MerchantID, Expired: change.Expired, Accounts: []UsageAccount{{Customer: change.CustomerID, Currency: change.Currency}}}

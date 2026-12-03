@@ -155,6 +155,39 @@ func (q *Queries) ListStreamUsageDeliveries(ctx context.Context, arg ListStreamU
 	return items, nil
 }
 
+const listUsageAwaitingDelivery = `-- name: ListUsageAwaitingDelivery :many
+SELECT events FROM billing.usage_deliveries
+WHERE merchant_id = $1::uuid AND customer_ids && $2::uuid[] AND parked_at IS NULL
+`
+
+type ListUsageAwaitingDeliveryParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+// The envelopes awaiting delivery (not parked) that carry any of these
+// customers' usage: balance and spend reads count it until the store takes
+// it.
+func (q *Queries) ListUsageAwaitingDelivery(ctx context.Context, arg ListUsageAwaitingDeliveryParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listUsageAwaitingDelivery, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var events []byte
+		if err := rows.Scan(&events); err != nil {
+			return nil, err
+		}
+		items = append(items, events)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockCustomerUsageDeliveries = `-- name: LockCustomerUsageDeliveries :many
 SELECT id, events FROM billing.usage_deliveries
 WHERE merchant_id = $1 AND customer_ids @> ARRAY[$2::uuid]
