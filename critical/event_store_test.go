@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -382,9 +383,11 @@ func concurrentStoreMigrations(t *testing.T) {
 		require.NoError(t, errs[i], "engine %d", i)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 	}
+	migrations, err := eventstore.Migrations()
+	require.NoError(t, err)
 	var recorded, stores uint64
 	require.NoError(t, w.deps.ClickHouse.QueryRow(ctx, "SELECT count() FROM `"+fresh+"`.schema_migrations").Scan(&recorded))
-	require.EqualValues(t, 6, recorded, "each migration ran and was recorded once")
+	require.EqualValues(t, len(migrations), recorded, "each migration ran and was recorded once")
 	require.NoError(t, w.deps.ClickHouse.QueryRow(ctx, "SELECT count() FROM `"+fresh+"`.store").Scan(&stores))
 	require.EqualValues(t, 1, stores, "one store identity")
 	first, err := declaredMerchant(engines[0], "alpha")
