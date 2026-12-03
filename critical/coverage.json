@@ -6711,6 +6711,26 @@
       "id": "OR-J28-S25",
       "journey": "J28",
       "name": "A paid Stripe Checkout Session naming no collection OpenRails holds grants nothing, raises one refund repair across a replay, and is refused for good"
+    },
+    {
+      "id": "OR-J15-S133",
+      "journey": "J15",
+      "name": "A subscription queued for its import's read, its verification and a person's Read now is one psp_reads row: its connection counts one subscription waiting, NMI is read once, and that read clears all three"
+    },
+    {
+      "id": "OR-J15-S134",
+      "journey": "J15",
+      "name": "A verification queued while a person's failed Read now waits out its backoff brings the whole row forward: one full read at once renews the subscription and answers the Read now too"
+    },
+    {
+      "id": "OR-J15-S135",
+      "journey": "J15",
+      "name": "A read that cannot date an imported subscription clears its import and Read now reasons and leaves its verification queued alone, due within the hour; the catch-up counts nothing waiting"
+    },
+    {
+      "id": "OR-J15-S136",
+      "journey": "J15",
+      "name": "A held PSP's read of one subscription queued for three reasons is one blocked row: its life.block.psp_credentials finding, its connection and its catch-up each count it once"
     }
   ]
 }
