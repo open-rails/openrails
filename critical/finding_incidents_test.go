@@ -89,6 +89,73 @@ func TestFindingIncidents(t *testing.T) {
 		}
 	})
 
+	t.Run("OR-J06-S161/an-incident-resolves-with-its-last-item-opens-again-and-records-who-dismissed-or-resolved-it", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		stuck := incidents.Incident{Type: incidents.OperationUnsettled, Subject: incidents.OperationStuck}
+		get := func(id billing.IncidentID) billing.Incident {
+			t.Helper()
+			f, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", id)
+			require.NoError(t, err)
+			return *f
+		}
+
+		// Raised with two items, it is open and needs a person.
+		raise(t, a.world, database, stuck, incidents.Item{Key: "operation-1"}, incidents.Item{Key: "operation-2"})
+		f := onlyIncident(t, a.world, stuck.Type)
+		require.Equal(t, billing.IncidentOpen, f.State)
+		require.True(t, f.NeedsPerson)
+		require.EqualValues(t, 1, f.Episode)
+		require.EqualValues(t, 2, f.OpenItems)
+		require.ElementsMatch(t, []string{"operation-1", "operation-2"}, incidentItems(t, a.alpha, f.ID))
+
+		// One item clears: it stays open on the other.
+		clearItem(t, a.world, database, stuck.Type, "operation-1")
+		f = get(f.ID)
+		require.Equal(t, billing.IncidentOpen, f.State)
+		require.EqualValues(t, 1, f.OpenItems)
+		require.Equal(t, []string{"operation-2"}, incidentItems(t, a.alpha, f.ID))
+
+		// The last clears: it resolves, as OpenRails'.
+		clearItem(t, a.world, database, stuck.Type, "operation-2")
+		f = get(f.ID)
+		require.Equal(t, billing.IncidentResolved, f.State)
+		require.NotNil(t, f.ResolvedAt)
+		require.Nil(t, f.ResolvedBy)
+		require.Zero(t, f.OpenItems)
+
+		// Raised again, it opens episode 2.
+		raise(t, a.world, database, stuck, incidents.Item{Key: "operation-1"})
+		f = get(f.ID)
+		require.Equal(t, billing.IncidentOpen, f.State)
+		require.EqualValues(t, 2, f.Episode)
+		require.Nil(t, f.ResolvedAt)
+
+		// A dismissal says why, and records who dismissed it; its item stays.
+		_, err := invoke[*billing.Incident](t.Context(), a.alpha, "DismissIncident", f.ID, billing.DismissIncidentParams{})
+		requireCode(t, err, billing.CodeInvalidParam)
+		require.Equal(t, billing.IncidentOpen, get(f.ID).State, "a dismissal without a reason changes nothing")
+		dismissed, err := invoke[*billing.Incident](t.Context(), a.alpha, "DismissIncident", f.ID, billing.DismissIncidentParams{Reason: "the provider settles it tonight"})
+		require.NoError(t, err)
+		require.Equal(t, billing.IncidentDismissed, dismissed.State)
+		require.False(t, dismissed.NeedsPerson)
+		require.Equal(t, "the provider settles it tonight", *dismissed.Reason)
+		require.NotNil(t, dismissed.ResolvedBy)
+		require.NotEmpty(t, *dismissed.ResolvedBy, "it names who dismissed it")
+		require.EqualValues(t, 1, dismissed.OpenItems)
+
+		// A person resolves it: it records who and why, and its items clear.
+		resolved, err := invoke[*billing.IncidentResolution](t.Context(), a.alpha, "ResolveIncident", f.ID, billing.ResolveIncidentParams{Reason: "settled at the provider"})
+		require.NoError(t, err)
+		require.Equal(t, billing.IncidentResolved, resolved.Incident.State)
+		require.NotNil(t, resolved.Incident.ResolvedBy, "a person's resolve records resolved_by")
+		require.Equal(t, *dismissed.ResolvedBy, *resolved.Incident.ResolvedBy)
+		require.Equal(t, "settled at the provider", *resolved.Incident.Reason)
+		require.Zero(t, resolved.Incident.OpenItems)
+		require.Empty(t, incidentItems(t, a.alpha, f.ID))
+	})
+
 	t.Run("OR-J06-S13/a-reopened-incident-is-told-again", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		fleet := hostFleet(t, a.world)
