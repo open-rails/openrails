@@ -57,7 +57,7 @@ func (s *Service) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // Grant is one free product grant. Exactly one of EndsAt and Hours, or

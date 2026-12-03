@@ -180,7 +180,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	// read-modify-writes must read via GetByPSPSubscriptionIDForUpdate in one
 	// tx, or a concurrent writer's committed changes are reverted.
 	if now.IsZero() {
-		now = time.Now()
+		now = time.Now() //openrails:clock standalone default; services pass the time
 	}
 	s.UpdatedAt = now
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
@@ -530,12 +530,12 @@ func (r *SubscriptionRepo) GetActiveOrPendingByUserIDAndProductID(ctx context.Co
 }
 
 func (r *SubscriptionRepo) GetActiveSubscription(ctx context.Context, userID string) (*models.Subscription, error) {
-	return r.GetActiveSubscriptionAt(ctx, userID, time.Now())
+	return r.GetActiveSubscriptionAt(ctx, userID, time.Now()) //openrails:clock standalone default; services pass the time
 }
 
 func (r *SubscriptionRepo) GetActiveSubscriptionAt(ctx context.Context, userID string, now time.Time) (*models.Subscription, error) {
 	if now.IsZero() {
-		now = time.Now()
+		now = time.Now() //openrails:clock standalone default; services pass the time
 	}
 	tsid, err := db.ResolveCustomerID(userID)
 	if err != nil {

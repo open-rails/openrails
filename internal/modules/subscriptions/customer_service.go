@@ -103,7 +103,7 @@ func (s *CustomerSubscriptionService) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // CustomerSubscriptionResponse is a customer's subscription with the catalog rows
@@ -125,7 +125,7 @@ func (r *CustomerSubscriptionResponse) EvaluationTime() time.Time {
 	if !r.EvaluatedAt.IsZero() {
 		return r.EvaluatedAt.UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 // GetCustomerSubscription retrieves a customer's current subscription with enriched data.

@@ -12,11 +12,6 @@ in_modules() {
 }
 # Static guards: one command each.
 guards() {
-  go run ./scripts/business-time
-  bash scripts/check-one-pull-entry.sh
-  bash scripts/check-borrowed-connections.sh
-  python3 scripts/check-session-state.py
-  bash scripts/check-logging.sh
   bash scripts/check-image-digests.sh
   go run ./scripts/contracts -lint
   go run ./scripts/docscheck
@@ -36,18 +31,10 @@ gofmt_clean() {
 }
 build() {
   in_modules go build -o /dev/null ./...
-  bash scripts/check-embedded-auth-boundary.sh
 }
-# Every build tag in the repository at once; no constraint negates one, so
-# this run sees every file.
+# go vet and OpenRails' analyzers over every module with every build tag.
 vet() {
-  local tags
-  if git grep -n '^//go:build.*!' -- '*.go'; then
-    echo 'A negated build constraint hides files from the tagged vet.' >&2
-    return 1
-  fi
-  tags="$(git grep -h '^//go:build' -- '*.go' | cut -c11- | grep -oE '[[:alnum:]_.]+' | sort -u | paste -sd, -)"
-  in_modules go vet -tags "$tags" ./...
+  go -C tools run ./lint
 }
 # Package tests need nothing outside their process. A test that needs
 # PostgreSQL, Redis, Vault or a fixture process is tagged integration.

@@ -111,7 +111,7 @@ func (w *DunningWorker) now() time.Time {
 	if w.Clock != nil {
 		return w.Clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // Pass runs the due work, queues the catch-up of each stale PSP, then asks

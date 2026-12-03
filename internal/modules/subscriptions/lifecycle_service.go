@@ -166,7 +166,7 @@ func (s *SubscriptionLifecycleService) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // CreateMembership creates a new subscription and grants associated roles

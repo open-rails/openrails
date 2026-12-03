@@ -36,7 +36,7 @@ func (s *SolanaPayService) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // RequireMintInfo reads a mint's current program, fee and hook through an

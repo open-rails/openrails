@@ -52,7 +52,7 @@ func (s *EntitlementService) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 func (s *EntitlementService) access(q *gen.Queries, merchantID uuid.UUID) *Access {

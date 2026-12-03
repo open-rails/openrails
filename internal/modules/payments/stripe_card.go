@@ -193,7 +193,7 @@ func UpsertStripeCardForCustomer(
 		return nil, false, nil
 	}
 
-	now := time.Now().UTC()
+	now := time.Now().UTC() //openrails:clock default, replaced by the supplied clock
 	if clock != nil {
 		now = clock.Now()
 	}

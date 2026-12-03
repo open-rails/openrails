@@ -72,7 +72,7 @@ func (s *CCBillWebhookService) now() time.Time {
 	if s.Clock != nil {
 		return s.Clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // parseCCBillDateUsingTimestamp parses a date-only field (nextRenewalDate,

@@ -195,7 +195,7 @@ func (f *SolanaFetcher) now() time.Time {
 	if f.Now != nil {
 		return f.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 func (f *SolanaFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteSnapshot, error) {

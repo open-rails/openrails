@@ -147,7 +147,7 @@ func dispatchStripeWebhook(r *httprequest.Request, signed stripeSigned, accountI
 		IPAddress:      r.ClientIP(),
 		Signature:      prepared.Signature,
 		SignatureValid: &signatureVerified,
-		ReceivedAt:     time.Now(),
+		ReceivedAt:     time.Now(), //openrails:clock webhook receipt time
 		PspID:          accountID,
 	}
 	if err := r.State.WebhookDispatcher.Process(r.Request.Context(), msg); err != nil {
@@ -570,7 +570,7 @@ func dispatchNMIWebhook(r *httprequest.Request, signed nmiSigned, accountID stri
 		Signature:      prepared.Signature,
 		SigningSecret:  signed.key,
 		SignatureValid: &signatureVerified,
-		ReceivedAt:     time.Now(),
+		ReceivedAt:     time.Now(), //openrails:clock webhook receipt time
 		PspID:          accountID,
 	}
 	if err := r.State.WebhookDispatcher.Process(r.Request.Context(), msg); err != nil {
@@ -728,7 +728,7 @@ func ccbillWebhookMessage(clientIP string, prepared webhookutil.Prepared, accoun
 		Payload:    prepared.Body,
 		IPAddress:  clientIP,
 		Signature:  prepared.Signature,
-		ReceivedAt: time.Now(),
+		ReceivedAt: time.Now(), //openrails:clock webhook receipt time
 	}
 	if accountID != "" {
 		msg.PspID = accountID

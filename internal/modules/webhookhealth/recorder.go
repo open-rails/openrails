@@ -33,7 +33,7 @@ func (r *Recorder) now() time.Time {
 	if r != nil && r.Clock != nil {
 		return r.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 // Accepted stamps the verified-accepted watermark. Call ONLY after

@@ -95,7 +95,7 @@ func (r *Runner) now() time.Time {
 	if r.Clock != nil {
 		return r.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 func (r *Runner) lease() time.Duration {
@@ -447,7 +447,7 @@ func (r *Runner) newTicker(d time.Duration) clockwork.Ticker {
 	if r.Clock != nil {
 		return r.Clock.NewTicker(d)
 	}
-	return clockwork.NewRealClock().NewTicker(d)
+	return clockwork.NewRealClock().NewTicker(d) //openrails:clock lease heartbeat cadence is elapsed physical time
 }
 
 // terminalCommitter is internal to the runner contract. Only converted handlers

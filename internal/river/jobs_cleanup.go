@@ -174,7 +174,7 @@ func (w CleanupExpiredDataWorker) Work(ctx context.Context, job *river.Job[Clean
 func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (*uuid.UUID, error) {
 	clock := w.Clock
 	if clock == nil {
-		clock = clockwork.NewRealClock()
+		clock = clockwork.NewRealClock() //openrails:clock default when no clock is supplied
 	}
 
 	config := w.Config

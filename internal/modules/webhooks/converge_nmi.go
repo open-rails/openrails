@@ -55,7 +55,7 @@ func (s *NMIConvergeService) now() time.Time {
 	if s.Clock != nil {
 		return s.Clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // Converge resolves the reference to a local subscription and converges it to

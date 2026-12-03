@@ -46,7 +46,7 @@ func (FindingAlertsWorker) Kind() string { return KindFindingAlerts }
 func (w FindingAlertsWorker) Work(ctx context.Context, _ *river.Job[FindingAlertsArgs]) error {
 	clock := w.Clock
 	if clock == nil {
-		clock = clockwork.NewRealClock()
+		clock = clockwork.NewRealClock() //openrails:clock default when no clock is supplied
 	}
 	return SweepFindingAlerts(ctx, w.DB, w.Window, clock.Now().UTC())
 }

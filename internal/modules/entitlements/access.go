@@ -28,7 +28,7 @@ type Access struct {
 // NewAccess binds an Access writer; now nil is the real clock.
 func NewAccess(q *gen.Queries, merchant uuid.UUID, now func() time.Time) *Access {
 	if now == nil {
-		now = func() time.Time { return time.Now().UTC() }
+		now = func() time.Time { return time.Now().UTC() } //openrails:clock default when no clock is supplied
 	}
 	return &Access{q: q, merchant: merchant, now: now}
 }

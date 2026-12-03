@@ -66,7 +66,7 @@ func (h *Handler) now() time.Time {
 	if h.Clock != nil {
 		return h.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 func (h *Handler) Type() string { return solanasubs.PullType }

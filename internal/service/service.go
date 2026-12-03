@@ -60,7 +60,7 @@ func (s *Service) now() time.Time {
 	if s != nil && s.rt != nil && s.rt.Clock != nil {
 		return s.rt.Clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 var ErrInsufficientCredits = money.ErrInsufficientCredits

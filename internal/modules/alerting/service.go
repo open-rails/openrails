@@ -46,7 +46,7 @@ type Service struct {
 func NewService(deps Deps) *Service {
 	clock := deps.Clock
 	if clock == nil {
-		clock = clockwork.NewRealClock()
+		clock = clockwork.NewRealClock() //openrails:clock default when no clock is supplied
 	}
 	st := newStore(deps.DB)
 	return &Service{

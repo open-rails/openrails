@@ -225,7 +225,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 	}
 	var out *billing.SyncUsageResult
 	var run *syncRun
-	began := time.Now()
+	began := time.Now() //openrails:clock a sync's lock budget is elapsed real time, never the business clock
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(limits.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {

@@ -443,7 +443,7 @@ func lockMerchantManifestBootstrap(ctx context.Context, cp *controlplane.Control
 			cp.Log.WarnContext(ctx, "merchant bootstrap: close advisory-lock session failed", logx.Err(err))
 		}
 	}
-	if err := gen.New(conn).LockMerchantManifestBootstrap(ctx, merchantManifestAdvisoryLock); err != nil {
+	if err := gen.New(conn).LockMerchantManifestBootstrap(ctx, merchantManifestAdvisoryLock); err != nil { //openrails:session conn is hijacked from the pool for the lock
 		release()
 		return nil, fmt.Errorf("merchant bootstrap: acquire advisory lock: %w", err)
 	}

@@ -136,7 +136,7 @@ func NewConfirmTierChangeService(logger *slog.Logger, chain solanaint.ChainReade
 		memberships: memberships,
 		transactor:  transactor,
 		tokens:      tokens,
-		now:         time.Now,
+		now:         time.Now, //openrails:clock default when no clock is supplied
 		Log:         logger,
 	}
 }

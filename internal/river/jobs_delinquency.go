@@ -33,7 +33,7 @@ func (w DelinquencyWorker) now() time.Time {
 	if w.Clock != nil {
 		return w.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 func (w DelinquencyWorker) Pass(ctx context.Context) error {

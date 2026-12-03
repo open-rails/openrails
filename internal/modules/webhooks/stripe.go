@@ -75,7 +75,7 @@ func (s *StripeWebhookService) now() time.Time {
 	if s.Clock != nil {
 		return s.Clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 type stripeEvent struct {

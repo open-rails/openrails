@@ -46,7 +46,7 @@ func (d *DB) MigrationPool(ctx context.Context) (*pgxpool.Pool, func(), error) {
 	if d.direct == nil {
 		return d.pool, func() {}, nil
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, d.direct.Copy())
+	pool, err := pgxpool.NewWithConfig(ctx, d.direct.Copy()) //openrails:connection the migrator's direct sessions, from the host's settings
 	if err != nil {
 		return nil, nil, err
 	}

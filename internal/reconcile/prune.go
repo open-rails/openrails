@@ -272,7 +272,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 	res.RunID = runID
 
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := time.Now().UTC().Truncate(time.Microsecond) //openrails:clock audit timestamp
 	res.DeletedAt = now
 	for _, subID := range eligibleSubs {
 		// Soft-delete the dependent mirror rows then the subscription
@@ -311,7 +311,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 
 	if _, err := q.FinishDestructiveRun(ctx, gen.FinishDestructiveRunParams{
-		MerchantID: mid, ID: runID, Status: "completed", Now: time.Now().UTC(), Affected: affectedJSON(res),
+		MerchantID: mid, ID: runID, Status: "completed", Now: time.Now().UTC(), Affected: affectedJSON(res), //openrails:clock audit timestamp
 	}); err != nil {
 		return res, fmt.Errorf("close destructive run %s: %w", runID, err)
 	}
@@ -334,7 +334,7 @@ func affectedJSON(res PruneResult) []byte {
 // finishRunFailed records the partial run and returns the original error.
 func finishRunFailed(ctx context.Context, q *gen.Queries, merchantID, runID uuid.UUID, res PruneResult, cause error) error {
 	if _, err := q.FinishDestructiveRun(ctx, gen.FinishDestructiveRunParams{
-		MerchantID: merchantID, ID: runID, Status: "failed", Now: time.Now().UTC(), Affected: affectedJSON(res),
+		MerchantID: merchantID, ID: runID, Status: "failed", Now: time.Now().UTC(), Affected: affectedJSON(res), //openrails:clock audit timestamp
 	}); err != nil {
 		return fmt.Errorf("%w (and could not mark run %s failed: %v)", cause, runID, err)
 	}

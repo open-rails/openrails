@@ -143,7 +143,7 @@ func NewService(database *db.DB, clock clockwork.Clock) *Service {
 
 func (s *Service) now() time.Time {
 	if s == nil || s.clock == nil {
-		return time.Now().UTC()
+		return time.Now().UTC() //openrails:clock default when no clock is supplied
 	}
 	return s.clock.Now().UTC()
 }

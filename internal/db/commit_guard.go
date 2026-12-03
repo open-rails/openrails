@@ -52,7 +52,7 @@ func (d *DB) SeparatePool(ctx context.Context, maxConns int32) (*DB, error) {
 	cfg := d.pool.Config()
 	cfg.MaxConns = maxConns
 	cfg.MinConns = 0
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg) //openrails:connection a copy of the host's pool settings, for work that must not queue behind it
 	if err != nil {
 		return nil, err
 	}

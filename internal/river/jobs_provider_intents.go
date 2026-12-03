@@ -25,7 +25,7 @@ func workerNow(c clockwork.Clock) time.Time {
 	if c != nil {
 		return c.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 // ProviderOperationWorker keeps one durable River job alive until the accepted

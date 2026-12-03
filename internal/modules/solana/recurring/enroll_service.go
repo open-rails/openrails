@@ -27,7 +27,7 @@ type EnrollService struct {
 
 // NewEnrollService builds an EnrollService.
 func NewEnrollService(chain solanaint.ChainReader, tokens Tokens) *EnrollService {
-	return &EnrollService{chain: chain, tokens: tokens, now: time.Now}
+	return &EnrollService{chain: chain, tokens: tokens, now: time.Now} //openrails:clock default when no clock is supplied
 }
 
 // EnrollInput is the attempt whose first payment activates a subscription.

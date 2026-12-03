@@ -9,7 +9,7 @@ import (
 	"net/mail"
 	"strings"
 
-	"github.com/open-rails/helpers/smtp"
+	"github.com/open-rails/helpers/smtp" //openrails:connection wraps a sender the host opened
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/internal/config"

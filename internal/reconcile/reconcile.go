@@ -348,7 +348,7 @@ func fetchObservedAt(params FetchParams) time.Time {
 	if !params.ObservedAt.IsZero() {
 		return params.ObservedAt.UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock standalone default; reconcile passes the observation time
 }
 
 // RailFetcher pulls a provider's declared state into a RemoteSnapshot.

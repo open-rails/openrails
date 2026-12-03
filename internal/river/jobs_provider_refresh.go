@@ -126,7 +126,7 @@ func (w *ProviderRefreshWorker) now() time.Time {
 	if w.Clock != nil {
 		return w.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 // PacedProviderRefreshArgs continues a merchant's refresh for one PSP whose
@@ -447,7 +447,7 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 		return out
 	}
 
-	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, fetchers, w.DeferDelete)
+	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, fetchers, w.DeferDelete) //openrails:pull the provider refresh job, until PSP imports replace it
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Disputes = w.Disputes
 	engine.Now = func() time.Time { return now }
@@ -578,7 +578,7 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 	if horizon.Sub(since) > 2*ccbill.DataLinkInterval {
 		params.Until, params.TransactionsOnly = since.Add(min(pacedRefreshWindow, horizon.Sub(since))), true
 	}
-	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher}, w.DeferDelete)
+	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher}, w.DeferDelete) //openrails:pull the provider refresh job, until PSP imports replace it
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Now = func() time.Time { return now }
 	res, err := engine.Run(ctx, params)

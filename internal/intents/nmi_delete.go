@@ -92,7 +92,7 @@ func (h *NMIDeleteHandler) now() time.Time {
 	if h.Clock != nil {
 		return h.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 // CheckRelevance: the deferred delete applies while the subscription is still

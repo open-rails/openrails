@@ -315,7 +315,7 @@ func (w StripeWebhookReconcileWorker) settle(ctx context.Context, job *river.Job
 			return w.DB.QueueRiverJobNowTx(ctx, tx, args, &opts)
 		case pass.wait > 0:
 			// River schedules on its own wall clock.
-			opts.ScheduledAt = time.Now().Add(pass.wait)
+			opts.ScheduledAt = time.Now().Add(pass.wait) //openrails:clock River schedules on its own wall clock
 			_, err := w.DB.InsertRiverJobTx(ctx, tx, args, &opts)
 			return err
 		}

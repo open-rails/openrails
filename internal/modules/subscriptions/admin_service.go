@@ -74,7 +74,7 @@ func (s *AdminSubscriptionService) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // AdminSubscriptionResponse represents a subscription with enriched admin data

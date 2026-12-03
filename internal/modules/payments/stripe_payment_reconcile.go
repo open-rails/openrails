@@ -67,7 +67,7 @@ func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clo
 	if truth == nil || truth.Card == nil {
 		return paymentmethods.CardLifecycle{}, errors.New("stripe card observation carries no card")
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC() //openrails:clock default, replaced by the supplied clock
 	if clock != nil {
 		now = clock.Now().UTC()
 	}

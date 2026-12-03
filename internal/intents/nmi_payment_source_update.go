@@ -113,7 +113,7 @@ func (h *NMIPaymentSourceUpdateHandler) now() time.Time {
 	if h.Clock != nil {
 		return h.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 func decodeNMIPaymentSourceUpdatePayload(intent gen.BillingProviderIntent) (NMIPaymentSourceUpdatePayload, error) {
@@ -679,7 +679,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 			VerifiedTransactionID: swap.Verified,
 		},
 		IdempotencyKey: NMIPaymentSourceUpdateIdempotencyKey(sub.ID, newRailCustomerRef, priorSwaps),
-		NextAttemptAt:  time.Now().UTC(),
+		NextAttemptAt:  time.Now().UTC(), //openrails:clock queue eligibility is physical time
 		Origin:         origin,
 		OriginReason:   originReason,
 	}, nil

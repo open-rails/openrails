@@ -212,7 +212,7 @@ jobs:
         run: bash scripts/check.sh build
       - name: The embedded library links no AuthKit runtime
         if: ${{ needs.scope.outputs.tier != 'push' && needs.scope.outputs.tier != 'full' }}
-        run: bash scripts/check-embedded-auth-boundary.sh
+        run: go -C tools run ./lint -authboundary
       - run: bash scripts/check.sh vet
       - run: bash scripts/check.sh unit
       - uses: ./.github/actions/go-cache

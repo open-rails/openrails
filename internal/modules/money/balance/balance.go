@@ -141,7 +141,7 @@ type Book struct {
 // New binds a merchant's balances to a query handle and the caller's clock.
 func New(q *gen.Queries, merchant uuid.UUID, now func() time.Time) *Book {
 	if now == nil {
-		now = time.Now
+		now = time.Now //openrails:clock default when no clock is supplied
 	}
 	clock := func() time.Time { return now().UTC().Truncate(time.Microsecond) }
 	return &Book{q: q, merchant: merchant, now: clock}

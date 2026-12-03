@@ -129,7 +129,7 @@ type PlanService struct {
 // idempotent no-op and a re-publish with DIFFERING terms is rejected (plans are
 // immutable on-chain — see PublishPlan).
 func NewPlanServiceWithReader(submitter Submitter, reader solanaint.ChainReader, tokens Tokens, treasury Treasury) *PlanService {
-	return &PlanService{submitter: submitter, reader: reader, tokens: tokens, treasury: treasury, now: time.Now}
+	return &PlanService{submitter: submitter, reader: reader, tokens: tokens, treasury: treasury, now: time.Now} //openrails:clock default when no clock is supplied
 }
 
 // Publisher is the key new plans are published by, the owner half of their

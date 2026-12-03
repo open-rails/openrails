@@ -220,7 +220,7 @@ func nowOrDefault(r *httprequest.Request) time.Time {
 			return c.Now()
 		}
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 // solanaTierChange is change on the Solana rail: one atomic on-chain

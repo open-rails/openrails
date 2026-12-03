@@ -645,7 +645,7 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC() //openrails:clock card expiry follows the real calendar
 	custody := charge.CustodyOf(r.State.DB)
 	for _, pm := range methods {
 		var latest *models.PaymentMethodCharge

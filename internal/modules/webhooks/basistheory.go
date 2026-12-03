@@ -139,7 +139,7 @@ func (s *basisTheoryWebhookService) now() time.Time {
 	if s.d.Clock != nil {
 		return s.d.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 func (s *basisTheoryWebhookService) gen(ctx context.Context) *gen.Queries {

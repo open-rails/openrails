@@ -10,7 +10,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 ## Modules
 - Root `github.com/open-rails/openrails`: the embedded library. It imports AuthKit's
   standard-library-only `auth` and `userinfo` contract packages, versioned in the
-  same AuthKit module. `scripts/check-embedded-auth-boundary.sh` forbids AuthKit's
+  same AuthKit module. `tools/lint`'s `authboundary` analyzer forbids AuthKit's
   runtime implementation from the embedded package graph; hosts opt into that
   implementation themselves. There is no separate contract module or version.
 - `server/` is its own module, `github.com/open-rails/openrails/server`: package `server`,
@@ -290,8 +290,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   constants and statuses it changed. Green-in-my-package is not green.
 - A test that needs PostgreSQL, Redis, Vault or a fixture process is tagged `integration`, like
   `critical/`; every other test needs nothing outside its process. Every PR with a Go change runs
-  `scripts/check.sh vet` (each module, every build tag) and `unit` (each module's untagged tests).
+  `scripts/check.sh vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,
+  every build tag) and `unit` (each module's untagged tests).
 - CI also runs the shared injected-code scan, `open-rails/helpers`' `injection-scan.yml` pinned by commit; it has no local copy.
-- Static checks: `scripts/check.sh guards`, `scripts/check-embedded-auth-boundary.sh`,
-  `sqlc vet` and `go run ./scripts/contracts`. `go run ./scripts/contracts -lint` (in guards)
-  checks the Go API's conventions; it has no baseline left, so any new finding fails.
+- Static checks: `scripts/check.sh guards`, `go -C tools run ./lint`, `sqlc vet` and `go run ./scripts/contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go run ./scripts/contracts -lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails.

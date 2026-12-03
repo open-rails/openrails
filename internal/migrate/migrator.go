@@ -157,7 +157,7 @@ func locked(ctx context.Context, session *pgxpool.Config, key string, fn func() 
 		defer cancel()
 		_ = conn.Close(cleanupCtx)
 	}()
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(hashtext(current_database()), hashtext($1))", key); err != nil {
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(hashtext(current_database()), hashtext($1))", key); err != nil { //openrails:session conn is a session dialed for the lock
 		return fmt.Errorf("lock %s: %w", key, err)
 	}
 	return fn()

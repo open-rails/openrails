@@ -101,7 +101,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, productLookup(err)
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC() //openrails:clock audit timestamp
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err

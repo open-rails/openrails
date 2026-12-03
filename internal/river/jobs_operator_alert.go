@@ -30,7 +30,7 @@ const channelWait = time.Hour
 func (OperatorAlertWorker) NextRetry(job *river.Job[alerting.DeliveryArgs]) time.Time {
 	attempt := min(job.Attempt, 8)
 	delay := min(time.Duration(attempt*attempt*attempt*attempt)*time.Second, channelWait)
-	return time.Now().Add(delay)
+	return time.Now().Add(delay) //openrails:clock River schedules on its own wall clock
 }
 
 func (w *OperatorAlertWorker) Work(ctx context.Context, job *river.Job[alerting.DeliveryArgs]) error {

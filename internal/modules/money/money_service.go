@@ -97,7 +97,7 @@ func (s *MoneyService) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 // ErrCustomerRequired is returned when a money operation cannot resolve a

@@ -199,8 +199,9 @@ tasks:
       - git diff --exit-code -- internal/db/gen
 
   lint:
-    desc: golangci-lint over the root, server and AuthKit adapter modules
+    desc: go vet and OpenRails' analyzers over every module (tools/lint), then golangci-lint over the root, server and AuthKit adapter modules
     cmds:
+      - go -C tools run ./lint
       # Pinned: a floating version silently changes what the gate means.
       - |
         if ! command -v golangci-lint >/dev/null 2>&1; then

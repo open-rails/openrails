@@ -74,7 +74,7 @@ func (s *RailPaymentMethodService) now() time.Time {
 	if s.clock != nil {
 		return s.clock.Now()
 	}
-	return time.Now()
+	return time.Now() //openrails:clock default when no clock is supplied
 }
 
 func (s *RailPaymentMethodService) SetMerchantSecretStore(store merchants.MerchantSecretReader) {
@@ -186,7 +186,7 @@ func NewRailPaymentMethodService(pm *PaymentMethodService, sub subscriptionReade
 // resolved scope.
 func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, userID string, req *CreatePaymentMethodRequest) (*models.PaymentMethod, error) {
 	defer req.Card.Zero()
-	startedAt := time.Now()
+	startedAt := time.Now() //openrails:clock elapsed duration
 	var providerDuration time.Duration
 	var databaseDuration time.Duration
 	outcome := "failed"
@@ -253,7 +253,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	}
 
 	methodID := uuidutil.NewV7()
-	providerStartedAt := time.Now()
+	providerStartedAt := time.Now() //openrails:clock elapsed duration
 	var nmiResponse *nmi.CreateCustomerVaultResponse
 	if req.Card != nil {
 		nmiResponse, err = s.vaultCard(ctx, client, userID, methodID, rail, *pspID, vaultData, req)
@@ -336,7 +336,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		PspID:          pspID,
 	}
 
-	databaseStartedAt := time.Now()
+	databaseStartedAt := time.Now() //openrails:clock elapsed duration
 	if err := s.PaymentMethodService.CreateStored(ctx, pm, charge.Mandate{Kind: charge.AgreementCardOnFile, InitialTransactionID: agreementRef}, s.now()); err != nil {
 		databaseDuration = time.Since(databaseStartedAt)
 		s.Log.ErrorContext(ctx, "Failed to store payment method locally", logx.Err(err), "user_id", userID, "vault_id", nmiResponse.CustomerVaultID)

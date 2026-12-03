@@ -47,7 +47,7 @@ func (w UsageInvoiceWorker) now() time.Time {
 	if w.Clock != nil {
 		return w.Clock.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 // DueBy reports a usage account the pass would bill, or a collection it would
