@@ -35,7 +35,13 @@ func computeSpend(customer billing.CustomerID, id string, amount int64) billing.
 // on OpenRails' clock.
 func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
 	t.Helper()
-	return settleUsage(t, client, newStream(), numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+	return spendOn(t, client, newStream(), customer, id, amount)
+}
+
+// spendOn is spend through stream, which a host mints on its own clock.
+func spendOn(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
+	t.Helper()
+	return settleUsage(t, client, stream, numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
 		Currency: "USD", EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(amount), Source: "critical", SourceID: id})...)
 }
 

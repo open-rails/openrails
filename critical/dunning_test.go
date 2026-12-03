@@ -149,24 +149,39 @@ func TestDunning(t *testing.T) {
 		// renewal. Cut evidence only AFTER acceptance, so the fixture actually
 		// creates ambiguous money rather than refusing the original charge.
 		p.unavailableEvidence(true)
-		paused, unsubscribe := fleet.Subscribe(river.EventKindJobSnoozed, river.EventKindJobFailed)
-		defer unsubscribe()
-		awaitPause := func() {
-			deadline := time.After(15 * time.Second)
-			for {
-				select {
-				case event := <-paused:
-					if event.Job.Kind == "openrails.provider_operation" {
-						require.Equal(t, river.EventKindJobSnoozed, event.Kind)
-						return
-					}
-				case <-deadline:
-					t.Fatal("unknown collection was not durably retained for verification")
+		// The collection is unknown and its wake waits for the verification,
+		// none at work: a worker that runs it next hands its successor over,
+		// so no snooze need be seen.
+		retained := func() {
+			t.Helper()
+			eventually(t, func() bool {
+				var id uuid.UUID
+				var status string
+				err := a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+					" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' ORDER BY created_at DESC LIMIT 1",
+					a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&id, &status)
+				if err != nil || status != intents.StatusUnknownNeedsVerify {
+					return false
 				}
-			}
+				waiting := false
+				for _, job := range operationJobs(t, fleet) {
+					var args struct {
+						IntentID uuid.UUID `json:"intent_id"`
+					}
+					require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+					switch {
+					case args.IntentID != id, job.State == rivertype.JobStateCompleted, job.State == rivertype.JobStateCancelled, job.State == rivertype.JobStateDiscarded:
+					case jobWaits(fleet, job):
+						waiting = true
+					default:
+						return false
+					}
+				}
+				return waiting
+			}, 15*time.Second, 20*time.Millisecond, "unknown collection was not durably retained for verification")
 		}
 		gate.unblock()
-		awaitPause()
+		retained()
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
@@ -176,7 +191,7 @@ func TestDunning(t *testing.T) {
 		require.Len(t, payments.Items, 1, "accepted remote debit is not yet local payment proof")
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		awaitPause()
+		retained()
 		require.Len(t, p.effects(t), 2, "uncertainty cannot authorize a second collection")
 		p.restorePaymentResponses()
 		p.unavailableEvidence(false)

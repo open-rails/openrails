@@ -340,11 +340,11 @@ func TestMerchantConfigEdits(t *testing.T) {
 		// Each gives a field a value of the wrong type, so neither decodes;
 		// no served revision changes.
 		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "archived": "maybe", "secrets": map[string]any{"secret_key": "sk_test_new"}})
-		writeVaultDoc(t, a, "messages", map[string]any{"default_language": 5})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": "yes"}}})
 		eventuallyRefused(t, a, "messages", "psps/newpsp")
 		served()
 
-		writeVaultDoc(t, a, "messages", map[string]any{"default_language": "en"})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": true}}})
 		eventuallyRefused(t, a, "psps/newpsp")
 
 		_, err = a.deps.Vault.Logical().DeleteWithContext(t.Context(), vaultDocPath(a, "metadata", "psps/newpsp"))
