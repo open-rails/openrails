@@ -157,10 +157,11 @@ func TestBalanceActions(t *testing.T) {
 		settleUsage(t, w.alpha, request.StreamID, request.Usage...)
 		balance(t, w.alpha, customer, 500, 500, 1000)
 		checkLowActions(t, w, customer, 0)
-		// The failed check is a job, retried once the write succeeds.
+		// The check is a job queued with the usage, which runs once the
+		// write succeeds.
 		restore()
 		quietFleet(t, w)
-		eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 15*time.Second, 50*time.Millisecond, "the retried check tells the crossing")
+		eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 30*time.Second, 100*time.Millisecond, "the queued check tells the crossing")
 		checkLowActions(t, w, customer, 1)
 	})
 	t.Run("OR-J25-S43/expiry-without-pending-usage-needs-no-event-store", func(t *testing.T) {

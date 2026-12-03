@@ -377,37 +377,6 @@ func customerList(customers []billing.CustomerID) string {
 	return strings.Join(slices.Compact(who), ", ")
 }
 
-// StoredUsageEvents are which of events the store already holds as raw
-// events (FINAL): a delivery that may have outlived its insert token leaves
-// them out.
-func (s *Store) StoredUsageEvents(ctx context.Context, events []UsageEvent) (map[uuid.UUID]bool, error) {
-	out := map[uuid.UUID]bool{}
-	if len(events) == 0 {
-		return out, nil
-	}
-	mid, err := s.merchant(ctx)
-	if err != nil {
-		return nil, err
-	}
-	customers := make([]billing.CustomerID, 0, len(events))
-	ids := make([]string, 0, len(events))
-	for _, e := range events {
-		customers = append(customers, e.CustomerID)
-		ids = append(ids, uuidLiteral(e.EventID))
-	}
-	sql := fmt.Sprintf(`SELECT event_id FROM {database}.usage_events FINAL WHERE merchant_id = %s AND customer_id IN (%s) AND event_id IN (%s)`,
-		mid, customerList(customers), strings.Join(ids, ", "))
-	err = s.query(ctx, "read stored usage events", sql, func(rows interface{ Scan(...any) error }) error {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		out[id] = true
-		return nil
-	})
-	return out, err
-}
-
 // UsageExists reports whether the merchant has usage of any of eventTypes:
 // a meter that read it may not change what it means.
 func (s *Store) UsageExists(ctx context.Context, eventTypes []string) (bool, error) {

@@ -3017,9 +3017,11 @@ CREATE TABLE billing.usage_deliveries (
     customer_ids uuid[] NOT NULL CHECK (cardinality(customer_ids) > 0),
     events bytea NOT NULL CHECK (octet_length(events) > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
+    parked_at timestamptz,
     PRIMARY KEY (merchant_id, id)
 );
 COMMENT ON TABLE billing.usage_deliveries IS 'Accepted stream usage awaiting ClickHouse. The row is deleted on acknowledgment. The stream may be pruned before delivery.';
+COMMENT ON COLUMN billing.usage_deliveries.parked_at IS 'When it was parked: first sent longer ago than ClickHouse keeps insert tokens (eventstore.ResendHorizon), it is never inserted or resent, and stays for an operator.';
 CREATE INDEX usage_deliveries_stream_idx ON billing.usage_deliveries (merchant_id, stream_id, id);
 CREATE INDEX usage_deliveries_customers_idx ON billing.usage_deliveries USING gin (customer_ids);
 CREATE INDEX usage_deliveries_created_at_idx ON billing.usage_deliveries (created_at, merchant_id, id);

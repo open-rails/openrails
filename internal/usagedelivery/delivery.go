@@ -38,13 +38,6 @@ func (Args) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", MaxAttempts: 25}
 }
 
-// RecheckAfter is how old an envelope's first send may be before its
-// delivery checks which of its events the store already holds, inserting only
-// the rest: past the tokens a table keeps (eventstore.DedupWindow inserts,
-// soon at a high insert rate) a repeated insert would count again. Raw
-// events are kept Config.ClickHouse.EventsKeptDays, which bounds the check.
-const RecheckAfter = time.Minute
-
 // ErrPending means a quota read could undercount accepted usage.
 var ErrPending = fmt.Errorf("%w: accepted usage is awaiting delivery", eventstore.ErrUnavailable)
 
@@ -80,9 +73,11 @@ func Enqueue(ctx context.Context, q *gen.Queries, merchantID, streamID uuid.UUID
 
 // Deliver writes a committed envelope under its token and removes it only
 // after acknowledgment, in the transaction that queues its usage's posting
-// and checks the balances it moved (db.UsageLedger.StoreUsage). The row lock
-// orders delivery with another attempt or an erasure of its data; an
-// attempt whose acknowledgment was lost is delivered again and taken once.
+// (db.UsageLedger.StoreUsage). The row lock orders delivery with another
+// attempt or an erasure of its data; an attempt whose acknowledgment was
+// lost is delivered again, whole, and taken once. One first sent longer ago
+// than eventstore.ResendHorizon is parked instead: it stays, is never
+// inserted, and no stream resends it.
 func Deliver(ctx context.Context, database *db.DB, args Args) error {
 	store := database.EventStore()
 	if store == nil {
@@ -97,6 +92,18 @@ func Deliver(ctx context.Context, database *db.DB, args Args) error {
 		if err != nil {
 			return err
 		}
+		if row.ParkedAt != nil {
+			return nil
+		}
+		// Past the horizon its tables may have forgotten its token: a resend
+		// could count again, so it is parked and reported, never inserted.
+		if time.Since(row.CreatedAt) > eventstore.ResendHorizon {
+			if err := q.ParkUsageDelivery(ctx, gen.ParkUsageDeliveryParams{MerchantID: args.MerchantID, ID: args.DeliveryID}); err != nil {
+				return err
+			}
+			parked(ctx, database, row)
+			return nil
+		}
 		var events []eventstore.UsageEvent
 		if err := json.Unmarshal(row.Events, &events); err != nil {
 			return fmt.Errorf("decode usage delivery %s: %w", row.ID, err)
@@ -105,22 +112,24 @@ func Deliver(ctx context.Context, database *db.DB, args Args) error {
 		if ledger == nil {
 			return errors.New("usage delivery: no usage ledger is bound")
 		}
-		insert := func() error {
-			take := events
-			if time.Since(row.CreatedAt) > RecheckAfter {
-				stored, err := store.StoredUsageEvents(ctx, events)
-				if err != nil {
-					return err
-				}
-				take = slices.DeleteFunc(slices.Clone(events), func(e eventstore.UsageEvent) bool { return stored[e.EventID] })
-			}
-			return store.InsertUsage(ctx, args.Token(), take)
-		}
+		// The whole envelope, under its token, every time: each table skips
+		// what it already took, so one that failed part way gets the rest.
+		insert := func() error { return store.InsertUsage(ctx, args.Token(), events) }
 		if err := ledger.StoreUsage(ctx, q, args.MerchantID, events, insert); err != nil {
 			return err
 		}
 		return q.DeleteUsageDelivery(ctx, gen.DeleteUsageDeliveryParams{MerchantID: args.MerchantID, ID: args.DeliveryID})
 	})
+}
+
+// parked reports an envelope parked past the resend horizon.
+func parked(ctx context.Context, database *db.DB, row gen.BillingUsageDelivery) {
+	// HOOK: raise the incident usage.delivery_parked here once the incident
+	// registry has that type; until then, the log line.
+	if database.Log != nil {
+		database.Log.ErrorContext(ctx, "usage delivery: parked past the resend horizon, not inserted", "merchant_id", row.MerchantID,
+			"delivery_id", row.ID, "stream_id", row.StreamID, "created_at", row.CreatedAt)
+	}
 }
 
 // RequireVisible checks PostgreSQL before the corresponding ClickHouse quota

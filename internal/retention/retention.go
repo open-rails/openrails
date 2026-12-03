@@ -55,11 +55,14 @@ const (
 	// source_id replays it.
 	LimitResets = 61 * Day
 	// UsageTotals is how long after its start a pricing period's usage is
-	// read and its posted positions kept: past its longest length (a month,
-	// two when a usage-billed customer's anchor moves mid-period), the ingest
-	// window and a margin for deliveries and postings that run late, no usage
-	// reaches it.
-	UsageTotals = 62*Day + UsageIngestWindow + UsageLateMargin
+	// read and its posted positions kept: past its longest length, the
+	// ingest window and a margin for deliveries and postings that run late,
+	// no usage reaches it.
+	UsageTotals = MaxPricingPeriod + UsageIngestWindow + UsageLateMargin
+	// MaxPricingPeriod is the longest a pricing period runs: a month, two when
+	// a usage-billed customer's anchor moves mid-period, and never more
+	// however often it moves (the bill date is clamped to it).
+	MaxPricingPeriod = 62 * Day
 	// UsageLateMargin is how late a delivery or a posting of usage may run
 	// and still be read.
 	UsageLateMargin = 14 * Day

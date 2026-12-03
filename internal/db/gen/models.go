@@ -1533,6 +1533,8 @@ type BillingUsageDelivery struct {
 	CustomerIds []uuid.UUID
 	Events      []byte
 	CreatedAt   time.Time
+	// When it was parked: first sent longer ago than ClickHouse keeps insert tokens (eventstore.ResendHorizon), it is never inserted or resent, and stays for an operator.
+	ParkedAt *time.Time
 }
 
 // A gate's upper-bound claims on a customer's balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per usage stream; other gates count them against what is left. Retention: rows; each sync replaces its stream's rows, close clears them, and they go with the stream.

@@ -5,7 +5,7 @@ RETURNING id;
 
 -- name: ListStreamUsageDeliveries :many
 SELECT id FROM billing.usage_deliveries
-WHERE merchant_id = $1 AND stream_id = $2
+WHERE merchant_id = $1 AND stream_id = $2 AND parked_at IS NULL
 ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -15,26 +15,30 @@ SELECT * FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UP
 -- name: DeleteUsageDelivery :exec
 DELETE FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2;
 
+-- name: ParkUsageDelivery :exec
+-- An envelope past the resend horizon is parked: never inserted or resent.
+UPDATE billing.usage_deliveries SET parked_at = now() WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND parked_at IS NULL;
+
 -- name: PendingUsageDeliveryCustomers :many
 SELECT DISTINCT ids.customer_id::uuid AS customer_id
 FROM billing.usage_deliveries d
 CROSS JOIN LATERAL unnest(d.customer_ids) AS ids(customer_id)
-WHERE d.merchant_id = $1 AND d.customer_ids && sqlc.arg(customer_ids)::uuid[]
+WHERE d.merchant_id = $1 AND d.customer_ids && sqlc.arg(customer_ids)::uuid[] AND d.parked_at IS NULL
   AND ids.customer_id = ANY(sqlc.arg(customer_ids)::uuid[]);
 
 -- name: HasPendingUsageDeliveries :one
-SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE merchant_id = $1);
+SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE merchant_id = $1 AND parked_at IS NULL);
 
 -- name: ListDueUsageDeliveries :many
 SELECT merchant_id, id, created_at FROM billing.usage_deliveries
-WHERE created_at < sqlc.arg(before)::timestamptz
+WHERE created_at < sqlc.arg(before)::timestamptz AND parked_at IS NULL
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR (created_at, merchant_id, id) >
        (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
 ORDER BY created_at, merchant_id, id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: UsageDeliveriesDueBefore :one
-SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE created_at < sqlc.arg(before)::timestamptz);
+SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE created_at < sqlc.arg(before)::timestamptz AND parked_at IS NULL);
 
 -- name: LockCustomerUsageDeliveries :many
 SELECT id, events FROM billing.usage_deliveries

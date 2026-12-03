@@ -170,29 +170,47 @@ func TestUsageCounting(t *testing.T) {
 		require.EqualValues(t, 50_000_000, billed, "five units, each once")
 	})
 
-	t.Run("OR-J24-S108/a-delivery-retried-after-its-insert-token-was-forgotten-counts-once", func(t *testing.T) {
-		w, conn := exactlyOnceWorld(t)
+	t.Run("OR-J24-S108/an-envelope-first-sent-past-the-resend-horizon-is-parked-not-inserted", func(t *testing.T) {
+		w, _ := exactlyOnceWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
-		// The store takes the envelope and the reply is lost: it stays.
-		conn.loseAck.Store(1)
-		require.Error(t, deliver(t.Context(), w, args))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		// Every table forgets the token: it keeps one, and another merchant's
-		// insert takes its place. The envelope's first send is minutes old.
-		for _, table := range []string{"usage_events", "usage_periods", "usage_history", "limit_usage"} {
-			require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE `"+w.schema+"`."+table+" MODIFY SETTING non_replicated_deduplication_window = 1"))
-		}
-		usageMeter(t, w.beta, 1)
-		settleUsage(t, w.beta, newStream(), numbered(1, usageInput(billing.CustomerID(uuid.New()), "pushes-the-token-out", 1))...)
-		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+" SET created_at = created_at - interval '10 minutes' WHERE merchant_id = $1 AND id = $2",
+		// Its first send is past the resend horizon: its tables may have
+		// forgotten its token, so a resend could count it again.
+		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+" SET created_at = created_at - interval '2 hours' WHERE merchant_id = $1 AND id = $2",
 			args.MerchantID, args.DeliveryID)
 		require.NoError(t, err)
-		// Delivered again, it leaves out the events the store holds.
 		require.NoError(t, deliver(t.Context(), w, args))
-		require.Zero(t, pendingDeliveries(t, w))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "each event once in every table")
-		balance(t, w.alpha, customer, 997, 3, 1000)
+		require.Equal(t, [4]uint64{}, storeCounts(t, w), "nothing is inserted")
+		var parked bool
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT parked_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			args.MerchantID, args.DeliveryID).Scan(&parked))
+		require.True(t, parked, "it stays, parked, for an operator")
+		// Delivered again it stays parked, never inserted.
+		require.NoError(t, deliver(t.Context(), w, args))
+		require.Equal(t, [4]uint64{}, storeCounts(t, w))
+		balance(t, w.alpha, customer, 1000, 0, 1000)
+	})
+
+	t.Run("OR-J26-S85/an-anchor-moved-again-and-again-ends-its-period-within-62-days-of-its-start", func(t *testing.T) {
+		a, _, customer := usageBillingWorld(t, true)
+		oneUsage(t, a.alpha, usageInput(customer, "opens-the-period", 1))
+		var start time.Time
+		require.NoError(t, a.world.pool.QueryRow(t.Context(), "SELECT usage_period_starts_at FROM "+pgx.Identifier{a.world.schema, "money_accounts"}.Sanitize()+
+			" WHERE customer_id = $1 AND currency = 'USD'", customer.UUID()).Scan(&start))
+		limit := start.Add(62 * 24 * time.Hour)
+		for i := range 3 {
+			bill := nextUsageBill(t, a.alpha, customer)
+			require.NotNil(t, bill)
+			// Just before each bill date the anchor moves twenty days on.
+			a.clock.advanceTo(bill.Add(-time.Hour))
+			_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{UsageBilling: []billing.UsageBillingAccountUpdate{
+				{Currency: "USD", BillingAnchor: catalog.Value(a.clock.Now().Add(20 * 24 * time.Hour))}}})
+			require.NoError(t, err)
+			next := nextUsageBill(t, a.alpha, customer)
+			require.NotNil(t, next)
+			require.False(t, next.After(limit), "move %d: the bill date %s is past %s", i, next, limit)
+		}
+		sameInstant(t, limit, nextUsageBill(t, a.alpha, customer).UTC(), "the period ends 62 days after its start, however often its anchor moved")
 	})
 }
 

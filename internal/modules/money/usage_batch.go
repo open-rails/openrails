@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -47,48 +48,54 @@ func (UsageBalancesArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", MaxAttempts: 25}
 }
 
-// checkAfterCommit checks balances once q's transaction has committed, in a
-// transaction of its own, pending usage read from the event store: no commit
-// reads it. A check that fails is queued as a job and retried; where this
-// package does not commit q's transaction the job is queued in it.
+// checkAfterCommit queues a check of balances in q's transaction, pending
+// usage read from the event store, which no commit reads: the
+// usage_balances job, due balanceCheckDelay later, so a crash after the
+// commit loses nothing. Once q's transaction has committed, a fast path runs
+// the check in a transaction of its own and deletes the job; when it fails
+// the job runs, and retries.
 func checkAfterCommit(ctx context.Context, q *gen.Queries, args UsageBalancesArgs) error {
 	if len(args.Accounts) == 0 {
 		return nil
 	}
-	root, ok := db.UsageLedgerOf(q).(*MoneyService)
-	if ok && db.AfterCommit(q, func(ctx context.Context) { root.checkNow(ctx, args) }) {
-		return nil
+	opts := args.InsertOpts()
+	opts.ScheduledAt = time.Now().Add(balanceCheckDelay) //openrails:clock River schedules jobs by the wall clock
+	var job int64
+	switch res, err := db.InsertRiverJobWith(ctx, q, args, &opts); {
+	case errors.Is(err, db.ErrNoRiverProducer):
+	case err != nil:
+		return err
+	case res != nil && res.Job != nil:
+		job = res.Job.ID
 	}
-	return queueBalanceCheck(ctx, q, args)
+	if root, ok := db.UsageLedgerOf(q).(*MoneyService); ok {
+		db.AfterCommit(q, func(ctx context.Context) { root.checkNow(ctx, args, job) })
+	}
+	return nil
 }
 
-// checkNow checks balances in a transaction of its own; one that fails is
-// queued as a job.
-func (s *MoneyService) checkNow(ctx context.Context, args UsageBalancesArgs) {
+// balanceCheckDelay is how long a queued balance check waits for the fast
+// path that normally does it.
+const balanceCheckDelay = 10 * time.Second
+
+// checkNow checks balances in a transaction of its own, then deletes the
+// queued job that would have; when the check fails the job stays.
+func (s *MoneyService) checkNow(ctx context.Context, args UsageBalancesArgs, job int64) {
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return s.CheckUsageBalances(ctx, s.db.NewWithPgxTx(tx), args)
 	})
-	if err == nil {
+	if err != nil {
+		if s.db.Log != nil {
+			s.db.Log.WarnContext(ctx, "usage balances: the check after commit failed; its job retries it", "merchant_id", args.MerchantID, logx.Err(err))
+		}
 		return
 	}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return queueBalanceCheck(ctx, gen.New(tx), args) })
-	if err != nil && s.db.Log != nil {
-		s.db.Log.ErrorContext(ctx, "usage balances: a check failed and could not be queued", "merchant_id", args.MerchantID, logx.Err(err))
+	if job == 0 {
+		return
 	}
-}
-
-// queueBalanceCheck queues a check of balances in q's transaction; a
-// process with no River producer checks nothing.
-func queueBalanceCheck(ctx context.Context, q *gen.Queries, args UsageBalancesArgs) error {
-	if len(args.Accounts) == 0 {
-		return nil
-	}
-	_, err := db.InsertRiverJobWith(ctx, q, args, nil)
-	if errors.Is(err, db.ErrNoRiverProducer) {
-		return nil
-	}
-	return err
+	// A job a worker already took finishes its own check.
+	_ = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return db.DeleteRiverJobWith(ctx, gen.New(tx), job) })
 }
 
 // ViewCapacities are many customers' capacities in one currency as views

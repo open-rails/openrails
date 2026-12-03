@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/mail"
@@ -21,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -338,6 +340,16 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		if account.BillingAnchor.Set && !account.BillingAnchor.Null {
 			a := account.BillingAnchor.Value.UTC()
 			n := money.NextUsageBillingDate(now, a)
+			// However often the anchor moves, the period it ends lasts at
+			// most retention.MaxPricingPeriod: no read misses its usage.
+			switch row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency)}); {
+			case err == nil && row.UsagePeriodStartsAt != nil:
+				if limit := row.UsagePeriodStartsAt.UTC().Add(retention.MaxPricingPeriod); n.After(limit) {
+					n = limit
+				}
+			case err != nil && !errors.Is(err, pgx.ErrNoRows):
+				return err
+			}
 			anchor, next = &a, &n
 		}
 		var minimum *int64

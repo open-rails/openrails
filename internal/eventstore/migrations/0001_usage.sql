@@ -3,9 +3,10 @@
 -- leads with merchant_id. Times are UTC microseconds.
 --
 -- An insert carries a deduplication token, and every table keeps the tokens
--- of its last 100,000 inserts (7 days at most when replicated): a resent
--- insert, or one retried after it failed part way through the views, adds to
--- each table once. Open refuses a table without that window
+-- of its last 360,000 inserts (7 days at most when replicated), an hour at
+-- 100 inserts a second: a resent insert, or one retried after it failed part
+-- way through the views, adds to each table once. A delivery is never resent
+-- past that hour (eventstore.ResendHorizon). Open refuses a table without that window
 -- (eventstore.DedupWindow). The rollups sum and keep no event id, so this is
 -- what counts each event once in them.
 
@@ -75,7 +76,7 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, customer_id, event_id)
 TTL toDateTime(ingested_at) + INTERVAL 7 DAY
-SETTINGS ttl_only_drop_parts = 1, non_replicated_deduplication_window = 100000, replicated_deduplication_window = 100000,
+SETTINGS ttl_only_drop_parts = 1, non_replicated_deduplication_window = 360000, replicated_deduplication_window = 360000,
     replicated_deduplication_window_seconds = 604800;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_mv TO {database}.usage_events AS
@@ -105,7 +106,7 @@ CREATE TABLE IF NOT EXISTS {database}.usage_periods (
 ) ENGINE = SummingMergeTree((quantity, stated, requests, failed_requests))
 PARTITION BY toYYYYMM(period_starts_at)
 ORDER BY (merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 100000, replicated_deduplication_window = 100000,
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 360000, replicated_deduplication_window = 360000,
     replicated_deduplication_window_seconds = 604800;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_periods_events_mv TO {database}.usage_periods AS
@@ -147,7 +148,7 @@ CREATE TABLE IF NOT EXISTS {database}.usage_history (
 ) ENGINE = SummingMergeTree((requests, quantity, stated, failed_requests, failed_amount, forgiven))
 PARTITION BY toYYYYMM(bucket_at)
 ORDER BY (merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, price_id, period_starts_at, bucket_at)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 100000, replicated_deduplication_window = 100000,
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 360000, replicated_deduplication_window = 360000,
     replicated_deduplication_window_seconds = 604800;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_history_events_mv TO {database}.usage_history AS
@@ -181,7 +182,7 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
 ) ENGINE = SummingMergeTree(units)
 ORDER BY (merchant_id, customer_id, limit_key, window_starts_at)
 TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 100000, replicated_deduplication_window = 100000,
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 360000, replicated_deduplication_window = 360000,
     replicated_deduplication_window_seconds = 604800;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.limit_usage_mv TO {database}.limit_usage AS
