@@ -246,6 +246,17 @@ func TestPublicSDK(t *testing.T) {
 		require.True(t, found, "the SDK's report created its real observable merchant finding")
 
 	})
+	t.Run("OR-J04-S102/the-account-cancel-dialog-asks-no-reason-and-still-cancels", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		publicBrowser(t, a, p, "OR-UI-08")
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionCanceled, current.Status, "the dialog's cancel is the customer's own")
+		decisions := cancelDecisions(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.Len(t, decisions, 1)
+		require.Equal(t, "user", decisions[0].CancelType)
+		require.Empty(t, decisions[0].Reason, "it carries no words")
+	})
 	t.Run("OR-J04-S75/the-generated-client-gets-the-servers-own-refusals", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		// A malformed query value is refused before any handler, the same way

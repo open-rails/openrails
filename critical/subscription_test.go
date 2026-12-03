@@ -155,4 +155,33 @@ func TestSubscriptions(t *testing.T) {
 		require.Len(t, provider.effects(t), 1)
 
 	})
+	t.Run("OR-J17-S24/a-customers-cancel-stores-none-of-their-words", func(t *testing.T) {
+		a, _, sub := purchasedMembership(t)
+		path := "/v1/me/subscriptions/" + sub.ID.String() + "/cancel"
+		// Why they leave is the host's to ask, in User Intelligence: the
+		// cancel takes no words and changes nothing when sent some.
+		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, map[string]any{"reason": "Too expensive for me"})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"unknown_field"`)
+		require.Contains(t, string(raw), `"param":"reason"`)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
+
+		status, raw = a.request(t, http.MethodPost, path, a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var canceled map[string]any
+		require.NoError(t, json.Unmarshal(raw, &canceled))
+		require.Equal(t, "canceled", canceled["status"])
+		require.NotContains(t, canceled, "cancel_feedback")
+		// Its billing facts stay: a member's cancel, decided by her, no reason.
+		decisions := cancelDecisions(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.Len(t, decisions, 1)
+		require.Equal(t, "user", decisions[0].CancelType)
+		require.Empty(t, decisions[0].Reason)
+		require.NotEmpty(t, decisions[0].Actor)
+		var columns int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM information_schema.columns WHERE table_schema = $1 AND column_name LIKE '%feedback%'", a.schema).Scan(&columns))
+		require.Zero(t, columns, "no table of OpenRails' holds a customer's words")
+	})
 }

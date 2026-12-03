@@ -648,6 +648,11 @@
       "name": "A Stripe cancel taken while the subscription was paid up that finds it delinquent at Stripe makes the cancel final before it ends it (one DELETE): the subscription reads not resumable and its resume is refused, committing nothing"
     },
     {
+      "id": "OR-J17-S24",
+      "journey": "J17",
+      "name": "A customer's cancel stores none of their words: a cancel sending a reason is refused and changes nothing, one without cancels, its answer carries no feedback, its cancel decision records the member, her type and no reason, and no column of OpenRails holds feedback"
+    },
+    {
       "id": "OR-J18-S01",
       "journey": "J18",
       "name": "Known price or seat change preview and confirmation agree"
@@ -6611,6 +6616,11 @@
       "id": "OR-J04-S101",
       "journey": "J04",
       "name": "An embedded host's merchant document with retired keys (card_vault, charge_psps) and a stale key parses, naming each for the host to log, and serves; one with a near miss of a key is refused with what it meant"
+    },
+    {
+      "id": "OR-J04-S102",
+      "journey": "J04",
+      "name": "The account's cancel dialog asks the customer no reason and still cancels; the host hears the cancel through BillingProvider's onChange"
     },
     {
       "id": "OR-J06-S160",

@@ -462,6 +462,9 @@
     "OR-J17-S23": [
       "TestCancellationRecoveryContracts/OR-J17-S23/a-stripe-cancel-that-finds-the-subscription-delinquent-makes-it-final-before-ending-it"
     ],
+    "OR-J17-S24": [
+      "TestSubscriptions/OR-J17-S24/a-customers-cancel-stores-none-of-their-words"
+    ],
     "OR-J18-S01": [
       "TestSubscriptionChangeContracts/OR-J18-S01/staff-preview-and-scheduled-change-agree-at-renewal"
     ],
@@ -4243,6 +4246,9 @@
     ],
     "OR-J04-S101": [
       "TestHostDeps/OR-J04-S101/an-embedded-merchant-document-ignores-stale-keys-and-refuses-a-near-miss"
+    ],
+    "OR-J04-S102": [
+      "TestPublicSDK/OR-J04-S102/the-account-cancel-dialog-asks-no-reason-and-still-cancels"
     ],
     "OR-J06-S160": [
       "TestTakesNewPayments/OR-J06-S160/a-psp-keyed-like-its-rail-yields-the-rail-while-it-takes-no-new-payments"
