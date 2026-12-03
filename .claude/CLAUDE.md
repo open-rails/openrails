@@ -25,6 +25,8 @@ through `host-four`; these are placeholders, not customer or repository names.
 - `examples/`, `adapters/authkit` and `tools/` (the repository's tooling: `lint`, `contracts`,
   `web`, `release`, `load`) are modules too. Check each on its own (`GOWORK=off`;
   `task check:build` builds them all).
+- `Taskfile.yaml` is the entry point: `task dev`, `build`, `test`, `lint`, `generate`, `release`; CI runs
+  its `check:*` tasks with the tools `tools/pins.txt` pins (checksummed) through `.github/actions/tool`.
 - `go -C tools run ./release` releases root, server and the AuthKit adapter in lockstep: `prepare vX.Y.Z`
   opens a PR pinning their requires of the root; once it is green, `publish vX.Y.Z` fast-forwards
   master to it and pushes the `vX.Y.Z`, `server/vX.Y.Z` and `adapters/authkit/vX.Y.Z` tags with it.

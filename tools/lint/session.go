@@ -51,7 +51,7 @@ const (
 func runSession(pass *analysis.Pass) (any, error) {
 	except := exceptionsOf(pass, "session")
 	defer except.reportUnused()
-	if under(pass, "tools", "scripts") {
+	if under(pass, "tools") {
 		return nil, nil
 	}
 	if pass.Pkg.Path() == gen {

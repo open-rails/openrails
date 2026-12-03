@@ -232,6 +232,18 @@ tasks:
       - task: check:chart
       - go -C tools run ./critical
 
+  generate:
+    desc: "Rewrite what is generated from the code without a database: the contracts (schema lists need -dsn; task sqlc for SQL bindings), the docs' snippets and the configuration examples"
+    cmds:
+      - go -C tools run ./contracts -write
+      - go -C tools run ./contracts docs -write
+      - go -C server test ./internal/hostconfig -run TestExamples -update
+
+  release:
+    desc: "Release root, server and the AuthKit adapter in lockstep: task release -- prepare vX.Y.Z [rc/X.Y.Z], then task release -- publish vX.Y.Z [note]"
+    cmds:
+      - go -C tools run ./release {{.CLI_ARGS}}
+
   # The checks CI runs, one task each; every Go one in each module.
   check:guards:
     desc: The source guards, the Go API's conventions, the documentation, the configuration examples and gofmt
