@@ -75,7 +75,7 @@ import (
 const (
 	riverDefaultQueueMaxWorkers = 10
 	riverBillingQueueMaxWorkers = 20
-	// #719: the global cap on concurrent per-merchant provider refresh jobs —
+	// The global cap on concurrent per-merchant provider refresh jobs —
 	// the simple, honest per-provider rate limit (thousands of merchants share
 	// each provider's API budget; a small worker cap is the brake).
 	riverProviderRefreshQueueMaxWorkers = 4
@@ -107,7 +107,7 @@ type runtimeOverrides struct {
 	ClickHouse           driver.Conn
 }
 
-// devnetParityPriceProvider wraps the Pyth client (#360) for a merchant whose
+// devnetParityPriceProvider wraps the Pyth client for a merchant whose
 // Solana PSP is on devnet. Devnet money is fake and a sandbox PSP must never
 // require Hermes: feed-backed symbols are still priced via Hermes when it is
 // reachable (realistic SOL quotes), but ANY failure — missing feed, network
@@ -133,10 +133,10 @@ func (p devnetParityPriceProvider) PriceUSD(ctx context.Context, symbol string) 
 }
 
 func createPythPriceProvider(logger *slog.Logger, network func(context.Context) string) (solanamodule.TokenPriceProvider, error) {
-	// Always constructed (#788): whether a merchant's Solana rail is armed is
+	// Always constructed: whether a merchant's Solana rail is armed is
 	// per-merchant runtime state, not boot config; the client is a cheap
 	// lazily-used HTTP wrapper.
-	// Pyth is not configurable (#352): Hermes URL, freshness bounds and the
+	// Pyth is not configurable: Hermes URL, freshness bounds and the
 	// price-feed map are protocol constants.
 	hermesURL := solanatokens.DefaultPythHermesURL
 	maxPriceAgeText := solanatokens.DefaultPythMaxPriceAge
@@ -205,7 +205,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		redisClient = overrides.Redis
 	}
 
-	// #788 Layer C: ONE rail resolution seam for the whole runtime. The
+	// ONE rail resolution seam for the whole runtime. The
 	// merchants service is wired after the services it arms, so every
 	// resolver closes over the runtime pointer assigned below.
 	var runtimeRef *Runtime
@@ -230,12 +230,12 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// Every provider write waits on its merchant's write posture.
 	postures := controls.View{DB: database}
 	stripeClients := stripeapi.NewFactory(stripeTransport, postures)
-	// #1055: the ONE PSP-scoped NMI client factory every consumer shares.
+	// The ONE PSP-scoped NMI client factory every consumer shares.
 	nmiClients := &railresolve.NMIFactory{Gateway: endpoints.NMIGatewayURL, Postures: postures, Log: logger}
 	if overrides != nil {
 		nmiClients.Transport = overrides.NMITransport
 	}
-	// #725/#730/#788: the ONE store-armed per-merchant credential builder
+	// The ONE store-armed per-merchant credential builder
 	// (invoice collection adapters, manual-rebill + cancel NMI clients).
 	collectionResolver := &money.MerchantCollectionAdapterBuilder{
 		StripeClients: stripeClients,
@@ -248,7 +248,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if overrides != nil {
 		collectionResolver.BasisTheoryTransport = overrides.BasisTheoryTransport
 	}
-	// #728/#788: per-merchant Solana RPC (poller, crank, intent verify legs,
+	// Per-merchant Solana RPC (poller, crank, intent verify legs,
 	// request-plane transaction builds).
 	solanaRPCResolver := &solanamodule.MerchantRPCBuilder{
 		MerchantsFn: merchantsFn,
@@ -312,7 +312,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		Clock: clock,
 	})
 
-	// Card-abuse guard (#371): the captcha accelerator over the ledger below.
+	// Card-abuse guard: the captcha accelerator over the ledger below.
 	// It needs a captcha to solve; nil (safe no-op) otherwise, and the
 	// ledger's blocks are the whole policy.
 	abuseState := abusestate.New(logger, redisClient)
@@ -326,7 +326,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	cardFailureLedger := abuse.NewFailureLedger(abuseState, clock, abuse.DefaultCardAbuseConfig())
 	serviceInstances.CollectionService.SetCardFailureLedger(cardFailureLedger)
 
-	// #725/#788: collection adapters arm PER MERCHANT from the armed rail
+	// Collection adapters arm PER MERCHANT from the armed rail
 	// state at charge time — no boot adapter map exists anymore.
 	moneyCharger := money.NewScopedCharger(database, nil)
 
@@ -342,7 +342,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		Clock:          clock,
 
 		ProviderEndpoints: endpoints,
-		// #746: one proxy-aware client-IP resolver, built once from config
+		// One proxy-aware client-IP resolver, built once from config
 		// and Cloudflare's ranges.
 		TrustedProxies: iputil.ParseTrustedProxies(cfg.TrustedProxies),
 		RailConfigs:    railConfigs,
@@ -398,7 +398,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		serviceInstances.WebhookDispatcher.Disputes = runtime.Disputes
 	}
 
-	// Arm the late-bound resolvers built above (#788): they close over
+	// Arm the late-bound resolvers built above: they close over
 	// runtimeRef, so every post-boot Merchants bind is visible immediately.
 	runtime.DestructiveAdmissions = runtime.NewDestructiveAdmissions(clock)
 	runtime.Disputes.Admissions, runtime.Disputes.Postures = runtime.DestructiveAdmissions, runtime.Posture()
@@ -439,7 +439,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		}
 	}
 	runtime.SolanaRPCResolver = solanaRPCResolver
-	// #817: decimals come from the SPL mint on-chain, read through the same
+	// Decimals come from the SPL mint on-chain, read through the same
 	// per-merchant chain reader and cached (mint decimals are immutable).
 	runtime.SolanaMintDecimals = solanamodule.NewMintDecimals(solanaRPCResolver.ChainReader())
 	if serviceInstances.CollectionService != nil {
@@ -502,13 +502,13 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 			"merchant-initiated cancellation; the provider schedule must stop billing"))
 	}
 
-	// #684: fetch-and-converge wake-ups. Late-bound to the runtime so it works
+	// Fetch-and-converge wake-ups. Late-bound to the runtime so it works
 	// whether the producer came from config or an embedded host's external
 	// River client (shared River composition).
 	runtime.WebhookDispatcher.ConvergeEnqueuer = &runtimeConvergeEnqueuer{runtime: runtime}
 	runtime.WebhookDispatcher.ObserveEnqueuer = &runtimeObserveEnqueuer{runtime: runtime}
 
-	// #674: write-through provider intents. Producers post a durable intent and
+	// Write-through provider intents. Producers post a durable intent and
 	// execute it inline through the SAME registry/runner the scheduled
 	// executor/verifier drains — one primitive, identical semantics.
 	intentRunner := runtime.IntentRunner()
@@ -532,7 +532,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner}
 		runtime.RailPaymentMethodService.CardVaults = &intents.CardVaultThrough{Runner: intentRunner}
 	}
-	// #674: user/admin payment-method swaps route through the durable
+	// User/admin payment-method swaps route through the durable
 	// nmi_payment_source_update intent (ambiguity ⇒ pending_verify, never a
 	// silent local↔remote split).
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
@@ -569,7 +569,7 @@ type servicesInstances struct {
 	// HyperSwitchErr is why the HyperSwitch deployment is not served.
 	HyperSwitchErr      error
 	SubscriptionService *subscriptions.SubscriptionService
-	// Idempotency claims request keys (#1099).
+	// Idempotency claims request keys.
 	Idempotency *idempotency.Store
 
 	ProductService           *catalog.ProductService
@@ -695,7 +695,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	)
 	adminSubscriptionService.StripeService = &subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}
 
-	// #1099: deliveries are claimed in Postgres; webhook_events is the applied fact (#678).
+	// Deliveries are claimed in Postgres; webhook_events is the applied fact.
 	deduplicationService, err := webhooks.NewDeduplicationService(database.Log, webhookClaims, database)
 	if err != nil {
 		return nil, err
@@ -791,7 +791,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 }
 
 // runtimeConvergeEnqueuer adapts the runtime's enqueue-only River producer to
-// webhooks.SubscriptionConvergeEnqueuer (#684), resolved at call time so a
+// webhooks.SubscriptionConvergeEnqueuer, resolved at call time so a
 // producer injected after runtime construction (embedded hosts) still works.
 type runtimeConvergeEnqueuer struct {
 	runtime *Runtime

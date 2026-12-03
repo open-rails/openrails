@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/retry"
 )
 
-// ReadinessDependency is one dependency reported by Runtime.Ready (#748).
+// ReadinessDependency is one dependency reported by Runtime.Ready.
 type ReadinessDependency struct {
 	// Name identifies the dependency (e.g. "postgres", "river", "redis", "vault").
 	Name string

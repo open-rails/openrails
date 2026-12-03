@@ -35,7 +35,7 @@ var (
 	ErrPaymentMethodEditRefused = errors.New("the payment provider refused the change")
 )
 
-// EditPaymentMethod edits a customer's saved card in place (#1168): its
+// EditPaymentMethod edits a customer's saved card in place: its
 // expiry and billing details, pushed to its holder first, and whether it is
 // kept for one-click reuse. An expiry edit is a card version; the card number
 // never changes.

@@ -8,7 +8,7 @@ import (
 )
 
 // Capabilities is what OpenRails' OWN Vault token is allowed to do on the paths it
-// uses (#661). Derived from sys/capabilities-self at startup. ADVISORY ONLY — it
+// uses. Derived from sys/capabilities-self at startup. ADVISORY ONLY — it
 // drives feature-gating and boot diagnostics, never authorization (Vault's runtime
 // 403 stays the real boundary; a gated-on feature may still 403 if policy changes).
 //

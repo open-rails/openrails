@@ -61,7 +61,7 @@ type CollectionService struct {
 	solanaTransactionService *solanamodule.SolanaTransactionService
 	fxProvider               *fx.Rates
 	priceProvider            solanamodule.TokenPriceProvider
-	// solanaMints reads SPL mint decimals from the chain (#817). Late-bound —
+	// solanaMints reads SPL mint decimals from the chain. Late-bound —
 	// it needs the per-merchant RPC resolver. nil = solana quotes fail closed.
 	solanaMints solanamodule.MintDecimalsSource
 	// solanaMintInfo reads a mint's transfer hook at quote time.
@@ -72,7 +72,7 @@ type CollectionService struct {
 	// cardFailures is the durable card-testing ledger (SEC-30).
 	cardFailures *abuse.FailureLedger
 
-	// Recurring Solana (#261/#262), injected via SetSolanaRecurring at the
+	// Recurring Solana, injected via SetSolanaRecurring at the
 	// composition root. nil -> solana+subscription purchase returns 503.
 	solanaPrepareSubscribe *recurring.PrepareSubscribeService
 	solanaEnroll           *recurring.EnrollService
@@ -80,7 +80,7 @@ type CollectionService struct {
 	// pspDisarmed reports a PSP whose credentials failed posture verification.
 	pspDisarmed func(uuid.UUID) bool
 
-	// invoices settles the invoices collections pay (#1168).
+	// invoices settles the invoices collections pay.
 	invoices  *invoices.Service
 	checkouts *checkout.Service
 
@@ -152,7 +152,7 @@ func (s *CollectionService) SetSolanaMintInfo(chain solanamodule.MintInfoSource)
 	s.solanaMintInfo = chain
 }
 
-// SetSolanaMintDecimals arms the on-chain mint-decimals resolver (#817).
+// SetSolanaMintDecimals arms the on-chain mint-decimals resolver.
 func (s *CollectionService) SetSolanaMintDecimals(mints solanamodule.MintDecimalsSource) {
 	s.solanaMints = mints
 }
@@ -581,7 +581,7 @@ func solanaBuildRequestFromSession(session *models.Collection, account, tokenSym
 		Recipient:   recipient,
 		Amount:      *session.Amount,
 		Currency:    *session.Currency,
-		SessionID:   session.ID, // #713 memo local-id
+		SessionID:   session.ID, // memo local-id
 	}, nil
 }
 

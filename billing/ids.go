@@ -28,7 +28,7 @@ type (
 	PaymentMethodID uuid.UUID
 	// MandateID names one stored-credential agreement on a saved card.
 	MandateID uuid.UUID
-	// PaymentAttemptID names one authorization a PSP answered (#1110).
+	// PaymentAttemptID names one authorization a PSP answered.
 	PaymentAttemptID uuid.UUID
 	// PSPID names one merchant account on a rail.
 	PSPID uuid.UUID

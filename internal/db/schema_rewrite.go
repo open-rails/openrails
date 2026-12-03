@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/sqlschema"
 )
 
-// Schema relocation (#471, #1123). OpenRails SQL is authored in
+// Schema relocation. OpenRails SQL is authored in
 // sqlschema.Authored and runs verbatim there. Embedded OpenRails shares the
 // host's pool and cannot repoint its search_path, so any other configured schema
 // is reached by rewriting each statement with sqlschema just before execution.
@@ -204,7 +204,7 @@ func (p *Pool) Schema() string {
 }
 
 // Pool statements reuse the request's pinned connection when it is idle, and
-// otherwise wait a bounded time for a pooled one (#1105).
+// otherwise wait a bounded time for a pooled one.
 func (p *Pool) handle() pooledDBTX { return pooledDBTX{pool: p.raw, schema: p.rw.schema()} }
 
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

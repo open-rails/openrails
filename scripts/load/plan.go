@@ -87,7 +87,7 @@ type MerchantPlan struct {
 	Rate      float64 `json:"rate"`
 }
 
-// defaultPlan is #1367's workload scaled to one 4-vCPU runner: an agent
+// defaultPlan is the load test's workload scaled to one 4-vCPU runner: an agent
 // customer makes about 24 requests a minute.
 func defaultPlan() Plan {
 	return Plan{

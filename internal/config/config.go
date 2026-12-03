@@ -132,8 +132,7 @@ func ClickHouseDatabase(c *billing.Config) string {
 
 // MigratekitApp is the migratekit app/tracking key written to
 // public.migrations.app for OpenRails' own (non-River, non-AuthKit) migrations.
-// It is the "app name" #471 standardized to
-// "openrails" (from the historical "billing"). It is deliberately independent of
+// It is the app name, "openrails" (from the historical "billing"). It is deliberately independent of
 // the (configurable) schema name — the embedded engine's boot validation greps
 // for this value, so hosts must keep it in lockstep.
 const MigratekitApp = "openrails"
@@ -148,7 +147,7 @@ func RiverSchemaName(c *billing.Config) string { return SchemaName(c) + "_river"
 // build search_path / River schema names without quoting hazards.
 var schemaIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// SchemaName returns the effective OpenRails Postgres schema (#165, #471):
+// SchemaName returns the effective OpenRails Postgres schema:
 // Database.Schema trimmed and lower-cased, default billing. Code that needs
 // the schema reads it here, never Database.Schema directly.
 func SchemaName(c *billing.Config) string {
@@ -169,7 +168,7 @@ func normalizeSchema(raw string) string {
 	return s
 }
 
-// validateSchema ensures a configured schema is a safe SQL identifier (#165).
+// validateSchema ensures a configured schema is a safe SQL identifier.
 func validateSchema(raw string) error {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -196,7 +195,7 @@ var ReservedPSPRails = map[string]models.Rail{
 // For an account named after a self-contained gateway (ccbill, stripe, solana) the
 // rail is inferred from the name; other names (e.g. "mobius") must set Rail.
 //
-// PROGRAMMATIC-ONLY (#521/#711): no yaml/env loader parses these structs.
+// PROGRAMMATIC-ONLY: no yaml/env loader parses these structs.
 // Embedded hosts build them in code (a PSP declaration); standalone
 // declares rail accounts in the merchant config manifest instead.
 type ResolvedPSP struct {
@@ -211,9 +210,9 @@ type ResolvedPSP struct {
 	// Rail is the gateway this account is on: nmi, ccbill, stripe, solana.
 	// Required unless the account name is itself a reserved gateway name.
 	Rail models.Rail
-	// AccountID is this account's rail-native identity (#641/#655): NMI
+	// AccountID is this account's rail-native identity: NMI
 	// gateway-id, Stripe acct_…, CCBill clientAccnum-clientSubacc (dash-joined,
-	// e.g. 999999-0000, #697), or a Solana PSP's treasury.
+	// e.g. 999999-0000), or a Solana PSP's treasury.
 	// REQUIRED — ValidatePSPAccount rejects an empty one.
 	AccountID string
 	// Archived keeps an account addressable for existing obligations and inbound
@@ -232,22 +231,22 @@ type ResolvedPSP struct {
 	// DECLARATION input; Custody below is what it resolves to.
 	Custodian string
 
-	// Custody (or#879/or#880) is the axis orthogonal to the rail: nil means
+	// Custody is the axis orthogonal to the rail: nil means
 	// the PSP holds its own instruments. A third-party custodian holds the
 	// card and proxies it into THIS PSP's gateway.
 	Custody *ResolvedCustodian
 }
 
 // NMIRailConfig — programmatic-only (see PSPConfig). Field
-// names match the store/manifest canonical secret keys (#711).
+// names match the store/manifest canonical secret keys.
 type NMIRailConfig struct {
 	SecurityKey          string
 	WebhookSigningSecret string
 }
 
 // CCBillRailConfig — programmatic-only. The clientAccnum/clientSubacc pair is
-// NOT declared here: it is derived from the account's dash-joined AccountID
-// (#697/#711), exactly like the store plane, so identity is declared once.
+// NOT declared here: it is derived from the account's dash-joined AccountID,
+// exactly like the store plane, so identity is declared once.
 type CCBillRailConfig struct {
 	Salt             string
 	DataLinkUsername string
@@ -255,7 +254,7 @@ type CCBillRailConfig struct {
 }
 
 // StripeRailConfig — programmatic-only. Field names match the store/manifest
-// canonical secret keys (#711).
+// canonical secret keys.
 type StripeRailConfig struct {
 	SecretKey            string
 	WebhookSigningSecret string
@@ -264,7 +263,7 @@ type StripeRailConfig struct {
 	WebhookSigningSecretThin string
 }
 
-// ResolvedCustodian (#795 / or#879 / or#880) is the RESOLVED runtime shape of a
+// ResolvedCustodian is the RESOLVED runtime shape of a
 // declared custodian: who holds the card, under what tenant identity, and the
 // credentials to detokenize it into a gateway. It is resolved from ONE
 // custodians row and may be shared by every PSP that references it — the
@@ -322,8 +321,8 @@ func (p *ResolvedPSP) EffectiveRail(name string) models.Rail {
 	return ""
 }
 
-// EffectiveAccountID is the account's operator-declared rail-native identity
-// (#641). ValidatePSPAccount requires account_id — there is NO fallback to the
+// EffectiveAccountID is the account's operator-declared rail-native identity.
+// ValidatePSPAccount requires account_id — there is NO fallback to the
 // config map name (an account is never indexed by a name we made up).
 func (p *ResolvedPSP) EffectiveAccountID() string {
 	if p == nil {
@@ -411,7 +410,7 @@ func (p *ResolvedPSP) ToCCBillConfig() *CCBillConfig {
 	return c
 }
 
-// NMIProviderSettings is what the NMI client actually reads (#710): the
+// NMIProviderSettings is what the NMI client actually reads: the
 // credential pair and the PSP's environment, which selects the gateway.
 type NMIProviderSettings struct {
 	Environment   string
@@ -434,7 +433,7 @@ type CCBillConfig struct {
 
 // TokenConfig defines configuration for a specific Solana token.
 //
-// There is deliberately NO `decimals` field (#817): an SPL token's base-unit
+// There is deliberately NO `decimals` field: an SPL token's base-unit
 // precision is a property of the MINT on-chain, immutable since InitializeMint,
 // and the chain is the source of truth. A merchant-settable copy is a field
 // they can get wrong, and a wrong value misprices every charge by a power of
@@ -476,7 +475,7 @@ const (
 )
 
 // CaptchaEnabled reports whether captcha challenges are active. There is no
-// enabled knob (#353): configuring the credentials IS the enablement signal —
+// enabled knob: configuring the credentials IS the enablement signal —
 // the system already applies captcha selectively (only after extreme
 // rate-limit escalation, only on the challenged buckets).
 func CaptchaEnabled(c billing.CaptchaAccount) bool {
@@ -526,7 +525,7 @@ func CaptchaChallengeBuckets() []string {
 }
 
 // Validate refuses what the engine cannot serve without: an unknown provider
-// write mode (#346), impossible limits and the database schema. Every
+// write mode, impossible limits and the database schema. Every
 // optional setting is Degrade's: it is turned off with a reason, never
 // refused.
 func Validate(cfg *billing.Config) error {
@@ -544,7 +543,7 @@ func ValidateClickHouse(c billing.ClickHouseConfig) error {
 	return nil
 }
 
-// validateSourceCIDR refuses a malformed CIDR (#746) and, deliberately, a /0
+// validateSourceCIDR refuses a malformed CIDR and, deliberately, a /0
 // prefix. The lists it guards feed transport-level authentication (SEC-19):
 // trusting 0.0.0.0/0 as a proxy makes every X-Forwarded-For authoritative,
 // and allowlisting ::/0 as a CCBill source accepts a forged callback from
@@ -687,7 +686,7 @@ const MaxRiverSchema = 63 - len(".river_leadership")
 // ValidateDatabase refuses a schema that is not a safe identifier, and one
 // whose derived River schema, the schema plus _river, is too long for River.
 func ValidateDatabase(d billing.DatabaseConfig) error {
-	// The schema is interpolated into SQL and must be a safe identifier (#165).
+	// The schema is interpolated into SQL and must be a safe identifier.
 	if err := validateSchema(d.Schema); err != nil {
 		return err
 	}

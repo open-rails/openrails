@@ -233,7 +233,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 		require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
 		booksAudited(t, w)
 	})
-	// A lot of a merchant's own unit, 400 GOLD bought for $20 as #1379 sells
+	// A lot of a merchant's own unit, 400 GOLD bought for $20 as a pack sells
 	// it: the pack's line is a credit line, so its payment's cash is the lot's
 	// alone. It reverses its units in GOLD and its money in USD.
 	t.Run("merchant-unit", func(t *testing.T) {

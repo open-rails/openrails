@@ -43,7 +43,7 @@ type Options struct {
 	// value derived from configured PSPs.
 	ProviderRoutes *routesurface.ProviderRoutes
 
-	// AdminLimiter is the #111 per-human-admin operation limiter. It runs after
+	// AdminLimiter is the per-human-admin operation limiter. It runs after
 	// the staff gate, so counters key the authorized actor rather than an
 	// untrusted token claim or source IP.
 	AdminLimiter *middleware.AdminOperationLimiter
@@ -177,7 +177,7 @@ func (e *Env) gates(route Route) []router.Middleware {
 	var conn []router.Middleware
 	if e.Runtime != nil && e.Runtime.DB != nil && !route.NoConn {
 		// Pin a merchant-scoped DB connection for the request so
-		// merchant-owned queries share one merchant session (#227).
+		// merchant-owned queries share one merchant session.
 		conn = append(conn, middleware.MerchantDBConnMW(e.Runtime.DB))
 	}
 	var mw []router.Middleware

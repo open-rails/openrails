@@ -60,7 +60,7 @@ func Present(assets fs.FS) bool {
 	return err == nil && !info.IsDir()
 }
 
-// baseTag is the mount placeholder in the build's index.html (#1127). The
+// baseTag is the mount placeholder in the build's index.html. The
 // build's URLs are relative to it, so one build serves any path.
 var baseTag = regexp.MustCompile(`<base\s+href="/admin/"\s*/?>`)
 

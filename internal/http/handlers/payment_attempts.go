@@ -21,8 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// ListPaymentAttempts lists the merchant's payment attempts, newest first
-// (#1116).
+// ListPaymentAttempts lists the merchant's payment attempts, newest first.
 //
 //	GET /admin/payment-attempts?kind&owner&outcome&decline_cause&reason&response_code&card_entry&source&observed_via&avs_result&cvv_result&psp_id&customer_id&payment_id&invoice_id&subscription_id&renewal_due_at&since&until&limit&offset
 //

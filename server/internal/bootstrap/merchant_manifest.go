@@ -118,7 +118,7 @@ type ReconcileOptions struct {
 	Refuse func(subject string, err error)
 }
 
-// ProvisionMerchantParams provisions one manifest merchant (#527).
+// ProvisionMerchantParams provisions one manifest merchant.
 type ProvisionMerchantParams struct {
 	// MerchantID is an already resolved, explicit host binding. The outer name
 	// boundary must verify the supplied name before passing this immutable scope.
@@ -303,7 +303,7 @@ func provisionMerchantIdentity(ctx context.Context, database *db.DB, cp *control
 		return &merchants.Merchant{ID: id, Slug: slug}, nil
 	}
 
-	// #567: the merchant IS a top-level permission-group (child of root). When
+	// The merchant IS a top-level permission-group (child of root). When
 	// the merchant declares a remote_application, AuthKit nests it under the
 	// merchant group with the `owner` role so host-app delegated tokens
 	// administer this merchant only. It is configured before the name is

@@ -29,7 +29,7 @@ type DB struct {
 	// pools injected by embedded hosts (NewWithPGXPool) stay open.
 	ownsPool bool
 
-	// rw relocates statements to the configured schema (#471); identity for
+	// rw relocates statements to the configured schema; identity for
 	// the default schema. Inherited by tx-scoped wrappers.
 	rw schemaRewriter
 
@@ -39,7 +39,7 @@ type DB struct {
 // NewWithPGXPool wraps a host-supplied pgx pool (the embedded-host path). The
 // host keeps ownership of its pool; Close() is a no-op for it. schema is the
 // OpenRails Postgres schema (config.SchemaName); when it differs from
-// the default, runtime queries are rewritten to it (#471) — essential here
+// the default, runtime queries are rewritten to it — essential here
 // because OpenRails shares the host's pool and cannot repoint its search_path.
 func NewWithPGXPool(logger *slog.Logger, pool *pgxpool.Pool, schema string) (*DB, error) {
 	return NewWithPGXPoolAndSessions(logger, pool, schema, nil)

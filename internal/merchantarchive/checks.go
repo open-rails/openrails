@@ -268,7 +268,7 @@ type rowCheck struct{ table, predicate string }
 // preflightChecks are states the archive cannot carry.
 var preflightChecks = []rowCheck{
 	// A request still running under a live claim has an outcome the archive
-	// would miss; settled, failed and lapsed claims are not moved (#1099).
+	// would miss; settled, failed and lapsed claims are not moved.
 	{"idempotency_keys", "status='processing' AND lease_expires_at > now()"},
 	// Solana Pay money received and not credited, until a person settles it,
 	// stays with the deployment that watches the chain; money awaited is a

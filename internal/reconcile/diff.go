@@ -497,7 +497,7 @@ type diffOptions struct {
 	Dunning collection.Policy
 	// Pull is a PSP import's diff: it reads an unverified row as awaiting the
 	// provider, never as ended, and proposes corrections of the facts it
-	// holds. The engine does neither until #1204 deletes it.
+	// holds. The engine does neither.
 	Pull bool
 }
 

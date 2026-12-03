@@ -153,8 +153,8 @@ SELECT count(*) FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = $1 AND pm.customer_id = $2;
 
 -- name: ListLatestChargeByPaymentMethodIDs :many
--- #589 derived health: each payment method's most recent charge attempt
--- (#1111), approved or not.
+-- Derived health: each payment method's most recent charge attempt,
+-- approved or not.
 SELECT DISTINCT ON (a.payment_method_id)
     a.payment_method_id, a.attempted_at, a.outcome
 FROM billing.payment_attempts a

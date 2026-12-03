@@ -213,7 +213,7 @@ func withoutRefused(mt billing.MerchantDocument, refused map[string]string) (bil
 	return mt, out
 }
 
-// ProvisionMerchantParams provisions one declared merchant (#527). Standalone
+// ProvisionMerchantParams provisions one declared merchant. Standalone
 // calls it with the control plane's merchant already registered; embedded
 // calls it with Insert, registering an ownerless merchant row.
 type ProvisionMerchantParams struct {
