@@ -236,7 +236,9 @@ Other tables: `psp_sync_state`, `webhook_health_daily`. Solana keeps no tables o
 This system is where the guarantee lives. A write is a `provider_intents` row,
 unique on its idempotency key, committed with its wake. Every claim increments
 `claim_token`, so a superseded executor's claim never matches: it neither sends
-(`Store.RequireClaim` re-reads it just before a charge) nor writes an outcome. A lost lease becomes
+(`Store.RequireClaim` re-reads it just before a charge) nor writes an outcome,
+nor seals a collection's proof that its submission never left
+(`RetainCollectionNonexecution` is bound to the claim that made the proof). A lost lease becomes
 unknown, and unknown work only reads. Partial unique indexes allow one open
 operation per obligation (`provider_intents_obligation_unreleased_key`,
 `provider_intents_subscription_id_tier_change_subscription_key`).

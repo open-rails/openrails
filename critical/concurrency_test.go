@@ -86,6 +86,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J12-S201/an-account-update-held-past-the-vaults-key-window-is-never-sent-again", accountUpdateHeldPastWindow)
 	t.Run("OR-J12-S202/a-second-card-change-waits-for-the-first-to-reach-nmi", cardSwapsOneAtATime)
 	t.Run("OR-J16-S201/a-resume-after-a-new-card-waits-for-the-pause-still-being-written", resumeWaitsForPause)
+	t.Run("OR-J14-S201/a-lapsed-claims-nonexecution-proof-never-closes-a-renewal", lapsedProofNeverCloses)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -669,4 +670,43 @@ func resumeWaitsForPause(t *testing.T) {
 		return !n.p.core.Schedule(n.schedule).Paused
 	}, 20*time.Second, 100*time.Millisecond, "the resume, run after the pause, unpauses the schedule")
 	require.Eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 2 }, 20*time.Second, 20*time.Millisecond)
+}
+
+// A renewal collection is claimed and fenced (submitted_at) by A, which
+// stalls past its lease; the row is recovered for a later claim. A's proof
+// that its submission never left is its claim's: sealed late, it would close
+// a renewal a later claim may have sent again, so it is refused.
+func lapsedProofNeverCloses(t *testing.T) {
+	a, _, sub := purchasedMembership(t)
+	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	store := runner.Store
+	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+	setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+	fleet := startFleet(t, a.world)
+	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	var collection uuid.UUID
+	require.Eventually(t, func() bool {
+		return a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' AND status = 'pending'",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&collection) == nil
+	}, 20*time.Second, 50*time.Millisecond, "the renewal waits on held rebills")
+
+	now := a.clock.Now()
+	stale, ok, err := store.ClaimNowByID(ctx, collection, now, now.Add(intents.DefaultLease))
+	require.NoError(t, err)
+	require.True(t, ok)
+	proof, fenced, err := store.BeginCollectedPayment(ctx, stale, now)
+	require.NoError(t, err)
+	require.True(t, fenced)
+	a.clock.Advance(3 * time.Minute)
+	recovered, err := store.PrepareDispatch(ctx, collection, a.clock.Now())
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusUnknownNeedsVerify, recovered.Status)
+
+	require.Error(t, store.RetainCollectionNonexecution(ctx, stale, proof, "not_dispatched", "stale executor's refusal"), "a lapsed claim's proof does not seal")
+	after, err := store.Get(ctx, collection)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusUnknownNeedsVerify, after.Status)
+	require.NotContains(t, string(after.ResultEvidence), "qualified_collection_nonexecution")
 }

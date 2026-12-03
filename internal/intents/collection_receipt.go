@@ -343,6 +343,12 @@ func (s *Store) RetainCollectedReceipt(ctx context.Context, in gen.BillingProvid
 // enrollment receipts. Only their typed entry points call it, after validation.
 // It never shares the domain transaction and never overwrites a different proof.
 func (s *Store) retainQualifiedEvidence(ctx context.Context, in gen.BillingProviderIntent, key string, proof any) (gen.BillingProviderIntent, error) {
+	return s.retainClaimedEvidence(ctx, in, key, proof, nil)
+}
+
+// retainClaimedEvidence is retainQualifiedEvidence that, with a claim token,
+// seals only while that claim still holds the operation.
+func (s *Store) retainClaimedEvidence(ctx context.Context, in gen.BillingProviderIntent, key string, proof any, claim *int32) (gen.BillingProviderIntent, error) {
 	var empty gen.BillingProviderIntent
 	if s == nil || s.db == nil || s.db.Pool() == nil {
 		return empty, errors.New("receipt custody requires the base database, outside a transaction")
@@ -353,7 +359,7 @@ func (s *Store) retainQualifiedEvidence(ctx context.Context, in gen.BillingProvi
 	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	result, err := s.db.Gen(ctx).RetainProviderIntentQualifiedEvidence(ctx, gen.RetainProviderIntentQualifiedEvidenceParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, EvidenceKey: key, Receipt: raw})
+	result, err := s.db.Gen(ctx).RetainProviderIntentQualifiedEvidence(ctx, gen.RetainProviderIntentQualifiedEvidenceParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, EvidenceKey: key, Receipt: raw, ClaimToken: claim})
 	if err != nil {
 		return empty, err
 	}

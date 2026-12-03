@@ -6996,6 +6996,11 @@
       "id": "OR-J16-S201",
       "journey": "J16",
       "name": "A new card put on a subscription while NMI holds its schedule's pause queues a resume that waits for the pause to land, then resumes the schedule: NMI ends unpaused"
+    },
+    {
+      "id": "OR-J14-S201",
+      "journey": "J14",
+      "name": "A renewal collection's proof that its submission never left seals only while the claim that made it holds: a stalled executor's proof, offered after its claim was recovered, is refused and closes nothing"
     }
   ]
 }

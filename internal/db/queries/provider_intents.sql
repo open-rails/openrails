@@ -473,6 +473,8 @@ WHERE id = sqlc.arg(id)::uuid
            AND COALESCE(result_evidence->>'submitted_at', '') = sqlc.arg(receipt)::jsonb->>'submitted_at'
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_receipt')))
   AND status IN ('in_flight', 'unknown_needs_verify')
+  -- A proof of nonexecution seals only while the claim that made it holds.
+  AND (sqlc.narg(claim_token)::int IS NULL OR claim_token = sqlc.narg(claim_token)::int)
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? sqlc.arg(evidence_key)::text)
        OR result_evidence->sqlc.arg(evidence_key)::text = sqlc.arg(receipt)::jsonb);
 

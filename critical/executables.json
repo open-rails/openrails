@@ -4479,6 +4479,9 @@
     ],
     "OR-J16-S201": [
       "TestConcurrency/OR-J16-S201/a-resume-after-a-new-card-waits-for-the-pause-still-being-written"
+    ],
+    "OR-J14-S201": [
+      "TestConcurrency/OR-J14-S201/a-lapsed-claims-nonexecution-proof-never-closes-a-renewal"
     ]
   }
 }

@@ -3346,6 +3346,8 @@ WHERE id = $3::uuid
            AND COALESCE(result_evidence->>'submitted_at', '') = $2::jsonb->>'submitted_at'
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_receipt')))
   AND status IN ('in_flight', 'unknown_needs_verify')
+  -- A proof of nonexecution seals only while the claim that made it holds.
+  AND ($8::int IS NULL OR claim_token = $8::int)
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? $1::text)
        OR result_evidence->$1::text = $2::jsonb)
 `
@@ -3358,6 +3360,7 @@ type RetainProviderIntentQualifiedEvidenceParams struct {
 	PspID       uuid.UUID
 	IntentType  string
 	Payload     []byte
+	ClaimToken  *int32
 }
 
 // Custody binds immutable provider facts to the accepted operation. A repeated
@@ -3371,6 +3374,7 @@ func (q *Queries) RetainProviderIntentQualifiedEvidence(ctx context.Context, arg
 		arg.PspID,
 		arg.IntentType,
 		arg.Payload,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
