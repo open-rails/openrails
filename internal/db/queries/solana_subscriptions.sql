@@ -5,16 +5,27 @@
 
 -- name: GetSolanaSubscriptionChain :one
 -- The subscription's chain identity and when its next pull is due: its
--- dunning retry, else its period end.
+-- dunning retry on its renewal invoice, else its period end.
 SELECT s.id, s.merchant_id, s.psp_id, s.status, s.collection_policy, s.rail_subscription_id, s.rail_state,
-       s.current_period_ends_at, s.next_retry_at, b.plan_pda, b.configuration
+       s.current_period_ends_at, (SELECT i.next_collection_attempt_at FROM billing.invoices i
+                 WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
+                   AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'engine'
+                   AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+                 ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at, b.plan_pda, b.configuration
 FROM billing.subscriptions s
 JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.rail = 'solana';
 
 -- name: GetSolanaPullDue :one
--- A live Solana subscription's next pull. None: nothing to pull.
-SELECT s.id, s.psp_id, s.rail_subscription_id::text AS subscription_pda, COALESCE(s.next_retry_at, s.current_period_ends_at)::timestamptz AS due_at
+-- A live Solana subscription's next pull: its renewal invoice's next retry
+-- when a decline opened a dunning case, else its period's end. None: nothing
+-- to pull.
+SELECT s.id, s.psp_id, s.rail_subscription_id::text AS subscription_pda,
+       COALESCE((SELECT i.next_collection_attempt_at FROM billing.invoices i
+                  WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
+                    AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'engine'
+                    AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+                  ORDER BY i.created_at, i.id LIMIT 1), s.current_period_ends_at)::timestamptz AS due_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.rail = 'solana' AND s.collection_policy = 'engine'
   AND s.status <> 'canceled' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL AND s.rail_state IS NOT NULL
@@ -49,7 +60,11 @@ FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.collection_policy = 'engine' AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
   AND s.rail = 'solana' AND s.rail_subscription_id IS NOT NULL
   AND s.current_period_ends_at <= sqlc.arg(before)::timestamptz
-  AND COALESCE(s.next_retry_at, s.current_period_ends_at) <= sqlc.arg(before)::timestamptz;
+  AND COALESCE((SELECT i.next_collection_attempt_at FROM billing.invoices i
+                 WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
+                   AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'engine'
+                   AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+                 ORDER BY i.created_at, i.id LIMIT 1), s.current_period_ends_at) <= sqlc.arg(before)::timestamptz;
 
 -- name: SolanaPullLive :one
 -- Whether the subscription's renewal pull is signed and unresolved, or due

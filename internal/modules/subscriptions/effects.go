@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -199,7 +200,7 @@ func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *life
 		data.Reason = string(opts.EndedReason)
 	}
 	if kind == lifecycle.NoticePaymentFailed && data.RetryStatus == "" {
-		recovery := subscriptionFailureNotice(sub, &FailMembershipParams{}, false)
+		recovery := subscriptionFailureNotice(sub, collection.Case{}, &FailMembershipParams{}, false)
 		data.RetryStatus, data.RecoveryAction, data.NextAttemptAt = recovery.RetryStatus, recovery.RecoveryAction, recovery.NextAttemptAt
 	}
 	if kind == lifecycle.NoticeUpdateMethod {

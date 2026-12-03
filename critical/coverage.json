@@ -2465,7 +2465,7 @@
     {
       "id": "OR-J16-S51",
       "journey": "J16",
-      "name": "A merchant's customer retry cap is honoured at none, the default and a raised value, and another card is always admitted"
+      "name": "A merchant's dunning policy lowered from four retries to three while a case waits on retry 4: retry 4 is never attempted and the case ends when it was due, not when the policy is saved"
     },
     {
       "id": "OR-J16-S52",
@@ -2475,7 +2475,7 @@
     {
       "id": "OR-J16-S53",
       "journey": "J16",
-      "name": "A dunning policy that omits the transient ladder keeps the built-in one, and an empty list has none"
+      "name": "A merchant's dunning policy raised from four retries to five with shorter gaps while a case waits on retry 3: retry 3 moves to the new spacing from the last decline and two more retries follow"
     },
     {
       "id": "OR-J15-S30",
@@ -4050,7 +4050,7 @@
     {
       "id": "OR-J43-S16",
       "journey": "J43",
-      "name": "A declined renewal's move to past_due and the retry schedule it set are one write in the subscription's change log: its history reads both, at the one instant the write was dated"
+      "name": "A declined renewal is one transition to past_due and one declined attempt in the subscription's history, the attempt naming the renewal invoice its dunning case runs on; no retry schedule change is logged"
     },
     {
       "id": "OR-J43-S10",
@@ -6666,6 +6666,21 @@
       "id": "OR-J16-S87",
       "journey": "J16",
       "name": "A declined engine renewal and its retry are two collections of one renewal invoice, each with its attempt, and only the paid one has a payment"
+    },
+    {
+      "id": "OR-J16-S88",
+      "journey": "J16",
+      "name": "A merchant's customer retry cap is honoured at none, the default and a raised value, and another card is always admitted"
+    },
+    {
+      "id": "OR-J16-S89",
+      "journey": "J16",
+      "name": "A dunning policy that omits the transient ladder keeps the built-in one, and an empty list has none"
+    },
+    {
+      "id": "OR-J16-S90",
+      "journey": "J16",
+      "name": "A declined engine renewal is dunned on its renewal invoice: each decline is charged against the invoice's case and schedules its next retry there, the paid retry pays the invoice and clears its schedule, the member renews with access, and the subscription's history shows each try naming that invoice"
     },
     {
       "id": "OR-J29-S79",

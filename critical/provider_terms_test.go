@@ -106,8 +106,8 @@ func TestProviderTermVersions(t *testing.T) {
 			" from_cadence_hours, from_cadence_months, from_anchor_at, from_due_at, to_due_at) SELECT merchant_id, id, 'terms', now() - interval '800 days', 'book', terms_price_id,"+
 			" 12000000, 'USD', 168, 0, $3, $3, terms_due_at FROM "+subs+" WHERE merchant_id = $1 AND id = $2", mid, id, start)
 		require.NoError(t, err)
-		_, err = c.a.pool.Exec(t.Context(), "INSERT INTO "+changes+" (merchant_id, subscription_id, kind, occurred_at, to_retry_attempts)"+
-			" VALUES ($1, $2, 'retry_schedule', now() - interval '800 days', 1)", mid, id)
+		_, err = c.a.pool.Exec(t.Context(), "INSERT INTO "+changes+" (merchant_id, subscription_id, kind, occurred_at)"+
+			" VALUES ($1, $2, 'card_selection', now() - interval '800 days')", mid, id)
 		require.NoError(t, err)
 
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)

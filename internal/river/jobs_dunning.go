@@ -228,7 +228,7 @@ func (r *dueRun) merchant(ctx context.Context, mid uuid.UUID) error {
 	// this merchant's openrails.merchant_id, exactly as a request would.
 	return w.DB.RunInMerchantScope(ctx, merchantID, "dunning pass", func(mctx context.Context) error {
 		repo := subscriptions.NewSubscriptionRepo(w.DB)
-		dueSubscriptions, err := repo.ListDueDunningSubscriptions(mctx, nmiRails, now, includeEngine, nil)
+		dueSubscriptions, cursor, err := repo.ListDueDunningSubscriptions(mctx, nmiRails, now, includeEngine, nil)
 		if err != nil {
 			return fmt.Errorf("query due subscriptions: %w", err)
 		}
@@ -285,8 +285,8 @@ func (r *dueRun) merchant(ctx context.Context, mid uuid.UUID) error {
 			if len(dueSubscriptions) < subscriptions.DueDunningBatch {
 				break
 			}
-			cursor := subscriptions.DueDunningCursorOf(&dueSubscriptions[len(dueSubscriptions)-1])
-			if dueSubscriptions, err = repo.ListDueDunningSubscriptions(mctx, nmiRails, now, includeEngine, &cursor); err != nil {
+			after := cursor
+			if dueSubscriptions, cursor, err = repo.ListDueDunningSubscriptions(mctx, nmiRails, now, includeEngine, &after); err != nil {
 				return errors.Join(failed.Err(), fmt.Errorf("query due subscriptions: %w", err))
 			}
 		}
@@ -365,7 +365,14 @@ func (w *DunningWorker) overdueMerchantRenewals(ctx context.Context, mid uuid.UU
 		}
 		return ok
 	}, func(row gen.ListOverdueRenewalsRow) error {
-		if _, err := w.Lifecycle.AskProviderOverdueRenewal(ctx, w.DB, row.ID, *row.CurrentPeriodEndsAt); err != nil {
+		var err error
+		if row.Status == string(models.StatusPastDue) {
+			// A provider-run past_due row its provider's grace left unread.
+			_, err = w.Lifecycle.AskProviderPastGrace(ctx, w.DB, &models.Subscription{ID: row.ID, CurrentPeriodEndsAt: row.CurrentPeriodEndsAt}, w.now())
+		} else {
+			_, err = w.Lifecycle.AskProviderOverdueRenewal(ctx, w.DB, row.ID, *row.CurrentPeriodEndsAt)
+		}
+		if err != nil {
 			return fmt.Errorf("subscription %s: %w", row.ID, err)
 		}
 		return nil
@@ -501,6 +508,10 @@ const (
 	DueUnusableMethod DueKind = "unusable_method"
 	// DueUnknownCycle refuses a charge on a price with no billing cycle.
 	DueUnknownCycle DueKind = "unknown_cycle"
+	// DueAwaitCard opens the renewal invoice of an engine renewal whose card
+	// cannot be charged, waiting for one (a paid enrollment whose card was
+	// not stored).
+	DueAwaitCard DueKind = "await_card"
 	// DueSkip leaves the row as it is (DueStep.Reason); it is due again at
 	// the next pass.
 	DueSkip DueKind = "skip"
@@ -524,6 +535,9 @@ type DueStep struct {
 	Window    time.Duration
 	// Cycle is a DueUnknownCycle step's error.
 	Cycle error
+	// Resumed marks a resumed case's step: its charges draw on the
+	// merchant's daily budget.
+	Resumed bool
 }
 
 // PlanDue decides the pass's step for one due subscription at now, reading
@@ -544,25 +558,50 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 		}
 		return step
 	}
-	switch {
-	case sub.AdviceDeferred():
-		// The network's advice allowed no retry before the next renewal: the
-		// case ends there.
-		return end(subscriptions.EndAdviceDeferred), nil
-	case sub.Status == models.StatusAwaitingMethod:
-		// The wait for a new card outlived its dunning window.
-		return end(subscriptions.EndAwaitingMethod), nil
-	case sub.TerminalHeld():
-		return end(subscriptions.EndHeldOutcome), nil
-	case sub.Status == models.StatusPastDue && sub.NextRetryAt == nil && sub.CollectionPolicy != models.CollectionPolicyEngine:
-		// Grace ended and the provider never said renewed or canceled: ask it.
-		return DueStep{Kind: DueAskPastGrace}, nil
-	case sub.CollectionPolicy == models.CollectionPolicyEngine:
+	c, hasCase, err := subscriptions.CaseFor(ctx, d, sub)
+	if err != nil {
+		return DueStep{}, err
+	}
+	if hasCase && c.Wait != collection.WaitNone && c.EndsAt != nil && !c.EndsAt.After(now) {
+		switch c.Wait {
+		case collection.WaitAdvice:
+			// The network's advice allowed no retry before the next renewal:
+			// the case ends there.
+			return end(subscriptions.EndAdviceDeferred), nil
+		case collection.WaitPaymentMethod:
+			// The wait for a new card outlived its dunning window.
+			return end(subscriptions.EndAwaitingMethod), nil
+		case collection.WaitHeld:
+			return end(subscriptions.EndHeldOutcome), nil
+		case collection.WaitProvider:
+			// NMI's own next charge was due and no read said renewed or
+			// canceled: ask it.
+			return DueStep{Kind: DueAskPastGrace}, nil
+		}
+	}
+	if !hasCase && sub.CollectionPolicy == models.CollectionPolicyEngine && sub.Status == models.StatusAwaitingMethod {
+		return DueStep{Kind: DueAwaitCard}, nil
+	}
+	if hasCase && sub.Status == models.StatusPastDue && c.NextAttemptAt != nil && !c.NextAttemptAt.After(now) {
+		// A retry is due: under a lowered policy a case its charged declines
+		// already spend ends now, uncharged.
+		policy, err := subscriptions.DunningPolicy(ctx, d)
+		if err != nil {
+			return DueStep{}, err
+		}
+		if spent, err := c.Spent(policy); err == nil && spent {
+			return end(subscriptions.EndPolicySpent), nil
+		}
+	}
+	if sub.CollectionPolicy == models.CollectionPolicyEngine {
 		// The due query selects no engine renewal while rebills are held.
 		if w.EngineCollections == nil {
 			return DueStep{Kind: DueSkip, Reason: "engine collections are not wired"}, nil
 		}
 		return DueStep{Kind: DueEngineCollection}, nil
+	}
+	if !hasCase {
+		return DueStep{Kind: DueSkip, Reason: "past_due NMI schedule has no renewal invoice to dun"}, nil
 	}
 	ctx = db.WithPSPID(ctx, sub.PspID)
 	railName := resolveSubscriptionRail(sub)
@@ -575,23 +614,18 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 	// never surprise-charged by a catch-up run. Expiry skips the charge and
 	// parks the row as `unverified` (access intact, out of the dunning queue)
 	// for a targeted provider read. A lapsed date alone gives no evidence of
-	// whether NMI renewed or ended the subscription.
-	cycleHours := collection.BillingCycleHoursOf(sub.Price)
-	if cycleHours <= 0 {
-		if p, err := catalog.NewPriceService(d).GetByID(ctx, sub.PriceID); err == nil {
-			cycleHours = collection.BillingCycleHoursOf(p)
-		}
-	}
-	policy, err := subscriptions.CasePolicy(ctx, d, sub)
+	// whether NMI renewed or ended the subscription. The case's cycle is its
+	// renewal invoice's period, its policy the merchant's current one.
+	policy, err := subscriptions.DunningPolicy(ctx, d)
 	if err != nil {
 		return DueStep{}, err
 	}
-	window, err := policy.Window(cycleHours)
+	window, err := policy.Window(c.CycleHours())
 	if err != nil {
 		// Fail closed: no charge on a guessed cadence; the operator decides.
 		return DueStep{Kind: DueUnknownCycle, Cycle: err}, nil
 	}
-	caseEnd, err := subscriptions.CaseEnd(ctx, d, policy, sub, periodEnd, cycleHours)
+	caseEnd, err := c.End(policy)
 	if err != nil {
 		return DueStep{}, err
 	}
@@ -611,7 +645,7 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 			return DueStep{Kind: DueUnusableMethod}, nil
 		}
 	}
-	return DueStep{Kind: DueManualRebill}, nil
+	return DueStep{Kind: DueManualRebill, Resumed: c.ResumedAt != nil}, nil
 }
 
 // nmiStep reports a step of an NMI schedule's recovery, taken with its PSP
@@ -636,7 +670,7 @@ func (w *DunningWorker) processSubscription(
 	if err != nil {
 		return dunningOutcomeRefused, err
 	}
-	if step.Kind == DueManualRebill && sub.ResumedAt != nil && !budgeted {
+	if step.Kind == DueManualRebill && step.Resumed && !budgeted {
 		return dunningOutcomeSettled, nil // resumedPass took it, or moved it to the next budget day
 	}
 	logEntry := w.Log.With("subscription_id", sub.ID)
@@ -661,6 +695,8 @@ func (w *DunningWorker) processSubscription(
 		return dunningOutcomeWindowExpired, nil
 	case DueEngineCollection:
 		return w.admitEngineCollection(ctx, sub, lifecycle)
+	case DueAwaitCard:
+		return w.awaitCard(ctx, sub, lifecycle, "payment_method_unusable")
 	case DueSkip:
 		// A skip is a standing state of the merchant: logged once per reason.
 		level := slog.LevelWarn
@@ -745,19 +781,11 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 		// they pay with a usable card, on the dunning clock, under the
 		// merchant's dunning access policy.
 		w.Log.WarnContext(ctx, "renewal: the payment method cannot be charged; the member pays the renewal invoice", logx.Err(err), "subscription_id", sub.ID)
-		opened := w.EngineCollections.OpenDueRenewalInvoice(ctx, sub.ID, w.now())
-		reason, code := "payment_method_unusable", "payment_method_unusable"
+		code := "payment_method_unusable"
 		if errors.Is(err, charge.ErrAgreementRequired) {
 			code = charge.AgreementRequiredCode
 		}
-		if err := lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: sub.Rail, SubscriptionID: &sub.ID, FailureID: subscriptions.RenewalFailureID(sub, reason),
-			FailureReason: &reason, FailureCode: &code, Decline: decline.FixPaymentMethod}); err != nil {
-			return dunningOutcomeFailed, fmt.Errorf("await a payment method: %w", err)
-		}
-		if opened != nil {
-			return dunningOutcomeFailed, fmt.Errorf("open the renewal invoice: %w", opened)
-		}
-		return dunningOutcomeFailed, nil
+		return w.awaitCard(ctx, sub, lifecycle, code)
 	}
 	if errors.Is(err, money.ErrEngineCollectionNotDue) || errors.Is(err, controls.ErrRebillsHeld) {
 		// Settled by another writer after this pass read it, or the
@@ -765,6 +793,21 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 		return dunningOutcomeSettled, nil
 	}
 	return dunningOutcomeMaterialized, err
+}
+
+// awaitCard opens the due renewal invoice of an engine member whose card
+// cannot be charged, waiting for one: the case's deadline is its window's
+// end. The invoice opens first: no case runs without it.
+func (w *DunningWorker) awaitCard(ctx context.Context, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, code string) (dunningOutcome, error) {
+	if err := w.EngineCollections.OpenDueRenewalInvoice(ctx, sub.ID, w.now()); err != nil {
+		return dunningOutcomeFailed, fmt.Errorf("open the renewal invoice: %w", err)
+	}
+	reason := "payment_method_unusable"
+	if err := lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: sub.Rail, SubscriptionID: &sub.ID, FailureID: subscriptions.RenewalFailureID(sub, reason),
+		FailureReason: &reason, FailureCode: &code, Decline: decline.FixPaymentMethod}); err != nil {
+		return dunningOutcomeFailed, fmt.Errorf("await a payment method: %w", err)
+	}
+	return dunningOutcomeFailed, nil
 }
 
 // enqueueManualRebill queues an NMI schedule's recovery charge for its own

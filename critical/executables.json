@@ -363,18 +363,13 @@
       "TestDunningSchedule/OR-J16-S50/a-monthly-renewal-is-retried-on-days-3-5-7-and-10-then-canceled"
     ],
     "OR-J16-S51": [
-      "TestDunningSchedule/OR-J16-S51/a-merchants-customer-retry-cap-is-honoured",
-      "TestDunningSchedule/OR-J16-S51/a-merchants-customer-retry-cap-is-honoured/none",
-      "TestDunningSchedule/OR-J16-S51/a-merchants-customer-retry-cap-is-honoured/default",
-      "TestDunningSchedule/OR-J16-S51/a-merchants-customer-retry-cap-is-honoured/raised"
+      "TestDunningSchedule/OR-J16-S51/a-lowered-policy-drops-a-retry-past-it-and-ends-the-case-when-it-was-due"
     ],
     "OR-J16-S52": [
       "TestDunningSchedule/OR-J16-S52/a-dunning-policy-past-the-networks-reattempt-limits-is-refused"
     ],
     "OR-J16-S53": [
-      "TestDunningSchedule/OR-J16-S53/an-omitted-transient-ladder-is-the-built-in-one-and-an-empty-list-is-none",
-      "TestDunningSchedule/OR-J16-S53/an-omitted-transient-ladder-is-the-built-in-one-and-an-empty-list-is-none/omitted",
-      "TestDunningSchedule/OR-J16-S53/an-omitted-transient-ladder-is-the-built-in-one-and-an-empty-list-is-none/empty"
+      "TestDunningSchedule/OR-J16-S53/a-raised-policy-gives-an-open-case-more-retries-at-its-new-spacing"
     ],
     "OR-J17-S01": [
       "TestSubscriptions/OR-J17-S01/cancel-resume-keeps-the-purchased-window"
@@ -2299,7 +2294,7 @@
       "TestOperationsHistory/OR-J43-S09/a-subscriptions-history-lists-its-provider-writes-with-their-outcome"
     ],
     "OR-J43-S16": [
-      "TestOperationsHistory/OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log"
+      "TestOperationsHistory/OR-J43-S16/a-decline-is-one-transition-and-one-attempt-naming-its-renewal-invoice"
     ],
     "OR-J43-S10": [
       "TestOperationsHistory/OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions"
@@ -4279,6 +4274,20 @@
     ],
     "OR-J16-S87": [
       "TestOneOperationsTable/OR-J16-S87/a-declined-renewal-and-its-retry-are-collections-of-one-invoice-with-a-payment-only-on-success"
+    ],
+    "OR-J16-S88": [
+      "TestDunningSchedule/OR-J16-S88/a-merchants-customer-retry-cap-is-honoured",
+      "TestDunningSchedule/OR-J16-S88/a-merchants-customer-retry-cap-is-honoured/none",
+      "TestDunningSchedule/OR-J16-S88/a-merchants-customer-retry-cap-is-honoured/default",
+      "TestDunningSchedule/OR-J16-S88/a-merchants-customer-retry-cap-is-honoured/raised"
+    ],
+    "OR-J16-S89": [
+      "TestDunningSchedule/OR-J16-S89/an-omitted-transient-ladder-is-the-built-in-one-and-an-empty-list-is-none",
+      "TestDunningSchedule/OR-J16-S89/an-omitted-transient-ladder-is-the-built-in-one-and-an-empty-list-is-none/omitted",
+      "TestDunningSchedule/OR-J16-S89/an-omitted-transient-ladder-is-the-built-in-one-and-an-empty-list-is-none/empty"
+    ],
+    "OR-J16-S90": [
+      "TestDunningSchedule/OR-J16-S90/a-declined-renewal-retries-on-its-invoices-schedule-recovers-and-access-follows"
     ],
     "OR-J29-S79": [
       "TestOneOperationsTable/OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept"

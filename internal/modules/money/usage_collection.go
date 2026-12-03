@@ -567,7 +567,7 @@ func stopCollectionForAgreement(ctx context.Context, d *db.DB, invoice gen.Billi
 	if err := usage.StopCollection(ctx, d.Gen(ctx), invoice.MerchantID, invoice.ID, failure, now); err != nil {
 		return err
 	}
-	action := collection.Action{Decline: decline.Result{Action: decline.FixPaymentMethod}}
+	action := collection.Decision{Outcome: collection.AwaitMethod, Action: decline.FixPaymentMethod}
 	// No attempt or decline names this stop: once stopped, the invoice is not
 	// stopped again until a card resumes it.
 	return queueCollectionOutcome(ctx, d, uuidutil.NewV7(), invoice, action, charge.AgreementRequiredCode, now)

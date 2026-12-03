@@ -246,12 +246,6 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		CollectionPolicy:      CollectionPolicy(s.CollectionPolicy),
 		PspID:                 s.PspID,
 		PaymentMethodID:       s.PaymentMethodID,
-		LastRetryAt:           s.LastRetryAt,
-		RetryAttempts:         DerefIntPtr(s.RetryAttempts),
-		TransientRetries:      int(s.TransientRetries),
-		NextRetryAt:           s.NextRetryAt,
-		GraceEndsAt:           s.GraceEndsAt,
-		RetryAdvisedAt:        s.RetryAdvisedAt,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
 		ProviderEndedAt:       s.ProviderEndedAt,
@@ -260,8 +254,6 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		UpdatedAt:             s.UpdatedAt,
 		LifecycleRev:          s.LifecycleRev,
 		RowVersion:            s.RowVersion,
-		DunningPolicy:         s.DunningPolicy,
-		ResumedAt:             s.ResumedAt,
 	}
 	if s.CancelType != nil {
 		ct := CancelType(*s.CancelType)

@@ -78,7 +78,7 @@ func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.Entitleme
 	}
 	// No cycle known (no period start, no price): the widest grace.
 	grace := renewalAllowance(duration)
-	policy, err := CasePolicy(ctx, d, sub)
+	policy, err := DunningPolicy(ctx, d)
 	if err != nil {
 		return err
 	}
@@ -124,9 +124,14 @@ func (s *SubscriptionLifecycleService) HoldRefusedRenewal(ctx context.Context, d
 	if retryAt == nil {
 		return nil
 	}
+	// The re-send is its renewal invoice's next attempt; no dunning case opens.
+	c, ok, err := LockCase(ctx, d, sub)
+	if err != nil || !ok {
+		return err
+	}
 	at := retryAt.UTC()
-	sub.NextRetryAt = &at
-	return NewSubscriptionRepo(d).UpdateAt(ctx, sub, s.now())
+	c.NextAttemptAt = &at
+	return SaveCase(ctx, d, sub.MerchantID, c, s.now())
 }
 
 // SetSubmittedRenewalGrace keeps access for an unanswered submission, or
@@ -139,7 +144,7 @@ func (s *SubscriptionLifecycleService) SetSubmittedRenewalGrace(ctx context.Cont
 	if sub.CanceledAt != nil || !lifecycle.Status(sub.Status).Live() || sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
 		return nil
 	}
-	policy, err := CasePolicy(ctx, d, sub)
+	policy, err := DunningPolicy(ctx, d)
 	if err != nil || !policy.SuspendWhenHeld {
 		return err
 	}

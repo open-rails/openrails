@@ -271,7 +271,6 @@ func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.
 		if _, err := Transition(sub, lifecycle.Reinstate{PeriodStart: *sub.CurrentPeriodStartsAt, PeriodEnd: *sub.CurrentPeriodEndsAt}, now); err != nil {
 			return err
 		}
-		sub.ClearRetrySchedule()
 		if err := s.newLifecycleEntitlementService(d).RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, models.AccessRevokeDunning, models.AccessSourceGrace); err != nil {
 			return err
 		}
@@ -279,7 +278,7 @@ func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.
 			return err
 		}
 	} else if resumeDunning && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) {
-		if err := ReplaceMethod(sub, now); err != nil {
+		if err := ReplaceMethod(ctx, d, sub, now); err != nil {
 			return err
 		}
 	}

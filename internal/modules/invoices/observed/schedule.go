@@ -696,3 +696,31 @@ func unpricedRenewal(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 		PeriodStart: start, PeriodEnd: next, DueAt: start,
 		Lines: []Line{{ProductID: &product, Description: description, UnitAmount: receipt.Amount, Amount: receipt.Amount, ProviderAccessDefault: true}}}, nil
 }
+
+// CycleInvoice is the bill of an NMI schedule's cycle due at due, on the
+// terms in force then: the invoice NMI's own receipt of that cycle records,
+// recorded unpaid here when no receipt has. A dunning case OpenRails opens
+// without a decline of NMI's (a proven skip, a resumed renewal) runs on it.
+// ErrNoTerms when no accepted terms date the cycle.
+func CycleInvoice(ctx context.Context, d *db.DB, sub *models.Subscription, due, now time.Time) (gen.BillingInvoice, error) {
+	q := d.Gen(ctx)
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
+	if err != nil {
+		return gen.BillingInvoice{}, err
+	}
+	for i, terms := range versions {
+		if i+1 < len(versions) && !versions[i+1].FromDueAt.After(due) {
+			continue
+		}
+		bill, err := cycleBill(ctx, q, sub, terms, due.UTC())
+		if err != nil {
+			return gen.BillingInvoice{}, err
+		}
+		result, err := Record(ctx, d, bill, now)
+		return result.Invoice, err
+	}
+	return gen.BillingInvoice{}, ErrNoTerms
+}
+
+// ErrNoTerms is a cycle no accepted terms date: OpenRails bills nothing for it.
+var ErrNoTerms = errors.New("no accepted terms date the cycle")

@@ -689,11 +689,12 @@ func TestNoticesFollowState(t *testing.T) {
 			Data: json.RawMessage(`{"retry_status":"unknown"}`), CreatedAt: a.clock.Now()}}))
 		require.Equal(t, []string{key}, noticeIDs(t, inbox, a.alice.ID))
 
-		// Its grace ends with no word from Stripe: the due pass unverifies it
-		// and asks Stripe, whose answer is held so the state read is the due
+		// Its provider's grace (48 hours past its period's end or its last
+		// read) ends with no word from Stripe: the due pass unverifies it and
+		// asks Stripe, whose answer is held so the state read is the due
 		// pass's own.
 		var grace *time.Time
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT grace_ends_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT GREATEST(current_period_ends_at, COALESCE(provider_read_at, current_period_ends_at)) + interval '48 hours' FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
 			sub.ID.UUID()).Scan(&grace))
 		require.NotNil(t, grace)
 		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))

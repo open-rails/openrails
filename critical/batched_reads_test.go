@@ -524,8 +524,10 @@ func TestFirstRead(t *testing.T) {
 		// Bea's declined renewal is collected again on that period, her access
 		// kept through the case; her approved charges are payments.
 		beaID := onlySubscription(t, c.a.alpha, bea.customer).ID.UUID()
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'past_due' AND current_period_ends_at = $3 AND resumed_at IS NOT NULL", beaID, current),
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'past_due' AND current_period_ends_at = $3", beaID, current),
 			"%+v", c.stored(t, bea))
+		require.Equal(t, 1, c.count(t, "invoices", "subscription_id = $2 AND period_starts_at = $3 AND status = 'open' AND dunning_resumed_at IS NOT NULL", beaID, current),
+			"the resumed case is on its cycle's invoice")
 		require.True(t, entitled(t, c.a.alpha, bea.customer, "nmi:member"), "dunning keeps her access")
 		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", beaID), "a decline is no payment")
 

@@ -191,18 +191,6 @@ func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubs
 			return fmt.Errorf("record card selection of %s: %w", s.ID, err)
 		}
 	}
-	if !sameTime(old.NextRetryAt, s.NextRetryAt) || !sameTime(old.LastRetryAt, s.LastRetryAt) || !sameInt(old.RetryAttempts, s.RetryAttempts) ||
-		old.TransientRetries != s.TransientRetries || !sameTime(old.GraceEndsAt, s.GraceEndsAt) {
-		p := change(s, "retry_schedule", by)
-		p.FromNextRetryAt, p.ToNextRetryAt = old.NextRetryAt, s.NextRetryAt
-		p.FromLastRetryAt, p.ToLastRetryAt = old.LastRetryAt, s.LastRetryAt
-		p.FromRetryAttempts, p.ToRetryAttempts = old.RetryAttempts, s.RetryAttempts
-		p.FromTransientRetries, p.ToTransientRetries = &old.TransientRetries, &s.TransientRetries
-		p.FromGraceEndsAt, p.ToGraceEndsAt = old.GraceEndsAt, s.GraceEndsAt
-		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
-			return fmt.Errorf("record retry schedule of %s: %w", s.ID, err)
-		}
-	}
 	return nil
 }
 

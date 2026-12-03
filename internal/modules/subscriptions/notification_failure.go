@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
@@ -42,22 +43,22 @@ func UnpaidEndOptions(ctx context.Context, d *db.DB, sub *models.Subscription) E
 	return EffectOptions{EndedReason: PremiumEndReasonExpired, Notice: billing.NotificationData{AmountDue: amount, Currency: currency}}
 }
 
-// retriesLeft is how many more times sub's renewal is retried while it is in
-// dunning on OpenRails' schedule; nil otherwise.
-func retriesLeft(ctx context.Context, d *db.DB, sub *models.Subscription) (*int, error) {
-	if !inDunningStatus(sub.Status) {
+// retriesLeft is how many more times a case's renewal is retried under the
+// merchant's current policy, from its next scheduled attempt; nil with none.
+func retriesLeft(policy collection.Policy, c collection.Case) (*int, error) {
+	if c.NextAttemptAt == nil {
 		return nil, nil
 	}
-	view, err := dunningOf(ctx, d, sub, sub.Price)
+	left, _, err := policy.Outlook(c.CycleHours(), c.Declines, *c.NextAttemptAt)
 	if err != nil {
-		return nil, err
+		return nil, nil
 	}
-	return view.RetriesLeft, nil
+	return &left, nil
 }
 
 // subscriptionFailureNotice describes the committed collection decision. It
 // never derives a retry promise from a decline code alone.
-func subscriptionFailureNotice(sub *models.Subscription, failure *FailMembershipParams, held bool) billing.NotificationData {
+func subscriptionFailureNotice(sub *models.Subscription, c collection.Case, failure *FailMembershipParams, held bool) billing.NotificationData {
 	data := billing.NotificationData{
 		SubscriptionID: billing.SubscriptionID(sub.ID), ProductID: billing.ProductID(sub.ProductID),
 		FailureCode: normalize.FromPtr(failure.FailureCode), FailureReason: normalize.FromPtr(failure.FailureReason),
@@ -74,8 +75,8 @@ func subscriptionFailureNotice(sub *models.Subscription, failure *FailMembership
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryStopped, billing.NotificationRecoveryResubscribe
 	case sub.Status == models.StatusAwaitingMethod:
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryPaymentMethodRequired, billing.NotificationRecoveryUpdatePaymentMethod
-	case sub.NextRetryAt != nil:
-		next := sub.NextRetryAt.UTC()
+	case c.NextAttemptAt != nil:
+		next := c.NextAttemptAt.UTC()
 		data.NextAttemptAt = &next
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryScheduled, billing.NotificationRecoveryUpdatePaymentMethod
 	}

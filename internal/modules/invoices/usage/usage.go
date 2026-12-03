@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -224,17 +225,19 @@ func EndCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, operati
 	return changed(ctx, d, inCollection(invoice), invoice, now)
 }
 
-// DeclineCollection records a declined collection: the invoice is open
-// again with why, its next try at next (nil: charging stops until the
-// customer acts), or uncollectible when terminal.
-func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, operation uuid.UUID, failure billing.PaymentFailure, terminal bool, next *time.Time, now time.Time) error {
+// DeclineCollection records a declined collection with the dunning case it
+// left: the invoice is open again with why, its next try scheduled or a wait
+// for a card, or uncollectible when terminal.
+func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, operation uuid.UUID, failure billing.PaymentFailure, terminal bool, c collection.Case, now time.Time) error {
 	q := d.Gen(ctx)
 	raw, err := json.Marshal(failure)
 	if err != nil {
 		return err
 	}
+	saved := c.Save(merchantID, now)
 	n, err := q.RecordUsageCollectionFailure(ctx, gen.RecordUsageCollectionFailureParams{MerchantID: merchantID, ID: invoiceID, OperationID: operation,
-		Terminal: terminal, NextAttemptAt: next, LastPaymentError: raw, Now: now})
+		Terminal: terminal, Declines: saved.Declines, TransientDeclines: saved.TransientDeclines, DeclinedAt: c.DeclinedAt, AdvisedAt: c.AdvisedAt, Wait: saved.Wait,
+		NextAttemptAt: c.NextAttemptAt, LastPaymentError: raw, Now: now})
 	if err != nil || n == 0 {
 		return err
 	}

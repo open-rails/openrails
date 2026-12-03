@@ -248,6 +248,8 @@ export const subscriptionDunningSchema = z.object({
   /** Operating-mode hold; dates remain the planned schedule while paused. */
   paused: z.boolean(),
   pause_reason: z.string().nullish(),
+  /** The renewal invoice the case runs on: its schedule lives there. */
+  invoice_id: z.string().nullish(),
   attempts: z.number(),
   retries_left: z.number().nullish(),
   next_retry_at: time.nullish(),

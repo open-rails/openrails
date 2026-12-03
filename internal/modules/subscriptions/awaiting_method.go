@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
 // DueEnd is an end the due pass decides on a subscription whose wait is over.
@@ -28,7 +29,17 @@ const (
 	// EndHeldOutcome: an engine case's terminal outcome waited for the
 	// merchant's destructive arming.
 	EndHeldOutcome
+	// EndPolicySpent: a retry came due on a case whose charged declines
+	// already spend the merchant's current, lowered policy; it ends then,
+	// uncharged.
+	EndPolicySpent
 )
+
+// waitEnded reports locked's case waiting for wait with its end come.
+func waitEnded(ctx context.Context, d *db.DB, locked *models.Subscription, wait collection.Wait, now time.Time) (bool, error) {
+	c, ok, err := LockCase(ctx, d, locked)
+	return err == nil && ok && c.Wait == wait && c.EndsAt != nil && !c.EndsAt.After(now), err
+}
 
 // decision is the end's lifecycle event at now, its effects' options and the
 // premise it re-checks on the locked row.
@@ -36,20 +47,38 @@ func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise
 	ev, opts := lifecycle.DunningExhausted{At: now}, EffectOptions{EndedReason: PremiumEndReasonExpired}
 	switch e {
 	case EndAwaitingMethod:
-		return ev, opts, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
-			return locked.Status == models.StatusAwaitingMethod && locked.GraceEndsAt != nil && !locked.GraceEndsAt.After(now), nil
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			if locked.Status != models.StatusAwaitingMethod {
+				return false, nil
+			}
+			return waitEnded(ctx, d, locked, collection.WaitPaymentMethod, now)
 		}
 	case EndAdviceDeferred:
-		return ev, opts, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
-			if !locked.AdviceDeferred() || locked.GraceEndsAt.After(now) {
-				return false, nil
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			if ended, err := waitEnded(ctx, d, locked, collection.WaitAdvice, now); err != nil || !ended || locked.Status != models.StatusPastDue {
+				return false, err
 			}
 			locked.SetCancelReason(CancelIssuerDeferred)
 			return true, nil
 		}
 	case EndHeldOutcome:
-		return ev, opts, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
-			return locked.TerminalHeld() && !locked.GraceEndsAt.After(now), nil
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			if locked.CollectionPolicy != models.CollectionPolicyEngine || locked.Status != models.StatusPastDue {
+				return false, nil
+			}
+			return waitEnded(ctx, d, locked, collection.WaitHeld, now)
+		}
+	case EndPolicySpent:
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			c, ok, err := LockCase(ctx, d, locked)
+			if err != nil || !ok || locked.Status != models.StatusPastDue || c.NextAttemptAt == nil || c.NextAttemptAt.After(now) {
+				return false, err
+			}
+			policy, err := DunningPolicy(ctx, d)
+			if err != nil {
+				return false, err
+			}
+			return c.Spent(policy)
 		}
 	}
 	return ev, opts, func(context.Context, *db.DB, *models.Subscription) (bool, error) { return false, nil }

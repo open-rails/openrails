@@ -185,10 +185,11 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if err != nil {
 			return err
 		}
-		failures := 0
-		if sub.RetryAttempts != nil {
-			failures = *sub.RetryAttempts
+		c, _, err := subscriptions.LockCase(ctx, d, sub)
+		if err != nil {
+			return err
 		}
+		failures := c.Declines
 		charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
 		if err != nil {
 			return err

@@ -47,7 +47,6 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 		if len(applied) > 0 {
 			// The paid window is the charge's own period, never moved backwards.
 			sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt = &effects.PeriodStart, &effects.PeriodEnd
-			sub.ClearRetrySchedule()
 		}
 	}
 	if err := NewSubscriptionRepo(d).UpdateAt(ctx, sub, s.now()); err != nil {

@@ -1,0 +1,187 @@
+package subscriptions
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+)
+
+// A subscription's dunning case lives on the renewal invoice of its current
+// due (collection.Case): the engine's own renewal, or the provider_cycle bill
+// of an NMI schedule's cycle. The subscription keeps only its status.
+
+// LockCase is sub's dunning case, locked after sub's own lock; false when
+// its due has no open renewal invoice.
+func LockCase(ctx context.Context, d *db.DB, sub *models.Subscription) (collection.Case, bool, error) {
+	if sub == nil || sub.CurrentPeriodEndsAt == nil {
+		return collection.Case{}, false, nil
+	}
+	inv, err := d.Gen(ctx).LockSubscriptionCase(ctx, gen.LockSubscriptionCaseParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return collection.Case{}, false, nil
+	}
+	if err != nil {
+		return collection.Case{}, false, fmt.Errorf("lock the dunning case of %s: %w", sub.ID, err)
+	}
+	c, ok := collection.CaseOf(inv)
+	return c, ok, nil
+}
+
+// SaveCase writes c onto its invoice.
+func SaveCase(ctx context.Context, d *db.DB, merchantID uuid.UUID, c collection.Case, now time.Time) error {
+	if _, err := d.Gen(ctx).SaveDunningCase(ctx, c.Save(merchantID, now)); err != nil {
+		return fmt.Errorf("save the dunning case on invoice %s: %w", c.InvoiceID, err)
+	}
+	return nil
+}
+
+// CasesOf is the dunning case of each of subs that has one, by subscription.
+func CasesOf(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs ...*models.Subscription) (map[uuid.UUID]collection.Case, error) {
+	ids := make([]uuid.UUID, 0, len(subs))
+	for _, s := range subs {
+		if s != nil && (s.CollectionPolicy == models.CollectionPolicyEngine || s.CollectionPolicy == models.CollectionPolicyNMISchedule) {
+			ids = append(ids, s.ID)
+		}
+	}
+	out := make(map[uuid.UUID]collection.Case, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := d.Gen(ctx).ListSubscriptionCases(ctx, gen.ListSubscriptionCasesParams{MerchantID: merchantID, SubscriptionIds: ids})
+	if err != nil {
+		return nil, fmt.Errorf("read dunning cases: %w", err)
+	}
+	for _, inv := range rows {
+		if c, ok := collection.CaseOf(inv); ok && inv.SubscriptionID != nil {
+			out[*inv.SubscriptionID] = c
+		}
+	}
+	return out, nil
+}
+
+// closeLeftCase stops scheduling on the case of the due sub was read at
+// once a lifecycle decision moved sub out of dunning or past that due:
+// counts stay as evidence on the invoice.
+func closeLeftCase(ctx context.Context, d *db.DB, sub *models.Subscription) error {
+	due := sub.LoadedPeriodEnd()
+	if due.IsZero() {
+		return nil
+	}
+	moved := sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(due)
+	inDunning := func(s models.SubscriptionStatus) bool {
+		return s == models.StatusPastDue || s == models.StatusAwaitingMethod
+	}
+	left := sub.Status == models.StatusCanceled || sub.Status == models.StatusUnverified ||
+		inDunning(sub.LoadedStatus()) && !inDunning(sub.Status)
+	if !moved && !left {
+		return nil
+	}
+	return d.Gen(ctx).CloseSubscriptionCase(ctx, gen.CloseSubscriptionCaseParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: due, Now: sub.UpdatedAt})
+}
+
+// ErrNoCaseInvoice is a dunning case with no renewal invoice to run on: an
+// engine renewal's caller opens its invoice first.
+var ErrNoCaseInvoice = errors.New("the renewal has no open invoice to dun")
+
+// openCase is sub's dunning case on its current due, locked: an engine
+// renewal's invoice its caller opened, or an NMI schedule's cycle bill,
+// recorded unpaid when NMI's receipt has not.
+func openCase(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (collection.Case, error) {
+	c, ok, err := LockCase(ctx, d, sub)
+	if err != nil || ok {
+		return c, err
+	}
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.CurrentPeriodEndsAt == nil {
+		return collection.Case{}, fmt.Errorf("%w: subscription %s", ErrNoCaseInvoice, sub.ID)
+	}
+	if _, err := observed.CycleInvoice(ctx, d, sub, sub.CurrentPeriodEndsAt.UTC(), now); err != nil {
+		return collection.Case{}, fmt.Errorf("open the cycle invoice of %s: %w", sub.ID, err)
+	}
+	if c, ok, err = LockCase(ctx, d, sub); err == nil && !ok {
+		err = fmt.Errorf("%w: subscription %s", ErrNoCaseInvoice, sub.ID)
+	}
+	return c, err
+}
+
+// CaseFor is sub's dunning case, read without a lock (a quote, a view);
+// false when its due has no open renewal invoice.
+func CaseFor(ctx context.Context, d *db.DB, sub *models.Subscription) (collection.Case, bool, error) {
+	if sub == nil {
+		return collection.Case{}, false, nil
+	}
+	cases, err := CasesOf(ctx, d, sub.MerchantID, sub)
+	c, ok := cases[sub.ID]
+	return c, ok, err
+}
+
+// DueInstant is when sub came due for the due pass, as its query orders it:
+// its case's wait end, its next attempt, else its period's end.
+func DueInstant(sub *models.Subscription, c collection.Case, ok bool) time.Time {
+	switch {
+	case ok && c.Wait != collection.WaitNone && c.EndsAt != nil:
+		return c.EndsAt.UTC()
+	case ok && c.NextAttemptAt != nil:
+		return c.NextAttemptAt.UTC()
+	case sub.CurrentPeriodEndsAt != nil:
+		return sub.CurrentPeriodEndsAt.UTC()
+	}
+	return time.Time{}
+}
+
+// ReplanDunning re-plans a merchant's open dunning cases after its policy
+// changed: every decision reads the current policy, so the steps it derived
+// move with it. A retry scheduled after a charged decline is spaced from that
+// decline by the new interval, never before standing advice; one the new
+// policy no longer allows keeps its time, and the due pass ends the case then
+// (EndPolicySpent). A renewal's wait for a card ends the new window after its
+// start.
+func ReplanDunning(ctx context.Context, d *db.DB, merchantID uuid.UUID, now time.Time) error {
+	policy, err := DunningPolicy(ctx, d)
+	if err != nil {
+		return err
+	}
+	rows, err := d.Gen(ctx).ListDunningReplans(ctx, merchantID)
+	if err != nil {
+		return fmt.Errorf("list open dunning cases: %w", err)
+	}
+	for _, inv := range rows {
+		c, ok := collection.CaseOf(inv)
+		if !ok {
+			continue
+		}
+		switch {
+		case c.Wait == collection.WaitNone && c.NextAttemptAt != nil && c.DeclinedAt != nil:
+			next, ok, err := policy.NextAttemptAt(c.CycleHours(), c.Declines, *c.DeclinedAt)
+			if err != nil || !ok {
+				continue
+			}
+			if c.AdvisedAt != nil && c.AdvisedAt.After(next) {
+				next = *c.AdvisedAt
+			}
+			c.NextAttemptAt = &next
+		case c.Wait == collection.WaitPaymentMethod && c.Renewal:
+			window, err := policy.Window(c.CycleHours())
+			if err != nil {
+				continue
+			}
+			end := c.Start().Add(window)
+			c.EndsAt = &end
+		default:
+			continue
+		}
+		if err := SaveCase(ctx, d, merchantID, c, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}

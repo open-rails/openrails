@@ -157,7 +157,7 @@ var collectionKinds = []string{notice.PaymentFailed, notice.UpdateMethod, notice
 func ResolveInvoice(ctx context.Context, d *db.DB, before gen.BillingInvoice) error {
 	var refs []notice.Ref
 	renewal := before.Origin == string(billing.InvoiceOriginSubscription)
-	if !renewal && (before.CollectionFailedAt != nil || before.CollectionFailureCount != nil && *before.CollectionFailureCount > 0) {
+	if !renewal && (before.DunningDeclinedAt != nil || before.DunningDeclines != nil && *before.DunningDeclines > 0 || before.DunningWait != nil) {
 		for _, kind := range collectionKinds {
 			refs = append(refs, notice.Invoice(before.ID, kind))
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/attempts"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -265,11 +266,19 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 		if _, err := subscriptions.Transition(sub, lifecycle.RecurringAgreementRestored{}, now); err != nil {
 			return err
 		}
-		sub.NextRetryAt = &now
 		sub.PaymentMethodID = &p.PaymentMethodID
 		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.RecurringAgreementRestored{}))
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return err
+		}
+		// The restored agreement ends the wait for a card: retried now.
+		if c, ok, err := subscriptions.LockCase(ctx, d, sub); err != nil {
+			return err
+		} else if ok {
+			c.Wait, c.EndsAt, c.NextAttemptAt = collection.WaitNone, nil, &now
+			if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
+				return err
+			}
 		}
 		return NewStore(d).MarkSucceeded(ctx, in.ID, now, out.Evidence)
 	})

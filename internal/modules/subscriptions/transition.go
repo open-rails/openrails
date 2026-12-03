@@ -54,24 +54,8 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 		writeSnapshot(sub, before, next, effects, now)
 		sub.MarkLifecycleDecision(lifecycle.Name(ev))
 	}
-	for _, e := range effects {
-		if _, ok := e.(lifecycle.CloseDunning); ok {
-			if next.Status == lifecycle.Active || next.Status == lifecycle.Canceled {
-				sub.ClearRetrySchedule()
-			} else {
-				sub.NextRetryAt, sub.GraceEndsAt, sub.RetryAdvisedAt, sub.ResumedAt = nil, nil, nil, nil // attempts stay as evidence
-			}
-		}
-	}
-	if next.Status == lifecycle.Active || next.Status == lifecycle.Canceled {
-		sub.DunningPolicy = nil // the dunning case is over
-	}
-	switch next.Status {
-	case lifecycle.Canceled, lifecycle.Unverified:
-		sub.NextRetryAt, sub.GraceEndsAt, sub.RetryAdvisedAt, sub.ResumedAt = nil, nil, nil, nil
-	case lifecycle.AwaitingMethod:
-		sub.NextRetryAt, sub.RetryAdvisedAt = nil, nil // nothing is charged; GraceEndsAt is the deadline
-	}
+	// The dunning case is on the due's renewal invoice: the repository stops
+	// its schedule once the decision leaves dunning or moves the period.
 	return effects, nil
 }
 

@@ -131,9 +131,12 @@ func (h *Handler) CheckRelevance(ctx context.Context, intent gen.BillingProvider
 	if sub.Status == models.StatusCanceled {
 		return intents.SupersededBy("solana subscription canceled"), nil
 	}
+	// The episode's due: its renewal invoice's next retry, else the period end.
 	due := sub.CurrentPeriodEndsAt
-	if sub.NextRetryAt != nil {
-		due = sub.NextRetryAt
+	if c, ok, err := subscriptions.CaseFor(ctx, h.DB, sub); err != nil {
+		return intents.Relevance{}, err
+	} else if ok && c.NextAttemptAt != nil {
+		due = c.NextAttemptAt
 	}
 	if due == nil || due.UTC().Unix() != p.NextPullAt.UTC().Unix() {
 		return intents.SupersededBy("pull period advanced past this intent's anchor"), nil

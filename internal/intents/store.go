@@ -191,13 +191,14 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			if err := mandates.Recheck(ctx, d.Gen(ctx), p.MerchantID, payload.Instrument.Mandate); err != nil {
 				return err
 			}
-			if !subscriptions.EngineCollectionDue(sub, payload.AcceptedAt, p.Origin == OriginUser) || !sub.CurrentPeriodEndsAt.Equal(payload.PreviousPeriodEnd) {
+			c, _, err := subscriptions.LockCase(ctx, d, sub)
+			if err != nil {
+				return err
+			}
+			if !subscriptions.EngineCollectionDue(sub, c.NextAttemptAt, payload.AcceptedAt, p.Origin == OriginUser) || !sub.CurrentPeriodEndsAt.Equal(payload.PreviousPeriodEnd) {
 				return errors.New("engine admission is not a due obligation")
 			}
-			failures := 0
-			if sub.RetryAttempts != nil {
-				failures = *sub.RetryAttempts
-			}
+			failures := c.Declines
 			if payload.FailureCount != failures {
 				return errors.New("engine admission changed the accepted failure count")
 			}
