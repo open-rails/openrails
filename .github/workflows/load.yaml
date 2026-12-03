@@ -4,8 +4,11 @@ name: Load qualification
 # HTTP against the standalone server and against the embedded engine, on
 # PostgreSQL 18, Redis and ClickHouse 26.8, ramped until something saturates,
 # with the faults it must survive; the storage world measures ClickHouse's
-# bytes per usage event. Manual only; one run costs about 45 runner minutes.
-# GitHub-hosted runners are shared hardware: their latency is noisy.
+# bytes per usage event; the scale world ramps one merchant's 30,000
+# customers to 150k events/s on 30 gate processes and holds Postgres's and
+# ClickHouse's work at each step to the load gate. A failed check fails the
+# job. Manual only; one run costs about 45 runner minutes. GitHub-hosted
+# runners are shared hardware: their latency is noisy.
 on:
   workflow_dispatch:
     inputs:
@@ -15,11 +18,14 @@ on:
       ramp:
         description: Hot merchant rates to step through, events/s (comma separated; empty for the default)
         default: ""
+      scale_ramp:
+        description: The scale world's hot merchant rates, events/s (comma separated; empty for the default)
+        default: ""
       heavy_rows:
         description: Usage events of the heavy customer in the daily posting at the month's end
         default: "26000000"
       worlds:
-        description: Worlds to run (http, embedded, posting, storage)
+        description: Worlds to run (http, embedded, posting, storage, scale)
         default: http,embedded,posting
 
 permissions:
@@ -39,6 +45,7 @@ jobs:
       OPENRAILS_LOAD_REDIS_URL: redis://127.0.0.1:6379/0
       OPENRAILS_LOAD_CLICKHOUSE_ADDR: 127.0.0.1:9000
       OPENRAILS_LOAD_CLICKHOUSE_CONTAINER: load-clickhouse
+      OPENRAILS_LOAD_POSTGRES_CONTAINER: load-postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -79,6 +86,7 @@ jobs:
         timeout-minutes: 45
         env:
           RAMP: ${{ inputs.ramp }}
+          SCALE_RAMP: ${{ inputs.scale_ramp }}
           HEAVY_ROWS: ${{ inputs.heavy_rows || '26000000' }}
           WORLDS: ${{ inputs.worlds || 'http,embedded,posting' }}
         run: |
@@ -86,6 +94,7 @@ jobs:
           nproc; free -m; df -h /
           args=(-out "$RUNNER_TEMP/load-results" -heavy-rows "$HEAVY_ROWS" -worlds "$WORLDS")
           if [[ -n "$RAMP" ]]; then args+=(-ramp "$RAMP"); fi
+          if [[ -n "$SCALE_RAMP" ]]; then args+=(-scale-ramp "$SCALE_RAMP"); fi
           "$RUNNER_TEMP/load" run "${args[@]}"
       - name: Summary and service logs
         if: ${{ always() }}

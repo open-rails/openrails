@@ -4,16 +4,19 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
 )
 
 // Step is one rate of the hot merchant's ramp, measured over its last three
-// quarters.
+// quarters, From to To.
 type Step struct {
 	Rate           int                `json:"rate"`
 	Customers      int                `json:"hot_customers"`
+	From           time.Time          `json:"from"`
+	To             time.Time          `json:"to"`
 	Seconds        float64            `json:"seconds"`
 	Offered        float64            `json:"offered"`
 	Achieved       float64            `json:"achieved"`
@@ -34,26 +37,40 @@ type Step struct {
 	Cores          map[string]float64 `json:"cores"`
 	Saturated      bool               `json:"saturated"`
 	Reasons        []string           `json:"reasons"`
+	// WarmP99US is the p99 of the hot merchant's decisions made on a view
+	// without waiting over the whole step, from the processes' final
+	// results; Warm is their count.
+	WarmP99US int64  `json:"warm_p99_us"`
+	Warm      uint64 `json:"warm"`
+	// Load is what Postgres and ClickHouse did, when the world meters it.
+	Load *StepLoad `json:"load,omitempty"`
 }
 
 func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema string, hot billing.MerchantID, rate int) Step {
-	plan := e.plan
-	f.setPhase(fmt.Sprintf("ramp-%d", rate))
+	hotSlug := f.ms[0].Slug
+	f.setPhase(stepPhase(rate))
 	f.rates(float64(rate))
-	st := Step{Rate: rate, Customers: plan.active(plan.Hot, float64(rate)), Offered: f.offered(float64(rate))}
-	secs := max(plan.StepSeconds, 8)
+	st := Step{Rate: rate, Customers: f.active(f.ms[0], float64(rate)), Offered: f.offered(float64(rate))}
+	secs := max(f.stepSeconds, 8)
 	sleepCtx(ctx, time.Duration(secs/4)*time.Second)
 	backlog := func() int64 {
 		stored, err := e.countEvents(ctx, schema, hot)
 		if err != nil {
 			return -1
 		}
-		return f.totals().Captured[plan.Hot.Slug] - stored
+		return f.totals().Captured[hotSlug] - stored
 	}
 	t0, b0, start := f.totals(), backlog(), time.Now()
+	st.From = start.UTC()
+	if f.meter != nil {
+		f.meter.begin(ctx)
+	}
 	var p50s, p99s, c50s, c99s, s99s []int64
 	for range secs - secs/4 {
 		sleepCtx(ctx, time.Second)
+		if f.meter != nil {
+			f.meter.tick(ctx)
+		}
 		var p50, c50 int64
 		for _, c := range f.all() {
 			p50, c50 = max(p50, c.live().HotP50), max(c50, c.live().MissP50)
@@ -66,7 +83,10 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	}
 	t1, b1 := f.totals(), backlog()
 	el := time.Since(start).Seconds()
-	st.Seconds = el
+	st.To, st.Seconds = time.Now().UTC(), el
+	if f.meter != nil {
+		st.Load = f.meter.end(ctx, el)
+	}
 	st.Achieved = float64(t1.Decisions-t0.Decisions) / el
 	st.SyncsPerSecond = float64(t1.Syncs-t0.Syncs) / el
 	st.HotP50US, st.HotP99US, st.SyncP99US = median(p50s), median(p99s), median(s99s)
@@ -80,7 +100,7 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	if st.Achieved < 0.9*st.Offered {
 		st.Reasons = append(st.Reasons, fmt.Sprintf("decided %.0f/s of %.0f/s offered", st.Achieved, st.Offered))
 	}
-	if b1 >= 0 && b0 >= 0 && b1-b0 > 2*int64(rate) && b1 > 3*int64(rate) {
+	if b1 >= 0 && b0 >= 0 && st.backlogGrew() {
 		st.Reasons = append(st.Reasons, fmt.Sprintf("settlement backlog grew from %d to %d events", b0, b1))
 	}
 	// A warm decision, made on a view without waiting, is the one a limit's
@@ -101,6 +121,20 @@ func (e *env) rampStep(ctx context.Context, f *fleet, w *WorldResult, schema str
 	logf("[%s] step %d/s from %d customers: decided %.0f/s, warm hot p99 %.2f ms, miss %.1f%% p99 %.1f ms, sync p99 %.1f ms, backlog %d→%d, machine %.0f%% %v",
 		w.Name, rate, st.Customers, st.Achieved, float64(st.HotP99US)/1000, 100*st.MissRate, float64(st.MissP99US)/1000, float64(st.SyncP99US)/1000, b0, b1, 100*st.MachineBusy, st.Reasons)
 	return st
+}
+
+func stepPhase(rate int) string { return fmt.Sprintf("ramp-%d", rate) }
+
+// warmDecisions merges the hot merchant's decisions made on a view without
+// waiting in phase, whatever their outcome.
+func warmDecisions(w *WorldResult, phase string) *Hist {
+	h := newHist()
+	for k, d := range w.Decisions {
+		if parts := strings.SplitN(k, "|", 4); len(parts) == 4 && parts[0] == phase && parts[1] == "hot" && parts[2] == "local" {
+			h.Merge(d)
+		}
+	}
+	return h
 }
 
 func median(v []int64) int64 {
