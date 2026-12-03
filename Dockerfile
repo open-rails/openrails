@@ -132,7 +132,8 @@ EXPOSE 3053
 
 # Health check, for compose's service_healthy (Kubernetes uses the chart's
 # probes). It follows the PORT variable only: `port:` in config.yaml does not
-# move it.
+# move it. It is run-server's: a run-worker container has no listener and
+# disables it (docker run --no-healthcheck, or Compose healthcheck: {disable: true}).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget --no-verbose --tries=1 -O /dev/null http://localhost:${PORT:-3053}/health/ready || exit 1
 

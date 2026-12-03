@@ -121,7 +121,16 @@ type DeclaredCredential struct {
 func ReconcileDeclaredDuplicates(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, declared []DeclaredCredential, now time.Time) error {
 	first := map[string]uuid.UUID{}
 	for _, d := range declared {
-		if d.Credential == "" || AccountCredentialKey(d.Rail) == "" {
+		if AccountCredentialKey(d.Rail) == "" {
+			continue
+		}
+		if d.Credential == "" {
+			if err := q.ClearPSPCredentialDuplicate(ctx, gen.ClearPSPCredentialDuplicateParams{MerchantID: merchantID, ID: d.PSPID}); err != nil {
+				return err
+			}
+			if _, err := incidents.ClearSubject(ctx, q, merchantID, incidents.ConfigInvalid, DuplicateAccount, d.PSPID.String()); err != nil {
+				return err
+			}
 			continue
 		}
 		key := strings.ToLower(d.Rail) + "\x00" + d.Credential

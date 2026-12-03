@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -238,6 +239,8 @@ type Decision struct {
 	NewPeriodEnd *time.Time
 	// NewPeriodStart is the provider-stated start of that period, when known.
 	NewPeriodStart *time.Time
+	// RenewalBill is the verified bill a provider TransitionRenew rests on.
+	RenewalBill *observed.Bill
 	// GraceEndsAt dates the dunning grace window (TransitionPastDue):
 	// PeriodGrace after the missed period end, or after a decline is seen
 	// when that is later.
