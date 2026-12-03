@@ -73,38 +73,44 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[pspreads.Args]
 }
 
 // pspJobs reports another job of job's kind for its merchant and PSP in
-// states.
+// states; one it cannot list is none.
 func pspJobs(ctx context.Context, job *rivertype.JobRow, states ...rivertype.JobState) bool {
-	return pspJobOf(ctx, job, []string{job.Kind}, "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND id <> @id", nil, states...)
+	found, err := pspJobOf(ctx, job, []string{job.Kind}, "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND id <> @id", nil, states...)
+	return found && err == nil
 }
 
 // readingPSP reports a running job of kinds for job's PSP whose run began
 // before job's: the later run waits, so a PSP's rows are never read twice at
-// once. The run that began first reads, not the job queued first.
+// once. The run that began first reads, not the job queued first. It fails
+// closed: a run that cannot tell waits.
 func readingPSP(ctx context.Context, job *rivertype.JobRow, kinds ...string) bool {
 	if job.AttemptedAt == nil {
-		return false
+		return true
 	}
 	where := "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND (attempted_at < @attempted_at OR (attempted_at = @attempted_at AND id < @id))"
-	return pspJobOf(ctx, job, kinds, where, river.NamedArgs{"attempted_at": *job.AttemptedAt}, rivertype.JobStateRunning)
+	found, err := pspJobOf(ctx, job, kinds, where, river.NamedArgs{"attempted_at": *job.AttemptedAt}, rivertype.JobStateRunning)
+	return found || err != nil
 }
 
 // pspJobOf reports a job of kinds for job's merchant and PSP in states that
 // where (with job's merchant_id, psp_id and id, and extra) selects.
-func pspJobOf(ctx context.Context, job *rivertype.JobRow, kinds []string, where string, extra river.NamedArgs, states ...rivertype.JobState) bool {
+func pspJobOf(ctx context.Context, job *rivertype.JobRow, kinds []string, where string, extra river.NamedArgs, states ...rivertype.JobState) (bool, error) {
 	client, err := river.ClientFromContextSafely[pgx.Tx](ctx)
 	if err != nil {
-		return false
+		return false, err
 	}
 	var args struct {
 		MerchantID string `json:"merchant_id"`
 		PSPID      string `json:"psp_id"`
 	}
-	if json.Unmarshal(job.EncodedArgs, &args) != nil {
-		return false
+	if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
+		return false, err
 	}
 	named := river.NamedArgs{"merchant_id": args.MerchantID, "psp_id": args.PSPID, "id": job.ID}
 	maps.Copy(named, extra)
 	found, err := client.JobList(ctx, river.NewJobListParams().Kinds(kinds...).States(states...).Where(where, named).First(1))
-	return err == nil && len(found.Jobs) > 0
+	if err != nil {
+		return false, err
+	}
+	return len(found.Jobs) > 0, nil
 }

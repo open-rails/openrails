@@ -4452,6 +4452,9 @@
     ],
     "OR-J29-S301": [
       "TestConcurrentRepairs/OR-J29-S301/a-convergence-grant-held-before-its-repair-grants-from-the-revoke-that-committed-meanwhile"
+    ],
+    "OR-J15-S301": [
+      "TestConcurrentRepairs/OR-J15-S301/a-psp-read-run-that-cannot-tell-whether-another-run-reads-the-psp-waits"
     ]
   }
 }

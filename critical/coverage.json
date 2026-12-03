@@ -6951,6 +6951,11 @@
       "id": "OR-J29-S301",
       "journey": "J29",
       "name": "A convergence grant stopped before its repair while another replica revokes the membership grants from the revoked period: no live window remains"
+    },
+    {
+      "id": "OR-J15-S301",
+      "journey": "J15",
+      "name": "A PSP read run that cannot tell whether another run reads the PSP (its queue check fails) waits: it reads nothing and the queued read stays for the run that can tell"
     }
   ]
 }

@@ -4,18 +4,23 @@ package critical_test
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
 // Repairs and provider facts that race another replica's write of the same
@@ -82,5 +87,32 @@ func TestConcurrentRepairs(t *testing.T) {
 			" WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2 AND deleted_at IS NULL AND revoked_at IS NULL AND (ends_at IS NULL OR ends_at > $3)",
 			a.alpha.MerchantID().UUID(), drift.String(), a.clock.Now()).Scan(&live))
 		require.Zero(t, live, "no live window of the revoked membership")
+	})
+	t.Run("OR-J15-S301/a-psp-read-run-that-cannot-tell-whether-another-run-reads-the-psp-waits", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		psp := onlyPSP(t, a.alpha)
+		_, err := a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
+		require.NoError(t, err)
+		queued := func() int {
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2",
+				a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
+			return n
+		}
+		require.Equal(t, 1, queued(), "a person's Read now waits for its run")
+		before := p.core.Reads()
+
+		// A run whose check of the PSP's other runs fails (no queue client
+		// to ask) cannot tell another run is reading: it waits.
+		args := pspreads.Args{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.UUID()}
+		raw, err := json.Marshal(args)
+		require.NoError(t, err)
+		attempted := a.clock.Now()
+		job := &river.Job[pspreads.Args]{JobRow: &rivertype.JobRow{ID: 1 << 40, Kind: pspreads.Kind, EncodedArgs: raw, AttemptedAt: &attempted}, Args: args}
+		err = (&riverjobs.PSPReadsWorker{Verifier: worldVerifier(a.world)}).Work(merchant.WithID(t.Context(), a.alpha.MerchantID()), job)
+		var snooze *rivertype.JobSnoozeError
+		require.ErrorAs(t, err, &snooze, "a run that cannot tell waits")
+		require.Equal(t, before, p.core.Reads(), "it reads nothing from NMI")
+		require.Equal(t, 1, queued(), "the read stays queued for the run that can tell")
 	})
 }
