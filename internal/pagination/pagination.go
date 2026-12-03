@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -154,4 +155,31 @@ func AfterSorted(cursor, sort string) (at *time.Time, id *uuid.UUID, err error) 
 		return nil, nil, ErrInvalidCursor
 	}
 	return &position.At, &position.ID, nil
+}
+
+// IDs is a list's named ids as a list reads them: at most
+// billing.MaxBatchItems, none empty, without repeats; nil when none is
+// named. A refusal is 400 invalid_query on param.
+func IDs[T interface {
+	comparable
+	IsZero() bool
+}](param string, ids []T) ([]T, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > billing.MaxBatchItems {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, fmt.Sprintf("%s names at most %d ids", param, billing.MaxBatchItems)).WithParam(param)
+	}
+	out := make([]T, 0, len(ids))
+	seen := make(map[T]bool, len(ids))
+	for _, id := range ids {
+		if id.IsZero() {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, param+" holds an empty id").WithParam(param)
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }

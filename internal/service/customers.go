@@ -13,9 +13,12 @@ import (
 	"github.com/open-rails/openrails/billing"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/erasure"
 	directory "github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -246,4 +249,74 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer identity.Cust
 		return nil, err
 	}
 	return &billing.CustomerAccount{ID: billing.CustomerID(customer), Balances: m.Balances, DefaultPaymentMethodID: (*billing.PaymentMethodID)(card), LowBalanceLines: lines}, nil
+}
+
+// EnsureCustomers makes the customers ids names that OpenRails has not
+// billed yet; ensuring one again changes nothing.
+func (s *Service) EnsureCustomers(ctx context.Context, ids []billing.CustomerID) error {
+	if len(ids) == 0 {
+		return apperr.Invalidf("customer_ids must name 1 to %d customers", billing.MaxBatchItems).WithParam("customer_ids")
+	}
+	ids, err := pagination.IDs("customer_ids", ids)
+	if err != nil {
+		return err
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	return s.rt.DB.Gen(ctx).EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(ids)})
+}
+
+// DeleteCustomer is the customer's account deletion: each live subscription
+// is canceled as an account deletion, access ending now, then its personal
+// data is erased. Its billing records stay. A customer the merchant has no
+// record of is a no-op.
+func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) error {
+	if id.IsZero() {
+		return apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, "").WithParam("customer_id")
+	}
+	if s.rt.AdminSubscriptionService == nil || s.rt.DestructiveAdmissions == nil {
+		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "account deletion is unavailable")
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	var live []uuid.UUID
+	for page := (billing.PageRequest{Limit: billing.MaxPageLimit}); ; {
+		subs, err := s.rt.AdminSubscriptionService.ListSubscriptions(ctx, subscriptions.GetSubscriptionsFilters{CustomerID: id}, page)
+		if err != nil {
+			return err
+		}
+		for _, sub := range subs.Items {
+			if sub.Subscription.Status.Live() {
+				live = append(live, sub.Subscription.ID)
+			}
+		}
+		if subs.Next == "" {
+			break
+		}
+		page.Cursor = subs.Next
+	}
+	for _, sub := range live {
+		if err := s.rt.AdminSubscriptionService.CancelSubscription(ctx, sub, "account deleted", true, true); err != nil {
+			return err
+		}
+	}
+	err = erasure.Customer(ctx, s.rt.DB, s.rt.DestructiveAdmissions, mid, id.UUID())
+	if errors.Is(err, destructive.ErrDrainsBusy) {
+		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")
+	}
+	return err
 }

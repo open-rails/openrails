@@ -158,30 +158,18 @@ func SyncUsage(r *httprequest.Request) {
 	r.JSON(http.StatusOK, out)
 }
 
-// Consume takes units of a meter from a customer's limits exactly: 201 with
-// the consumption, 200 with a replay or a refusal.
+// Consume decides a strict admission exactly: 201 with the consumption, 200
+// with a replay, a refusal, or nothing taken.
 func Consume(r *httprequest.Request) {
-	var params billing.ConsumeParams
+	var params billing.AdmitParams
 	if !r.BindJSON(&params) {
-		return
-	}
-	key := strings.TrimSpace(r.Header("Idempotency-Key"))
-	switch {
-	case key == "":
-		r.ErrorCode(billing.CodeIdempotencyKeyRequired, "")
-		return
-	case len(key) > 255:
-		r.ErrorCode(billing.CodeInvalidParam, "Idempotency-Key is at most 255 bytes")
-		return
-	}
-	if !requireServiceCustomerScope(r, params.CustomerID) {
 		return
 	}
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	out, created, err := svc.Consume(r.Request.Context(), key, params)
+	out, created, err := svc.Consume(r.Request.Context(), r.Header("Idempotency-Key"), params)
 	if err != nil {
 		writeRefusal(r, err, "consumption failed")
 		return
@@ -198,9 +186,6 @@ func ReverseConsumption(r *httprequest.Request) {
 	id, err := billing.ParseConsumptionID(r.Param("id"))
 	if err != nil || id.IsZero() {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "id must be a consumption id (csm_…)").WithParam("id"))
-		return
-	}
-	if !requireMerchantRoutePrincipal(r) {
 		return
 	}
 	svc, ok := billingService(r)

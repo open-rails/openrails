@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -229,9 +230,14 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 		return nil, false, err
 	}
 	defer release()
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required")
+	// Attribution drops a card number field by field; it never refuses a sale.
+	scanned := p
+	scanned.Attribution = nil
+	if field := cardguard.PANField(scanned); field != "" {
+		return nil, false, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
+	if key, err = requireIdempotencyKey(key); err != nil {
+		return nil, false, err
 	}
 	if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
 		return nil, false, err
@@ -314,6 +320,17 @@ func checkoutRequestDigest(p any) ([]byte, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return sum[:], nil
+}
+
+// GetMerchantCheckoutSession reads one of the merchant's checkouts with its
+// customer's contact.
+func (s *Service) GetMerchantCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	session, err := s.GetCheckoutSession(ctx, InvoiceActor{}, id)
+	if err != nil {
+		return nil, err
+	}
+	session.CustomerContact = s.CustomerContacts(ctx, []billing.CustomerID{session.CustomerID})[session.CustomerID]
+	return session, nil
 }
 
 func (s *Service) GetCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {

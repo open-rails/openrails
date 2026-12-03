@@ -687,9 +687,8 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 	if err := invoices.CheckLines(params.Lines); err != nil {
 		return nil, false, err
 	}
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required")
+	if key, err = requireIdempotencyKey(key); err != nil {
+		return nil, false, err
 	}
 	if err := s.invoiceCustomerAllowed(ctx, params.CustomerID); err != nil {
 		return nil, false, err

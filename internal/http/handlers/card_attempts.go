@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,9 +48,14 @@ func refuseBlockedCardAttempt(r *httprequest.Request, customerID string, saved b
 }
 
 func writeCardAttemptsBlocked(r *httprequest.Request, wait time.Duration) {
-	r.SetHeader("Retry-After", strconv.FormatInt(int64((wait+time.Second-1)/time.Second), 10))
-	r.APIError(api.NewAPIError(http.StatusTooManyRequests, api.ErrorTypeRateLimit, billing.CodeCardAttemptsBlocked,
-		"Too many declined card attempts. Try again later."))
+	r.APIError(cardAttemptsBlocked(wait))
+}
+
+func cardAttemptsBlocked(wait time.Duration) *api.APIError {
+	out := api.NewAPIError(http.StatusTooManyRequests, api.ErrorTypeRateLimit, billing.CodeCardAttemptsBlocked,
+		"Too many declined card attempts. Try again later.")
+	out.RetryAfter = max(wait, time.Second)
+	return out
 }
 
 // noteCardDecline counts a customer's refused card in the failure ledger; the

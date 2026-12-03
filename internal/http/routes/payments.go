@@ -20,11 +20,9 @@ var paymentsRoutes = []Route{
 		Doc:   "ListPayments is one page of the merchant's payments, newest first.",
 		Query: billing.PaymentListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Payment]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListPayments)},
 	{Method: GET, Path: "/v1/admin/payments/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetPayment", Level: LevelRead,
-		Args:      []any{billing.PaymentID{}},
 		Doc:       "GetPayment reads one payment with its refunds.",
 		Responses: []Reply{{200, billing.Payment{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.GetPayment)},
 	{Method: POST, Path: "/v1/admin/payments/{id}/refunds", Group: Admin, Auth: AuthMerchant, Name: "RefundPayment", Level: LevelUpdate, IdempotencyKey: true,
-		Args: []any{billing.PaymentID{}},
 		Doc: "RefundPayment refunds a charge through its rail. The returned refund has Status \"succeeded\" once the " +
 			"provider confirmed it, or \"pending\" while the durable refund operation is parked (provider write " +
 			"gates) or reconciling an uncertain provider outcome; it settles without another call. A provider " +
@@ -39,7 +37,6 @@ var paymentsRoutes = []Route{
 		Query:     billing.PaymentAttemptListParams{},
 		Responses: []Reply{{200, billing.ListPage[billing.PaymentAttempt]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListPaymentAttempts)},
 	{Method: GET, Path: "/v1/admin/payment-attempts/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetPaymentAttempt", Level: LevelRead,
-		Args:      []any{billing.PaymentAttemptID{}},
 		Doc:       "GetPaymentAttempt reads one payment attempt.",
 		Responses: []Reply{{200, billing.PaymentAttempt{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.GetPaymentAttempt)},
 	{Method: GET, Path: "/v1/admin/disputes", Group: Admin, Auth: AuthMerchant, Name: "ListDisputes", Level: LevelRead,
@@ -47,7 +44,6 @@ var paymentsRoutes = []Route{
 		Query:     billing.DisputeListParams{},
 		Responses: []Reply{{200, billing.ListPage[billing.Dispute]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListDisputes)},
 	{Method: GET, Path: "/v1/admin/disputes/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetDispute", Level: LevelRead,
-		Args:      []any{billing.DisputeID{}},
 		Doc:       "GetDispute reads one dispute.",
 		Responses: []Reply{{200, billing.Dispute{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.GetDispute)},
 	{Method: GET, Path: "/v1/admin/renewals", Group: Admin, Auth: AuthMerchant, Name: "ListRenewals", Level: LevelRead,
@@ -55,7 +51,6 @@ var paymentsRoutes = []Route{
 		Query:     billing.RenewalListParams{},
 		Responses: []Reply{{200, billing.ListPage[billing.Renewal]{}}}, Errors: codes("invalid_cursor"), Handler: h(handlers.ListRenewals)},
 	{Method: GET, Path: "/v1/admin/renewals/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetRenewal", Level: LevelRead,
-		Args:      []any{billing.RenewalID{}},
 		Doc:       "GetRenewal reads one renewal with its attempts.",
 		Responses: []Reply{{200, billing.Renewal{}}}, Errors: codes("invalid_param", "resource_not_found"), Handler: h(handlers.GetRenewal)},
 	{Method: GET, Path: "/v1/me/payments", Group: Customer, Auth: AuthCustomer,

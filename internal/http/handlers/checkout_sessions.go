@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
-	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 func checkoutSessionID(r *httprequest.Request) (billing.CheckoutSessionID, bool) {
@@ -139,21 +138,11 @@ func CreateMerchantCheckoutSession(r *httprequest.Request) {
 	if !r.BindJSON(&p) {
 		return
 	}
-	// Attribution drops a card number field by field; it never refuses a sale.
-	scanned := p
-	scanned.Attribution = nil
-	if refuseCardNumber(r, scanned) {
-		return
-	}
-	key := invoiceKey(r)
-	if key == "" {
-		return
-	}
 	svc := invoiceService(r)
 	if svc == nil {
 		return
 	}
-	session, replay, err := svc.CreateMerchantCheckoutSession(r.Request.Context(), p, key)
+	session, replay, err := svc.CreateMerchantCheckoutSession(r.Request.Context(), p, r.Header("Idempotency-Key"))
 	writeCheckoutCreated(r, session, replay, err)
 }
 
@@ -190,10 +179,7 @@ func GetCheckoutSession(r *httprequest.Request) {
 	if !ok || svc == nil {
 		return
 	}
-	session, err := svc.GetCheckoutSession(r.Request.Context(), billingservice.InvoiceActor{}, id)
-	if err == nil {
-		session.CustomerContact = customerContacts(r, []billing.CustomerID{session.CustomerID})[session.CustomerID]
-	}
+	session, err := svc.GetMerchantCheckoutSession(r.Request.Context(), id)
 	writeCheckout(r, session, err)
 }
 

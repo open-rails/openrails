@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
 )
@@ -53,7 +54,9 @@ type APIError struct {
 	// Invoice is the invoice a failed payment left open.
 	Invoice         *billing.Invoice
 	CheckoutSession *billing.CheckoutSession
-	cause           error
+	// RetryAfter is when to try again: the Retry-After header.
+	RetryAfter time.Duration
+	cause      error
 	// unregistered is the code Coded refused to answer.
 	unregistered billing.ErrorCode
 }

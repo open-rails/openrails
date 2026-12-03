@@ -22,8 +22,12 @@ func writePaymentMethodError(r *httprequest.Request, pmErr *paymentmethods.Payme
 // writePaymentMethodStale renders billing.CodePaymentMethodStale: the saved
 // instrument the request named can no longer be charged; collect it again.
 func writePaymentMethodStale(r *httprequest.Request) {
-	r.APIError(api.NewAPIError(http.StatusPaymentRequired, api.ErrorTypeCard, billing.CodePaymentMethodStale,
-		"This saved payment method can no longer be used. Add the card again."))
+	r.APIError(paymentMethodStale())
+}
+
+func paymentMethodStale() *api.APIError {
+	return api.NewAPIError(http.StatusPaymentRequired, api.ErrorTypeCard, billing.CodePaymentMethodStale,
+		"This saved payment method can no longer be used. Add the card again.")
 }
 
 // paymentRefusalError maps an NMI failure code (localization id or numeric

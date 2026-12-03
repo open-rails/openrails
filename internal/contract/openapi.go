@@ -188,7 +188,7 @@ func (m *model) body(v any) *obj {
 
 func (m *model) operation(r routes.Route) *obj {
 	op := newObj("tags", []string{string(r.Group)})
-	if r.ClientMethod() {
+	if r.Name != "" {
 		op.set("operationId", r.Name)
 		op.set("description", r.Doc)
 	}
@@ -215,7 +215,7 @@ func (m *model) operation(r routes.Route) *obj {
 		param.set("schema", schema)
 		params = append(params, param)
 	}
-	if r.ClientMethod() && r.Auth != routes.AuthPublic {
+	if r.Staff() || r.Auth == routes.AuthApplication || r.Auth == routes.AuthSignedIn {
 		params = append(params, newObj("name", merchant.ExpectedHeader, "in", "header",
 			"description", "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
 			"schema", newObj("type", "string", "format", "uuid")))

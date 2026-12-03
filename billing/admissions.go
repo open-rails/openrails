@@ -38,6 +38,12 @@ type AdmitParams struct {
 	Source          string         `json:"source,omitempty"`
 	// Roles are the invoker's role UUIDs.
 	Roles []uuid.UUID `json:"roles,omitempty"`
+	// Strict decides the request on OpenRails under the customer's lock,
+	// reading each window whole: it never overshoots, takes one round trip,
+	// needs no event store and replays by RequestID. It takes Usage of
+	// unpriced meters only (meter_priced). Without it a Gate decides on its
+	// view with no I/O, overshooting by a bounded amount.
+	Strict bool `json:"strict,omitempty"`
 }
 
 // UsageEstimate is the usage a request expects, e.g. {requests: 1} for a

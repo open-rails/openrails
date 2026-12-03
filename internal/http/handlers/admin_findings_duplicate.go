@@ -83,7 +83,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	if notes != "" {
 		reason += ": " + notes
 	}
-	request := RefundRequest{Full: true, Reason: reason, RefundReason: billing.RefundDuplicate}
+	request := billing.RefundPaymentParams{Full: true, Reason: reason, RefundReason: billing.RefundDuplicate}
 
 	var commands []destructive.Command
 	if dup.Status != models.StatusCanceled {
@@ -95,12 +95,12 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	}
 	for _, id := range refunds {
 		key := findingRefundKey(finding.ID, id)
-		if _, found, err := preparedRefundReplay(ctx, r, id, key); err != nil {
+		if found, err := refundService(r).RefundReplayed(ctx, id, key); err != nil {
 			return err
 		} else if found {
 			continue
 		}
-		command, err := adminRefundCommand(ctx, r, id, request, key)
+		command, err := refundService(r).RefundCommand(ctx, id, request, key)
 		if err != nil {
 			return err
 		}
@@ -137,7 +137,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	}
 	for _, id := range refunds {
 		outcome := map[string]any{"payment_id": billing.PaymentID(id).String()}
-		refund, status, err := executeAdminRefund(ctx, r, id, request, findingRefundKey(finding.ID, id))
+		refund, status, err := refundService(r).ExecuteRefund(ctx, id, request, findingRefundKey(finding.ID, id))
 		var refused *api.APIError
 		switch {
 		case err != nil && (refusalOf(err) != nil || errors.As(err, &refused)):

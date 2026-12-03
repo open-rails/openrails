@@ -20,7 +20,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
-	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/mirror"
 )
 
@@ -37,15 +36,6 @@ func TestConfigValuesAreTheEngines(t *testing.T) {
 	} {
 		if public != engine {
 			t.Errorf("%q is %q in the engine", public, engine)
-		}
-	}
-}
-
-// Every read the route catalog caches has a remote policy, the widest.
-func TestCatalogReadsHavePolicies(t *testing.T) {
-	for _, r := range httproutes.Catalog() {
-		if _, ok := readPolicies[overHTTP][r.Cache]; r.Cache != "" && !ok {
-			t.Errorf("%s %s caches %q, which has no policy", r.Method, r.Path, r.Cache)
 		}
 	}
 }

@@ -2,14 +2,12 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/openrails/billing"
@@ -21,9 +19,6 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -323,40 +318,7 @@ func GetInvoice(r *httprequest.Request) {
 
 // writeInvoiceError answers an invoice refusal by its code.
 func writeInvoiceError(r *httprequest.Request, err error) {
-	var line *invoices.LineError
-	if errors.As(err, &line) {
-		out := api.Coded(line.Code(), line.Refusal.Message).WithParam(lineParam(line.Index))
-		out.Metadata = map[string]any{"code": line.Refusal.Code}
-		if line.Refusal.OwnedBy != nil {
-			out.Metadata["owned_by"] = *line.Refusal.OwnedBy
-		}
-		if line.Refusal.Hint != nil {
-			out.Metadata["hint"] = *line.Refusal.Hint
-		}
-		if len(line.Refusal.Missing) > 0 {
-			out.Metadata["missing"] = line.Refusal.Missing
-		}
-		r.APIError(out)
-		return
-	}
-	var blocked *payment.CardAttemptsBlockedError
-	var refused *paymentmethods.PaymentMethodError
-	switch {
-	case errors.As(err, &blocked):
-		writeCardAttemptsBlocked(r, blocked.RetryAfter)
-	case errors.As(err, &refused):
-		writePaymentMethodError(r, refused)
-	case errors.Is(err, pgx.ErrNoRows):
-		r.ErrorCode(billing.CodeResourceNotFound, "")
-	case errors.Is(err, payment.ErrPaymentMethodStale):
-		writePaymentMethodStale(r)
-	case errors.Is(err, billing.ErrIdempotencyKeyReused):
-		r.ErrorCode(billing.CodeIdempotencyKeyReused, "")
-	case errors.Is(err, payment.ErrCollectionValidation):
-		r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()))
-	default:
-		writeRefusal(r, err, "invoice request failed")
-	}
+	writeRefusal(r, err, "invoice request failed")
 }
 
 func lineParam(i int) string { return "lines[" + strconv.Itoa(i) + "]" }

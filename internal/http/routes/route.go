@@ -3,10 +3,9 @@
 //
 // Every route is declared once, as a Route in its resource's file. The
 // declaration mounts the route (its gates are built from it), and generates
-// the Go Client's method (client_gen.go), api/openapi.json, the TypeScript
-// wire types of billing-ui and the admin console, and the route tables under
-// docs/api (go run ./scripts/contracts -write). A route that is not in the
-// catalog cannot be mounted.
+// api/openapi.json, the TypeScript wire types of billing-ui and the admin
+// console, and the route tables under docs/api (go run ./scripts/contracts
+// -write). A route that is not in the catalog cannot be mounted.
 package routes
 
 //go:generate go run ../../../scripts/contracts -write
@@ -151,13 +150,6 @@ const (
 	PayURLSavedCards PayURLAccess = "saved_cards"
 )
 
-// ClientSource is how a route's Go Client method is written.
-type ClientSource string
-
-// HandWritten: the method is client_handwritten.go's, not generated: a
-// stream, or a read the client answers from memory itself.
-const HandWritten ClientSource = "hand_written"
-
 // Reply is one success outcome of a route: its status and body. Body is a
 // zero value of the body's type; nil for none.
 type Reply struct {
@@ -194,18 +186,10 @@ type Route struct {
 	Group Group
 	// Auth is the tier the route enforces before its handler runs.
 	Auth Tier
-	// Name is the route's Go client method.
+	// Name is the route's operationId.
 	Name string
-	// Doc is a client route's method comment and OpenAPI description: a
-	// sentence beginning with Name.
+	// Doc is the route's OpenAPI description.
 	Doc string
-	// Args holds a zero value of each path wildcard's type, in path order:
-	// the client method's arguments, each a string or a Stringer.
-	Args []any
-	// Cache is the read cache that may answer a client GET; empty reads live.
-	Cache billing.Read
-	// Client is how the client method is written: generated, or HandWritten.
-	Client ClientSource
 	// Level is an admin route's: read or write.
 	Level Level
 	// Permission is an application route's: the pair its
@@ -276,56 +260,6 @@ func (r Route) Key() string { return r.Method + " " + r.Path }
 // MerchantConfig and Metrics.
 func (r Route) Staff() bool {
 	return r.Group == Admin || r.Group == CatalogAdmin || r.Group == MerchantConfig || r.Group == Metrics
-}
-
-// ClientMethod reports a route the Go Client calls: the staff, programmatic
-// and access routes.
-func (r Route) ClientMethod() bool {
-	return r.Staff() || r.Auth == AuthApplication || r.Auth == AuthSignedIn || r.Name == "GetPublicConfig"
-}
-
-// clientShape requires a client route's method to be declared whole, and
-// leaves the client fields of any other route empty.
-func (r Route) clientShape() error {
-	if !r.ClientMethod() {
-		if r.Doc != "" || r.Args != nil || r.Cache != "" || r.Client != "" {
-			return fmt.Errorf("Doc, Args, Cache and Client are a client route's")
-		}
-		return nil
-	}
-	if !strings.HasPrefix(r.Doc, r.Name+" ") {
-		return fmt.Errorf("a client route's Doc is a sentence beginning with its Name, %s", r.Name)
-	}
-	wildcards := strings.Count(r.Path, "{")
-	if len(r.Args) != wildcards {
-		return fmt.Errorf("Args holds %d values for %d path wildcards", len(r.Args), wildcards)
-	}
-	for _, arg := range r.Args {
-		if _, ok := arg.(fmt.Stringer); !ok && reflect.TypeOf(arg).Kind() != reflect.String {
-			return fmt.Errorf("Args: %T is neither a string nor a Stringer", arg)
-		}
-	}
-	if r.Cache != "" && r.Method != GET {
-		return fmt.Errorf("only a GET is cached")
-	}
-	switch r.Client {
-	case "", HandWritten:
-	default:
-		return fmt.Errorf("unknown Client %q", r.Client)
-	}
-	stream := false
-	if _, ok := r.Request.(Stream); ok {
-		stream = true
-	}
-	for _, reply := range r.Responses {
-		if _, ok := reply.Body.(Stream); ok {
-			stream = true
-		}
-	}
-	if stream && r.Client != HandWritten {
-		return fmt.Errorf("a streamed body's client method is HandWritten")
-	}
-	return nil
 }
 
 // CatalogUpdate reports a catalog edit or document application.
@@ -419,9 +353,6 @@ var queryRoutes = map[string]bool{
 // load with a route that breaks one.
 func (r Route) validate() error {
 	if _, err := r.QueryParams(); err != nil {
-		return err
-	}
-	if err := r.clientShape(); err != nil {
 		return err
 	}
 	if (r.Handler == nil) == (r.Bind == nil) {

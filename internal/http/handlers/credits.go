@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/open-rails/openrails/billing"
@@ -56,26 +55,7 @@ func billingService(r *httprequest.Request) (*billingservice.Service, bool) {
 // writeMoneyError answers a credit, admission or usage refusal with its
 // registered code.
 func writeMoneyError(r *httprequest.Request, err error, internalMessage string) {
-	setRetryAfter(r, err)
-	if out := moneyRefusal(err); out != nil {
-		r.APIError(out)
-		return
-	}
 	writeRefusal(r, err, internalMessage)
-}
-
-// moneyRefusal is the answer to a money refusal, nil for an unclassified
-// error.
-func moneyRefusal(err error) *api.APIError {
-	switch {
-	case errors.Is(err, billingservice.ErrIdempotencyKeyReused):
-		return api.Coded(billing.CodeIdempotencyKeyReused, err.Error())
-	case errors.Is(err, billing.ErrInsufficientCredits):
-		return api.Coded(billing.CodeInsufficientCredits, err.Error())
-	case errors.Is(err, billingservice.ErrCreditGrantNotFound):
-		return api.Coded(billing.CodeCreditGrantNotFound, err.Error())
-	}
-	return refusalOf(err)
 }
 
 // CreateCreditGrants grants prepaid credit across customers, all or none.
@@ -84,14 +64,6 @@ func CreateCreditGrants(r *httprequest.Request) {
 	var params billing.CreateCreditGrantBatchParams
 	if !r.BindJSON(&params) {
 		return
-	}
-	if !batchItems(r, len(params.Items), billing.MaxBatchItems) {
-		return
-	}
-	for _, item := range params.Items {
-		if !item.CustomerID.IsZero() && !requireServiceCustomerScope(r, item.CustomerID) {
-			return
-		}
 	}
 	svc, ok := billingService(r)
 	if !ok {

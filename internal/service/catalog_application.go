@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,6 +29,9 @@ import (
 // provider, and the only provider write publishes the Solana plan a recurring
 // price of ours sells on, before local mutation. An object whose revision changed is skipped and reported in the receipt.
 func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
+	if err := document.Validate(); err != nil {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
+	}
 	return s.applyCatalog(ctx, document, "")
 }
 
@@ -237,7 +241,7 @@ func (s *Service) applyCatalogProducts(ctx context.Context, params catalogwire.A
 	// makes the stable pagination snapshot safe while the eventual apply mutates it.
 	existing := map[string]*billing.Product{}
 	for cursor := ""; ; {
-		page, err := s.ListProducts(ctx, billing.ProductListParams{PageRequest: billing.PageRequest{Limit: billing.MaxPageLimit, Cursor: cursor}})
+		page, err := s.listProducts(ctx, billing.ProductListParams{PageRequest: billing.PageRequest{Limit: billing.MaxPageLimit, Cursor: cursor}})
 		if err != nil {
 			return err
 		}

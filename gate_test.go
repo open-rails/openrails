@@ -463,7 +463,7 @@ func flush(t *testing.T, g *Gate) {
 func warm(t *testing.T, g *Gate, customer billing.CustomerID) {
 	t.Helper()
 	tk := mustAdmit(t, g, work(customer, "warm-"+uuid.NewString(), 1))
-	if err := tk.Capture(t.Context(), capture(1)); err != nil {
+	if err := tk.Capture(t.Context(), new(capture(1))); err != nil {
 		t.Fatal(err)
 	}
 	flush(t, g)
@@ -509,17 +509,17 @@ func TestGateCapturesInPlaceOfItsTake(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		warm(t, g, customer)
 		tk := mustAdmit(t, g, work(customer, "big", 40))
-		lines, err := g.ListCustomerLimits(t.Context(), customer)
+		lines, err := g.Limits(t.Context(), customer)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if lines[0].Remaining != 59 {
 			t.Fatalf("remaining with 40 open = %d, want 59", lines[0].Remaining)
 		}
-		if err := tk.Capture(t.Context(), capture(30)); err != nil {
+		if err := tk.Capture(t.Context(), new(capture(30))); err != nil {
 			t.Fatal(err)
 		}
-		lines, _ = g.ListCustomerLimits(t.Context(), customer)
+		lines, _ = g.Limits(t.Context(), customer)
 		if lines[0].Remaining != 69 {
 			t.Fatalf("remaining after capturing 30 = %d, want 69", lines[0].Remaining)
 		}
@@ -540,7 +540,7 @@ func TestGateSettlesOnceAfterALostReply(t *testing.T) {
 		warm(t, g, customer)
 		tk := mustAdmit(t, g, work(customer, "a", 5))
 		f.set(func(f *fakeViews) { f.drop = 1 })
-		if err := tk.Capture(t.Context(), capture(5)); err != nil {
+		if err := tk.Capture(t.Context(), new(capture(5))); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3 * time.Second)
@@ -548,7 +548,7 @@ func TestGateSettlesOnceAfterALostReply(t *testing.T) {
 		if got := f.settledOf(customer, "quota"); got != 6 {
 			t.Fatalf("settled %d after a lost reply, want 6", got)
 		}
-		lines, _ := g.ListCustomerLimits(t.Context(), customer)
+		lines, _ := g.Limits(t.Context(), customer)
 		if lines[0].Remaining != 994 {
 			t.Fatalf("remaining %d, want 994: settled usage counted once", lines[0].Remaining)
 		}
@@ -565,7 +565,7 @@ func TestGateHoldsOnlyTicketsOpenAcrossASync(t *testing.T) {
 		warm(t, g, customer)
 		short := mustAdmit(t, g, work(customer, "short", 3))
 		long := mustAdmit(t, g, work(customer, "long", 7))
-		if err := short.Capture(t.Context(), capture(3)); err != nil {
+		if err := short.Capture(t.Context(), new(capture(3))); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3500 * time.Millisecond)
@@ -753,15 +753,15 @@ func TestGateOutboxNeverSkipsANumberAndResendsAfterRestart(t *testing.T) {
 		box.fail = 1
 		box.mu.Unlock()
 		failed := mustAdmit(t, g, work(customer, "failed-put", 2))
-		if err := failed.Capture(t.Context(), capture(2)); err == nil {
+		if err := failed.Capture(t.Context(), new(capture(2))); err == nil {
 			t.Fatal("a capture whose Put failed succeeded")
 		}
-		if err := failed.Capture(t.Context(), capture(2)); err != nil {
+		if err := failed.Capture(t.Context(), new(capture(2))); err != nil {
 			t.Fatal(err)
 		}
 		f.set(func(f *fakeViews) { f.down = true })
 		later := mustAdmit(t, g, work(customer, "unsent", 3))
-		if err := later.Capture(t.Context(), capture(3)); err != nil {
+		if err := later.Capture(t.Context(), new(capture(3))); err != nil {
 			t.Fatal(err)
 		}
 		// The process dies with usage unsent; a new one resends it.
@@ -898,7 +898,7 @@ func TestGateKeepsAnAnswerThatComesBeforeItsRequestWaits(t *testing.T) {
 		pb, wb := ask(work(broken, "broken", 1))
 		pc, wc := ask(work(cold, "cold", 1))
 		// Queued usage starts the sync that answers both before either waits.
-		if err := mustAdmit(t, g, work(busy, "queued", 1)).Capture(t.Context(), capture(1)); err != nil {
+		if err := mustAdmit(t, g, work(busy, "queued", 1)).Capture(t.Context(), new(capture(1))); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -1030,7 +1030,7 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 		if got := heldOf(f, g.g.stream); got != 7 {
 			t.Fatalf("held %d, want the open ticket's 7", got)
 		}
-		if err := long.Capture(t.Context(), capture(7)); err != nil {
+		if err := long.Capture(t.Context(), new(capture(7))); err != nil {
 			t.Fatal(err)
 		}
 		flush(t, g)
@@ -1043,7 +1043,7 @@ func TestGateNeverHoldsUsageItCarries(t *testing.T) {
 		f.set(func(f *fakeViews) { f.drop = 1 })
 		resent := mustAdmit(t, g, work(customer, "resent", 5))
 		time.Sleep(3500 * time.Millisecond)
-		if err := resent.Capture(t.Context(), capture(5)); err != nil {
+		if err := resent.Capture(t.Context(), new(capture(5))); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3 * time.Second)
@@ -1071,7 +1071,7 @@ func TestGateDecidesAndCapturesConcurrentlyWithSyncs(t *testing.T) {
 				if err != nil || !tk.Allowed() {
 					continue
 				}
-				_ = tk.Capture(t.Context(), capture(1))
+				_ = tk.Capture(t.Context(), new(capture(1)))
 			}
 		})
 	}
@@ -1134,7 +1134,7 @@ func TestGateCloseRidesOutTransientFailures(t *testing.T) {
 		use := func(g *Gate, prefix string, n int) {
 			for i := range n {
 				tk := mustAdmit(t, g, work(customer, fmt.Sprintf("%s-%d", prefix, i), 2))
-				if err := tk.Capture(t.Context(), capture(2)); err != nil {
+				if err := tk.Capture(t.Context(), new(capture(2))); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1179,7 +1179,7 @@ func TestGateFlushCountsOnlySyncsSentAfterItBegins(t *testing.T) {
 		f.set(func(f *fakeViews) { f.down = true })
 		held := f.holdNext(sent)
 		tk := mustAdmit(t, g, work(customer, "outage", 2))
-		if err := tk.Capture(t.Context(), capture(2)); err != nil {
+		if err := tk.Capture(t.Context(), new(capture(2))); err != nil {
 			t.Fatal(err)
 		}
 		<-held
@@ -1264,7 +1264,7 @@ func TestGateAdmitsUnpricedEventsAtZero(t *testing.T) {
 		for i := range 3 {
 			p.RequestID = fmt.Sprintf("unpriced-%d", i)
 			tk := mustAdmit(t, g, p)
-			if err := tk.Capture(t.Context(), capture(1)); err != nil {
+			if err := tk.Capture(t.Context(), new(capture(1))); err != nil {
 				t.Fatalf("capture %d: %v", i, err)
 			}
 		}
@@ -1295,7 +1295,7 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 		g := newTestGate(t, f, GateDeps{Outbox: box})
 		defer closeGate(t, g)
 		mustAdmit(t, g, work(customer, "first", 1))
-		lines, err := g.ListCustomerLimits(t.Context(), customer)
+		lines, err := g.Limits(t.Context(), customer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1426,7 +1426,7 @@ func TestGateAnswersAFirstViewInASyncWithoutUsage(t *testing.T) {
 		f.mu.Lock()
 		before := len(f.syncs)
 		f.mu.Unlock()
-		if err := queued.Capture(t.Context(), capture(3)); err != nil {
+		if err := queued.Capture(t.Context(), new(capture(3))); err != nil {
 			t.Fatal(err)
 		}
 		cold := billing.CustomerID(uuid.New())

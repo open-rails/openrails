@@ -308,11 +308,11 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 		if err != nil {
 			return err
 		}
-		command, err := adminRefundCommand(r.Request.Context(), r, paymentID, request, findingRefundKey(finding.ID, paymentID))
+		command, err := refundService(r).RefundCommand(r.Request.Context(), paymentID, request, findingRefundKey(finding.ID, paymentID))
 		if err != nil {
 			return err
 		}
-		if _, found, err := preparedRefundReplay(r.Request.Context(), r, paymentID, findingRefundKey(finding.ID, paymentID)); err != nil {
+		if found, err := refundService(r).RefundReplayed(r.Request.Context(), paymentID, findingRefundKey(finding.ID, paymentID)); err != nil {
 			return err
 		} else if !found {
 			commands = append(commands, command)
@@ -381,7 +381,7 @@ func refundPaymentForFinding(r *httprequest.Request, finding reconcile.FindingRe
 		return err
 	}
 	idempotencyKey := findingRefundKey(finding.ID, paymentID)
-	refund, status, err := executeAdminRefund(ctx, r, paymentID, request, idempotencyKey)
+	refund, status, err := refundService(r).ExecuteRefund(ctx, paymentID, request, idempotencyKey)
 	if err != nil {
 		return fmt.Errorf("refund payment %s: %w", paymentID, err)
 	}
@@ -406,14 +406,14 @@ func findingRefundKey(finding, payment uuid.UUID) string {
 	return "finding:" + finding.String() + ":refund:" + payment.String()
 }
 
-func findingRefundRequest(params map[string]any, reason string) (RefundRequest, error) {
-	request := RefundRequest{Full: true, Reason: reason}
+func findingRefundRequest(params map[string]any, reason string) (billing.RefundPaymentParams, error) {
+	request := billing.RefundPaymentParams{Full: true, Reason: reason}
 	if raw, ok := params["amount"]; ok && raw != nil {
 		amount, err := paramAmount(raw)
 		if err != nil {
 			return request, err
 		}
-		request = RefundRequest{Amount: amount, Reason: reason}
+		request = billing.RefundPaymentParams{Amount: amount, Reason: reason}
 	}
 	if revoke, ok := params["revoke_access"].(bool); ok {
 		request.RevokeAccess = revoke

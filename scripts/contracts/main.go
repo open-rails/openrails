@@ -1,9 +1,7 @@
 // contracts verifies or rewrites the reviewed contracts: the Go API list
 // (api/go.txt), the schema list (api/schema.txt) and the files generated
-// from the route catalog (the Go Client in client_gen.go, api/openapi.json,
-// the TypeScript wire types, the route and error-code tables in docs/api).
-// The generated files come first: the Go API is read from the package they
-// complete.
+// from the route catalog (api/openapi.json, the TypeScript wire types, the
+// route and error-code tables in docs/api).
 //
 // The schema list is read from a real PostgreSQL: -dsn, or OPENRAILS_E2E_DSN,
 // names a disposable server. Without one the list is only checked against the

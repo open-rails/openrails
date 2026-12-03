@@ -15,53 +15,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	auth "github.com/open-rails/authkit/auth"
-
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/inprocess"
 	"github.com/open-rails/openrails/internal/http/wireform"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 )
-
-// Client is a handle on one merchant: every admin, catalog-edit,
-// merchant-config and programmatic operation, acting on that merchant alone.
-// Engine.Merchant makes one in process, Remote.Merchant over HTTP; a handle
-// is cheap, safe for concurrent use and owns no lifecycle.
-// Applications may define narrow interfaces for the methods they use.
-type Client struct {
-	// engine is the in-process engine behind an Engine's handle; nil otherwise.
-	engine *engine.Engine
-	// inprocess marks a handle over the in-process transport: its merchant
-	// travels as a private context value and it sends no credential.
-	inprocess bool
-	// invoker is the person an in-process handle's calls act for (ActingFor);
-	// nil is the host's own work.
-	invoker *auth.Invoker
-	baseURL string
-	client  *http.Client
-	timeout time.Duration
-	// merchantID is the handle's merchant.
-	merchantID billing.MerchantID
-	// token mints the per-call Bearer of a remote handle. It is the sole
-	// credential; a mint failure fails the call.
-	token     func(context.Context) (string, error)
-	assertion *AssertionKey
-	// reads answers cached reads; nil reads everything live.
-	reads                 *reads
-	entitlementChecks     *entitlementCheckCache
-	entitlementCacheScope string
-	// uncached reads everything live (Uncached).
-	uncached bool
-}
-
-// derive is a copy of the handle, sharing its transport and caches.
-func (c *Client) derive() *Client {
-	d := *c
-	return &d
-}
 
 // RemoteCredential is how a remote handle proves itself: exactly one of
 // APIKey and Token. A credential is bound to one merchant, the one its
@@ -73,8 +33,8 @@ type RemoteCredential struct {
 	// the backend obtains from its issuer. It must be safe for concurrent
 	// use; an error or an empty token fails the call.
 	Token func(context.Context) (string, error)
-	// Assertion signs customer tokens (CreateCustomerToken, CreateCustomerAssertion).
-	// Nil leaves them unavailable.
+	// Assertion signs customer tokens (Customers().CreateToken). Nil leaves
+	// them unavailable.
 	Assertion *AssertionKey
 }
 
@@ -423,7 +383,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, body any, heade
 // response decoding, but cannot outlive the request or leak its body.
 func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr io.Reader, headers http.Header, consume func(*http.Response) error) error {
 	if c == nil || c.client == nil {
-		return fmt.Errorf("openrails: a Client comes from Engine.Merchant or Remote.Merchant")
+		return errNoHandle
 	}
 	if changesReads(method, path) {
 		// Even a failed write may have landed, or found the cache stale.
@@ -449,7 +409,7 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 		if c.invoker != nil {
 			ctx = inprocess.WithInvoker(ctx, *c.invoker)
 		}
-	} else if path != "/v1/config" {
+	} else {
 		var err error
 		if bearer, err = c.bearer(ctx); err != nil {
 			return err
@@ -471,7 +431,7 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 	}
 	// Expectations come from the handle, never caller-supplied headers.
 	req.Header.Del(merchant.ExpectedHeader)
-	if !c.inprocess && path != "/v1/config" {
+	if !c.inprocess {
 		req.Header.Set(merchant.ExpectedHeader, c.merchantID.String())
 	}
 	if req.Header.Get("Accept") == "" {
@@ -482,10 +442,8 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 		return fmt.Errorf("%w: %w", billing.ErrUnreachable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if path != "/v1/config" {
-		if err := c.checkBound(resp); err != nil {
-			return err
-		}
+	if err := c.checkBound(resp); err != nil {
+		return err
 	}
 	if err := consume(resp); err != nil {
 		return err
@@ -503,20 +461,6 @@ func idempotent(key string) http.Header {
 		return nil
 	}
 	return http.Header{"Idempotency-Key": {key}}
-}
-
-// do issues a single authed request, mapping any non-2xx onto the canonical
-// StatusError. out may be nil when no body is expected.
-func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
-	return c.doWithHeaders(ctx, method, path, body, out, nil)
-}
-
-func (c *Client) doWithHeaders(ctx context.Context, method, path string, body, out any, headers http.Header) error {
-	response, err := c.doResponse(ctx, method, path, body, headers)
-	if err != nil || out == nil {
-		return err
-	}
-	return decodeJSON(response.body, out)
 }
 
 // doResponse preserves the complete typed error contract for operations whose
@@ -537,37 +481,34 @@ func (c *Client) doResponse(ctx context.Context, method, path string, body any, 
 	return response, nil
 }
 
-// routeCall is one call of a route: what the generated methods send.
-type routeCall struct {
-	method string
-	// path is the route's, its wildcards filled from args in order.
-	path           string
-	args           []string
-	idempotencyKey string
-	body, query    any
-	// cache is the read that may answer it from memory.
-	cache billing.Read
-}
-
-// send makes call and decodes its answer into out, nil for none.
-func (c *Client) send(ctx context.Context, call routeCall, out any) error {
-	path, err := fillPath(call.path, call.args)
+// remote calls route over HTTP: args fill its wildcards, in is its query
+// (GET) or JSON body, key its Idempotency-Key; out takes the answer, nil for
+// none.
+func (c *Client) remote(ctx context.Context, route string, args []string, key string, in, out any) error {
+	method, path, _ := strings.Cut(route, " ")
+	path, err := fillPath(path, args)
 	if err != nil {
 		return err
 	}
-	if call.query != nil {
-		q, err := wireform.Encode(call.query)
-		if err != nil {
-			return fmt.Errorf("openrails: encode query: %w", err)
+	var body any
+	if method != http.MethodGet {
+		body = in
+	} else if in != nil {
+		q, ok := in.(url.Values)
+		if !ok {
+			if q, err = wireform.Encode(in); err != nil {
+				return fmt.Errorf("openrails: encode query: %w", err)
+			}
 		}
 		if len(q) > 0 {
 			path += "?" + q.Encode()
 		}
 	}
-	if call.cache != "" {
-		return c.read(ctx, call.cache, path, out)
+	response, err := c.doResponse(ctx, method, path, body, idempotent(key))
+	if err != nil || out == nil || response.status == http.StatusNoContent {
+		return err
 	}
-	return c.doWithHeaders(ctx, call.method, path, call.body, out, idempotent(call.idempotencyKey))
+	return decodeJSON(response.body, out)
 }
 
 // fillPath sets each {wildcard} of route to the next of args, escaped as one

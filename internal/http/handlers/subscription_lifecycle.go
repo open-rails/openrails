@@ -152,21 +152,16 @@ func AdminCancelSubscription(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	cancel := func() error {
-		sub, err := r.State.AdminSubscriptionService.Subscription(r.Request.Context(), id)
-		if err != nil {
-			return err
-		}
-		if req.StopDunning {
-			return r.State.AdminSubscriptionService.StopDunning(r.Request.Context(), sub, strings.TrimSpace(req.Reason))
-		}
-		return r.State.AdminSubscriptionService.CancelSubscription(r.Request.Context(), sub, strings.TrimSpace(req.Reason), req.RevokeAccess, req.AccountDeletion)
+	svc, ok := billingService(r)
+	if !ok {
+		return
 	}
-	if err := cancel(); err != nil {
+	sub, err := svc.CancelSubscription(r.Request.Context(), billing.SubscriptionID(id), req)
+	if err != nil {
 		writeRefusal(r, err, "failed to cancel subscription")
 		return
 	}
-	writeMerchantSubscription(r, id)
+	r.SuccessJSON(sub)
 }
 
 // resume restores a resumable subscription, writing the refusal when it is
@@ -425,15 +420,14 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 // writeMerchantSubscription answers the subscription as GET
 // /v1/admin/subscriptions/{id} serves it.
 func writeMerchantSubscription(r *httprequest.Request, id uuid.UUID) {
-	svc := r.State.AdminSubscriptionService
-	if svc == nil {
-		r.ErrorCode(billing.CodeInternalError, "admin subscription service unavailable")
+	svc, ok := billingService(r)
+	if !ok {
 		return
 	}
-	subscription, err := svc.GetSubscriptionByID(r.Request.Context(), id)
+	sub, err := svc.GetSubscription(r.Request.Context(), billing.SubscriptionID(id))
 	if err != nil {
 		writeRefusal(r, err, "failed to load subscription")
 		return
 	}
-	writeMerchantSubscriptionOne(r, subscriptionView(subscription, r.Clock.Now()))
+	r.SuccessJSON(sub)
 }

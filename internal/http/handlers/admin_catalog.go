@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
@@ -50,21 +49,12 @@ func ListProducts(r *httprequest.Request) {
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
-	var ok bool
-	if params.IDs, ok = listIDs(r, params.IDs); !ok {
-		return
-	}
 	svc, ok := newAdminBillingService(r)
 	if !ok {
 		return
 	}
-	params.TierGroup = strings.TrimSpace(params.TierGroup)
 	out, err := svc.ListProducts(r.Request.Context(), params)
 	if err != nil {
-		writeCatalogError(r, err)
-		return
-	}
-	if err := svc.HydratePrices(r.Request.Context(), out.Items); err != nil {
 		writeCatalogError(r, err)
 		return
 	}
@@ -191,10 +181,6 @@ func CreateProviderPrice(r *httprequest.Request) {
 func ListPrices(r *httprequest.Request) {
 	var params billing.PriceListParams
 	if !bindList(r, &params, &params.PageRequest) {
-		return
-	}
-	var ok bool
-	if params.IDs, ok = listIDs(r, params.IDs); !ok {
 		return
 	}
 	svc, ok := newAdminBillingService(r)

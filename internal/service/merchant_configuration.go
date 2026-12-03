@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingimport"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -347,4 +349,25 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 		current.Currencies = patch.Currencies
 	}
 	return current
+}
+
+// ImportBilling lands a book declared from the merchant's legacy billing,
+// keyed by its source ids; preview computes the same outcomes and rolls the
+// landing back.
+func (s *Service) ImportBilling(ctx context.Context, book billing.DeclaredBilling, preview bool) (*billing.BillingImportResult, error) {
+	if book.AsOf.IsZero() {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeAsOfRequired, "as_of (RFC3339 evidence horizon) is required")
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.rt.DB == nil {
+		return nil, errors.New("billing import unavailable")
+	}
+	out, err := billingimport.Import(ctx, s.Log, billingimport.Options{DB: s.rt.DB, MerchantID: mid, Book: book, Clock: s.rt.Clock, Preview: preview})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

@@ -9,7 +9,6 @@ import (
 // template checked before it is saved.
 var messagesRoutes = []Route{
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}/messages", Group: Admin, Auth: AuthMerchant, Name: "ListCustomerMessages", Level: LevelRead,
-		Args: []any{billing.CustomerID{}},
 		Doc: "ListCustomerMessages lists the messages OpenRails sent a customer about its billing facts, newest first, " +
 			"and those it did not send and why: each one's event, status, attempts and recipient. It keeps no body.",
 		Query: billing.CustomerMessageListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerMessage]{}}},

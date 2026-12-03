@@ -56,6 +56,10 @@ type Usage struct {
 	Metadata   map[string]any
 }
 
+// MeterUnits is what usage counts on meter m: 1 for a count meter, its value
+// property for a sum meter.
+func MeterUnits(m Meter, u Usage) (int64, error) { return quantity(m, u) }
+
 // Counts reports whether the limit's meter reads this event type.
 func Counts(def Definition, meters map[string]Meter, eventType string) bool {
 	m, ok := meters[def.Meter]

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -212,25 +213,24 @@ func (s *Service) exactReader(ctx context.Context, tx pgx.Tx, q *gen.Queries, me
 	return reader, nil
 }
 
-// Consume takes params.Quantity units of a named meter from the customer's
-// lines exactly, under its lock. A retry with idempotencyKey for the customer
-// answers the consumption it took (created false); with another meter or
-// quantity it is idempotency_key_reused. A refusal takes nothing.
-func (s *Service) Consume(ctx context.Context, idempotencyKey string, params billing.ConsumeParams) (out *billing.Consumption, created bool, err error) {
-	meter := strings.TrimSpace(params.Meter)
-	quantity := params.Quantity
-	if quantity == 0 {
-		quantity = 1
-	}
+// Consume decides a strict admission exactly, under the customer's lock:
+// p.Usage takes its units of each meter reading its event type from the
+// customer's lines, all or none. A retry with idempotencyKey for the
+// customer answers the consumption it took (created false); with other units
+// it is idempotency_key_reused. A refusal takes nothing; a request taking no
+// units is admitted with nothing recorded.
+func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.AdmitParams) (out *billing.Consumption, created bool, err error) {
 	switch {
-	case params.CustomerID.IsZero():
+	case p.CustomerID.IsZero():
 		return nil, false, apperr.Invalidf("customer_id is required").WithParam("customer_id")
-	case meter == "":
-		return nil, false, apperr.Invalidf("meter is required").WithParam("meter")
-	case quantity < 0 || quantity > limits.MaxUnits:
-		return nil, false, apperr.Invalidf("quantity must be from 1 to %d", limits.MaxUnits).WithParam("quantity")
-	case idempotencyKey == "" || len(idempotencyKey) > 255:
-		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "an Idempotency-Key of 1 to 255 bytes is required")
+	case p.EstimatedAmount != 0:
+		return nil, false, apperr.Invalidf("a strict admission states usage, not estimated_amount").WithParam("estimated_amount")
+	case p.Usage == nil || strings.TrimSpace(p.Usage.EventType) == "":
+		return nil, false, apperr.Invalidf("usage.event_type is required").WithParam("usage.event_type")
+	}
+	key, err := requireIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return nil, false, err
 	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -241,10 +241,32 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, params bil
 	if err != nil {
 		return nil, false, err
 	}
-	customer := params.CustomerID.UUID()
+	usage := limits.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Dimensions: p.Usage.Dimensions, Metadata: p.Usage.Metadata}
+	customer := p.CustomerID.UUID()
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		created = false
 		q := gen.New(tx)
+		meters, err := limits.Meters(ctx, q, mid.UUID())
+		if err != nil {
+			return err
+		}
+		units, read := map[string]int64{}, false
+		for key, m := range meters {
+			if m.EventType != usage.EventType {
+				continue
+			}
+			read = true
+			n, err := limits.MeterUnits(m, usage)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				units[key] = n
+			}
+		}
+		if !read {
+			return apperr.Invalidf("the catalog declares no meter reading event type %q", usage.EventType).WithParam("usage.event_type")
+		}
 		if err := lockCustomer(ctx, q, mid.UUID(), customer); err != nil {
 			return err
 		}
@@ -257,37 +279,40 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, params bil
 		if err != nil {
 			return err
 		}
-		prior, err := q.ListConsumptionsByKey(ctx, gen.ListConsumptionsByKeyParams{MerchantID: mid.UUID(), CustomerID: customer, IdempotencyKey: idempotencyKey})
+		prior, err := q.ListConsumptionsByKey(ctx, gen.ListConsumptionsByKeyParams{MerchantID: mid.UUID(), CustomerID: customer, IdempotencyKey: key})
 		if err != nil {
 			return err
 		}
 		if len(prior) > 0 {
-			if prior[0].MeterKey != meter || prior[0].Units != quantity {
-				return apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key already consumed another meter or quantity")
+			took := map[string]int64{}
+			for _, row := range prior {
+				took[row.MeterKey] = row.Units
 			}
-			out, err = consumption(ctx, reader, defs, params.CustomerID, meter, prior[0].ID, prior[0].Units, prior[0].CreatedAt, prior[0].ReversedAt)
+			if !maps.Equal(took, units) {
+				return apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key already took other units")
+			}
+			out, err = consumption(ctx, reader, defs, p.CustomerID, prior[0].ID, took, prior[0].CreatedAt, prior[0].ReversedAt)
 			return err
 		}
-		meters, err := limits.Meters(ctx, q, mid.UUID())
-		if err != nil {
-			return err
+		for meter := range units {
+			priced, err := q.MeterHasMeteredPrice(ctx, gen.MeterHasMeteredPriceParams{MerchantID: mid.UUID(), MeterKey: meter})
+			if err != nil {
+				return err
+			}
+			if priced {
+				return apperr.New(http.StatusConflict, billing.CodeMeterPriced, fmt.Sprintf("a metered price prices meter %q: admit its usage through a Gate without Strict", meter)).WithParam("usage.event_type")
+			}
 		}
-		if _, ok := meters[meter]; !ok {
-			return apperr.Invalidf("the catalog declares no meter %q", meter).WithParam("meter")
-		}
-		priced, err := q.MeterHasMeteredPrice(ctx, gen.MeterHasMeteredPriceParams{MerchantID: mid.UUID(), MeterKey: meter})
-		if err != nil {
-			return err
-		}
-		if priced {
-			return apperr.New(http.StatusConflict, billing.CodeMeterPriced, fmt.Sprintf("a metered price prices meter %q: report its usage through a Gate", meter)).WithParam("meter")
+		out = &billing.Consumption{CustomerID: p.CustomerID, Units: units, Limits: []billing.CustomerLimit{}}
+		if len(units) == 0 {
+			return nil
 		}
 		id := uuid.Must(uuid.NewV7())
-		consumed, err := reader.Consume(ctx, defs, meter, quantity, id, idempotencyKey)
+		consumed, err := reader.Consume(ctx, defs, units, id, key)
 		if err != nil {
 			return err
 		}
-		out = &billing.Consumption{CustomerID: params.CustomerID, Meter: meter, Quantity: quantity, Limits: consumed.Lines, Refusal: consumed.Refusal}
+		out.Limits, out.Refusal = consumed.Lines, consumed.Refusal
 		if consumed.Refusal == nil {
 			out.ID, out.ConsumedAt, created = billing.ConsumptionID(id), &now, true
 		}
@@ -341,10 +366,11 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		return nil, err
 	}
 	r := rows[0]
-	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(r.CustomerID), Meter: r.MeterKey, Quantity: r.Units, ConsumedAt: ptrTime(r.CreatedAt.UTC())}
-	if r.ReversedAt != nil {
-		out.ReversedAt = ptrTime(r.ReversedAt.UTC())
+	units := map[string]int64{}
+	for _, row := range rows {
+		units[row.MeterKey] = row.Units
 	}
+	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(r.CustomerID), Units: units, Limits: []billing.CustomerLimit{}, ConsumedAt: ptrTime(r.CreatedAt.UTC()), ReversedAt: utc(r.ReversedAt)}
 	database := s.rt.DB
 	_ = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := database.Gen(ctx)
@@ -356,9 +382,9 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if err != nil {
 			return err
 		}
-		out.Limits, err = meterLines(ctx, reader, defs, r.MeterKey)
-		if err != nil {
-			out.Limits = nil
+		lines, err := meterLines(ctx, reader, defs, units)
+		if err == nil {
+			out.Limits = lines
 		}
 		return err
 	})
@@ -366,24 +392,20 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 }
 
 // consumption answers a recorded consumption with the customer's lines on
-// its meter now.
-func consumption(ctx context.Context, reader limits.Customer, defs []limits.Definition, customer billing.CustomerID, meter string, id uuid.UUID, quantity int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Consumption, error) {
-	lines, err := meterLines(ctx, reader, defs, meter)
+// its meters now.
+func consumption(ctx context.Context, reader limits.Customer, defs []limits.Definition, customer billing.CustomerID, id uuid.UUID, units map[string]int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Consumption, error) {
+	lines, err := meterLines(ctx, reader, defs, units)
 	if err != nil {
 		return nil, err
 	}
-	out := &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Meter: meter, Quantity: quantity, Limits: lines, ConsumedAt: ptrTime(consumedAt.UTC())}
-	if reversedAt != nil {
-		out.ReversedAt = ptrTime(reversedAt.UTC())
-	}
-	return out, nil
+	return &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Units: units, Limits: lines, ConsumedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
 }
 
-// meterLines are the customer's lines on a meter.
-func meterLines(ctx context.Context, reader limits.Customer, defs []limits.Definition, meter string) ([]billing.CustomerLimit, error) {
+// meterLines are the customer's lines on the meters units names.
+func meterLines(ctx context.Context, reader limits.Customer, defs []limits.Definition, units map[string]int64) ([]billing.CustomerLimit, error) {
 	var counting []limits.Definition
 	for _, def := range defs {
-		if def.Meter == meter {
+		if _, ok := units[def.Meter]; ok {
 			counting = append(counting, def)
 		}
 	}
