@@ -4,11 +4,9 @@ import type { createQueries } from "./queries"
 import { ApiError, collectCursorPages } from "#orck/admin/lib/api/client"
 
 import type {
-  CreateAlertWebhookParams,
   CreatePSPParams,
   CreatePriceParams,
   PendingActionDecisionParams,
-  UpdateAlertWebhookParams,
   UpdateMerchantConfigurationParams,
   UpdateMerchantControlsParams,
   UpdatePSPParams,
@@ -23,10 +21,10 @@ import {
 import {
   type AttemptFilters,
   type CustomerFilter,
-  type FindingOutcome,
   type PaymentFilters,
   type ProductGrant,
   type ProductRequest,
+  type ResolveIncident,
   type UsageMeterRequest,
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
@@ -98,9 +96,7 @@ export function createMutations(
     changeSubscription,
     createPrice,
     createProduct,
-    createWebhook,
     createPSP,
-    deleteWebhook,
     getCustomer,
     grantProductAccess,
     listCustomers,
@@ -114,9 +110,10 @@ export function createMutations(
     applyCatalog,
     refundPayment,
     createPriceMigration,
-    resolveFinding,
-    acknowledgeFindings,
-    snoozeFindings,
+    resolveIncident,
+    acknowledgeIncident,
+    snoozeIncident,
+    dismissIncident,
     clearDestructiveHold,
     decidePendingActions,
     resumeSubscription,
@@ -126,7 +123,6 @@ export function createMutations(
     updateMerchantControls,
     updatePrice,
     updateProduct,
-    updateWebhook,
     putDashboard,
   } = api
 
@@ -145,13 +141,15 @@ export function createMutations(
       })
   }
 
-  const webhooksChanged =
+  // An incident acted on leaves the ops page's lists and the bell.
+  const incidentsChanged =
     (queryClient: QueryClient, keys: ReturnType<typeof merchantQueryKeys>) =>
     () =>
-      Promise.all([
-        invalidateExact(queryClient, [...keys.alerts(), "webhooks"]),
-        invalidateExact(queryClient, keys.settings()),
-      ])
+      Promise.all(
+        [keys.ops(), keys.notifications()].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey })
+        )
+      )
   const adminMutations = {
     saveDashboard: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
@@ -218,66 +216,60 @@ export function createMutations(
           ),
       })
     },
-    // A resolved finding leaves the findings and the bell; an approved
-    // recommendation may also have changed subscriptions and payments.
-    resolveFinding: (queryClient: QueryClient) => {
+    // An approved recommendation may also have changed subscriptions and
+    // payments.
+    resolveIncident: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
-      const opsKey = keys.ops()
       return mutationOptions({
-        mutationKey: [...opsKey, "findings", "resolve"],
+        mutationKey: [...keys.ops(), "incidents", "resolve"],
+        mutationFn: ({ id, ...body }: { id: string } & ResolveIncident) =>
+          resolveIncident(id, body),
+        onSuccess: (_, { approve }) =>
+          Promise.all([
+            incidentsChanged(queryClient, keys)(),
+            ...(approve
+              ? [keys.subscriptions(), keys.payments(), keys.customers()].map(
+                  (queryKey) => queryClient.invalidateQueries({ queryKey })
+                )
+              : []),
+          ]),
+      })
+    },
+    // An acknowledged incident leaves the bell; it is told again only when it
+    // opens anew.
+    acknowledgeIncident: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.ops(), "incidents", "acknowledge"],
+        mutationFn: (id: string) => acknowledgeIncident(id),
+        onSuccess: incidentsChanged(queryClient, keys),
+      })
+    },
+    // A snoozed incident hides until until (null wakes it).
+    snoozeIncident: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.ops(), "incidents", "snooze"],
+        mutationFn: ({ id, until }: { id: string; until: string | null }) =>
+          snoozeIncident(id, until),
+        onSuccess: incidentsChanged(queryClient, keys),
+      })
+    },
+    // Dismisses an incident, or one item of it, with why.
+    dismissIncident: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.ops(), "incidents", "dismiss"],
         mutationFn: ({
           id,
-          outcome,
-          notes,
-          subjectKey,
+          reason,
+          item,
         }: {
           id: string
-          outcome: FindingOutcome
-          notes: string
-          subjectKey?: string
-        }) => resolveFinding(id, outcome, notes, subjectKey),
-        onSuccess: (_, { outcome }) =>
-          Promise.all(
-            [
-              opsKey,
-              keys.notifications(),
-              ...(outcome === "approve"
-                ? [keys.subscriptions(), keys.payments(), keys.customers()]
-                : []),
-            ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
-          ),
-      })
-    },
-    // Acknowledged findings leave the bell; they alert again only when they
-    // open anew.
-    acknowledgeFindings: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      const opsKey = keys.ops()
-      return mutationOptions({
-        mutationKey: [...opsKey, "findings", "acknowledge"],
-        mutationFn: (ids: string[]) => acknowledgeFindings(ids),
-        onSuccess: () =>
-          Promise.all(
-            [opsKey, keys.notifications()].map((queryKey) =>
-              queryClient.invalidateQueries({ queryKey })
-            )
-          ),
-      })
-    },
-    // Snoozed findings hide until until (null wakes them).
-    snoozeFindings: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      const opsKey = keys.ops()
-      return mutationOptions({
-        mutationKey: [...opsKey, "findings", "snooze"],
-        mutationFn: ({ ids, until }: { ids: string[]; until: string | null }) =>
-          snoozeFindings(ids, until),
-        onSuccess: () =>
-          Promise.all(
-            [opsKey, keys.notifications()].map((queryKey) =>
-              queryClient.invalidateQueries({ queryKey })
-            )
-          ),
+          reason: string
+          item?: string
+        }) => dismissIncident(id, reason, item),
+        onSuccess: incidentsChanged(queryClient, keys),
       })
     },
     clearDestructiveHold: (queryClient: QueryClient) => {
@@ -776,42 +768,6 @@ export function createMutations(
             firstPaidAt: trust?.first_paid_at ?? null,
           }
         },
-      })
-    },
-    // Alert webhooks live in the merchant's configuration, so a change moves
-    // its revision too.
-    createWebhook: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      return mutationOptions({
-        mutationKey: [...keys.alerts(), "webhooks", "create"],
-        mutationFn: (webhook: CreateAlertWebhookParams) =>
-          createWebhook(webhook),
-        onSuccess: webhooksChanged(queryClient, keys),
-        onError: readOnlyNow(queryClient),
-      })
-    },
-    updateWebhook: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      return mutationOptions({
-        mutationKey: [...keys.alerts(), "webhooks", "update"],
-        mutationFn: ({
-          id,
-          webhook,
-        }: {
-          id: string
-          webhook: UpdateAlertWebhookParams
-        }) => updateWebhook(id, webhook),
-        onSuccess: webhooksChanged(queryClient, keys),
-        onError: readOnlyNow(queryClient),
-      })
-    },
-    deleteWebhook: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      return mutationOptions({
-        mutationKey: [...keys.alerts(), "webhooks", "delete"],
-        mutationFn: (id: string) => deleteWebhook(id),
-        onSuccess: webhooksChanged(queryClient, keys),
-        onError: readOnlyNow(queryClient),
       })
     },
   }

@@ -233,21 +233,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           ),
       })
     },
-    // dismissPrice acknowledges an unmapped price's finding: not ours. It
-    // stays open while the price is unmapped, and alerts no more.
-    dismissPrice: (queryClient: QueryClient) => {
-      const keys = pinnedKeys()
-      return mutationOptions({
-        mutationFn: ({ finding }: { finding: string; notes: string }) =>
-          api.acknowledgeFindings([finding]),
-        onSuccess: () =>
-          Promise.all(
-            [keys.providerCatalog(), keys.ops(), keys.notifications()].map(
-              (queryKey) => queryClient.invalidateQueries({ queryKey })
-            )
-          ),
-      })
-    },
   }
 
   return { importKeys, importQueries, importMutations }

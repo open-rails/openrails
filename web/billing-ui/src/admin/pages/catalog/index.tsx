@@ -136,7 +136,7 @@ export function CatalogPage() {
   )
 }
 
-// MapFromLink is the Map dialog an unmapped price's finding links to.
+// MapFromLink is the Map dialog an unmapped price's incident links to.
 function MapFromLink({
   priceRef,
   pspId,

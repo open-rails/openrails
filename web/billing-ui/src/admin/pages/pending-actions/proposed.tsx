@@ -38,14 +38,14 @@ import { errorText } from "#orck/admin/lib/error-text"
 import { formatDate, shortId } from "#orck/admin/lib/format"
 import { selectClass } from "#orck/admin/pages/imports/shared"
 import type {
-  Finding,
-  FindingChange,
+  Incident,
+  ProposalChange,
   ProposalResult,
 } from "#orck/client/generated/wire"
 
 type Decision = "approve" | "deny"
-type Kind = FindingChange["kind"]
-type Effect = keyof FindingChange["effects"]
+type Kind = ProposalChange["kind"]
+type Effect = keyof ProposalChange["effects"]
 
 // What approving each kind does, in the merchant's words.
 const KINDS: Record<Kind, string> = {
@@ -79,10 +79,10 @@ const EFFECTS: Record<Effect, string> = {
   provider_write: "Writes to the provider",
 }
 
-const kindLabel = (f: Finding) =>
-  f.change ? (KINDS[f.change.kind] ?? f.change.kind) : f.finding_type
+const kindLabel = (f: Incident) =>
+  f.change ? (KINDS[f.change.kind] ?? f.change.kind) : f.type
 
-const effectsOf = (f: Finding) =>
+const effectsOf = (f: Incident) =>
   (Object.keys(EFFECTS) as Effect[]).filter((e) => f.change?.effects[e])
 
 // A value of a change's from or to: a date as its day.
@@ -109,7 +109,7 @@ export function ProposedChanges() {
   const { adminQueries } = useAdminServices()
   const canDecide = usePendingActionsUpdates()
   const customerWrites = useAdminUpdates()
-  const approvable = (f: Finding) =>
+  const approvable = (f: Incident) =>
     customerWrites || (!!f.change && RECORDS.has(f.change.kind))
   const [params, setParams] = useSearchParams()
   const paging = useUrlCursor(25, "proposals")
@@ -122,7 +122,7 @@ export function ProposedChanges() {
   const [selected, setSelected] = React.useState<Set<string>>(new Set())
   const [deciding, setDeciding] = React.useState<{
     decision: Decision
-    findings: Finding[]
+    proposals: Incident[]
   }>()
   const rows = data?.data ?? []
   const open = rows.filter((f) => !f.resolved_at)
@@ -166,7 +166,9 @@ export function ProposedChanges() {
             <Button
               variant="outline"
               disabled={!chosen.length}
-              onClick={() => setDeciding({ decision: "deny", findings: chosen })}
+              onClick={() =>
+                setDeciding({ decision: "deny", proposals: chosen })
+              }
             >
               {text("Deny ")}
               {chosen.length}
@@ -174,7 +176,7 @@ export function ProposedChanges() {
             <Button
               disabled={!chosen.length || !chosen.every(approvable)}
               onClick={() =>
-                setDeciding({ decision: "approve", findings: chosen })
+                setDeciding({ decision: "approve", proposals: chosen })
               }
             >
               {text("Approve ")}
@@ -254,13 +256,13 @@ export function ProposedChanges() {
               rows.map((f) => (
                 <ProposalRow
                   key={f.id}
-                  finding={f}
+                  proposal={f}
                   canDecide={canDecide && !f.resolved_at}
                   canApprove={approvable(f)}
                   selected={selected.has(f.id)}
                   onToggle={(on) => toggle([f.id], on)}
                   onDecide={(decision) =>
-                    setDeciding({ decision, findings: [f] })
+                    setDeciding({ decision, proposals: [f] })
                   }
                 />
               ))
@@ -279,7 +281,7 @@ export function ProposedChanges() {
       {deciding && (
         <DecideProposals
           decision={deciding.decision}
-          findings={deciding.findings}
+          proposals={deciding.proposals}
           onClose={(done) => {
             if (done) setSelected(new Set())
             setDeciding(undefined)
@@ -291,14 +293,14 @@ export function ProposedChanges() {
 }
 
 function ProposalRow({
-  finding: f,
+  proposal: f,
   canDecide,
   canApprove,
   selected,
   onToggle,
   onDecide,
 }: {
-  finding: Finding
+  proposal: Incident
   canDecide: boolean
   canApprove: boolean
   selected: boolean
@@ -342,7 +344,7 @@ function ProposalRow({
             {shortId(subscription, 13)}
           </Link>
         ) : (
-          (c?.subject.id ?? f.subject_key)
+          (c?.subject.id ?? f.item_key)
         )}
         {c?.customer_id && (
           <Link
@@ -380,7 +382,7 @@ function ProposalRow({
         )}
       </TableCell>
       <TableCell className="min-w-48 text-xs [overflow-wrap:anywhere] whitespace-normal">
-        {f.recommended_action ?? "—"}
+        {f.action ?? f.fix}
       </TableCell>
       <TableCell className="text-right whitespace-nowrap">
         {canDecide && (
@@ -406,11 +408,11 @@ function ProposalRow({
 // money or write to a provider takes their count typed.
 function DecideProposals({
   decision,
-  findings,
+  proposals,
   onClose,
 }: {
   decision: Decision
-  findings: Finding[]
+  proposals: Incident[]
   onClose: (done: boolean) => void
 }) {
   const { text, id: adminId } = useAdminUI()
@@ -421,15 +423,15 @@ function DecideProposals({
   const [typed, setTyped] = React.useState("")
   const trimmed = reason.trim()
   const approve = decision === "approve"
-  const count = String(findings.length)
+  const count = String(proposals.length)
   const weighty = approve
-    ? findings.filter((f) => effectsOf(f).length > 0).length
+    ? proposals.filter((f) => effectsOf(f).length > 0).length
     : 0
   const ready = !!trimmed && (!weighty || typed === count)
 
   const submit = async () => {
     if (!ready) return
-    const ids = findings.map((f) => f.id)
+    const ids = proposals.map((f) => f.id)
     const results: ProposalResult[] = []
     try {
       for (let i = 0; i < ids.length; i += 100) {
@@ -476,7 +478,7 @@ function DecideProposals({
           <DialogTitle>
             {text(approve ? "Approve " : "Deny ")}
             {count}
-            {text(findings.length === 1 ? " change" : " changes")}
+            {text(proposals.length === 1 ? " change" : " changes")}
           </DialogTitle>
           <DialogDescription>
             {approve

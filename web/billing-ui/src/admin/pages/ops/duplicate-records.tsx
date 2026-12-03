@@ -22,15 +22,18 @@ import { useConfirm } from "#orck/admin/lib/confirm"
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import { formatDay, formatNativeAmount, shortId } from "#orck/admin/lib/format"
 import type {
-  Finding,
-  FindingResolution,
-  FindingSubject,
+  Incident,
+  IncidentItem,
+  IncidentResolution,
   MerchantControls,
 } from "#orck/client/generated/wire"
 
-export const DUPLICATE_SUBSCRIPTION = "consistency.subscription.duplicate"
+// duplicateSubscriptions reports a billing.duplicate incident about
+// subscriptions: its items are decided one by one.
+export const duplicateSubscriptions = (incident: Incident) =>
+  incident.type === "billing.duplicate" && incident.subject === "subscription"
 
-// DuplicateLeg is one subscription of a duplicate pair as its record states
+// DuplicateLeg is one subscription of a duplicate pair as its item states
 // it.
 interface DuplicateLeg {
   subscription_id: string
@@ -41,7 +44,7 @@ interface DuplicateLeg {
   currency: string | null
 }
 
-// Duplicate is a record of consistency.subscription.duplicate: one account
+// Duplicate is an item of a duplicate-subscriptions incident: one account
 // billed by a later subscription (duplicate) beside the one kept.
 interface Duplicate {
   match: "customer" | "email"
@@ -53,10 +56,10 @@ interface Duplicate {
   refundable_totals: Record<string, string>
 }
 
-// duplicateOf reads a record's evidence, null when it is not one.
-function duplicateOf(record: FindingSubject): Duplicate | null {
-  const evidence = record.evidence as Record<string, unknown> | null
-  const local = (evidence?.local ?? evidence) as Partial<Duplicate> | undefined
+// duplicateOf reads an item's body, null when it is not one.
+function duplicateOf(item: IncidentItem): Duplicate | null {
+  const body = item.body as Record<string, unknown> | null
+  const local = (body?.local ?? body) as Partial<Duplicate> | undefined
   if (!local?.duplicate?.subscription_id || !local.kept?.subscription_id)
     return null
   return {
@@ -80,7 +83,7 @@ function totalText(totals: Record<string, string>): string {
 
 // outcomeText says what an approval did: the cancel, and each refund
 // completed, queued (held while writes are) or refused by its provider.
-function outcomeText(execution: FindingResolution["execution"]) {
+function outcomeText(execution: IncidentResolution["execution"]) {
   const refunds = Array.isArray(execution?.refunds)
     ? (execution.refunds as { refund?: string; error?: string }[])
     : []
@@ -111,23 +114,23 @@ function writesNote(controls?: MerchantControls): string {
   return "While a merchant is read-only, the refunds and the cancel at the provider are held until writes are turned on."
 }
 
-// DuplicateRecords pages a duplicate finding's open records, each with its
-// two actions: cancel the duplicate and refund it, or dismiss the record.
-// canUpdate (merchant configuration's manage) dismisses; approving cancels
-// and refunds, which also need customer support's manage.
+// DuplicateRecords pages a duplicate incident's open items, each with its
+// two actions: cancel the duplicate and refund it (resolve approving it), or
+// dismiss the item. canUpdate (merchant configuration's manage) dismisses;
+// approving cancels and refunds, which also need customer support's manage.
 export function DuplicateRecords({
-  finding,
+  incident,
   canUpdate,
 }: {
-  finding: Finding
+  incident: Incident
   canUpdate: boolean
 }) {
   const { adminQueries } = useAdminServices()
   const customerWrites = useAdminUpdates()
   const canApprove = canUpdate && customerWrites
-  const pages = useCursorPages(finding.id, 25)
+  const pages = useCursorPages(incident.id, 25)
   const { data, isPending, isFetching } = useQuery(
-    adminQueries.findingSubjects(finding.id, {
+    adminQueries.incidentItems(incident.id, {
       limit: pages.size,
       cursor: pages.cursor,
     })
@@ -153,21 +156,21 @@ export function DuplicateRecords({
           <AdminMessage id={"No open records."} />
         </p>
       ) : (
-        rows.map((record) => {
-          const duplicate = duplicateOf(record)
+        rows.map((item) => {
+          const duplicate = duplicateOf(item)
           return duplicate ? (
             <DuplicateRecord
-              key={record.subject_key}
-              finding={finding}
-              record={record}
+              key={item.key}
+              incident={incident}
+              item={item}
               duplicate={duplicate}
               canDismiss={canUpdate}
               canApprove={canApprove}
               controls={controls}
             />
           ) : (
-            <p key={record.subject_key} className="text-xs">
-              {record.subject_key}
+            <p key={item.key} className="text-xs">
+              {item.key}
             </p>
           )
         })
@@ -183,15 +186,15 @@ export function DuplicateRecords({
 }
 
 function DuplicateRecord({
-  finding,
-  record,
+  incident,
+  item,
   duplicate: d,
   canDismiss,
   canApprove,
   controls,
 }: {
-  finding: Finding
-  record: FindingSubject
+  incident: Incident
+  item: IncidentItem
   duplicate: Duplicate
   canDismiss: boolean
   canApprove: boolean
@@ -201,7 +204,9 @@ function DuplicateRecord({
   const { adminMutations, toast, toastApiError } = useAdminServices()
   const queryClient = useQueryClient()
   const confirm = useConfirm()
-  const resolve = useMutation(adminMutations.resolveFinding(queryClient))
+  const resolve = useMutation(adminMutations.resolveIncident(queryClient))
+  const dismissal = useMutation(adminMutations.dismissIncident(queryClient))
+  const busy = resolve.isPending || dismissal.isPending
   const refundTotal = totalText(d.refundable_totals)
   const unrefundable = d.charge_count - d.refundable_count
 
@@ -240,10 +245,9 @@ function DuplicateRecord({
     if (!ok) return
     try {
       const result = await resolve.mutateAsync({
-        id: finding.id,
-        outcome: "approve",
-        notes: "",
-        subjectKey: record.subject_key,
+        id: incident.id,
+        item: item.key,
+        approve: true,
       })
       const outcome = outcomeText(result.execution)
       if (outcome.refused)
@@ -254,13 +258,13 @@ function DuplicateRecord({
     }
   }
 
+  // The X says the item is no duplicate.
   const dismiss = async () => {
     try {
-      await resolve.mutateAsync({
-        id: finding.id,
-        outcome: "dismiss",
-        notes: "",
-        subjectKey: record.subject_key,
+      await dismissal.mutateAsync({
+        id: incident.id,
+        item: item.key,
+        reason: "Not a duplicate",
       })
       toast.success(text("Record dismissed"))
     } catch (err) {
@@ -270,10 +274,7 @@ function DuplicateRecord({
 
   const customers = [...new Set([d.duplicate.customer_id, d.kept.customer_id])]
   return (
-    <div
-      className="grid gap-2 rounded-md border p-3"
-      data-duplicate={record.subject_key}
-    >
+    <div className="grid gap-2 rounded-md border p-3" data-duplicate={item.key}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
           {customers.map((id) => (
@@ -294,7 +295,7 @@ function DuplicateRecord({
               <Button
                 size="sm"
                 variant="destructive"
-                disabled={resolve.isPending}
+                disabled={busy}
                 onClick={cancelAndRefund}
               >
                 <AdminMessage id={"Cancel duplicate and refund"} />
@@ -305,7 +306,7 @@ function DuplicateRecord({
               variant="ghost"
               aria-label={text("Dismiss")}
               title={text("Dismiss: not a duplicate")}
-              disabled={resolve.isPending}
+              disabled={busy}
               onClick={dismiss}
             >
               <HugeiconsIcon icon={Cancel01Icon} className="size-4" />
@@ -382,7 +383,7 @@ function DuplicateRecord({
   )
 }
 
-// DuplicateCustomer names a record's customer, linking to its page.
+// DuplicateCustomer names an item's customer, linking to its page.
 function DuplicateCustomer({ id }: { id: string }) {
   const { adminQueries } = useAdminServices()
   const { data } = useQuery(adminQueries.customer(id))
