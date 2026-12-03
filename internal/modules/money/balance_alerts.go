@@ -363,7 +363,8 @@ const lowLinePage = 200
 // database clock that stamps the alerts, of the merchant's
 // default low lines from before to after: in each changed currency, the
 // accounts with no line of their own that were told before the change, or
-// whose balance is at or under the higher line, re-arm and are checked again,
+// whose stored balance is at or under the higher line or has usage or running
+// charges not yet posted, re-arm and are checked again,
 // so one under the new line is told once. An alert told after the change is
 // not re-armed: a retried or later follow-up tells no one twice.
 func (s *MoneyService) FollowDefaultLowLines(ctx context.Context, before, after map[string]int64, changedAt time.Time) error {

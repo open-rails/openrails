@@ -79,7 +79,7 @@ JOIN billing.customers c ON c.merchant_id = a.merchant_id AND c.id = a.customer_
 WHERE a.merchant_id=$1::uuid AND a.currency=$2::text
   AND a.customer_id > $3::uuid
   AND NOT COALESCE(c.low_balance_amounts ? $2::text, false)
-  AND (a.low_alerted_at < $4::timestamptz OR a.balance <= $5::bigint)
+  AND (a.low_alerted_at < $4::timestamptz OR a.balance <= $5::bigint OR a.usage_post_due_at IS NOT NULL)
 ORDER BY a.customer_id
 LIMIT $6::int
 `
@@ -94,8 +94,9 @@ type ListInheritedLowLineAccountsParams struct {
 }
 
 // A page, after the cursor, of the customers with an account in currency, no
-// low line of their own in it, and a low alert told before changed_at or a
-// balance at or under line: those a changed default line may tell.
+// low line of their own in it, and a low alert told before changed_at, a
+// stored balance at or under line, or usage or running charges not yet posted
+// (the stored balance leaves them out): those a changed default line may tell.
 func (q *Queries) ListInheritedLowLineAccounts(ctx context.Context, arg ListInheritedLowLineAccountsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listInheritedLowLineAccounts,
 		arg.MerchantID,
