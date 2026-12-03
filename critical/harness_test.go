@@ -133,9 +133,12 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	if w.posture != "" {
 		// The fixture's merchants bill at once: rebills released, writes at
-		// the world's posture.
+		// the world's posture. Scenarios build their catalogs through the
+		// catalog routes, as the dashboard; one that applies a document makes
+		// its catalog come from a file.
 		for _, id := range declaredMerchants(w) {
 			setControl(t, w, "rebills_held", false, id)
+			setControl(t, w, "catalog_source", "dashboard", id)
 		}
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
 	}
@@ -168,14 +171,14 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 	setControl(t, w, "writes", mode, merchants...)
 }
 
-// setControl stores one of the merchants' controls (writes, rebills_held or
-// destructive_armed) as fixture setup, outside the history an operator's
-// change records. What it lifts (writes above readonly, rebills released,
+// setControl stores one of the merchants' controls (writes, rebills_held,
+// destructive_armed or catalog_source) as fixture setup, outside the history
+// an operator's change records. What it lifts (writes above readonly, rebills released,
 // destructive actions armed) is released, as an operator's change releases
 // it.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
-	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed"}, column)
+	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed", "catalog_source"}, column)
 	table := pgx.Identifier{w.schema, "merchants"}.Sanitize()
 	for _, id := range merchants {
 		tag, err := w.pool.Exec(t.Context(), "UPDATE "+table+" SET "+column+" = $2 WHERE id = $1", id.UUID(), value)

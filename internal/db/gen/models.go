@@ -728,7 +728,7 @@ type BillingMandate struct {
 	UpdatedAt  time.Time
 }
 
-// The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held and its destructive actions disarmed until an operator changes them; each change is in merchant_config_changes.
+// The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held, its destructive actions disarmed and its catalog from a file until an operator changes them; each change is in merchant_config_changes.
 type BillingMerchant struct {
 	ID uuid.UUID
 	// Public name, unique among live merchants; a renamed merchant answers only at its new name.
@@ -756,6 +756,8 @@ type BillingMerchant struct {
 	RebillsHeld bool
 	// Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.
 	DestructiveArmed bool
+	// The catalog's one writer: file (catalog documents apply, the dashboard's catalog writes are refused) or dashboard (the reverse).
+	CatalogSource string
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
 	// When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.

@@ -25,6 +25,9 @@ type AdminAccess struct {
 	PendingActions AccessLevel `json:"pending_actions"`
 	Metrics        bool        `json:"metrics"`
 	ScopeID        string      `json:"scope_id"`
+	// CatalogSource is where the merchant's catalog comes from: from a file,
+	// the catalog area is read-only.
+	CatalogSource CatalogSource `json:"catalog_source"`
 	// ApplicationPermissions lists effective permissions for mounted /v1/app routes.
 	// It is empty for human callers, even when their role holds these permissions.
 	// Root grants are expressed as their merchant-scoped equivalents.

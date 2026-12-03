@@ -90,6 +90,7 @@ CREATE TABLE billing.merchants (
     writes text NOT NULL DEFAULT 'readonly' CHECK (writes IN ('full', 'limited', 'readonly')),
     rebills_held boolean NOT NULL DEFAULT true,
     destructive_armed boolean NOT NULL DEFAULT false,
+    catalog_source text NOT NULL DEFAULT 'file' CHECK (catalog_source IN ('file', 'dashboard')),
     first_pull_completed_at timestamptz,
     manifest_bound_at timestamptz,
     cancel_window_started_at timestamptz,
@@ -98,7 +99,7 @@ CREATE TABLE billing.merchants (
     CONSTRAINT merchants_tenant_group_check CHECK (tenant_id IS NULL OR (permission_group_id IS NOT NULL AND permission_group_id = id::text)),
     CONSTRAINT merchants_permission_group_deleted_check CHECK (permission_group_deleted_at IS NULL OR (deleted_at IS NOT NULL AND permission_group_id IS NOT NULL))
 );
-COMMENT ON TABLE billing.merchants IS 'The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held and its destructive actions disarmed until an operator changes them; each change is in merchant_config_changes.';
+COMMENT ON TABLE billing.merchants IS 'The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held, its destructive actions disarmed and its catalog from a file until an operator changes them; each change is in merchant_config_changes.';
 COMMENT ON COLUMN billing.merchants.slug IS 'Public name, unique among live merchants; a renamed merchant answers only at its new name.';
 COMMENT ON COLUMN billing.merchants.permission_group_id IS 'The merchant''s AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.';
 COMMENT ON COLUMN billing.merchants.permission_group_deleted_at IS 'When a deleted merchant''s permission group was deleted; a deleted merchant with its group and no time here has that deletion pending, and cannot be restored once it is set.';
@@ -110,6 +111,7 @@ COMMENT ON COLUMN billing.merchants.tier_rules_generation IS 'Counts the changes
 COMMENT ON COLUMN billing.merchants.writes IS 'Provider writes: limited holds what the system initiates; readonly sends nothing.';
 COMMENT ON COLUMN billing.merchants.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
 COMMENT ON COLUMN billing.merchants.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
+COMMENT ON COLUMN billing.merchants.catalog_source IS 'The catalog''s one writer: file (catalog documents apply, the dashboard''s catalog writes are refused) or dashboard (the reverse).';
 COMMENT ON COLUMN billing.merchants.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
 COMMENT ON COLUMN billing.merchants.cancel_window_started_at IS 'When the hour began that the merchant''s convergence cancellations are counted in; NULL before its first.';
 COMMENT ON COLUMN billing.merchants.cancels_in_window IS 'The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant''s book applies none.';

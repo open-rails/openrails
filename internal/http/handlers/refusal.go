@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -49,9 +50,14 @@ func Refusal(err error) *api.APIError {
 	var refused *paymentmethods.PaymentMethodError
 	var lastActive *merchants.LastActivePSPError
 	var limited *merchants.ProbeLimitedError
+	var catalogFailed *service.CatalogApplyError
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &catalogFailed):
+		out := api.Coded(billing.CodeCatalogApplyFailed, catalogFailed.Error())
+		out.CatalogReceipt = catalogFailed.Receipt
+		return out
 	case errors.Is(err, merchantdocs.ErrUnavailable):
 		out := api.Coded(billing.CodeServiceUnavailable, "merchant configuration is unavailable").WithCause(err)
 		out.RetryAfter = merchantdocs.UnavailableRetryAfter

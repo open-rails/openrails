@@ -1,9 +1,10 @@
 // Package controls is each merchant's operator controls, columns of its
 // billing.merchants row: how much OpenRails writes to its providers, the
-// rebill brake on the charges OpenRails initiates for it, and whether its
-// destructive convergence runs. A new merchant is readonly, rebills held and
-// disarmed until an operator changes them; each change is in the merchant's
-// configuration history. A database the billing book was never armed in
+// rebill brake on the charges OpenRails initiates for it, whether its
+// destructive convergence runs, and its catalog's one writer. A new merchant
+// is readonly, rebills held, disarmed and its catalog from a file until an
+// operator changes them; each change is in the merchant's configuration
+// history. A database the billing book was never armed in
 // writes nothing: two live copies of one book would bill its customers twice.
 package controls
 
@@ -97,6 +98,8 @@ type Controls struct {
 	Writes           Mode
 	RebillsHeld      bool
 	DestructiveArmed bool
+	// CatalogSource is the catalog's one writer: a file or the dashboard.
+	CatalogSource billing.CatalogSource
 	// FirstPullCompletedAt is when a completed pull first surveyed the
 	// merchant; nil before.
 	FirstPullCompletedAt *time.Time
@@ -142,7 +145,12 @@ func Load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (Controls, 
 	if !ok {
 		return Controls{}, fmt.Errorf("unknown stored writes %q", row.Writes)
 	}
-	c := Controls{Writes: writes, RebillsHeld: row.RebillsHeld, DestructiveArmed: row.DestructiveArmed, FirstPullCompletedAt: row.FirstPullCompletedAt, BookArmed: row.BookArmed, ReplicasDisagree: row.ReplicasDisagree}
+	source, err := q.GetCatalogSource(ctx, merchantID)
+	if err != nil {
+		return Controls{}, fmt.Errorf("read merchant catalog source: %w", err)
+	}
+	c := Controls{Writes: writes, RebillsHeld: row.RebillsHeld, DestructiveArmed: row.DestructiveArmed, CatalogSource: billing.CatalogSource(source),
+		FirstPullCompletedAt: row.FirstPullCompletedAt, BookArmed: row.BookArmed, ReplicasDisagree: row.ReplicasDisagree}
 	if row.ChangedBy != nil && row.Reason != nil && row.ChangedAt != nil {
 		c.ChangedBy, c.Reason, c.ChangedAt = *row.ChangedBy, *row.Reason, *row.ChangedAt
 	}
@@ -218,6 +226,7 @@ type Change struct {
 	Writes           *Mode
 	RebillsHeld      *bool
 	DestructiveArmed *bool
+	CatalogSource    *billing.CatalogSource
 }
 
 // Set applies change to merchantID's controls in q's transaction and records
@@ -248,6 +257,16 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 	if change.DestructiveArmed != nil && *change.DestructiveArmed != before.DestructiveArmed {
 		after.DestructiveArmed = *change.DestructiveArmed
 		fields["destructive_armed"] = field(before.DestructiveArmed, after.DestructiveArmed)
+	}
+	if change.CatalogSource != nil && *change.CatalogSource != before.CatalogSource {
+		if *change.CatalogSource != billing.CatalogSourceFile && *change.CatalogSource != billing.CatalogSourceDashboard {
+			return Controls{}, false, fmt.Errorf("catalog source %q is file or dashboard", *change.CatalogSource)
+		}
+		after.CatalogSource = *change.CatalogSource
+		fields["catalog_source"] = field(before.CatalogSource, after.CatalogSource)
+		if err := q.SetCatalogSource(ctx, gen.SetCatalogSourceParams{MerchantID: merchantID, CatalogSource: string(after.CatalogSource)}); err != nil {
+			return Controls{}, false, err
+		}
 	}
 	if len(fields) == 0 {
 		return before, false, nil

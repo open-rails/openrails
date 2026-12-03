@@ -233,12 +233,15 @@ products:
   basic:
     display_name: Basic
     entitlements: [member]
+    tier_group: plans
+    tier_rank: 1
     prices:
       monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
   plus:
     display_name: Plus
     entitlements: [member, plus]
     tier_group: plans
+    tier_rank: 2
     prices:
       monthly: {kind: fixed, fixed: {amount: 8 USD, billing_interval: 1 month}}
   coins:

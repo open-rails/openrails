@@ -248,20 +248,23 @@ const (
 
 // Catalog and metering codes.
 const (
-	CodeProductNotFound          ErrorCode = "product_not_found"
-	CodePriceNotFound            ErrorCode = "price_not_found"
-	CodePriceKeyNotFound         ErrorCode = "price_key_not_found"
-	CodePriceKeyCadenceConflict  ErrorCode = "price_key_cadence_conflict"
-	CodePriceNotSellable         ErrorCode = "price_not_sellable"
-	CodeProviderPriceUnreadable  ErrorCode = "provider_price_unreadable"
-	CodeProductTierGroupConflict ErrorCode = "product_tier_group_conflict"
-	CodeProductTierGroupInUse    ErrorCode = "product_tier_group_in_use"
-	CodeCatalogRevisionConflict  ErrorCode = "catalog_revision_conflict"
-	CodeUsageMeterNotFound       ErrorCode = "usage_meter_not_found"
-	CodeUsageMeterInvalid        ErrorCode = "usage_meter_invalid"
-	CodeMeterInUse               ErrorCode = "meter_in_use"
-	CodeMeterPriceConflict       ErrorCode = "meter_price_conflict"
-	CodePurchaseReviewResolved   ErrorCode = "purchase_review_resolved"
+	CodeProductNotFound           ErrorCode = "product_not_found"
+	CodePriceNotFound             ErrorCode = "price_not_found"
+	CodePriceKeyNotFound          ErrorCode = "price_key_not_found"
+	CodePriceKeyCadenceConflict   ErrorCode = "price_key_cadence_conflict"
+	CodePriceNotSellable          ErrorCode = "price_not_sellable"
+	CodeProviderPriceUnreadable   ErrorCode = "provider_price_unreadable"
+	CodeProductTierGroupConflict  ErrorCode = "product_tier_group_conflict"
+	CodeProductTierGroupInUse     ErrorCode = "product_tier_group_in_use"
+	CodeCatalogRevisionConflict   ErrorCode = "catalog_revision_conflict"
+	CodeCatalogManagedByFile      ErrorCode = "catalog_managed_by_file"
+	CodeCatalogManagedByDashboard ErrorCode = "catalog_managed_by_dashboard"
+	CodeCatalogApplyFailed        ErrorCode = "catalog_apply_failed"
+	CodeUsageMeterNotFound        ErrorCode = "usage_meter_not_found"
+	CodeUsageMeterInvalid         ErrorCode = "usage_meter_invalid"
+	CodeMeterInUse                ErrorCode = "meter_in_use"
+	CodeMeterPriceConflict        ErrorCode = "meter_price_conflict"
+	CodePurchaseReviewResolved    ErrorCode = "purchase_review_resolved"
 )
 
 // Incident, merchant configuration and PSP codes.
@@ -482,6 +485,9 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeProductTierGroupInUse, 409, invalid, "The tier group cannot change while a subscription has a plan change in flight."},
 	{CodeRevisionMismatch, 409, invalid, "The object changed since the revision the edit expected; metadata.revision is the current one."},
 	{CodeCatalogRevisionConflict, 409, invalid, "The catalog changed during the application; retry."},
+	{CodeCatalogManagedByFile, 409, invalid, "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard."},
+	{CodeCatalogManagedByDashboard, 409, invalid, "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file."},
+	{CodeCatalogApplyFailed, 422, invalid, "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed."},
 	{CodeUsageMeterNotFound, 404, invalid, "The usage meter does not exist."},
 	{CodeUsageMeterInvalid, 400, invalid, "The meter definition is invalid."},
 	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."},

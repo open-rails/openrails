@@ -17,10 +17,10 @@ import (
 
 // CatalogDocument is the merchant's catalog as the document ApplyCatalog
 // takes, written from the state an application compares against, so applying
-// it changes nothing. A field at its empty value is left out, as a document
-// that never named it. A price key is its current version; an archived key
-// with earlier versions names that version by id. Without the event store,
-// metered prices, which it could not apply, are left out.
+// it changes nothing. A field at its default is left out. A price key is its
+// current version; an archived key with earlier versions names that version
+// by id. Without the event store, metered prices, which it could not apply,
+// are left out.
 func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application, error) {
 	return catalogReadLocked(ctx, s, func(ctx context.Context, scoped *Service) (*catalogwire.Application, error) {
 		mid, err := merchant.Require(ctx)
@@ -31,20 +31,16 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		if err != nil {
 			return nil, err
 		}
-		revision, err := scoped.catalogDatabase().Gen(ctx).GetCatalogRevision(ctx, mid.UUID())
-		if err != nil {
-			return nil, err
-		}
-		return catalogDocument(state, revision, s.rt.EventStore != nil)
+		return catalogDocument(state, s.rt.EventStore != nil)
 	})
 }
 
 // catalogDocument parses the state written as a document, so the answer is
 // one ApplyCatalog accepts.
-func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwire.Application, error) {
+func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, error) {
 	type object = map[string]any
 	declared := func(kind billing.CatalogObjectKind, st *catalogObjectState) object {
-		out := object{"expected_revision": st.revision}
+		out := object{}
 		for _, field := range catalogFields[kind] {
 			if !emptyCatalogValue(st.fields[field]) {
 				out[field] = st.fields[field]
@@ -97,10 +93,9 @@ func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwi
 			prices = object{}
 			product[collection] = prices
 		}
-		value["expected_revision"] = catalogJSON(st.revision)
 		prices[obj.priceKey] = value
 	}
-	document := object{"schema_version": catalogwire.ApplicationSchemaVersion, "expected_catalog_revision": revision}
+	document := object{"schema_version": catalogwire.ApplicationSchemaVersion}
 	if defaults != nil {
 		document["default_entitlements"] = defaults
 	}

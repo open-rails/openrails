@@ -58,7 +58,8 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 				admission.finished = true
 			}
 		}
-		if _, err := q.LockCatalogRevision(ctx, mid.UUID()); err != nil {
+		lock, err := q.LockCatalogRevision(ctx, mid.UUID())
+		if err != nil {
 			return err
 		}
 		// A settings edit removing a unit takes it too: neither sees the other
@@ -70,7 +71,12 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		scoped.catalogTx = s.catalogDatabase().NewWithPgxTx(tx)
 		scoped.catalogWriteLocked = true
 		scoped.catalogCommittedWork = &committedWork
-		if !writes {
+		scoped.catalogSource = billing.CatalogSource(lock.CatalogSource)
+		if writes {
+			if err := scoped.refuseOtherWriter(); err != nil {
+				return err
+			}
+		} else {
 			var callErr error
 			out, callErr = fn(ctx, &scoped)
 			return callErr

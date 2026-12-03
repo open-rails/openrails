@@ -43,16 +43,25 @@ type Catalog struct{ c *Client }
 // Catalog is the handle's catalog operations.
 func (c *Client) Catalog() Catalog { return Catalog{c} }
 
-// Apply applies a catalog document. Documents merge: an object it omits is
-// unchanged, so a one-product document edits one product. A field a console
-// edit changed last is kept, and the receipt reports it.
+// Apply makes the merchant's catalog the document: each object it declares
+// matches its declaration, whole, and each product and price key it does not
+// declare is archived; applying it again changes nothing. When objects fail,
+// the others still apply and Apply answers the receipt with a
+// catalog_apply_failed *billing.StatusError whose CatalogReceipt it is. A
+// merchant whose catalog source is the dashboard refuses it
+// (catalog_managed_by_dashboard).
 func (g Catalog) Apply(ctx context.Context, doc *catalog.Application) (*billing.CatalogApplicationReceipt, error) {
 	if doc == nil {
 		doc = &catalog.Application{}
 	}
-	return call(ctx, g.c, "POST /v1/catalog/apply", nil, "", doc, func(ctx context.Context, s *service.Service) (*billing.CatalogApplicationReceipt, error) {
+	receipt, err := call(ctx, g.c, "POST /v1/catalog/apply", nil, "", doc, func(ctx context.Context, s *service.Service) (*billing.CatalogApplicationReceipt, error) {
 		return s.ApplyCatalog(ctx, *doc)
 	})
+	var failed *billing.StatusError
+	if errors.As(err, &failed) && failed.CatalogReceipt != nil {
+		receipt = failed.CatalogReceipt
+	}
+	return receipt, err
 }
 
 // ListProducts lists products, newest first, with their current prices;

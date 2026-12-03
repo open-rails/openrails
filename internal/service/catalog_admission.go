@@ -59,6 +59,9 @@ func catalogCommandOnce[T any](ctx context.Context, s *Service, target string, t
 		return out, errors.New("catalog write has no outer command admission")
 	}
 	scope, err := catalogReadLocked(ctx, s, func(ctx context.Context, read *Service) (*catalogAdmission, error) {
+		if err := read.refuseOtherWriter(); err != nil {
+			return nil, err
+		}
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
@@ -275,13 +278,10 @@ func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogCl
 		}
 		plan := prepared.plan
 		targets := map[catalogObject]bool{}
+		// A declaration its write refuses changes nothing: no target.
 		for key, product := range plan.document.Products {
-			fields, err := documentProductFields(key, product)
-			if err != nil {
-				return nil, err
-			}
 			obj := productObject(key)
-			if len(fields) > 0 && catalogFieldsChanged(obj, state[obj], fields) {
+			if fields, err := documentProductFields(key, product); err == nil && plan.fields[key] && catalogFieldsChanged(obj, state[obj], fields) {
 				targets[obj] = true
 			}
 
@@ -305,12 +305,8 @@ func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogCl
 			}
 		}
 		for key, limit := range plan.document.Limits {
-			fields, err := documentLimitFields(key, limit)
-			if err != nil {
-				return nil, err
-			}
 			obj := limitObject(key)
-			if catalogFieldsChanged(obj, state[obj], fields) {
+			if fields, err := documentLimitFields(key, limit); err == nil && catalogFieldsChanged(obj, state[obj], fields) {
 				targets[obj] = true
 			}
 		}

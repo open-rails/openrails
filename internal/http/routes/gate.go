@@ -903,6 +903,12 @@ func adminAccess(e *Env) router.Handler {
 			refuse(r, route, e.Auth, stepCan, failed)
 			return
 		}
+		source, err := e.Runtime.DB.Gen(merchant.WithID(ctx, staff.Merchant)).GetCatalogSource(ctx, staff.Merchant.UUID())
+		if err != nil {
+			r.InternalError("read the catalog source", err)
+			return
+		}
+		access.CatalogSource = billing.CatalogSource(source)
 		r.SuccessJSON(access)
 	}
 }
