@@ -341,6 +341,7 @@ func TestUsageStreamVersions(t *testing.T) {
 	})
 	t.Run("OR-J24-S21/what-usage-leaves-owed-is-dated-before-its-periods-end", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
+		periodEnd := billDate(a.clock.Now())
 		oneUsage(t, a.alpha, usageInput(customer, "late-in-the-day", 3))
 		fleet := startFleet(t, a.world)
 		// Its period's end posts it, before the usage-billing check: what it
@@ -350,16 +351,12 @@ func TestUsageStreamVersions(t *testing.T) {
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		require.EqualValues(t, 30_000_000, invoice.Total)
-		periodEnd := time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)
 		require.True(t, periodEnd.Add(-time.Microsecond).Equal(owedAccruedAt(t, a.world, invoice.ID)), "dated at its period's last instant, not at its posting")
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(periodEnd), "the invoice of that period: %s", invoice.Usage.PeriodEndsAt)
 	})
 
 	t.Run("OR-J24-S22/usage-after-a-credit-lot-lapses-never-draws-it", func(t *testing.T) {
-		w := newWorld(t, calendarMonths, func(w *world) {
-			now := w.clock.Now().UTC()
-			w.clock.Advance(now.Truncate(24 * time.Hour).Add(36 * time.Hour).Sub(now))
-		})
+		w := newWorld(t, calendarMonths, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(12 * time.Hour)) })
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		expires := w.clock.Now().Add(time.Hour)
@@ -676,7 +673,7 @@ func TestUsageStreamVersions(t *testing.T) {
 	t.Run("OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Wednesday).Add(250 * time.Millisecond)
-		advanceTo(w, start)
+		w.clock.advanceTo(start)
 		applyLimits(t, w.alpha, everyKindPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24*30)
@@ -725,7 +722,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.EqualValues(t, 15, customerLimit(t, w.alpha, customer, "month").Used)
 
 		// A first-use window's next tile stores its start; a session opens anew.
-		advanceTo(w, start.Add(time.Hour))
+		w.clock.advanceTo(start.Add(time.Hour))
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "next-hour", 3))...)
 		for _, key := range []string{"quota", "visit"} {
 			line := customerLimit(t, w.alpha, customer, key)
@@ -743,7 +740,7 @@ func TestUsageStreamVersions(t *testing.T) {
 	t.Run("OR-J24-S92/a-lapsed-grant-counts-usage-in-the-windows-its-access-reached-used-or-not", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Monday)
-		advanceTo(w, start)
+		w.clock.advanceTo(start)
 		applyLimits(t, w.alpha, lapsePlan)
 		soon, late := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		// Neither uses the plan in the hour it holds it.
@@ -753,7 +750,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// A minute after the grant ends, its week, rolling hour and lifetime
 		// still reach back to it: they count the use. It opens no first-use
 		// window or session.
-		advanceTo(w, start.Add(61*time.Minute))
+		w.clock.advanceTo(start.Add(61 * time.Minute))
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(soon, "a-minute-after", 30))...)
 		grantLimitProduct(t, w.alpha, soon, "plan", 24)
 		for key, used := range map[string]int64{"weekly": 30, "recent": 30, "ever": 30, "quota": 0, "visit": 0} {
@@ -763,7 +760,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Nil(t, customerLimit(t, w.alpha, soon, "visit").WindowStartsAt)
 
 		// Two hours after it ended, the rolling hour no longer does.
-		advanceTo(w, start.Add(3*time.Hour))
+		w.clock.advanceTo(start.Add(3 * time.Hour))
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(late, "hours-after", 30))...)
 		grantLimitProduct(t, w.alpha, late, "plan", 24)
 		for key, used := range map[string]int64{"weekly": 30, "recent": 0, "ever": 30, "quota": 0, "visit": 0} {
@@ -860,8 +857,7 @@ func TestUsageStreamVersions(t *testing.T) {
 func TestLimitArchive(t *testing.T) {
 	t.Run("OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
-		now := source.clock.Now().UTC()
-		advanceTo(source, time.Date(now.Year(), now.Month(), 15, 12, 0, 0, 0, time.UTC))
+		source.clock.advanceTo(dayOfMonth(source.clock.Now(), 15).Add(12 * time.Hour))
 		applyLimits(t, source.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -904,7 +900,7 @@ products:
 
 		archive := archiveBytes(t, source.alpha)
 		restored, target := archiveTarget(t, source)
-		advanceTo(restored, source.clock.Now())
+		restored.clock.advanceTo(source.clock.Now())
 		_, err = importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.Equal(t, ever, customerLimit(t, target, customer, "ever"))

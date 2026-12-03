@@ -217,7 +217,7 @@ func TestPublicSDK(t *testing.T) {
 		output, err := values.CombinedOutput()
 		require.NoError(t, err, string(output))
 		t.Log(string(output))
-		a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 0) })
+		a, p := newPaymentWorld(t, func(w *world) { atMicrosecond(w) })
 		publicBrowser(t, a, p, "OR-UI-01", "OR-UI-02", "OR-UI-03", "OR-UI-07")
 		checkouts, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{})
 		require.NoError(t, err)

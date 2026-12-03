@@ -46,14 +46,8 @@ func TestProviderReads(t *testing.T) {
 	})
 
 	t.Run("OR-J60-S11/a-ccbill-decline-states-no-amount-and-its-attempt-records-none", func(t *testing.T) {
-		a := ccbillWebhookWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			at := now.Truncate(24 * time.Hour).Add(time.Hour)
-			if at.After(now) {
-				at = at.Add(-24 * time.Hour)
-			}
-			w.clock.Advance(at.Sub(now))
-		})
+		// One in the morning, UTC.
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(time.Hour)) })
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
@@ -63,7 +57,7 @@ func TestProviderReads(t *testing.T) {
 
 		// CCBill declines the rebill: its RenewalFailure names no amount or
 		// currency.
-		a.clock.Advance(ccbillPaidThrough(paid).Add(time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(ccbillPaidThrough(paid).Add(time.Hour))
 		const declined = "0912233445566779911"
 		status, body := ccbillNotice(t, a, "RenewalFailure", map[string]any{"subscriptionId": ccbillStored, "transactionId": declined,
 			"failureReason": "Insufficient funds", "failureCode": "BE-140", "renewalDate": paid.Format(time.DateOnly), "nextRetryDate": paid.Add(72 * time.Hour).Format(time.DateOnly)})
@@ -97,13 +91,13 @@ func TestPSPImportReads(t *testing.T) {
 	}
 
 	t.Run("OR-J60-S06/a-stripe-subscription-that-ended-before-the-history-read-ends-undated-not-at-its-start", func(t *testing.T) {
-		iw := bootImportWorldDeclaring(t, true, func(w *world) { w.clock.Advance(-200 * 24 * time.Hour) }, "stripe")
+		iw := bootImportWorldDeclaring(t, true, nil, "stripe")
 		iw.api = iw.alpha
 		iw.stripe.AddProduct("prod_basic", "Basic")
 		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
 		day := 24 * time.Hour
 		t0 := iw.clock.Now().Truncate(time.Second)
-		at := func(d time.Duration) { iw.clock.Advance(t0.Add(d).Sub(iw.clock.Now())) }
+		at := func(d time.Duration) { iw.clock.advanceTo(t0.Add(d)) }
 		// Carol paid two months, then went unpaid: Stripe states no end.
 		carol := iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil), "pm_alice", "price_basic", 999, t0, t0.Add(30*day))
 		at(30 * day)
@@ -219,13 +213,13 @@ func TestPSPImportReads(t *testing.T) {
 	})
 
 	t.Run("OR-J60-S12/a-paused-stripe-subscription-lands-live-until-stripe-says-otherwise", func(t *testing.T) {
-		iw := bootImportWorldDeclaring(t, true, func(w *world) { w.clock.Advance(-60 * 24 * time.Hour) }, "stripe")
+		iw := bootImportWorldDeclaring(t, true, nil, "stripe")
 		iw.api = iw.alpha
 		iw.stripe.AddProduct("prod_basic", "Basic")
 		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
 		day := 24 * time.Hour
 		t0 := iw.clock.Now().Truncate(time.Second)
-		at := func(d time.Duration) { iw.clock.Advance(t0.Add(d).Sub(iw.clock.Now())) }
+		at := func(d time.Duration) { iw.clock.advanceTo(t0.Add(d)) }
 		// Stripe paused Alice's subscription: a payment method resumes it.
 		paused := iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil), "pm_alice", "price_basic", 999, t0, t0.Add(30*day))
 		at(30 * day)

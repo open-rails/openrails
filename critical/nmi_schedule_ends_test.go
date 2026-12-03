@@ -43,7 +43,7 @@ func newNMIEnds(t *testing.T) *nmiEnds {
 func (n *nmiEnds) declineRenewal(t *testing.T, fleet *river.Client[pgx.Tx], code string) {
 	t.Helper()
 	n.p.core.EditVault(n.vault, func(v *nmimock.Vault) { v.Card.Decline = code })
-	n.a.clock.Advance(n.due.Add(25 * time.Hour).Sub(n.a.clock.Now()))
+	n.a.clock.advanceTo(n.due.Add(25 * time.Hour))
 	require.NotEmpty(t, n.p.core.RunDue())
 	require.NoError(t, n.p.persist(t.Context()))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -62,7 +62,7 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 		}
 		require.NotNil(t, cur.Dunning, "status %s", cur.Status)
 		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.Advance(cur.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
+		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool {

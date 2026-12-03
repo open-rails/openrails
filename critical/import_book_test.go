@@ -1238,6 +1238,7 @@ func TestImportBook(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		a := ccbillWebhookWorld(t, func(w *world) {
 			declareCCBill(w, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 			// The refresh reads and ends live rows only under full writes.
 			w.posture = "full"

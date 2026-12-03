@@ -154,13 +154,13 @@ func schedulesDeleted(p *nmiJournal, schedules []string) bool {
 
 func TestMerchantControls(t *testing.T) {
 	t.Run("OR-J06-S74/a-signup-under-a-rebill-hold-charges-and-its-first-renewal-waits-for-the-release", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t)
 		operator(t, a.world, "rebills", "hold", "alpha", "incident: duplicate charges suspected")
 		sub := buyMembership(t, a, a.alpha, p, 24)
 		require.Equal(t, billing.SubscriptionStatus("active"), sub.Status, "the signup creates its subscription")
 		require.Len(t, p.effects(t), 1, "the signup's first charge is the customer's own: it never waits")
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -179,7 +179,7 @@ func TestMerchantControls(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		declined := subscriptionState(t, a, sub.ID, "past_due")
@@ -298,14 +298,14 @@ func TestMerchantControls(t *testing.T) {
 		require.False(t, gate.CheckMerchant(t.Context(), a.alpha.MerchantID().UUID()).Allowed, "arming beta arms nothing of alpha's")
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-		a.clock.Advance(waiting.Dunning.FinalRetryAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*waiting.Dunning.FinalRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		operator(t, a.world, "destructive", "arm", "alpha", "alpha reviewed")
@@ -385,7 +385,7 @@ func TestMerchantControls(t *testing.T) {
 					operator(t, a.world, "writes", "readonly", "alpha", "processor review")
 				}
 				fleet := quietFleet(t, a.world)
-				advanceTo(a.world, deleteAt.Add(time.Minute))
+				a.clock.advanceTo(deleteAt.Add(time.Minute))
 				heldAt := a.clock.Now()
 				require.Eventually(t, func() bool {
 					wakeJobs(t, fleet, "openrails.provider_operation")
@@ -396,7 +396,7 @@ func TestMerchantControls(t *testing.T) {
 
 				// Hours on, its wakes and the overdue scan leave it as it is.
 				held := nmiDeletes(t, a.world)
-				advanceTo(a.world, heldAt.Add(2*time.Hour))
+				a.clock.advanceTo(heldAt.Add(2 * time.Hour))
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				settleOperations(t, fleet)
 				wakeJobs(t, fleet, "openrails.provider_operation")
@@ -509,7 +509,7 @@ func TestMerchantControls(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" SET schema_oid = 0")
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
-		advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin+time.Minute))
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin + time.Minute))
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return heldByWrites(t, a.world, 1, "copy of the billing book")

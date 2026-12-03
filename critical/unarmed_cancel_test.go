@@ -57,7 +57,7 @@ func TestUnarmedCancels(t *testing.T) {
 			deleteAt := due.Add(-subscriptions.NMIDeleteSafetyMargin)
 			require.Equal(t, deleteAt, *canceled.DeletionScheduledAt)
 			require.True(t, p.core.ScheduleLive(schedule))
-			a.clock.Advance(deleteAt.Sub(a.clock.Now()) + time.Minute)
+			a.clock.advanceTo(deleteAt.Add(time.Minute))
 			require.Eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				return !p.core.ScheduleLive(schedule)
@@ -76,7 +76,12 @@ func TestUnarmedCancels(t *testing.T) {
 			dataLink := ccbillmock.New()
 			t.Cleanup(dataLink.Close)
 			t.Cleanup(func() { require.Empty(t, dataLink.Unexpected()) })
-			a := newAuthorityWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); ccbillWebhooksFromLoopback(w); fullWrites(w) })
+			a := newAuthorityWorld(t, func(w *world) {
+				declareCCBill(w, dataLink.URL())
+				dataLink.SetClock(w.clock.Now)
+				ccbillWebhooksFromLoopback(w)
+				fullWrites(w)
+			})
 			price := ccbillMemberPrice(t, a.alpha)
 			alice := customerOf(a.alice)
 			now := a.clock.Now().UTC().Truncate(time.Second)
@@ -154,7 +159,7 @@ func TestUnarmedCancels(t *testing.T) {
 			acceptedCancel(t, a, sub.ID)
 			// Every accepted delete reaches NMI, including the sixth customer's.
 			fleet := quietFleet(t, a.world)
-			a.clock.Advance(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin).Sub(a.clock.Now()) + time.Minute)
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin).Add(time.Minute))
 			require.Eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				for _, schedule := range schedules {
@@ -174,7 +179,12 @@ func TestUnarmedCancels(t *testing.T) {
 			dataLink := ccbillmock.New()
 			t.Cleanup(dataLink.Close)
 			t.Cleanup(func() { require.Empty(t, dataLink.Unexpected()) })
-			a := newAuthorityWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); ccbillWebhooksFromLoopback(w); fullWrites(w) })
+			a := newAuthorityWorld(t, func(w *world) {
+				declareCCBill(w, dataLink.URL())
+				dataLink.SetClock(w.clock.Now)
+				ccbillWebhooksFromLoopback(w)
+				fullWrites(w)
+			})
 			price := ccbillMemberPrice(t, a.alpha)
 			customers, tokens := others(t, a)
 			now := a.clock.Now().UTC().Truncate(time.Second)

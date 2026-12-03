@@ -182,7 +182,7 @@ func TestCardChanges(t *testing.T) {
 		sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "223", "Expired card" })
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		fleet := startCardFleet(t, a)
 		convergeNMISubscription(t, a, fleet, sub)
 		require.Equal(t, billing.DeclineExpiredCard, awaitAttempt(t, a, sub.ID, "rebill").Reason)

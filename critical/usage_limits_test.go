@@ -419,7 +419,7 @@ func TestCalendarProductLimits(t *testing.T) {
 		today := a.clock.Now().UTC().Truncate(24 * time.Hour)
 		monday := today.AddDate(0, 0, (int(time.Monday)-int(today.Weekday())+7)%7)
 		start := monday.Add(14*time.Hour + 100*time.Millisecond)
-		advanceTo(a.world, start)
+		a.clock.advanceTo(start)
 		applyLimits(t, a.alphaRemote, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}

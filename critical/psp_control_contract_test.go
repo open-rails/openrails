@@ -141,7 +141,6 @@ func newPSPWorld(t *testing.T, configure ...func(*world)) (*authorityWorld, *psp
 	vault := vaulttest.New(t)
 	p := &pspWire{}
 	a := newAuthorityWorld(t, func(w *world) {
-		w.clock.Advance(-30 * 24 * time.Hour)
 		p.provider = newProviderLedger(t, w)
 		server := httptest.NewServer(http.HandlerFunc(p.serve))
 		t.Cleanup(server.Close)
@@ -412,7 +411,7 @@ func TestPSPControls(t *testing.T) {
 				sub := membershipAtPrice(t, a, p.provider, price.ID, a.aliceToken, "limited-customer-purchase")
 				require.Len(t, p.provider.effects(t), 1, "limited allows a customer's own purchase")
 				require.EqualValues(t, 1000, p.provider.effects(t)[0].Amount)
-				a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+				a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

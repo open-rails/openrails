@@ -617,7 +617,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		// NMI cannot be read when the renewal falls due: a day on it is
 		// unverified, still on its card.
 		journal.core.QueryUnavailable(true)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "unverified")

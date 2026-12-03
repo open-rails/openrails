@@ -25,7 +25,7 @@ func TestDoNotRetry(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		card := chargedCard(t, a, sub)
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
@@ -52,7 +52,7 @@ func TestDoNotRetry(t *testing.T) {
 		// NMI's catch-all decline; the Query API names the issuer's pick-up
 		// card, a Visa category 1 code.
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.IssuerCode = "200", "04" })
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -107,7 +107,7 @@ func TestDoNotRetry(t *testing.T) {
 				due := *sub.CurrentPeriodEndsAt
 				p.core.SetDecline("4242", "generic_decline")
 				p.core.SetAdvice("4242", tc.advice)
-				a.clock.Advance(due.Sub(a.clock.Now()))
+				a.clock.advanceTo(due)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
@@ -134,7 +134,7 @@ func TestDoNotRetry(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		card := chargedCard(t, a, sub)
 		p.core.SetDecline("4242", "incorrect_zip")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")

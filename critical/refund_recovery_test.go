@@ -649,7 +649,7 @@ func TestRefundRecovery(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, payment.Refunds, 1)
 				// The next period is charged and grants its own access.
-				a.clock.Advance(due.Sub(a.clock.Now()))
+				a.clock.advanceTo(due)
 				runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
 				require.Eventually(t, func() bool {
 					renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -682,7 +682,7 @@ func TestRefundRecovery(t *testing.T) {
 				require.Equal(t, sale.TransactionID, first.TransactionID)
 				if name == "late" {
 					due := *sub.CurrentPeriodEndsAt
-					a.clock.Advance(due.Sub(a.clock.Now()))
+					a.clock.advanceTo(due)
 					runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
 					require.Eventually(t, func() bool {
 						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

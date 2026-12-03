@@ -164,7 +164,7 @@ func TestBlocks(t *testing.T) {
 		// Nothing polls them: hours on, the overdue scan and their wakes leave
 		// them as they are.
 		before := opsOf(t, c.a.world, "nmi_delete_subscription")
-		advanceTo(c.a.world, c.a.clock.Now().Add(2*time.Hour))
+		c.a.clock.Advance(2 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
@@ -194,7 +194,7 @@ func TestBlocks(t *testing.T) {
 		// The operator adds the key in Vault, announcing nothing: the watch
 		// reads it a minute on, and its release runs both, oldest first.
 		h.putPSP(t, true)
-		advanceTo(c.a.world, c.a.clock.Now().Add(time.Minute))
+		c.a.clock.Advance(time.Minute)
 		require.Eventually(t, func() bool { return schedulesDeleted(c.p, schedules) }, 30*time.Second, 50*time.Millisecond, "the release runs each delete")
 		var deleted []string
 		for _, call := range c.p.core.CallsTo(http.MethodDelete, "/subscriptions/", nil) {
@@ -221,7 +221,7 @@ func TestBlocks(t *testing.T) {
 		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
 
 		// Staff trip the merchant's breaker minutes before the delete is due.
-		advanceTo(a.world, deleteAt.Add(-10*time.Minute))
+		a.clock.advanceTo(deleteAt.Add(-10 * time.Minute))
 		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(2) })
 		grants := destructiveAccesses(t, a, 3, "lapse-access")
 		for _, g := range grants[:2] {
@@ -235,7 +235,7 @@ func TestBlocks(t *testing.T) {
 
 		// The delete comes due while tripped: it waits on the trip.
 		fleet := quietFleet(t, a.world)
-		advanceTo(a.world, deleteAt.Add(time.Minute))
+		a.clock.advanceTo(deleteAt.Add(time.Minute))
 		require.Eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return allBlocked(t, a.world, "nmi_delete_subscription", 1, cause)
@@ -246,7 +246,7 @@ func TestBlocks(t *testing.T) {
 
 		// A day after the trip, with no destructive action asked for, the
 		// recheck ends it: its finding closes and the delete runs once.
-		advanceTo(a.world, hold.OpenedAt.Add(24*time.Hour+time.Minute))
+		a.clock.advanceTo(hold.OpenedAt.Add(24*time.Hour + time.Minute))
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
 		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "the lapse runs the held delete")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
@@ -323,7 +323,7 @@ func TestBlocks(t *testing.T) {
 		deleteAt, schedules := canceledNMIMemberships(t, a, p)
 		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
 		fleet := quietFleet(t, a.world)
-		advanceTo(a.world, deleteAt.Add(time.Minute))
+		a.clock.advanceTo(deleteAt.Add(time.Minute))
 		require.Eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return allBlocked(t, a.world, "nmi_delete_subscription", 2, "merchant.readonly")
@@ -356,7 +356,7 @@ func TestBlocks(t *testing.T) {
 
 		// A day on, with no destructive action and nothing queued, the
 		// recheck ends the trip at its release and closes its finding.
-		advanceTo(a.world, hold.OpenedAt.Add(24*time.Hour+time.Minute))
+		a.clock.advanceTo(hold.OpenedAt.Add(24*time.Hour + time.Minute))
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
 		ended := listHold(t, a.alpha, hold.ID)
 		require.NotNil(t, ended.ClearedAt, "the trip ends at its lapse")

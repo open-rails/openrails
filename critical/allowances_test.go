@@ -157,14 +157,14 @@ func TestAllowances(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, votesCatalog)
 		monday := mondayAfter(w.clock.Now())
-		advanceTo(w, monday.Add(-time.Second))
+		w.clock.advanceTo(monday.Add(-time.Second))
 		customer := billing.CustomerID(uuid.New())
 		require.Nil(t, vote(t, w.alpha, customer, "sunday").Refusal)
 		refused := vote(t, w.alpha, customer, "sunday-again")
 		require.Equal(t, ptr(monday), refused.Refusal.ResetsAt)
 		require.EqualValues(t, 1, *refused.Refusal.RetryAfterSeconds)
 
-		advanceTo(w, monday)
+		w.clock.advanceTo(monday)
 		line := voteLine(t, w.alpha, customer)
 		require.Equal(t, ptr(monday), line.WindowStartsAt)
 		require.Zero(t, line.Used)
@@ -318,7 +318,7 @@ func TestAllowances(t *testing.T) {
 
 	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-windows-both-bind", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
-		advanceTo(w, nextWeekday(w, time.Monday))
+		w.clock.advanceTo(nextWeekday(w, time.Monday))
 		applyLimits(t, w.alpha, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
@@ -337,7 +337,7 @@ tier_entitlements: {gold: [spend-gold]}
 		require.Nil(t, vote(t, w.alpha, customer, "one").Refusal)
 		require.Nil(t, vote(t, w.alpha, customer, "two").Refusal)
 		require.Equal(t, ptr("votes-daily"), vote(t, w.alpha, customer, "three").Refusal.Limit)
-		advanceTo(w, w.clock.Now().Add(24*time.Hour+time.Second))
+		w.clock.Advance(24*time.Hour + time.Second)
 		require.Nil(t, vote(t, w.alpha, customer, "next-day").Refusal, "Tuesday opens another day")
 		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Limit, "the week binds too")
 

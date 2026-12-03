@@ -37,10 +37,10 @@ func publicGrant(t *testing.T, a *authorityWorld, key string, hours int) billing
 	return grants[0]
 }
 
-func publicPastClock(w *world, ago time.Duration) {
-	// PostgreSQL's public timestamps have microsecond precision. Pin the
-	// controlled input to that precision before creating any domain facts.
-	w.clock.Advance(w.clock.Now().Truncate(time.Microsecond).Add(-ago).Sub(w.clock.Now()))
+// atMicrosecond moves the world's clock to its next whole microsecond, the
+// precision PostgreSQL stores, before any domain fact.
+func atMicrosecond(w *world) {
+	w.clock.advanceTo(w.clock.Now().Truncate(time.Microsecond).Add(time.Microsecond))
 }
 
 func publicAccess(t *testing.T, a *authorityWorld, at time.Time, expected bool) {
@@ -96,7 +96,7 @@ func TestPublicEntitlements(t *testing.T) {
 	})
 
 	t.Run("OR-J27-S01/purchase-and-grant-overlap-counts-once", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 72*time.Hour) })
+		a, p := newPaymentWorld(t, atMicrosecond)
 		_, price := publicSale(t, a, "purchased-day", 9_990_000, ptr(24))
 		invoice := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "overlap-purchase")
 		start := a.clock.Now()
@@ -114,7 +114,7 @@ func TestPublicEntitlements(t *testing.T) {
 		require.EqualValues(t, 129600, tenure.Seconds["library:read"], "36 hours, not the sum of two overlapping 24-hour sources")
 	})
 	t.Run("OR-J27-S02/revoking-one-source-preserves-the-other", func(t *testing.T) {
-		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 72*time.Hour) })
+		a, _ := newPaymentWorld(t, atMicrosecond)
 		first := publicGrant(t, a, "short-source", 24)
 		second := publicGrant(t, a, "surviving-source", 48)
 		a.clock.Advance(time.Hour)
@@ -171,7 +171,7 @@ func TestPublicEntitlements(t *testing.T) {
 		datedRevoke()
 	})
 	t.Run("OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 72*time.Hour) })
+		a, p := newPaymentWorld(t, atMicrosecond)
 		product, price := publicSale(t, a, "comp-and-pass", 9_990_000, ptr(24))
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		granted, err := a.alphaRemote.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
@@ -218,7 +218,7 @@ func TestPublicEntitlements(t *testing.T) {
 		}
 		t.Run("a-started-comp-resumes-after-the-pass", func(t *testing.T) {
 			const day = 24 * time.Hour
-			a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 11*day) })
+			a, p := newPaymentWorld(t, atMicrosecond)
 			product, price := publicSale(t, a, "month-comp-then-pass", 9_990_000, ptr(30*24))
 			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 			compAt := a.clock.Now()
@@ -252,7 +252,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Zero(t, accessEndedNotices(t, a.world, customer))
 		})
 		t.Run("a-comp-queued-behind-a-pass-moves-whole-after-the-next-pass", func(t *testing.T) {
-			a, p := newPaymentWorld(t, func(w *world) { publicPastClock(w, 96*time.Hour) })
+			a, p := newPaymentWorld(t, atMicrosecond)
 			product, price := publicSale(t, a, "pass-comp-pass", 9_990_000, ptr(24))
 			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 			firstAt := a.clock.Now()
@@ -278,7 +278,7 @@ func TestPublicEntitlements(t *testing.T) {
 		})
 	})
 	t.Run("OR-J27-S03/exact-window-boundaries-and-historical-tenure", func(t *testing.T) {
-		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 48*time.Hour) })
+		a, _ := newPaymentWorld(t, atMicrosecond)
 		grant := publicGrant(t, a, "six-hour-window", 6)
 		for _, sample := range []struct {
 			at      time.Time
@@ -370,7 +370,7 @@ func TestPublicEntitlements(t *testing.T) {
 	})
 
 	t.Run("OR-J27-S22/a-products-keys-follow-it-through-every-window", func(t *testing.T) {
-		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 48*time.Hour) })
+		a, _ := newPaymentWorld(t, atMicrosecond)
 		grant := publicGrant(t, a, "keyed-pass", 6)
 		customer, start, end := grant.CustomerID, grant.StartsAt, *grant.EndsAt
 		keys := []string{"library:read", "library:extra", "library:moved"}
@@ -402,7 +402,7 @@ func TestPublicEntitlements(t *testing.T) {
 			return len(listed(billing.EntitlementListParams{Entitlements: []string{key}, At: start}))
 		}
 		now := start.Add(2 * time.Hour)
-		a.clock.Advance(now.Sub(a.clock.Now()))
+		a.clock.advanceTo(now)
 
 		// A key added two hours into the window counts from its start: in a
 		// past check, the reverse lookup, tenure, and the current validity.
@@ -519,7 +519,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, due, *current.CurrentPeriodEndsAt, "renewal stays scheduled")
 			require.False(t, member(t, a, sub), "the refunded period's access is gone")
 			// The next period is charged and grants its own access.
-			a.clock.Advance(due.Sub(a.clock.Now()))
+			a.clock.advanceTo(due)
 			runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
 			require.Eventually(t, func() bool {
 				renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -531,7 +531,7 @@ func TestPublicEntitlements(t *testing.T) {
 			a, p, sub := purchasedMembership(t)
 			first := membershipPayment(t, a, sub)
 			due := *sub.CurrentPeriodEndsAt
-			a.clock.Advance(due.Sub(a.clock.Now()))
+			a.clock.advanceTo(due)
 			runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
 			renewalSettled(t, a, p, sub, due)
 			_, err := a.alpha.Payments().Refund(t.Context(), "membership-first", first, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund the first period"})
@@ -653,7 +653,7 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Prod
 		{6, 0, false, false, nil},
 	} {
 		at := start.Add(time.Duration(tc.hour) * time.Hour)
-		a.clock.Advance(at.Sub(a.clock.Now()))
+		a.clock.advanceTo(at)
 		out := check(validity, nil)
 		require.Equal(t, &at, out.EvaluatedAt)
 		require.Equal(t, map[string]bool{"library:read": tc.library, "movie:rental": tc.movie, "never:granted": false}, out.Entitlements)
@@ -679,9 +679,8 @@ func TestSubscriptionAccessRepair(t *testing.T) {
 				database, err := producerDB(a.pool, a.schema)
 				require.NoError(t, err)
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-				a.clock.Advance(time.Hour)
-				closedAt := a.clock.Now().Truncate(time.Microsecond)
-				a.clock.Advance(closedAt.Sub(a.clock.Now()))
+				closedAt := a.clock.Now().Add(time.Hour).Truncate(time.Microsecond)
+				a.clock.advanceTo(closedAt)
 				start, end := closedAt.Add(2*time.Hour), closedAt.Add(4*time.Hour)
 				service := entitlements.NewEntitlementService(database, a.clock)
 				window := subscriptionAccessWindow(t, a, service, sub, start, end)
@@ -776,9 +775,8 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		a.clock.Advance(time.Hour)
-		bound := a.clock.Now().Truncate(time.Microsecond)
-		a.clock.Advance(bound.Sub(a.clock.Now()))
+		bound := a.clock.Now().Add(time.Hour).Truncate(time.Microsecond)
+		a.clock.advanceTo(bound)
 		service := entitlements.NewEntitlementService(database, a.clock)
 		end := bound.Add(4 * time.Hour)
 		var windows []*models.ProductAccess
@@ -841,9 +839,8 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 				database, err := producerDB(a.pool, a.schema)
 				require.NoError(t, err)
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-				a.clock.Advance(time.Hour)
-				bound := a.clock.Now().Truncate(time.Microsecond)
-				a.clock.Advance(bound.Sub(a.clock.Now()))
+				bound := a.clock.Now().Add(time.Hour).Truncate(time.Microsecond)
+				a.clock.advanceTo(bound)
 				start, end := bound.Add(time.Hour), bound.Add(3*time.Hour)
 				window := subscriptionAccessWindow(t, a, entitlements.NewEntitlementService(database, a.clock), sub, start, end)
 				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, unverified_reason=CASE WHEN $1='unverified' THEN 'awaiting_provider' END, cancel_type='user', canceled_at=$2, ended_at=$2, row_version=row_version+1 WHERE merchant_id=$3 AND id=$4", status, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())

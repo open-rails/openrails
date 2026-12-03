@@ -143,10 +143,10 @@ func TestTrustTiers(t *testing.T) {
 		s.buy(t, "days-1")
 		// Payments come first.
 		first := *requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000).FirstPaidAt
-		advanceTo(s.a.world, first.Add(7*24*time.Hour-time.Minute))
+		s.a.clock.advanceTo(first.Add(7*24*time.Hour - time.Minute))
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		requireTierView(t, trustViews(t, s, alice(s)), 0, alice(s), freeTier, billing.TrustLevelDefault, 5_000_000)
-		advanceTo(s.a.world, first.Add(7*24*time.Hour))
+		s.a.clock.advanceTo(first.Add(7 * 24 * time.Hour))
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		runRegistered(t, startFleet(t, s.a.world), "openrails.billing_pass", 1)
 		requireTrust(t, s, alice(s), "patient", billing.TrustLevelRule, 10_000_000)
@@ -163,7 +163,7 @@ func TestTrustTiers(t *testing.T) {
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		first := *requireTrust(t, s, bob(s), freeTier, billing.TrustLevelDefault, 20_000_000).FirstPaidAt
 		requireGraduated(t, s, bob(s), "paid-not-long", false)
-		advanceTo(s.a.world, first.Add(7*24*time.Hour))
+		s.a.clock.advanceTo(first.Add(7 * 24 * time.Hour))
 		runRegistered(t, startFleet(t, s.a.world), "openrails.billing_pass", 1)
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		requireTrust(t, s, bob(s), "veteran", billing.TrustLevelRule, 20_000_000)
@@ -291,10 +291,10 @@ func TestTrustTiers(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		runUsageDue(t, fleet)
 		due := usage().Usage.DueAt
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		require.False(t, runPass(t, fleet))
 		require.False(t, usage().Usage.Delinquent, "the graduated tier's 30 days' grace, not the merchant's none")
-		advanceTo(a.world, nextHour(due.Add(30*24*time.Hour)))
+		a.clock.advanceTo(nextHour(due.Add(30 * 24 * time.Hour)))
 		require.False(t, runPass(t, fleet))
 		require.True(t, usage().Usage.Delinquent, "delinquent once the tier's grace ends")
 	})

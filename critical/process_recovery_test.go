@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
@@ -111,7 +110,8 @@ func TestWorkerProcess(t *testing.T) {
 	require.NoError(t, err)
 	fx, err := url.Parse(config.FXURL)
 	require.NoError(t, err)
-	clock := clockwork.NewFakeClockAt(config.At)
+	// The parent world's clock, which this process follows.
+	clock := fakeBusinessClock(t, config.At)
 	wire := http.DefaultTransport.(*http.Transport).Clone()
 	defer wire.CloseIdleConnections()
 	deps := openrails.Deps{Postgres: pool, Clock: clock, StripeTransport: loopbackWire{target: stripe, wire: wire}, FXTransport: loopbackWire{target: fx, wire: wire}}
@@ -194,7 +194,7 @@ func TestWorkerProcess(t *testing.T) {
 				continue
 			}
 			if at.After(clock.Now()) {
-				clock.Advance(at.Sub(clock.Now()))
+				clock.advanceTo(at)
 			}
 			require.NoError(t, os.WriteFile(config.ClockFile+".ack", data, 0600))
 		}
@@ -305,7 +305,7 @@ func TestProcessRecovery(t *testing.T) {
 	t.Run("OR-J14-S16/three-processes-settle-one-nmi-renewal", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		queue := hostFleet(t, a.world)
 		for range 3 {
 			startWorkerProcess(t, a.world, nil)
@@ -336,7 +336,7 @@ func TestProcessRecovery(t *testing.T) {
 	t.Run("OR-J14-S05/settled-renewal-survives-death-before-queue-ack", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		queue := hostFleet(t, a.world)
 		prior, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
@@ -375,7 +375,7 @@ func TestProcessRecovery(t *testing.T) {
 	inFlightRenewal := func(t *testing.T, accepted bool) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		var arrived <-chan struct{}
 		var release func()
 		if accepted {
@@ -454,7 +454,7 @@ func TestProcessRecovery(t *testing.T) {
 			require.Eventually(t, func() bool {
 				for _, id := range recoveredJobs {
 					job, err := queue.JobGet(t.Context(), id)
-					if err != nil || (!jobWaits(job) && job.State != rivertype.JobStateCompleted) {
+					if err != nil || (!jobWaits(queue, job) && job.State != rivertype.JobStateCompleted) {
 						return false
 					}
 				}
@@ -468,7 +468,7 @@ func TestProcessRecovery(t *testing.T) {
 			for _, job := range pending.Jobs {
 				var args map[string]string
 				require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
-				if intents[args["intent_id"]] && jobWaits(job) {
+				if intents[args["intent_id"]] && jobWaits(queue, job) {
 					_, err = queue.JobRetry(t.Context(), job.ID)
 					require.NoError(t, err)
 				}
@@ -480,7 +480,7 @@ func TestProcessRecovery(t *testing.T) {
 			// held the claim snoozes; drive it now, as its scheduled time would.
 			require.Eventually(t, func() bool {
 				job, err := queue.JobGet(t.Context(), id)
-				if err == nil && jobWaits(job) {
+				if err == nil && jobWaits(queue, job) {
 					_, _ = queue.JobRetry(t.Context(), id)
 				}
 				return err == nil && job.State == rivertype.JobStateCompleted

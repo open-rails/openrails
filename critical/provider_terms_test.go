@@ -61,7 +61,7 @@ func TestProviderTermVersions(t *testing.T) {
 
 		// Past the change, a read of the same terms adds no version and
 		// writes the history again.
-		c.a.clock.Advance(changed.Add(3 * claimDay).Sub(c.a.clock.Now()))
+		c.a.clock.advanceTo(changed.Add(3 * claimDay))
 		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.NextBilling = changed.Add(7 * claimDay) })
 		readAgain("the read past the change settles it")
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'terms'", id), "the same terms are no new version")

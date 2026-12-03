@@ -221,7 +221,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: invoice.Total}, map[string]string{"Idempotency-Key": "funnel-page-declined"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 
-		a.clock.Advance(invoice.ExpiresAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(invoice.ExpiresAt.Add(time.Minute))
 		for _, id := range []billing.CheckoutSessionID{unopened.ID, invoice.ID} {
 			closed, err := invoke[*billing.CheckoutSession](t.Context(), a.alpha, "ExpireCheckoutSession", id)
 			require.NoError(t, err)
@@ -569,7 +569,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrNotFound, "397 days after it closed it is gone")
 	})
 	t.Run("OR-J47-S08/renewals-name-the-checkout-that-bought-their-subscription", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) }, behindCloudflare)
+		a, p := newPaymentWorld(t, behindCloudflare)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "funnel-membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
@@ -585,7 +585,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, err)
 
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		renewalSettled(t, a, p, sub, due)
@@ -686,7 +686,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			byType("cash", map[string][]string{"currency": {"USD"}, "cash_kind": {"payment"}}))
 	})
 	t.Run("OR-J47-S11/spending-a-merchants-units-is-not-a-checkout", func(t *testing.T) {
-		s, _ := unitPaymentWorld(t, 0)
+		s, _ := unitPaymentWorld(t)
 		a := s.a
 		gold := s.pack(t, "funnel-gold", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 		sword := s.item(t, "funnel-sword", catalog.OwnershipConsumable, 50, "GOLD", "shop:sword")

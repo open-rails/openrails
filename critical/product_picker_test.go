@@ -31,7 +31,6 @@ func pageWithoutUsageStore(t *testing.T) {
 	var down *downConn
 	var hung *hungConn
 	a, p := newPaymentWorld(t, func(w *world) {
-		w.clock.Advance(-7 * 24 * time.Hour)
 		down = &downConn{Conn: w.deps.ClickHouse}
 		hung = &hungConn{Conn: down}
 		w.deps.ClickHouse = hung
@@ -151,9 +150,7 @@ func (r hungRow) ScanStruct(any) error { return r.err }
 // comics alone: she keeps MRR) and upgrades basic to premium: within plans no
 // churn, between the two products churn on basic and new on premium.
 func twoProducts(t *testing.T) {
-	// A week back: the scenario's hours ahead stay before the database's now,
-	// which a payment may not pass.
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
+	a, p := newPaymentWorld(t)
 	monthly := func(amount int64) billing.CreatePriceParams {
 		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	}

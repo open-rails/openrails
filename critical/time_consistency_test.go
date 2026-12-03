@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jonboulle/clockwork"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
@@ -29,9 +28,9 @@ func TestTimeConsistency(t *testing.T) {
 	t.Run("OR-J64-S01/the-business-clock-and-stored-instants-read-in-utc-at-the-microsecond", func(t *testing.T) {
 		// A test clock in another zone, carrying nanoseconds, as the real
 		// clock does.
-		at := time.Now().Truncate(time.Second).Add(123456789 * time.Nanosecond).In(time.FixedZone("UTC-7", -7*60*60))
+		at := time.Now().Truncate(time.Second).Add(time.Second + 123456789*time.Nanosecond).In(time.FixedZone("UTC-7", -7*60*60))
 		w := newWorld(t, func(w *world) {
-			w.clock = clockwork.NewFakeClockAt(at)
+			w.clock = newBusinessClock(t, at)
 			w.deps.Clock = w.clock
 		})
 		now := embedded.Graph(w.engine).Runtime.Clock.Now()
@@ -78,12 +77,19 @@ func TestTimeConsistency(t *testing.T) {
 	})
 
 	t.Run("OR-J64-S04/a-hosts-pool-in-another-time-zone-starts-and-a-day-stays-24-hours", func(t *testing.T) {
-		// New York's clocks fall back on 2026-11-01: 15 days there from a
-		// due before it are 361 hours, 15 UTC days 360.
-		fallBack := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)
+		// New York's clocks fall back at fallBack: 15 days there from a due
+		// before it are 361 hours, 15 UTC days 360.
+		ny, err := time.LoadLocation("America/New_York")
+		require.NoError(t, err)
+		var fallBack time.Time
 		logs := &capturedLogs{}
 		a, _, sub := purchasedMembershipWith(t, 24, func(w *world) {
-			advanceTo(w, fallBack.Add(-8*24*time.Hour))
+			fallBack = w.clock.nextZoneShift(ny, -time.Hour)
+			if fallBack.Sub(w.clock.Now()) < 8*24*time.Hour {
+				w.clock.advanceTo(fallBack)
+				fallBack = w.clock.nextZoneShift(ny, -time.Hour)
+			}
+			w.clock.advanceTo(fallBack.Add(-8 * 24 * time.Hour))
 			pc, err := pgxpool.ParseConfig(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 			require.NoError(t, err)
 			pc.MaxConns = 16
@@ -95,7 +101,7 @@ func TestTimeConsistency(t *testing.T) {
 		require.Contains(t, logs.text(), `"time_zone":"America/New_York"`, "New warns about the zone, and billing runs")
 		due := *sub.CurrentPeriodEndsAt
 		require.True(t, due.Before(fallBack) && due.Add(360*time.Hour).After(fallBack), "due %s, 15 days before the change", due)
-		advanceTo(a.world, due.Add(360*time.Hour+30*time.Minute))
+		a.clock.advanceTo(due.Add(360*time.Hour + 30*time.Minute))
 		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)

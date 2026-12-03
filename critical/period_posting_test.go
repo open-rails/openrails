@@ -40,7 +40,7 @@ func calendarMonthsAtMonthEnd(w *world) {
 	if end.Before(now.Add(24 * time.Hour)) {
 		end = time.Date(now.Year(), now.Month()+2, 1, 0, 0, 0, 0, time.UTC).Add(-12 * time.Hour)
 	}
-	advanceTo(w, end)
+	w.clock.advanceTo(end)
 }
 
 // priceMeter prices an event type's property in a currency.
@@ -59,10 +59,10 @@ func owedInItsPeriod(t *testing.T) {
 	customer := billing.CustomerID(uuid.New())
 	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "last-day", 2))...)
 	month, boundary := monthOf(w.clock.Now())
-	advanceTo(w, boundary.Add(30*time.Second))
+	w.clock.advanceTo(boundary.Add(30 * time.Second))
 	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "first-minute", 3))...)
 	fleet := startFleet(t, w)
-	advanceTo(w, boundary.Add(time.Minute))
+	w.clock.advanceTo(boundary.Add(time.Minute))
 	postDays(t, fleet)
 	require.EqualValues(t, 200, owed(t, w.alpha, customer), "the ended period posts; the new one's usage waits for its own end")
 
@@ -173,7 +173,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	local := start.In(ny)
 	nyMidnight := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, ny)
 	require.True(t, nyMidnight.After(utcMidnight) && nyMidnight.Before(end))
-	advanceTo(w, start)
+	w.clock.advanceTo(start)
 	usageMeter(t, w.alpha, 100)
 	customer, _ := fundedCustomer(t, w)
 	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 20})
@@ -185,7 +185,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 
 	// Neither UTC's midnight nor New York's ends the period: nothing posts.
 	for _, midnight := range []time.Time{utcMidnight, nyMidnight} {
-		advanceTo(w, midnight.Add(30*time.Minute))
+		w.clock.advanceTo(midnight.Add(30 * time.Minute))
 		postDays(t, fleet)
 		require.Equal(t, []int64{1000}, ledgerAmounts(t, w.alpha, customer), "nothing posts at %s", midnight)
 		require.Empty(t, periodUsageInvoices(t, w.alpha, customer))
@@ -196,7 +196,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 
 	// The period's end posts its usage and the charge through it, on the
 	// period's invoice, paid from the lot.
-	advanceTo(w, end.Add(3*time.Minute))
+	w.clock.advanceTo(end.Add(3 * time.Minute))
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, invoices, 1)

@@ -73,7 +73,7 @@ func pendingChangeKept(t *testing.T) {
 // committed MRR read at each instant is what was committed then: Bob's
 // cancel counts while it stood, though he took it back later.
 func committedMRR(t *testing.T) {
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+	a, p := newPaymentWorld(t)
 	monthly := func(key string, amount int64) billing.PriceID {
 		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	}
@@ -128,7 +128,7 @@ func committedMRR(t *testing.T) {
 }
 
 // Alice, Bob, Carol and Erin subscribe at $10 every 30 days two days before
-// the three calendar months that end at the start of last month's first day.
+// the three calendar months that end at a month's first day, months ahead.
 // Erin cancels at once, before those months: her renewal was taken off as
 // scheduled as they began, so her churn counts in no rate. Alice cancels
 // three days into them: the one voluntary churn of a base of three, a monthly
@@ -140,9 +140,9 @@ func committedMRR(t *testing.T) {
 // the 30 days from the range's start.
 func expectedRenewals(t *testing.T) {
 	now := time.Now().UTC()
-	start := time.Date(now.Year(), now.Month()-1, 1, 0, 0, 0, 0, time.UTC)
+	start := time.Date(now.Year(), now.Month()+5, 1, 0, 0, 0, 0, time.UTC)
 	window := start.AddDate(0, -3, 0)
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(window.Add(-36 * time.Hour).Sub(w.clock.Now())) })
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.advanceTo(window.Add(-36 * time.Hour)) })
 	plan := mrrPlan(t, a.alpha, "forecast-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	carol, dave, erin := authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth)
 	carolToken, daveToken, erinToken := signIn(t, a.auth, carol).AccessToken, signIn(t, a.auth, dave).AccessToken, signIn(t, a.auth, erin).AccessToken
@@ -157,7 +157,7 @@ func expectedRenewals(t *testing.T) {
 	erins := buyCard(t, a, p, erinToken, plan, "forecast-erin", "5555")
 	a.clock.Advance(time.Hour)
 	cancel(erinToken, erins)
-	a.clock.Advance(window.Add(3 * 24 * time.Hour).Sub(a.clock.Now()))
+	a.clock.advanceTo(window.Add(3 * 24 * time.Hour))
 	customerCancel(t, a, alice.ID)
 
 	p.core.SetDecline("3333", "insufficient_funds")
@@ -167,7 +167,7 @@ func expectedRenewals(t *testing.T) {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), bob.ID)
 		require.NoError(t, err)
 		due := *current.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
 			renewed, err := a.alpha.Subscriptions().Get(t.Context(), bob.ID)
@@ -176,11 +176,11 @@ func expectedRenewals(t *testing.T) {
 	}
 	renew()
 	renew()
-	a.clock.Advance(start.AddDate(0, 0, -5).Sub(a.clock.Now()))
+	a.clock.advanceTo(start.AddDate(0, 0, -5))
 	daves := buyCard(t, a, p, daveToken, plan, "forecast-dave", "4444")
 	cancel(daveToken, daves)
 	renew()
-	a.clock.Advance(start.Add(12 * time.Hour).Sub(a.clock.Now()))
+	a.clock.advanceTo(start.Add(12 * time.Hour))
 	next, err := a.alpha.Subscriptions().Get(t.Context(), bob.ID)
 	require.NoError(t, err)
 	require.True(t, next.CurrentPeriodEndsAt.After(a.clock.Now()) && next.CurrentPeriodEndsAt.Before(start.AddDate(0, 0, 30)), "Bob renews in the 30 days")

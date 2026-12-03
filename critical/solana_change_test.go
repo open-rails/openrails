@@ -318,7 +318,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		pulledAt := s.clock.Now()
 		wakeOperations(t, fleet)
 		s.renewed(t, sub, pulledAt.Add(168*time.Hour))
@@ -349,7 +349,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 			sends := s.wire.sends()
 			// Thirty seconds past the period end, before its pull is due, the
 			// customer prepares an upgrade.
-			s.clock.Advance(sub.CurrentPeriodEndsAt.Add(30 * time.Second).Sub(s.clock.Now()))
+			s.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(30 * time.Second))
 			change, tx := s.prepareChange(t, sub, gold)
 			// The pull comes due and waits for the pending change.
 			s.look(t, fleet, 30*time.Second)
@@ -374,7 +374,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 			_, sub := s.subscribe(t)
 			gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
 			due := *sub.CurrentPeriodEndsAt
-			s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+			s.clock.advanceTo(due.Add(pullMargin))
 			gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 			defer gate.unblock()
 			s.wire.mu.Lock()

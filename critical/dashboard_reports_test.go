@@ -39,13 +39,13 @@ func TestDashboardReports(t *testing.T) {
 // went through.
 func renewalsReport(t *testing.T) {
 	day := 24 * time.Hour
-	first := monthsAgo(2)
-	due := first.AddDate(0, 1, 0).Add(-12 * time.Hour)
-	a, p, sub := purchasedMembershipWith(t, 30*24, func(w *world) { w.clock.Advance(due.Add(-30 * day).Sub(w.clock.Now())) })
+	var next time.Time
+	a, p, sub := purchasedMembershipWith(t, 30*24, beforeMonthStart(&next, 30*day+12*time.Hour))
+	first, due := next.AddDate(0, -1, 0), next.Add(-12*time.Hour)
 	require.True(t, sub.CurrentPeriodEndsAt.Equal(due))
 	enableLifecycleMaintenance(t, a)
 	p.core.SetDecline("4242", "insufficient_funds")
-	a.clock.Advance(due.Sub(a.clock.Now()))
+	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	require.Eventually(t, func() bool {
@@ -53,7 +53,7 @@ func renewalsReport(t *testing.T) {
 		return err == nil && declined.Dunning != nil && declined.Dunning.NextRetryAt != nil && declined.Dunning.NextRetryAt.Equal(due.Add(2*day))
 	}, 20*time.Second, 20*time.Millisecond, "the renewal is declined and retried in two days")
 	p.core.SetDecline("4242", "")
-	a.clock.Advance(due.Add(2 * day).Sub(a.clock.Now()))
+	a.clock.advanceTo(due.Add(2 * day))
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	require.Eventually(t, func() bool {
 		renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

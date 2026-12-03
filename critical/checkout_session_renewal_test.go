@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -17,9 +16,7 @@ import (
 
 func TestCheckoutSessionRenewal(t *testing.T) {
 	t.Run("OR-J14-S73/a-renewal-reuses-checkout-attribution-without-creating-a-session", func(t *testing.T) {
-		a, provider := newPaymentWorld(t, func(w *world) {
-			w.clock.Advance(-30 * 24 * time.Hour)
-		})
+		a, provider := newPaymentWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 			Key: "renewal-checkout", DisplayName: "Membership with a checkout",
 		})

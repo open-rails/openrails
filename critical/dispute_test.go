@@ -288,7 +288,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		return !c.p.core.ScheduleLive(extra.schedule)
 	}, time.Minute, 200*time.Millisecond, "NMI deletes the other schedule")
-	advanceTo(c.a.world, paidThrough.Add(time.Hour))
+	c.a.clock.advanceTo(paidThrough.Add(time.Hour))
 	require.Empty(t, c.p.core.RunDue(), "NMI never bills the card again")
 	for _, sub := range []billing.SubscriptionID{charged.ID, other.ID} {
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND amount > 0", sub.UUID()), "its one sale")
@@ -1333,7 +1333,7 @@ func disputeBlockedCard(t *testing.T) {
 	current, err := m.a.alpha.Subscriptions().Get(t.Context(), onA)
 	require.NoError(t, err)
 	require.Equal(t, "active", string(current.Status), "its paid period stands")
-	m.a.clock.Advance(current.CurrentPeriodEndsAt.Sub(m.a.clock.Now()))
+	m.a.clock.advanceTo(*current.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	subscriptionState(t, m.a, onA, "awaiting_method")
 	// The renewal's charge runs after the pass, on the provider worker.
@@ -1995,7 +1995,7 @@ func disputeNMINotByNearness(t *testing.T) {
 	t.Run("one-membership-around-its-day", func(t *testing.T) {
 		a, _, sub := nmiEngineMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

@@ -238,7 +238,7 @@ func TestKnownThrough(t *testing.T) {
 		// The first renewal is read: NMI renewed it.
 		p.core.RenewSchedule(b.schedules[0], true)
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[0].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
 			sub, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[0])
@@ -252,7 +252,7 @@ func TestKnownThrough(t *testing.T) {
 		p.core.RenewSchedule(b.schedules[1], true)
 		p.core.RenewSchedule(b.schedules[2], true)
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[1].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[1].Add(25 * time.Hour))
 		failedAt := a.clock.Now().UTC()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, b.subs[1], "unverified")
@@ -273,7 +273,7 @@ func TestKnownThrough(t *testing.T) {
 		// The third renewal's deadline passes while the PSP is stale: it keeps
 		// its last known state. A day unreadable with live subscriptions is a
 		// warning, told once.
-		a.clock.Advance(b.dues[2].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[2].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		catchUpsSettled(t, fleet)
 		third, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[2])

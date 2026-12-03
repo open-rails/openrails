@@ -53,7 +53,7 @@ func TestDunning(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		declined := subscriptionState(t, a, sub.ID, "past_due")
@@ -89,7 +89,7 @@ func TestDunning(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "stolen_card")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		ended := subscriptionState(t, a, sub.ID, "canceled")
@@ -111,7 +111,7 @@ func TestDunning(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
@@ -121,7 +121,7 @@ func TestDunning(t *testing.T) {
 		require.NotNil(t, waiting.Dunning.FinalRetryAt)
 		deadline := *waiting.Dunning.FinalRetryAt
 		require.Equal(t, due.Add(3*24*time.Hour), deadline, "weekly two-day retry window plus one-day allowance")
-		a.clock.Advance(deadline.Sub(a.clock.Now()) - time.Microsecond)
+		a.clock.advanceTo(deadline.Add(-time.Microsecond))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.Advance(time.Microsecond)
@@ -141,7 +141,7 @@ func TestDunning(t *testing.T) {
 		p.responseGate = gate
 		p.mu.Unlock()
 		p.interruptPaymentResponses()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool { return len(p.effects(t)) == 2 }, 15*time.Second, 20*time.Millisecond)
@@ -206,7 +206,7 @@ func TestDunning(t *testing.T) {
 		// every pass that reaches it fails.
 		storageFault(t, a.world, a.schema, "provider_intents", fmt.Sprintf("NEW.subscription_id = '%s'", stuck.ID.UUID()))
 		storageFault(t, a.world, a.schema, "operator_finding_records", fmt.Sprintf("NEW.subject_key = '%s'", stuck.ID.UUID()))
-		a.clock.Advance(stuckDue.Sub(a.clock.Now()))
+		a.clock.advanceTo(stuckDue)
 		// The fleet's own periodic schedule queues the billing pass on start;
 		// the next hour's is its retry.
 		fleet := hostFleet(t, a.world)
@@ -271,7 +271,7 @@ func TestDunning(t *testing.T) {
 		stuckRun := await(30*time.Second, "alpha's due run did not finish", dueOf(a.alpha.MerchantID()))
 		require.Equal(t, river.EventKindJobFailed, stuckRun.Kind, "alpha's due run reports the member it could not finish")
 		require.Empty(t, retrying())
-		a.clock.Advance(memberDue.Sub(a.clock.Now()))
+		a.clock.advanceTo(memberDue)
 		_, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
 		second := await(90*time.Second, "no billing pass finished", global)
@@ -294,7 +294,7 @@ func TestDunning(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -334,7 +334,7 @@ func TestDunning(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -356,7 +356,7 @@ func TestDunning(t *testing.T) {
 		}
 		// The kill switch is off: the expiry waits on the arming, and every
 		// pass takes it again, however soon after the last.
-		a.clock.Advance(expires.Add(2 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(expires.Add(2 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		seen := held().LastSeenAt
 		a.clock.Advance(30 * time.Minute)
@@ -364,7 +364,7 @@ func TestDunning(t *testing.T) {
 		require.True(t, held().LastSeenAt.After(seen), "the next pass takes the held expiry again")
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		// Held a day past its due day, it is the pass's overdue work.
-		a.clock.Advance(expires.Truncate(24 * time.Hour).Add(49 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(expires.Truncate(24 * time.Hour).Add(49 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		err := progress(t.Context())
 		require.Error(t, err)
@@ -384,7 +384,7 @@ func TestDunning(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -420,7 +420,7 @@ func TestDunning(t *testing.T) {
 		require.Equal(t, intents.StatusInFlight, retry.Status, "the held read is the retry's own")
 		require.NotNil(t, retry.ExpiresAt)
 		// Its window, the case's, ends while the read is held.
-		advanceTo(a.world, retry.ExpiresAt.Add(time.Second))
+		a.clock.advanceTo(retry.ExpiresAt.Add(time.Second))
 		hold.Release()
 		require.Eventually(t, func() bool {
 			status := retryStatus(a, retry.ID)
@@ -484,7 +484,7 @@ func TestDunning(t *testing.T) {
 			return err == nil && strings.Contains(string(row.ResultEvidence), "fenced_outcomes")
 		}, 20*time.Second, 20*time.Millisecond, "the stalled run finishes")
 		// Its next run meets the hold: it waits on it, tried once, unsent.
-		advanceTo(a.world, retry.NextAttemptAt)
+		a.clock.advanceTo(retry.NextAttemptAt)
 		require.Eventually(t, func() bool {
 			driveOperations(t, fleet)
 			row, err := runner.Store.Get(ctx, retry.ID)
@@ -501,7 +501,7 @@ func TestDunning(t *testing.T) {
 		// expires, never claimed again, and nothing reaches NMI.
 		require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 		mutations, charges := len(p.core.Calls()), len(p.charges())
-		advanceTo(a.world, retry.ExpiresAt.Add(time.Hour))
+		a.clock.advanceTo(retry.ExpiresAt.Add(time.Hour))
 		setControl(t, a.world, "rebills_held", false, a.alpha.MerchantID())
 		require.Eventually(t, func() bool {
 			driveOperations(t, fleet)
@@ -531,7 +531,7 @@ func skippedNMIRenewal(t *testing.T, a *authorityWorld, p *nmiJournal, sub *bill
 	t.Helper()
 	due := *sub.CurrentPeriodEndsAt
 	p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-	a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+	a.clock.advanceTo(due.Add(25 * time.Hour))
 	fleet := hostFleet(t, a.world)
 	fleet.PeriodicJobs().Clear()
 	require.NoError(t, a.engine.Start(t.Context()))

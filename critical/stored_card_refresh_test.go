@@ -208,9 +208,8 @@ func startVaultFleet(t *testing.T, v *vaultCards) *river.Client[pgx.Tx] {
 // operationsIdle reports no provider operation running or queued to run: each
 // woken attempt has recorded its outcome. One snoozing is waiting, not working.
 // River keeps a wake inserted at a time already past scheduled until its
-// leader's scheduler releases it on a tick of its own; a scenario's clock runs
-// behind the wall, so its wakes are such ones. Each is released here, so no
-// tick runs it later on a clock the scenario has moved since.
+// leader's scheduler releases it on a tick of its own. Each is released here,
+// so no tick runs it later on a clock the scenario has moved since.
 func operationsIdle(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 	t.Helper()
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation").States(rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(200))
@@ -219,13 +218,13 @@ func operationsIdle(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 	for _, job := range jobs.Jobs {
 		switch {
 		case job.State == rivertype.JobStateScheduled:
-			if job.ScheduledAt.After(time.Now()) {
+			if job.ScheduledAt.After(riverNow(fleet)) {
 				continue
 			}
 			_, err := fleet.JobRetry(t.Context(), job.ID)
 			require.NoError(t, err)
 			idle = false
-		case !jobAsleep(job):
+		case !jobAsleep(fleet, job):
 			idle = false
 		}
 	}
@@ -239,7 +238,7 @@ func driveOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation").States(rivertype.JobStateScheduled, rivertype.JobStateRetryable, rivertype.JobStateAvailable).First(200))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
-		if !jobWaits(job) {
+		if !jobWaits(fleet, job) {
 			continue
 		}
 		_, err := fleet.JobRetry(t.Context(), job.ID)
@@ -262,7 +261,7 @@ func expiredRenewal(t *testing.T, v *vaultCards, reissue btReissue) (billing.Pay
 		v.vendor.reissue(old, reissue)
 	}
 	v.journal.core.SetDecline("1111", "223")
-	v.clock.Advance(sub.CurrentPeriodEndsAt.Sub(v.clock.Now()))
+	v.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	return method, sub, fleet, old
 }
@@ -357,7 +356,7 @@ func TestStoredCardRefresh(t *testing.T) {
 
 		// An unarmed vault's declined card asks its customer.
 		v.journal.core.SetDecline("1881", "223")
-		v.clock.Advance(declined.CurrentPeriodEndsAt.Sub(v.clock.Now()))
+		v.clock.advanceTo(*declined.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, declined.ID, "awaiting_method")
 		require.Eventually(t, func() bool { return refreshJobsDeclinedDone(t, fleet) }, 20*time.Second, 20*time.Millisecond)
@@ -414,7 +413,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		// Throttling ends. The card was never marked checked, so the next
 		// day's look asks again before its renewal.
 		v.vendor.setThrottle(false)
-		v.clock.Advance(sub.CurrentPeriodEndsAt.Sub(v.clock.Now()) + time.Minute)
+		v.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool { return len(v.vendor.updaterAsked()) == 1 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, 5, v.vendor.throttledCalls())
@@ -436,14 +435,14 @@ func TestStoredCardRefresh(t *testing.T) {
 		_, err = v.pool.Exec(t.Context(), `INSERT INTO `+checks+` (merchant_id, payment_method_id, due_at)
 			SELECT merchant_id, id, '-infinity' FROM `+pm+` WHERE id <> $1`, uuid.UUID(card.ID))
 		require.NoError(t, err)
-		v.clock.Advance(sub.CurrentPeriodEndsAt.Add(-13 * 24 * time.Hour).Sub(v.clock.Now()))
+		v.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-13 * 24 * time.Hour))
 		checkAhead(t, v, fleet, 1)
 	})
 
 	t.Run("OR-J12-S11/psp-held-card-declined-as-expired-asks-the-customer", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		p.core.SetDecline("4242", "expired_card")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "awaiting_method")

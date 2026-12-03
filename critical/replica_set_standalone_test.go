@@ -203,9 +203,7 @@ func besideStandalone(t *testing.T) (*authorityWorld, *nmiJournal, *billing.Subs
 	t.Helper()
 	awayFromTheHour()
 	docs := standaloneDocs{}
-	a, p := newNMIWorldWithAuth(t, hostAuthAside(t), func(w *world) {
-		w.clock.Advance(time.Now().Add(-7*24*time.Hour - 10*time.Minute).Sub(w.clock.Now()))
-	}, declaredFromYAML(t, docs))
+	a, p := newNMIWorldWithAuth(t, hostAuthAside(t), behindWall(7*24*time.Hour+10*time.Minute, "the standalone server bills on the wall clock"), declaredFromYAML(t, docs))
 	sub := nmiEngineMembershipOn(t, a, p, 7*24)
 	set := newReplicaSet(t, a.world, 2, nil)
 	set.mount(t, openrails.Routes{Auth: a.auth.Authenticator()})
@@ -271,7 +269,7 @@ func TestReplicaSetWithStandalone(t *testing.T) {
 		// whichever runs it.
 		due := *sub.CurrentPeriodEndsAt
 		require.Zero(t, vaultSales(p))
-		advanceTo(a.world, time.Now())
+		a.clock.advanceTo(time.Now())
 		require.True(t, a.clock.Now().After(due))
 		passOnEveryReplica(t, set)
 		require.Eventually(t, func() bool {
@@ -346,7 +344,7 @@ func TestReplicaSetWithStandalone(t *testing.T) {
 		}
 
 		// The renewal due by every clock is not charged.
-		advanceTo(a.world, time.Now())
+		a.clock.advanceTo(time.Now())
 		require.True(t, a.clock.Now().After(*sub.CurrentPeriodEndsAt))
 		passOnEveryReplica(t, set)
 		require.Never(t, func() bool { return vaultSales(p) > 0 }, 5*time.Second, 100*time.Millisecond, "no renewal is charged")

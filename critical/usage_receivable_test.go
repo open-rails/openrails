@@ -93,7 +93,7 @@ func TestUsageReceivable(t *testing.T) {
 	})
 	t.Run("OR-J40-S22/units-owed-equal-the-receivable-after-every-path", func(t *testing.T) {
 		t.Run("invoiced", func(t *testing.T) {
-			a, _, customer := usageBillingWorld(t, true, anHourEarlier)
+			a, _, customer := usageBillingWorldAt(t, true, 11*time.Hour)
 			w := a.world
 			oneUsage(t, a.alpha, usageInput(customer, "every-path", 1))
 			a.clock.Advance(time.Second)
@@ -312,7 +312,7 @@ func TestUsageReceivable(t *testing.T) {
 // beyond the balance at the period's end: each is an owed accrual of its own
 // naming the usage invoice, which bills each on the line its accrual names.
 func usageLinesAreTheOwedLog(t *testing.T) {
-	a, _, customer := usageBillingWorld(t, true, anHourEarlier)
+	a, _, customer := usageBillingWorldAt(t, true, 11*time.Hour)
 	w := a.world
 	priceMeter(t, a.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3_000_000, DivideBy: 1}})
 	storage := billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
@@ -345,6 +345,7 @@ func usageLinesAreTheOwedLog(t *testing.T) {
 func lateUsageBilledNextOnce(t *testing.T) {
 	a, _, customer := usageBillingWorld(t, true)
 	w := a.world
+	start := a.clock.Now()
 	oneUsage(t, a.alpha, usageInput(customer, "before-the-bill", 3))
 	fleet := quietFleet(t, w)
 	postUsageMonth(t, w, fleet)
@@ -354,7 +355,7 @@ func lateUsageBilledNextOnce(t *testing.T) {
 	// Usage of the billed period, settled late, reaches the threshold: the
 	// check bills it at once on the next period's invoice.
 	late := usageInput(customer, "after-the-bill", 1)
-	late.OccurredAt = time.Date(2026, 9, 24, 13, 0, 0, 0, time.UTC)
+	late.OccurredAt = start.Add(time.Hour)
 	oneUsage(t, a.alpha, late)
 	runUsageDue(t, fleet)
 	runUsageDue(t, fleet)
@@ -395,13 +396,9 @@ func chargebackInvoice(t *testing.T, a *authorityWorld, customer billing.Custome
 	return out
 }
 
-// anHourEarlier starts a usage billing world at 11:00 on the 24th: a running
-// charge of 12 h 10 s stops before the bill date.
-func anHourEarlier(w *world) { w.clock.Advance(-time.Hour) }
-
 // toBillDate moves the clock just past the bill date, the 25th, when the
 // period's invoice is issued.
-func toBillDate(w *world) { advanceTo(w, time.Date(2026, 9, 25, 0, 0, 10, 0, time.UTC)) }
+func toBillDate(w *world) { w.clock.advanceTo(billDate(w.clock.Now()).Add(10 * time.Second)) }
 
 // usageInvoiceTotalling is the customer's usage invoice of total, with its lines.
 func usageInvoiceTotalling(t *testing.T, a *authorityWorld, customer billing.CustomerID, total int64) *billing.Invoice {
@@ -442,7 +439,7 @@ func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, bill
 // card pays as $14.33: the change is a credit lot of $0.009.
 func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
 	t.Helper()
-	a, p, customer := usageBillingWorld(t, false, anHourEarlier)
+	a, p, customer := usageBillingWorldAt(t, false, 11*time.Hour)
 	oneUsage(t, a.alpha, usageInput(customer, "surplus", 1))
 	a.clock.Advance(time.Second)
 	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "surplus", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})

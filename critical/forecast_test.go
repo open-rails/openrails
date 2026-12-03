@@ -116,7 +116,7 @@ func dunToEnd(t *testing.T, n *nmiEnds, fleet *river.Client[pgx.Tx]) {
 		}
 		require.NotNil(t, cur.Dunning, "status %s", cur.Status)
 		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.Advance(cur.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
+		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool {
@@ -182,14 +182,14 @@ func TestForecast(t *testing.T) {
 		renewal := buyNMIEngine(t, a, p, a.aliceToken, "forecast-renewal", "1111")
 
 		p.core.SetDecline("1111", "222")
-		a.clock.Advance(wait.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(wait.CurrentPeriodEndsAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
 		subscriptionState(t, a, wait.ID, "awaiting_method")
 		p.core.SetDecline("1111", "")
 
 		p.core.SetDecline("2222", "202")
-		a.clock.Advance(retry.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(retry.CurrentPeriodEndsAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
 		declined := subscriptionState(t, a, retry.ID, "past_due")
@@ -208,7 +208,7 @@ func TestForecast(t *testing.T) {
 		}
 		at = at.Add(time.Hour)
 		require.True(t, at.Before(retry.CurrentPeriodEndsAt.Add(72*time.Hour)), "the retry's case is still open")
-		a.clock.Advance(at.Sub(a.clock.Now()))
+		a.clock.advanceTo(at)
 
 		before, writes := ledgerFootprint(t, a), providerWrites(p, n.schedule)
 		f, err := invoke[*billing.Forecast](t.Context(), a.alpha, "GetForecast", billing.ForecastParams{})
@@ -320,14 +320,14 @@ func newPendingWorld(t *testing.T) *pendingWorld {
 	w.fleet = startFleet(t, a.world)
 	vault := p.core.Schedule(*w.schedule.RailSubscriptionID).Vault
 	p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-	a.clock.Advance(w.schedule.CurrentPeriodEndsAt.Add(25 * time.Hour).Sub(a.clock.Now()))
+	a.clock.advanceTo(w.schedule.CurrentPeriodEndsAt.Add(25 * time.Hour))
 	require.NotEmpty(t, p.core.RunDue())
 	require.NoError(t, p.persist(t.Context()))
 	runRegistered(t, w.fleet, "openrails.billing_pass", 1)
 	declined := subscriptionState(t, a, w.schedule.ID, "past_due")
 	require.NotNil(t, declined.Dunning.NextRetryAt)
 	if declined.Dunning.NextRetryAt.After(a.clock.Now()) {
-		a.clock.Advance(declined.Dunning.NextRetryAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(declined.Dunning.NextRetryAt.Add(time.Minute))
 	}
 	runRegistered(t, w.fleet, "openrails.billing_pass", 1)
 	settleOperations(t, w.fleet)

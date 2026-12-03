@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -61,7 +60,7 @@ func TestUsageSeries(t *testing.T) {
 		}
 		next := day.AddDate(0, 0, 1)
 		w := newWorld(t)
-		w.clock.Advance(next.Add(time.Hour).Sub(w.clock.Now()))
+		w.clock.advanceTo(next.Add(time.Hour))
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		// 01:30 before the clocks fall back and 01:30 after, an hour apart.
@@ -131,13 +130,9 @@ func TestUsageSeries(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S78/usage-older-than-its-raw-events-stays-in-the-series-and-by-invoker-is-refused", func(t *testing.T) {
-		// The world runs 120 days behind the event store's clock, so the raw
-		// events' TTL, 7 days from ingestion, has passed when the world
-		// catches up.
-		w := newWorld(t, func(w *world) {
-			w.clock = clockwork.NewFakeClockAt(time.Now().UTC().Add(-120 * 24 * time.Hour))
-			w.deps.Clock = w.clock
-		})
+		// The raw events' TTL, 7 days from their ingestion at the business
+		// clock, has passed on ClickHouse's own clock when the world catches up.
+		w := newWorld(t, behindWall(120*24*time.Hour, "ClickHouse expires raw events on its own clock"))
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		used := w.clock.Now().UTC()

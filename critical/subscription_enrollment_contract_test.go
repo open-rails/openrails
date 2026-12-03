@@ -19,7 +19,7 @@ import (
 
 func TestEnrollmentContracts(t *testing.T) {
 	t.Run("OR-J13-S02/concurrent-signup-key-creates-one-membership-and-charge", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "concurrent-member", DisplayName: "Concurrent member", Entitlements: []string{"concurrent:member"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
@@ -140,7 +140,7 @@ func TestEnrollmentContracts(t *testing.T) {
 					}
 				})
 				require.NoError(t, p.persist(t.Context()))
-				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+				a.clock.advanceTo(due.Add(25 * time.Hour))
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				var observed *billing.Subscription

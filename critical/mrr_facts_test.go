@@ -89,7 +89,7 @@ func cancelCountsAtItsEnd(t *testing.T) {
 	// are gone from that instant.
 	a.clock.Advance(time.Hour)
 	customerCancel(t, a, sub.ID)
-	a.clock.Advance(end.Sub(a.clock.Now()) + time.Hour)
+	a.clock.advanceTo(end.Add(time.Hour))
 	require.Zero(t, mrrThrough(t, a, "mrr", a.clock.Now()), "the end counts with no job")
 	require.Zero(t, mrrThrough(t, a, "subscribers", a.clock.Now()))
 	require.EqualValues(t, dailyTenMRR, mrrThrough(t, a, "mrr", end), "MRR holds until the end")
@@ -130,7 +130,7 @@ func addOnTurnsChurnIntoContraction(t *testing.T) {
 
 	// The end passes with nothing run: she stays a customer, at the add-on,
 	// and the plan's end is contraction, not churn.
-	a.clock.Advance(end.Sub(a.clock.Now()) + time.Hour)
+	a.clock.advanceTo(end.Add(time.Hour))
 	require.EqualValues(t, weeklyMRR, mrrThrough(t, a, "mrr", a.clock.Now()), "the end counts with no job")
 	require.EqualValues(t, 1, mrrThrough(t, a, "subscribers", a.clock.Now()))
 	window := &billing.MetricsRange{From: began.Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Format(time.RFC3339)}
@@ -388,7 +388,7 @@ func nothingWrittenAtAnEnd(t *testing.T) {
 	require.Equal(t, "cancel decided user", written[len(written)-1])
 
 	fleet := startFleet(t, a.world)
-	a.clock.Advance(end.Sub(a.clock.Now()) + time.Hour)
+	a.clock.advanceTo(end.Add(time.Hour))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Equal(t, written, mrrLog(t, a.world, mid, sub.ID.UUID()), "nothing is written at the end")
 	require.Zero(t, ahead())

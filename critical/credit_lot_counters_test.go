@@ -266,7 +266,7 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 }
 
 func expiredLotReversalView(t *testing.T) {
-	s := newCreditShop(t, func(w *world) { w.clock.Advance(-48 * time.Hour) })
+	s := newCreditShop(t)
 	w := s.a.world
 	payment, lot := s.buy(t, s.pack(t, "expiring-pack", 55_000_000, 50_000_000, 1), 50_000_000, "expiring-pack")
 	w.clock.Advance(26 * time.Hour)

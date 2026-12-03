@@ -245,7 +245,7 @@ func TestCCBillRecovery(t *testing.T) {
 	t.Run("OR-J56-S04/ccbill-datalink-history-names-prices-and-reasons-read-back-to-the-earliest-start-waiting", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000401", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-19", option: "0000000402", amount: 19_000_000, days: 30}, ccbillOption{key: "option-19-quarterly", option: "0000000403", amount: 19_000_000, days: 90},
 			ccbillOption{key: "option-23", option: "0000000404", amount: 23_000_000, days: 30})
@@ -304,8 +304,7 @@ func TestCCBillRecovery(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		// Its own account: DataLink's hour is the account's.
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000501", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000502", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
@@ -391,8 +390,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000601", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000602", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
@@ -468,6 +466,7 @@ func TestCCBillRecovery(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		a := ccbillWebhookWorld(t, func(w *world) {
 			declareCCBill(w, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 			// Lifecycle repairs need full writes: the merchant's refresh then
 			// reads its unverified rows too.
@@ -512,7 +511,7 @@ func TestCCBillRecovery(t *testing.T) {
 	t.Run("OR-J56-S09/an-unknown-start-bounds-no-history-read-which-goes-back-until-datalinks-history-ends", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-19", option: "0000000901", amount: 19_000_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000902", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)

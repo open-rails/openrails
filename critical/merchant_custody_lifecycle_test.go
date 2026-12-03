@@ -492,7 +492,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
-			a.clock.Advance(due.Sub(a.clock.Now()))
+			a.clock.advanceTo(due)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 			require.Eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

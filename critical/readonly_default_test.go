@@ -238,7 +238,7 @@ func TestReadonlyDefault(t *testing.T) {
 	})
 	t.Run("OR-J06-S92/a-stripe-write-that-names-no-merchant-is-refused-before-the-wire", func(t *testing.T) {
 		w := newWorld(t, fullWrites)
-		stripe := stripemock.NewUnstarted(stripemock.Options{})
+		stripe := stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now})
 		factory := stripeapi.NewWiredFactory(stripe, controls.View{DB: worldDB(t, w)})
 		name := strings.ReplaceAll(uuid.NewString(), "-", "")
 		key := "sk_test_acct_" + name

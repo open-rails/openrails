@@ -42,7 +42,7 @@ type solanaWorld struct {
 // from a reading of the clock it took a query earlier: a clock moved in
 // between leaves the sleeper armed past the new time.
 type timerSeam struct {
-	*clockwork.FakeClock
+	*businessClock
 	mu    sync.Mutex
 	armed time.Time
 	held  *heldArming
@@ -59,7 +59,7 @@ func (c *timerSeam) NewTimer(d time.Duration) clockwork.Timer {
 		close(held.arrived)
 		<-held.release
 	}
-	return c.FakeClock.NewTimer(d)
+	return c.businessClock.NewTimer(d)
 }
 
 // holdArming parks the next sleeper's arming, once none has armed for half a
@@ -263,12 +263,10 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 		require.NoError(t, s.node.Authority(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint), 123))
 	}
 	s.authorityWorld = newAuthorityWorld(t, func(w *world) {
-		// Keep every simulated renewal in the real database's past: its money
-		// schema independently rejects future provider receipts.
-		w.clock.Advance(-30 * 24 * time.Hour)
-		w.clock.Advance(w.clock.Now().Truncate(time.Second).Sub(w.clock.Now()))
+		// The chain dates a block to the second.
+		w.clock.advanceTo(w.clock.Now().Truncate(time.Second).Add(time.Second))
 		s.node.SetClock(w.clock.Now)
-		s.timers = &timerSeam{FakeClock: w.clock}
+		s.timers = &timerSeam{businessClock: w.clock}
 		w.deps.Clock = s.timers
 		w.posture = "full"
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
@@ -626,7 +624,7 @@ func TestSolanaContracts(t *testing.T) {
 		_, sub := s.subscribe(t)
 		due := *sub.CurrentPeriodEndsAt
 		// The period's pull is due its margin after the period end.
-		s.clock.Advance(due.Add(time.Minute).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(time.Minute))
 		queue := hostFleet(t, s.world)
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		defer gate.unblock()
@@ -722,7 +720,7 @@ func TestSolanaContracts(t *testing.T) {
 			s.confirm(t, invoice, paid.Items[0].TransactionID)
 		}
 		due := *sub.CurrentPeriodEndsAt
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		fleet := startFleet(t, s.world)
 		// Two wakes of the period's pull run at once.
 		for _, job := range operationJobs(t, fleet) {
@@ -796,7 +794,7 @@ func TestSolanaContracts(t *testing.T) {
 				s.wire.mu.Lock()
 				s.wire.failure = fault
 				s.wire.mu.Unlock()
-				s.clock.Advance(sub.CurrentPeriodEndsAt.Add(pullMargin).Sub(s.clock.Now()))
+				s.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(pullMargin))
 				before := s.wire.sends()
 				fleet := startFleet(t, s.world)
 				wakeOperations(t, fleet)

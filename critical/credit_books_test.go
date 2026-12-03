@@ -48,11 +48,10 @@ func newCreditShop(t *testing.T, configure ...func(*world)) *creditShop {
 	return &creditShop{a: a, p: p, customer: billing.CustomerID(uuid.MustParse(a.alice.ID))}
 }
 
-// newPostingShop is a credit shop whose usage is billed as it settles,
-// its clock a week back.
+// newPostingShop is a credit shop whose usage is billed as it settles.
 func newPostingShop(t *testing.T) *creditShop {
 	t.Helper()
-	return newCreditShop(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
+	return newCreditShop(t)
 }
 
 // pack is a product granting credits for a price.
@@ -175,9 +174,7 @@ func packReleasesAtItsRate(t *testing.T) {
 
 // A lapsed pack's unreleased money is breakage.
 func creditBreakage(t *testing.T) {
-	// Begun in the past: the 49 hours it moves on end before now, where a
-	// payment may be taken.
-	s := newCreditShop(t, func(w *world) { w.clock.Advance(-50 * time.Hour) })
+	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, 10_000_000, 1), 10_000_000, "pack-11")
 	s.spend(t, 1_000_000, "before-the-lapse")

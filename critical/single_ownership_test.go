@@ -26,13 +26,10 @@ import (
 // settlement delivers what is still free and refunds the rest.
 
 // ownershipWorld is a Stripe payment world whose purchases are not rate
-// limited, with Stripe's webhooks and the intent workers running. Its clock
-// starts two days back, so a payment after a scenario's advance is never in
-// the database's future.
+// limited, with Stripe's webhooks and the intent workers running.
 func ownershipWorld(t *testing.T) (*authorityWorld, *providerLedger) {
 	t.Helper()
 	a, p := newPaymentWorld(t, func(w *world) {
-		w.clock.Advance(-2 * 24 * time.Hour)
 		w.cfg.RateLimits.Purchase = &billing.RateLimit{}
 	})
 	passlessFleet(t, a.world)

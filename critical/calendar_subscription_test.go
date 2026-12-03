@@ -19,8 +19,16 @@ import (
 
 func TestCalendarSubscription(t *testing.T) {
 	t.Run("OR-J14-S07/calendar-anchor-survives-short-month-restart-and-archive", func(t *testing.T) {
-		anchor := time.Date(2025, time.January, 31, 12, 34, 56, 0, time.UTC)
-		a, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(anchor.Sub(w.clock.Now())) })
+		// Bought on the next 31 January: February is short, March and April
+		// are not.
+		var anchor time.Time
+		a, provider := newPaymentWorld(t, func(w *world) {
+			anchor = nextDate(w.clock, time.January, 31).Add(12*time.Hour + 34*time.Minute + 56*time.Second)
+			w.clock.advanceTo(anchor)
+		})
+		february := time.Date(anchor.Year(), time.March, 0, 12, 34, 56, 0, time.UTC)
+		march := time.Date(anchor.Year(), time.March, 31, 12, 34, 56, 0, time.UTC)
+		april := time.Date(anchor.Year(), time.April, 30, 12, 34, 56, 0, time.UTC)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "calendar", DisplayName: "Monthly membership", Entitlements: []string{"calendar:paid"}})
 		require.NoError(t, err)
 		for _, invalid := range []billing.CreatePriceParams{
@@ -82,7 +90,7 @@ products:
 		subID := *invoice.Lines[0].SubscriptionID
 		sub, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 		require.NoError(t, err)
-		require.Equal(t, time.Date(2025, 2, 28, 12, 34, 56, 0, time.UTC), *sub.CurrentPeriodEndsAt)
+		require.Equal(t, february, *sub.CurrentPeriodEndsAt)
 
 		status, raw = a.request(t, http.MethodGet, "/v1/me/agreements", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -114,12 +122,11 @@ products:
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalMonths: ptr(2)}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) - time.Microsecond)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-time.Microsecond))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Len(t, provider.effects(t), 1, "no early calendar charge")
 		a.clock.Advance(time.Microsecond)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		march := time.Date(2025, 3, 31, 12, 34, 56, 0, time.UTC)
 		require.Eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 			return err == nil && s.CurrentPeriodEndsAt.Equal(march)
@@ -127,7 +134,7 @@ products:
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Len(t, provider.effects(t), 2, "duplicate due workers collect one calendar period")
 
-		// A restart after February must recover the 31st, not repeat 28 elapsed days.
+		// A restart after February must recover the 31st, not repeat February's elapsed days.
 		require.NoError(t, fleet.Stop(context.Background()))
 		require.NoError(t, a.engine.Close(context.Background()))
 		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
@@ -135,7 +142,7 @@ products:
 		a.alpha, err = declaredMerchant(a.engine, "alpha")
 		require.NoError(t, err)
 		fleet = quietFleet(t, a.world)
-		a.clock.Advance(march.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(march.Add(time.Hour))
 		provider.core.SetDecline("4242", "insufficient_funds")
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		var declined *billing.Subscription
@@ -148,9 +155,8 @@ products:
 		require.Equal(t, march, *declined.CurrentPeriodEndsAt)
 		require.Len(t, provider.effects(t), 2, "a declined calendar renewal charges nothing")
 		provider.core.SetDecline("4242", "")
-		a.clock.Advance(declined.Dunning.NextRetryAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*declined.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		april := time.Date(2025, 4, 30, 12, 34, 56, 0, time.UTC)
 		require.Eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 			return err == nil && s.CurrentPeriodStartsAt.Equal(march) && s.CurrentPeriodEndsAt.Equal(april)

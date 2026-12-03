@@ -93,7 +93,7 @@ func TestSolanaPulls(t *testing.T) {
 		require.NotEmpty(t, operationJobs(t, fleet), "enrollment schedules the next period's pull with its own wake")
 		settleOperations(t, fleet)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Sub(s.clock.Now()))
+		s.clock.advanceTo(due)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
 		require.Equal(t, sends, s.wire.sends(), "at the period end the chain's clock may not have reached it: the pull waits its margin")
@@ -113,7 +113,7 @@ func TestSolanaPulls(t *testing.T) {
 		s.node.SetClock(func() time.Time { return s.clock.Now().Add(-90 * time.Second) })
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		sends := s.wire.sends()
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the pull is sent on time and the chain refuses it")
@@ -139,7 +139,7 @@ func TestSolanaPulls(t *testing.T) {
 		sends := s.wire.sends()
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return s.wire.count("getLatestBlockhash") > 0 }, 20*time.Second, 20*time.Millisecond, "the due pull must actually be attempted")
 		settleOperations(t, fleet)
@@ -179,7 +179,7 @@ func TestSolanaPulls(t *testing.T) {
 		// never lands.
 		s.node.Drop(1)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
 		// The cluster moves past the last block height that could include it.
@@ -219,7 +219,7 @@ func TestSolanaPulls(t *testing.T) {
 		settleOperations(t, fleet)
 		s.node.WithholdFinality(1)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		landedAt := s.clock.Now()
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
@@ -251,7 +251,7 @@ func TestSolanaPulls(t *testing.T) {
 		settleOperations(t, fleet)
 		s.node.WithholdFinality(1)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
 		pull := s.wire.lastSignature()
@@ -309,7 +309,7 @@ func TestSolanaPulls(t *testing.T) {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			due := *current.CurrentPeriodEndsAt
-			s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+			s.clock.advanceTo(due.Add(pullMargin))
 			wakeOperations(t, fleet)
 			require.Eventually(t, func() bool {
 				renewed, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -344,7 +344,7 @@ func TestSolanaPulls(t *testing.T) {
 		require.Equal(t, derived.String(), pda)
 
 		due := *sub.CurrentPeriodEndsAt
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		sends := s.wire.sends()
 		fleet := startFleet(t, s.world)
 		// Two wakes of the period's pull run at once.
@@ -379,7 +379,7 @@ func TestSolanaPulls(t *testing.T) {
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 		sends := s.wire.sends()
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
 		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
 		require.Eventually(t, func() bool {

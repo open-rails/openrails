@@ -238,7 +238,7 @@ func TestBookAccess(t *testing.T) {
 	t.Run("OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		_, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-19", option: "0000000601", amount: 19_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
 		// Eve signed up at 19.00 a month and canceled at CCBill, keeping her

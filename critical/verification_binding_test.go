@@ -179,7 +179,7 @@ func TestVerificationBinding(t *testing.T) {
 		// never heard of the subscription.
 		old.RenewSubscription(remote, true)
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+remote)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 49*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
@@ -204,7 +204,7 @@ func TestVerificationBinding(t *testing.T) {
 		// The owning account really ended the subscription, but the deployment
 		// has not enabled destructive convergence.
 		old.CancelSubscription(remote)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 49*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 		// The flag commits while the fleet and its listener are stopped. The
 		// next billing pass recovers the durable row even though it missed NOTIFY.
 		database, err := producerDB(a.pool, a.schema)
@@ -336,7 +336,7 @@ func TestVerificationBinding(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		renewal := p.core.RenewSchedule(*sub.RailSubscriptionID, true)
 		require.True(t, renewal.At.Equal(due), "NMI bills the renewal at the period's end, not %s", renewal.At)
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		// A pull reads in links, a run each, and each run reads the switch
 		// as it starts. The run of the link holding the renewal reads it on,
 		// then the operator turns it off while that run reads NMI's
@@ -442,9 +442,7 @@ func nmiAccountsWorld(t *testing.T) (*authorityWorld, *nmiAccounts) {
 	t.Helper()
 	accounts := &nmiAccounts{cores: map[string]*nmimock.Mock{}}
 	a := newAuthorityWorld(t, func(w *world) {
-		w.clock.Advance(-30 * 24 * time.Hour)
-		now := w.clock.Now()
-		w.clock.Advance(now.Truncate(24 * time.Hour).Sub(now))
+		w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC))
 		for _, key := range []string{"nmi-old-key", "nmi-new-key"} {
 			accounts.cores[key] = nmimock.NewUnstarted(nmimock.Options{Clock: w.clock.Now})
 		}

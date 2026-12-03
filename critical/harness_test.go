@@ -25,7 +25,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -38,7 +37,7 @@ import (
 type world struct {
 	pool   *pgxpool.Pool
 	schema string
-	clock  *clockwork.FakeClock
+	clock  *businessClock
 	engine *openrails.Engine
 	alpha  *openrails.Client
 	beta   *openrails.Client
@@ -100,7 +99,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	pool, err := pgxpool.NewWithConfig(t.Context(), pc)
 	require.NoError(t, err)
 	require.NoError(t, pool.Ping(t.Context()))
-	w := &world{pool: pool, schema: criticalSchema(), clock: clockwork.NewFakeClockAt(time.Now().UTC()), posture: "readonly"}
+	w := &world{pool: pool, schema: criticalSchema(), clock: newBusinessClock(t), posture: "readonly"}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

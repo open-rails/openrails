@@ -41,7 +41,7 @@ func TestCheckoutFailures(t *testing.T) {
 	good := stripemock.Card{Brand: "visa", Last4: "4242"}
 
 	t.Run("OR-J45-S18/a-customer-who-fails-then-pays-is-friction-one-who-gives-up-is-lost", func(t *testing.T) {
-		a, p := newPaymentWorld(t, behindCloudflare, atNoon)
+		a, p := newPaymentWorld(t, behindCloudflare, futureNoon)
 		_, price := publicSale(t, a, "checkout-outcomes", 9_990_000, nil)
 		start := a.clock.Now()
 		carol := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
@@ -89,7 +89,7 @@ func TestCheckoutFailures(t *testing.T) {
 	})
 
 	t.Run("OR-J45-S19/a-burst-of-cards-on-one-account-from-many-networks-is-card-testing-kept-out-of-the-customer-figures", func(t *testing.T) {
-		a, p := newPaymentWorld(t, behindCloudflare, atNoon)
+		a, p := newPaymentWorld(t, behindCloudflare, futureNoon)
 		_, price := publicSale(t, a, "card-testing", 1_000_000, nil)
 		start := a.clock.Now()
 

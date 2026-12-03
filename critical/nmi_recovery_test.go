@@ -55,11 +55,9 @@ func newNMIWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config), conf
 	t.Helper()
 	var p *nmiJournal
 	a := newAuthorityWorldWithAuth(t, configureAuth, func(w *world) {
-		w.clock.Advance(-30 * 24 * time.Hour)
 		// NMI schedules carry a calendar date, so start this weekly contract
 		// at UTC midnight and keep its literal seven-day period unambiguous.
-		now := w.clock.Now()
-		w.clock.Advance(now.Truncate(24 * time.Hour).Sub(now))
+		w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC))
 		p = &nmiJournal{core: nmimock.NewUnstarted(nmimock.Options{Clock: w.clock.Now}), pool: w.pool, schema: "nmi_" + strings.ReplaceAll(uuid.NewString(), "-", "")}
 		_, err := p.pool.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{p.schema}.Sanitize()+"; CREATE TABLE "+pgx.Identifier{p.schema, "transactions"}.Sanitize()+" (id text PRIMARY KEY, cents bigint NOT NULL, refunded bigint NOT NULL, voided boolean NOT NULL DEFAULT false)")
 		require.NoError(t, err)
@@ -556,7 +554,7 @@ func TestNMIRecovery(t *testing.T) {
 		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		nmiRenewalReadback(t, a, p, sub)
@@ -586,7 +584,7 @@ func TestNMIRecovery(t *testing.T) {
 				} else {
 					p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Hidden = true })
 				}
-				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+				a.clock.advanceTo(due.Add(25 * time.Hour))
 				// Only the billing pass runs: a provider pull on start would record
 				// the revealed charge itself.
 				fleet := quietFleet(t, a.world)
@@ -628,7 +626,7 @@ func TestNMIRecovery(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		// The verifier read the unverified renewal: NMI holds nothing and moved
@@ -665,7 +663,7 @@ func TestNMIRecovery(t *testing.T) {
 				}
 				require.NoError(t, p.persist(t.Context()))
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+				a.clock.advanceTo(due.Add(25 * time.Hour))
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == profile }, 20*time.Second, 20*time.Millisecond)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
@@ -692,7 +690,7 @@ func TestNMIRecovery(t *testing.T) {
 				sale := p.core.AddSale(nmimock.Sale{Vault: schedule.Vault, OrderID: "external-renewal", Amount: "10.00", At: due.Add(time.Hour)})
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 				require.NoError(t, p.persist(t.Context()))
-				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+				a.clock.advanceTo(due.Add(25 * time.Hour))
 
 				read := func(path string) {
 					t.Helper()
@@ -733,7 +731,7 @@ func TestNMIRecovery(t *testing.T) {
 		armDestructive(t, a, true)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.DeleteSchedule(*sub.RailSubscriptionID)
-		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "canceled")
@@ -762,7 +760,7 @@ func TestRecordedRenewals(t *testing.T) {
 		renewal := p.core.AddScheduleSale(schedule, due)
 		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = next })
 		require.NoError(t, p.persist(t.Context()))
-		advanceTo(a.world, due.Add(2*time.Hour))
+		a.clock.advanceTo(due.Add(2 * time.Hour))
 		readHistory(t, verifier, mid, psp)
 
 		renewed := readStateOf(t, a, sub.ID)
@@ -810,7 +808,7 @@ func TestRecordedRenewals(t *testing.T) {
 		renewal := p.core.AddScheduleSale(schedule, due)
 		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = next })
 		require.NoError(t, p.persist(t.Context()))
-		advanceTo(a.world, due.Add(25*time.Hour))
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 
 		// A pull's backfill records NMI's renewal as a payment and leaves the
 		// period to the renewal path, which has not run.

@@ -26,9 +26,7 @@ import (
 func TestPSPReadQueue(t *testing.T) {
 	t.Run("OR-J15-S124/verifications-and-a-catch-up-read-fifty-nmi-schedules-to-two-requests", func(t *testing.T) {
 		const members = 120
-		// A month further back, so the gap's renewals are dated in the
-		// database's past.
-		a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newNMIWorld(t)
 		offsets := make([]time.Duration, members)
 		for i := range offsets {
 			offsets[i] = time.Duration(1+i%5) * 24 * time.Hour
@@ -41,7 +39,7 @@ func TestPSPReadQueue(t *testing.T) {
 
 		// NMI renews every member; past its deadline the due pass asks NMI
 		// about each, and the PSP's job reads them.
-		a.clock.Advance(last.Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(last.Add(25 * time.Hour))
 		p.core.RunDue()
 		require.NoError(t, p.persist(t.Context()))
 		before := p.core.Reads()
@@ -61,7 +59,7 @@ func TestPSPReadQueue(t *testing.T) {
 		cancel()
 		connected := cfgMerchant(a.cfg, "alpha")
 		disconnectPSP(t, a, "nmi")
-		a.clock.Advance(last.Add(720*time.Hour + 25*time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(last.Add(720*time.Hour + 25*time.Hour))
 		p.core.RunDue()
 		require.NoError(t, p.persist(t.Context()))
 		restartAlpha(t, a, connected)
@@ -96,7 +94,7 @@ func TestPSPReadQueue(t *testing.T) {
 		unreadable := p.core.RenewSchedule(b.schedules[0], true)
 		p.core.EditSale(unreadable.TransactionID, func(s *nmimock.Sale) { s.Currency = "ZZZ" })
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[0].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
 			reads, failed := verificationRead(t, a, b.subs[0])
@@ -113,7 +111,7 @@ func TestPSPReadQueue(t *testing.T) {
 		p.core.RenewSchedule(b.schedules[1], true)
 		p.core.RenewSchedule(b.schedules[2], true)
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[2].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[2].Add(25 * time.Hour))
 		restartAlpha(t, a, connected)
 
 		// The catch-up reads its whole gap once and ends: the failing row's
@@ -146,7 +144,7 @@ func TestPSPReadQueue(t *testing.T) {
 		unreadable := p.core.RenewSchedule(b.schedules[0], true)
 		p.core.EditSale(unreadable.TransactionID, func(s *nmimock.Sale) { s.Currency = "ZZZ" })
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[0].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
 			reads, _ := verificationRead(t, a, b.subs[0])
@@ -161,7 +159,7 @@ func TestPSPReadQueue(t *testing.T) {
 		embedded.Graph(a.engine).Runtime.Verifier.Close()
 		p.core.RenewSchedule(b.schedules[1], true)
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[1].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[1].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		renewedThrough(t, a, b.subs[1], b.dues[1].Add(720*time.Hour))
 	})
@@ -212,7 +210,7 @@ func TestPSPReadRows(t *testing.T) {
 		// a person's Read now fails and waits out its backoff.
 		c.p.core.RenewSchedule(m.schedule, true)
 		require.NoError(t, c.p.persist(t.Context()))
-		advanceTo(c.a.world, m.end.Add(25*time.Hour))
+		c.a.clock.advanceTo(m.end.Add(25 * time.Hour))
 		refuseScheduleReads(c.p.core)
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
@@ -331,7 +329,7 @@ func readsAsleep(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 		States(rivertype.JobStateScheduled, rivertype.JobStateAvailable, rivertype.JobStateRetryable).First(200))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
-		if jobWaits(job) && time.Until(job.ScheduledAt) > time.Minute {
+		if jobWaits(fleet, job) && job.ScheduledAt.Sub(riverNow(fleet)) > time.Minute {
 			return true
 		}
 	}

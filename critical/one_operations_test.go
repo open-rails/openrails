@@ -293,7 +293,7 @@ func TestOneOperationsTable(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -329,10 +329,7 @@ func TestOneOperationsTable(t *testing.T) {
 	})
 
 	t.Run("OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) {
-			w.clock.Advance(-100 * 24 * time.Hour)
-			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
-		})
+		a, p := newPaymentWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
 		fleet := passlessFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		_, abandonedPrice := soleProduct(t, a, "abandoned-page", 5_000_000, nil, nil)
@@ -372,7 +369,7 @@ func TestOneOperationsTable(t *testing.T) {
 	})
 
 	t.Run("OR-J29-S80/a-ccbill-page-is-kept-past-90-days-and-a-late-sale-on-it-settles", func(t *testing.T) {
-		a, _, lines, page := ccbillMembership(t, func(w *world) { w.clock.Advance(-100 * 24 * time.Hour) })
+		a, _, lines, page := ccbillMembership(t)
 		fleet := passlessFleet(t, a.world)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines})
 		require.Equal(t, http.StatusCreated, status, string(raw))

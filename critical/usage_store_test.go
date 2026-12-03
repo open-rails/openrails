@@ -453,7 +453,7 @@ func TestUsageStore(t *testing.T) {
 		// New York's month ends: its day and month are not the period.
 		local := w.clock.Now().In(ny)
 		midnight := time.Date(local.Year(), local.Month()+1, 1, 0, 0, 0, 0, ny)
-		advanceTo(w, midnight.Add(time.Minute))
+		w.clock.advanceTo(midnight.Add(time.Minute))
 		postDays(t, fleet)
 		require.Empty(t, usageDeductions(t, w.alpha, customer), "New York's midnight posts nothing")
 		nextMonth(w)
@@ -488,7 +488,7 @@ func TestUsageStore(t *testing.T) {
 		// 19:00 UTC, the same UTC day.
 		now := a.clock.Now().In(kolkata)
 		evening := time.Date(now.Year(), now.Month()+1, 10, 23, 30, 0, 0, kolkata)
-		a.clock.Advance(evening.Sub(a.clock.Now()))
+		a.clock.advanceTo(evening)
 		stream := newStream()
 		settleUsage(t, a.alphaRemote, stream, numbered(1, usageInput(alice, "late-evening", 2))...)
 		a.clock.Advance(time.Hour)
@@ -882,7 +882,7 @@ products:
 			require.NoError(t, err)
 		}
 		zone("America/New_York")
-		a.clock.Advance(next.Add(time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(next.Add(time.Hour))
 		usageMeter(t, a.alpha, 100)
 		customer, _ := fundedCustomer(t, a.world)
 		// Its first and 25th hours, an hour between, and the next day's first.

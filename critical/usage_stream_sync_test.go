@@ -436,7 +436,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
 		customer, _ := fundedCustomer(t, w)
 		boundary := w.clock.Now().Truncate(time.Second).Add(time.Second + 500*time.Millisecond)
-		w.clock.Advance(boundary.Sub(w.clock.Now()))
+		w.clock.advanceTo(boundary)
 		_, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
 		require.NoError(t, err)
 		w.clock.Advance(2 * time.Second)

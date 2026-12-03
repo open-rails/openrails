@@ -120,7 +120,7 @@ func TestUnresolvedRouting(t *testing.T) {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		for _, job := range jobs.Jobs {
-			if jobWaits(job) {
+			if jobWaits(fleet, job) {
 				_, err = fleet.JobRetry(t.Context(), job.ID)
 				require.NoError(t, err)
 			}

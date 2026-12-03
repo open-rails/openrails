@@ -91,7 +91,7 @@ func TestUsageRecovery(t *testing.T) {
 			lot, lapse := lapsing(t, w, customer, 100)
 			stream := newStream()
 			settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "before", 70))...)
-			advanceTo(w, lapse.Add(10*time.Minute))
+			w.clock.advanceTo(lapse.Add(10 * time.Minute))
 			settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "after", 50))...)
 			fleet := quietFleet(t, w)
 			require.False(t, runPass(t, fleet))
@@ -115,7 +115,7 @@ func TestUsageRecovery(t *testing.T) {
 			require.NoError(t, err)
 			stream := newStream()
 			settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "before", 50))...)
-			advanceTo(w, lapse.Add(10*time.Minute))
+			w.clock.advanceTo(lapse.Add(10 * time.Minute))
 			settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "after", 40))...)
 			fleet := quietFleet(t, w)
 			require.False(t, runPass(t, fleet))
@@ -135,7 +135,7 @@ func TestUsageRecovery(t *testing.T) {
 		require.NoError(t, err)
 		// One sync after the lapse, before any look expired the lot, carries
 		// usage from either side of it.
-		advanceTo(w, lapse.Add(30*time.Minute))
+		w.clock.advanceTo(lapse.Add(30 * time.Minute))
 		before := usageInput(customer, "before", 60)
 		before.OccurredAt = lapse.Add(-30 * time.Minute)
 		after := usageInput(customer, "after", 25)
@@ -181,7 +181,7 @@ func TestUsageRecovery(t *testing.T) {
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "before", 30))...)
-		advanceTo(w, lapse.Add(10*time.Minute))
+		w.clock.advanceTo(lapse.Add(10 * time.Minute))
 		fleet := quietFleet(t, w)
 		// The process forgets the merchant's configuration, as one that has
 		// not read it since it started: the look reads it first, inside its

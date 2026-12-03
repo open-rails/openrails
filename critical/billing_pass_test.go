@@ -48,11 +48,12 @@ func runPass(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 	t.Helper()
 	failed := runOnce(t, fleet, billingPass{})
 	dueWorkDone(t, fleet)
-	// River runs accepted operations on wall time; business time is the test's.
+	// The accepted operations run now, not at River's next scheduler tick or
+	// retry; each worker checks its eligibility at the business clock.
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
 	for _, op := range jobs.Jobs {
-		if jobWaits(op) {
+		if jobWaits(fleet, op) {
 			_, err = fleet.JobRetry(t.Context(), op.ID)
 			require.NoError(t, err)
 		}
@@ -182,8 +183,6 @@ func reported(t *testing.T, w *world, job int64) bool {
 // nextHour is the top of the UTC hour after at: the next pass.
 func nextHour(at time.Time) time.Time { return at.UTC().Truncate(time.Hour).Add(time.Hour) }
 
-func advanceTo(w *world, at time.Time) { w.clock.Advance(at.Sub(w.clock.Now())) }
-
 func entitled(t *testing.T, client *openrails.Client, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
 	access, err := client.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
@@ -242,7 +241,7 @@ func TestBillingPass(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, entitled(t, a.alpha, customer, "membership:paid"))
 		charges := len(p.effects(t))
-		advanceTo(a.world, due)
+		a.clock.advanceTo(due)
 		runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 2)
 		require.Len(t, p.effects(t), charges, "a canceled subscription is not charged")
 		for _, w := range windows("grace") {
@@ -273,10 +272,10 @@ func TestBillingPass(t *testing.T) {
 		require.True(t, grace.EndsAt.After(renewing), "grace %s outlasts the renewing pass %s", grace.EndsAt, renewing)
 		t.Logf("due %s, grace ends %s, renewing pass %s", due.Format(time.RFC3339), grace.EndsAt.Format(time.RFC3339), renewing.Format(time.RFC3339))
 		for _, at := range []time.Time{due, due.Add(time.Minute), renewing.Add(-time.Second)} {
-			advanceTo(a.world, at)
+			a.clock.advanceTo(at)
 			require.True(t, entitled(t, a.alpha, customer, "membership:paid"), "access at %s, before the pass", at)
 		}
-		advanceTo(a.world, renewing)
+		a.clock.advanceTo(renewing)
 		require.False(t, runPass(t, fleet))
 		renewalSettled(t, a, p, sub, due)
 		require.True(t, entitled(t, a.alpha, customer, "membership:paid"))
@@ -289,14 +288,14 @@ func TestBillingPass(t *testing.T) {
 		// NMI skipped the period: a day on the due pass unverifies the
 		// renewal, the verifier reads the skip and OpenRails collects it.
 		missed := due.Add(24*time.Hour + 20*time.Minute)
-		advanceTo(a.world, missed)
+		a.clock.advanceTo(missed)
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
-		advanceTo(a.world, nextHour(missed))
+		a.clock.advanceTo(nextHour(missed))
 		require.False(t, runPass(t, fleet), "the due pass asks NMI about the overdue renewal")
 		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
 			"the verifier hands the skipped period to collection")
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "access holds while the retry waits")
-		advanceTo(a.world, nextHour(a.clock.Now()))
+		a.clock.advanceTo(nextHour(a.clock.Now()))
 		require.False(t, runPass(t, fleet), "the next pass queues the retry")
 		nmiRenewalReadback(t, a, p, sub)
 		require.Equal(t, missed.Format(time.DateOnly), a.clock.Now().Format(time.DateOnly), "collected the day it was found")
@@ -313,12 +312,12 @@ func TestBillingPass(t *testing.T) {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 			return lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining
 		}
-		advanceTo(w, midnight.Add(-time.Second))
+		w.clock.advanceTo(midnight.Add(-time.Second))
 		require.Zero(t, lotExpired(t, w.alpha, lots[0].ID))
 		require.EqualValues(t, 1000, remaining(), "the lot is spendable before it lapses")
 		// Until its expiry posts, the lapsed lot is in the balance: the 00:00
 		// pass books it.
-		advanceTo(w, midnight)
+		w.clock.advanceTo(midnight)
 		require.EqualValues(t, 1000, remaining())
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lots[0].ID), "the 00:00 pass books the lapse")
@@ -337,10 +336,10 @@ func TestBillingPass(t *testing.T) {
 		invoice := oneUsageInvoice(t, a, customer)
 		require.NotNil(t, invoice.Usage)
 		graceEnds := invoice.Usage.DueAt.Add(24 * time.Hour)
-		advanceTo(a.world, graceEnds.Add(-time.Minute))
+		a.clock.advanceTo(graceEnds.Add(-time.Minute))
 		require.False(t, runPass(t, fleet))
 		require.False(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "inside its grace")
-		advanceTo(a.world, nextHour(graceEnds))
+		a.clock.advanceTo(nextHour(graceEnds))
 		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "delinquent once its grace ends, read from the invoice")
 		require.Empty(t, eventsOf(t, a.alpha, "delinquency.entered"))
 		require.False(t, runPass(t, fleet))
@@ -358,11 +357,11 @@ func TestBillingPass(t *testing.T) {
 		_, price := publicSale(t, a, "tidied-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
 		expires := invoice.ExpiresAt
-		advanceTo(a.world, expires.Add(time.Minute))
+		a.clock.advanceTo(expires.Add(time.Minute))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "past-expiry"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"checkout_session_not_payable"`, "past its expiry an invoice is not payable, pass or no pass")
-		advanceTo(a.world, nextHour(expires))
+		a.clock.advanceTo(nextHour(expires))
 		require.False(t, runPass(t, fleet))
 		expired, err := a.alphaRemote.Checkouts().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
@@ -380,7 +379,7 @@ func TestBillingPass(t *testing.T) {
 		for i := range 201 {
 			expires = openPurchase(t, a, price.ID, i+1).ExpiresAt
 		}
-		advanceTo(a.world, nextHour(expires))
+		a.clock.advanceTo(nextHour(expires))
 		require.False(t, runPass(t, fleet))
 		require.Zero(t, openCheckoutSessions(t, a.world), "one pass expires the whole backlog")
 		require.Empty(t, p.effects(t))
@@ -390,7 +389,7 @@ func TestBillingPass(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "overlapped-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(invoice.ExpiresAt))
+		a.clock.advanceTo(nextHour(invoice.ExpiresAt))
 		// The first pass reaches the invoice and waits on it.
 		holder, unlock := holdCheckoutSession(t, a.world, invoice.ID)
 		defer unlock()
@@ -414,7 +413,7 @@ func TestBillingPass(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "raced-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(invoice.ExpiresAt))
+		a.clock.advanceTo(nextHour(invoice.ExpiresAt))
 		holder, unlock := holdCheckoutSession(t, a.world, invoice.ID)
 		defer unlock()
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
@@ -442,7 +441,7 @@ func TestBillingPass(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "after-a-crash", 9_990_000, nil)
 		purchase := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(purchase.ExpiresAt))
+		a.clock.advanceTo(nextHour(purchase.ExpiresAt))
 		// A pass whose process was killed stays running in River.
 		dead, err := fleet.Insert(t.Context(), billingPass{}, &river.InsertOpts{ScheduledAt: time.Now().Add(time.Hour)})
 		require.NoError(t, err)
@@ -477,7 +476,7 @@ func TestBillingPass(t *testing.T) {
 		// The pass at the hour fails partway: credit expiry cannot post.
 		restore := storageFault(t, a.world, a.schema, "balance_transactions", "NEW.type = 'expire'")
 		first := nextHour(due)
-		advanceTo(a.world, first)
+		a.clock.advanceTo(first)
 		require.True(t, runPass(t, fleet), "a scan that fails fails the pass")
 		renewalSettled(t, a, p, sub, due)
 		require.Zero(t, lotExpired(t, a.alpha, lots[0].ID))
@@ -487,7 +486,7 @@ func TestBillingPass(t *testing.T) {
 		require.Equal(t, invoice.ID.String(), tidied.Events[0].Subject.ID)
 		restore()
 		// The next hour's pass never runs; the one after takes what is due.
-		advanceTo(a.world, first.Add(2*time.Hour))
+		a.clock.advanceTo(first.Add(2 * time.Hour))
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 1000, lotExpired(t, a.alpha, lots[0].ID))
 		renewalSettled(t, a, p, sub, due)
@@ -507,10 +506,10 @@ func TestBillingPass(t *testing.T) {
 		fleet := quietFleet(t, w)
 		require.Eventually(t, func() bool { return progress(t.Context()) == nil }, 20*time.Second, 50*time.Millisecond, "a fresh leader")
 		restore := storageFault(t, w, w.schema, "balance_transactions", "NEW.type = 'expire'")
-		advanceTo(w, nextHour(lapse))
+		w.clock.advanceTo(nextHour(lapse))
 		require.True(t, runPass(t, fleet))
 		require.NoError(t, progress(t.Context()), "an hour late is not a day overdue")
-		advanceTo(w, nextHour(lapse.Truncate(24*time.Hour).Add(48*time.Hour)))
+		w.clock.advanceTo(nextHour(lapse.Truncate(24 * time.Hour).Add(48 * time.Hour)))
 		require.True(t, runPass(t, fleet))
 		err = progress(t.Context())
 		require.Error(t, err)
@@ -535,11 +534,11 @@ func TestBillingPass(t *testing.T) {
 			require.NoError(t, err)
 		}
 		sends := s.wire.sends()
-		advanceTo(s.world, due.Add(30*time.Minute))
+		s.clock.advanceTo(due.Add(30 * time.Minute))
 		require.False(t, runPass(t, fleet))
 		require.Empty(t, operationJobs(t, fleet), "a wake less than an hour late is not taken as lost")
 		require.Equal(t, sends, s.wire.sends())
-		advanceTo(s.world, due.Add(90*time.Minute))
+		s.clock.advanceTo(due.Add(90 * time.Minute))
 		landedAt := s.clock.Now()
 		require.False(t, runPass(t, fleet))
 		s.renewed(t, sub, landedAt.Add(168*time.Hour))

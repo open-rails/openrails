@@ -514,7 +514,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		p.responseGate = gate
 		p.mu.Unlock()
 		defer gate.unblock()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {

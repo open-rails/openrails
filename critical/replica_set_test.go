@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
@@ -154,7 +153,7 @@ func TestReplicaSet(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		set := newReplicaSet(t, a.world, 3, nil)
 		set.start(t, true)
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
 		renewalSettled(t, a, p, sub, due)
 	})
@@ -165,7 +164,7 @@ func TestReplicaSet(t *testing.T) {
 		bought := stripeWritesByKey(p.core)
 		set := newReplicaSet(t, a.world, 3, nil)
 		set.start(t, true)
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
 		operations := set.jobs(t, "openrails.provider_operation")
 		require.NotEmpty(t, operations, "the renewal is a provider operation")
@@ -240,7 +239,7 @@ func TestReplicaSet(t *testing.T) {
 
 		charged := len(p.effects(t))
 		writes := len(p.core.Mutations(""))
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
 		require.Len(t, p.effects(t), charged, "no renewal is charged")
 		require.Len(t, p.core.Mutations(""), writes, "and nothing is written to Stripe")
@@ -252,7 +251,7 @@ func TestReplicaSet(t *testing.T) {
 		_, open = replicaFinding(t, a.world, a.alpha.MerchantID())
 		require.False(t, open, "resolved once they agree")
 		require.False(t, posture(a.alpha.MerchantID()).ReadOnly())
-		advanceTo(a.world, nextHour(a.clock.Now()))
+		a.clock.advanceTo(nextHour(a.clock.Now()))
 		set.replicas = set.replicas[:1]
 		passOnEveryReplica(t, set)
 		renewalSettled(t, a, p, sub, due)
@@ -276,14 +275,14 @@ func TestReplicaSet(t *testing.T) {
 			require.Equal(t, "critical", severity)
 		}
 		charged := len(p.effects(t))
-		advanceTo(a.world, nextHour(due))
+		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
 		require.Len(t, p.effects(t), charged, "no renewal is charged")
 	})
 
 	t.Run("OR-J04-S110/replicas-whose-clocks-differ-by-five-minutes-never-take-each-others-live-claim", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		ahead := clockwork.NewFakeClockAt(a.clock.Now().Add(5 * time.Minute))
+		ahead := newBusinessClock(t, a.clock.Now().Add(5*time.Minute))
 		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Clock = ahead })
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
@@ -340,12 +339,12 @@ func TestReplicaSet(t *testing.T) {
 			set.settle(t, "openrails.billing_pass", "openrails.merchant_due", "openrails.provider_operation")
 		}
 		missed := due.Add(24*time.Hour + 20*time.Minute)
-		advanceTo(a.world, missed)
-		advanceTo(a.world, nextHour(missed))
+		a.clock.advanceTo(missed)
+		a.clock.advanceTo(nextHour(missed))
 		fire()
 		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
 			"NMI is asked about the overdue renewal once and its skip handed to collection")
-		advanceTo(a.world, nextHour(a.clock.Now()))
+		a.clock.advanceTo(nextHour(a.clock.Now()))
 		fire()
 		nmiRenewalReadback(t, a, p, sub)
 	})
@@ -535,8 +534,7 @@ func TestWithoutLeases(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		ccbillRebills(t, w, dataLink, []time.Time{w.clock.Now().Truncate(time.Second).Add(-3 * time.Hour)})
 		// A sandbox account's DataLink is not paced: a paced refresh queued
 		// while it was is left with nothing to read.

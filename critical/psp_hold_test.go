@@ -205,7 +205,7 @@ func TestPSPHolds(t *testing.T) {
 		// The operator adds the key in Vault, announcing nothing: its release
 		// runs the read without anyone queuing it.
 		h.putPSP(t, true)
-		advanceTo(c.a.world, c.a.clock.Now().Add(time.Minute))
+		c.a.clock.Advance(time.Minute)
 		require.Eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", id) == 1
 		}, 30*time.Second, 50*time.Millisecond, "the key wakes the read, which takes the price from NMI's plan")

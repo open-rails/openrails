@@ -270,8 +270,7 @@ func TestProviderTime(t *testing.T) {
 	})
 
 	t.Run("OR-J28-S12/an-nmi-chargeback-of-a-sale-120-days-old-is-applied", func(t *testing.T) {
-		// The sale is made 120 days before the world's present.
-		a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-120 * 24 * time.Hour) })
+		a, p := newNMIWorld(t)
 		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
 		receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
@@ -497,7 +496,7 @@ func TestProviderTime(t *testing.T) {
 	t.Run("OR-J38-S44/a-ccbill-refresh-reads-datalink-a-day-at-a-time-and-loses-nothing", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		now := w.clock.Now().Truncate(time.Second)
 		// Nine members, each rebilled once, over nine days at drifting
 		// times of day.
@@ -548,8 +547,7 @@ func TestProviderTime(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		// Its own account: DataLink's hour is the account's, kept in Redis.
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		now := w.clock.Now().Truncate(time.Second)
 		times := []time.Time{now.Add(-50 * time.Hour), now.Add(-27 * time.Hour), now.Add(-3 * time.Hour)}
 		members, _ := ccbillRebills(t, w, dataLink, times)
@@ -591,7 +589,6 @@ func TestProviderTime(t *testing.T) {
 
 	t.Run("OR-J38-S46/a-live-ccbill-import-reads-a-day-an-hour-and-resumes-each-time", func(t *testing.T) {
 		iw := bootImportWorld(t, "ccbill")
-		iw.ccbill.SetClock(iw.clock.Now)
 		now := iw.clock.Now().Truncate(time.Second)
 		var txns []string
 		for i, at := range []time.Time{now.Add(-70 * time.Hour), now.Add(-40 * time.Hour), now.Add(-2 * time.Hour)} {
@@ -642,12 +639,12 @@ func TestProviderTime(t *testing.T) {
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		w := newWorld(t, func(w *world) {
 			declareCCBillAccount(w, account, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.posture = "full"
 		})
 		// Lifecycle repairs are armed: what keeps the paid period is the
 		// cancellation's meaning, not a held write.
 		armWorldDestructive(t, w, true)
-		dataLink.SetClock(w.clock.Now)
 		now := w.clock.Now().Truncate(time.Second)
 		customer, sub, paid := importCCBillMember(t, w, "0223344556600000777", now.Add(10*24*time.Hour))
 		start := paid.Add(-720 * time.Hour)
@@ -679,10 +676,10 @@ func TestProviderTime(t *testing.T) {
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		w := newWorld(t, func(w *world) {
 			declareCCBillAccount(w, account, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.posture = "full"
 		})
 		armWorldDestructive(t, w, true)
-		dataLink.SetClock(w.clock.Now)
 		now := w.clock.Now().Truncate(time.Second)
 		customer, sub, lapsed := importCCBillMember(t, w, "0223344556600000778", now.Add(-3*24*time.Hour))
 		// CCBill rebilled the member and the member then canceled: neither
@@ -716,12 +713,10 @@ func TestProviderTime(t *testing.T) {
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		w := newWorld(t, func(w *world) {
 			declareCCBillAccount(w, account, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.posture = "full"
-			// The world runs a day behind the wall clock.
-			w.clock.Advance(-24 * time.Hour)
 		})
 		armWorldDestructive(t, w, true)
-		dataLink.SetClock(w.clock.Now)
 		// The member's paid time ends an hour ahead.
 		customer, sub, due := importCCBillMember(t, w, "0223344556600000779", w.clock.Now().Truncate(time.Second).Add(time.Hour))
 		// CCBill rebilled the member when due, and the member canceled ten

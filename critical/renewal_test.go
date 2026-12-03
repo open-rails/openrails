@@ -45,16 +45,16 @@ func runRegistered(t *testing.T, fleet *river.Client[pgx.Tx], kind string, copie
 	for _, event := range finished {
 		require.Equal(t, river.EventKindJobCompleted, event.Kind, "%s: %+v", kind, event.Job.Errors)
 	}
-	// River uses wall time while business time is advanced independently. Make
-	// newly accepted work available through River's host API; worker admission
-	// still checks its own persisted eligibility at the controlled clock. A
-	// pass queues each merchant's due work as its own job: it runs first.
+	// A pass queues each merchant's due work as its own job: it runs first.
+	// The operations it accepted then run now rather than at River's next
+	// scheduler tick or retry; each worker still checks its own eligibility at
+	// the business clock.
 	if kind == "openrails.billing_pass" {
 		dueWorkDone(t, fleet)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		for _, job := range jobs.Jobs {
-			if jobWaits(job) {
+			if jobWaits(fleet, job) {
 				_, err = fleet.JobRetry(t.Context(), job.ID)
 				require.NoError(t, err)
 			}
@@ -104,7 +104,7 @@ func TestRenewal(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		p.core.DropSaleResponses(1)
 		p.core.HideSales(1)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
@@ -126,7 +126,7 @@ func TestRenewal(t *testing.T) {
 			{4 * time.Hour, 2 * time.Hour},
 			{24 * time.Hour, 2 * time.Hour},
 		} {
-			a.clock.Advance(submitted.Add(tc.age).Sub(a.clock.Now()))
+			a.clock.advanceTo(submitted.Add(tc.age))
 			var row gen.BillingProviderIntent
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
@@ -146,7 +146,7 @@ func TestRenewal(t *testing.T) {
 	})
 	t.Run("OR-J14-S15/late-renewal-submission-starts-with-handler-verification-backoff", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t, suspendHeld)
-		advanceTo(a.world, *sub.CurrentPeriodEndsAt)
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		rt := embedded.Graph(a.engine).Runtime
 		var row gen.BillingProviderIntent
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -183,7 +183,7 @@ func TestRenewal(t *testing.T) {
 	})
 	t.Run("OR-J14-S01/before-boundary-workers-cannot-admit-renewal", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) - time.Microsecond)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-time.Microsecond))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -197,7 +197,7 @@ func TestRenewal(t *testing.T) {
 	t.Run("OR-J14-S02/two-due-workers-settle-one-period", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
@@ -216,7 +216,7 @@ func TestRenewal(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		require.NoError(t, a.engine.Close(context.Background()))
-		a.clock.Advance(due.Sub(a.clock.Now()) + 2*time.Hour)
+		a.clock.advanceTo(due.Add(2 * time.Hour))
 		var err error
 		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
@@ -231,7 +231,7 @@ func TestRenewal(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		hold := p.core.Hold(func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/v1/payment_intents" }, stripemock.HoldRequest)
 		defer hold.Release()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {

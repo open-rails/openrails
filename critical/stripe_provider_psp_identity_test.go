@@ -59,7 +59,7 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 		}
 	})
 	rt := embedded.Graph(w.engine).Runtime
-	wire := stripeMoneyClassWire{live: stripemock.NewUnstarted(stripemock.Options{}), test: stripemock.NewUnstarted(stripemock.Options{})}
+	wire := stripeMoneyClassWire{live: stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now}), test: stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now})}
 	rt.StripeClients = stripeapi.NewWiredFactory(wire, rt.Posture())
 	fleet := engineFleet(t, w, w.engine)
 

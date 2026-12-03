@@ -186,7 +186,7 @@ func lapseOnTheDraft(t *testing.T) {
 		Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 	require.NoError(t, err)
 	lapsing := grants[0]
-	advanceTo(w, lapse.Add(30*time.Minute))
+	w.clock.advanceTo(lapse.Add(30 * time.Minute))
 	before := usageInput(customer, "before", 60)
 	before.OccurredAt = lapse.Add(-30 * time.Minute)
 	after := usageInput(customer, "after", 25)
@@ -332,6 +332,7 @@ func lateFallLine(t *testing.T) {
 
 func postpaidCollected(t *testing.T, manual bool) {
 	a, p, customer := usageBillingWorld(t, manual)
+	bill := billDate(a.clock.Now())
 	oneUsage(t, a.alpha, usageInput(customer, "work", 2))
 	fleet := startFleet(t, a.world)
 
@@ -344,9 +345,9 @@ func postpaidCollected(t *testing.T, manual bool) {
 	invoice := invoices[0]
 	require.Equal(t, billing.InvoiceOpen, invoice.Status)
 	require.EqualValues(t, 20_000_000, invoice.Usage.AmountDue)
-	require.Equal(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC), quantity: 2, amount: 20_000_000}},
+	require.Equal(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: bill.AddDate(0, -1, 0), quantity: 2, amount: 20_000_000}},
 		meteredLines(t, invoice))
-	require.True(t, invoice.Usage.PeriodEndsAt.Equal(time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)), "the period ends on the bill date: %s", invoice.Usage.PeriodEndsAt)
+	require.True(t, invoice.Usage.PeriodEndsAt.Equal(bill), "the period ends on the bill date: %s", invoice.Usage.PeriodEndsAt)
 	require.Equal(t, []int64{20_000_000}, invoiceLegs(t, a.alpha, customer, "USD", invoice.ID), "the owed accrual names the invoice")
 
 	runUsageDue(t, fleet)

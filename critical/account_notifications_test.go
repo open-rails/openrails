@@ -256,7 +256,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		require.Empty(t, accountNotices(t, inbox, a.alice.ID), "routine enrollment is not an inbox message")
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -296,7 +296,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		var inbox *notifypg.Store
 		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
@@ -320,7 +320,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 			var inbox *notifypg.Store
 			a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
 			p.core.SetDecline("4242", tc.decline)
-			a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+			a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 			waiting := subscriptionState(t, a, sub.ID, tc.state)
@@ -333,7 +333,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 				enableLifecycleMaintenance(t, a)
 				require.NotNil(t, waiting.Dunning)
 				require.NotNil(t, waiting.Dunning.FinalRetryAt)
-				a.clock.Advance(waiting.Dunning.FinalRetryAt.Sub(a.clock.Now()) + time.Microsecond)
+				a.clock.advanceTo(waiting.Dunning.FinalRetryAt.Add(time.Microsecond))
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 			} else {
 				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
@@ -353,7 +353,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		var inbox *notifypg.Store
 		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -432,7 +432,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 		var inbox *notifypg.Store
 		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
 		p.core.SetDecline("4242", "auth")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool { return len(accountNotices(t, inbox, a.alice.ID)) == 1 }, 20*time.Second, 20*time.Millisecond)
@@ -512,7 +512,7 @@ func TestNoticesFollowState(t *testing.T) {
 		// The card has expired: both renewals decline, the vault has no new
 		// card, and each subscription asks for one.
 		v.journal.core.SetDecline("1111", "223")
-		v.clock.Advance(renewalsDue(subs).Sub(v.clock.Now()))
+		v.clock.advanceTo(renewalsDue(subs))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		for _, sub := range subs {
 			subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
@@ -556,7 +556,7 @@ func TestNoticesFollowState(t *testing.T) {
 			require.NoError(t, err)
 			renewed[i] = *current
 		}
-		v.clock.Advance(renewalsDue(renewed).Sub(v.clock.Now()))
+		v.clock.advanceTo(renewalsDue(renewed))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		for _, sub := range subs {
 			subscriptionState(t, v.authorityWorld, sub.ID, "past_due")
@@ -591,7 +591,7 @@ func TestNoticesFollowState(t *testing.T) {
 		// The renewal declines as expired: its own refresh, queued after the
 		// running one, finds no new card and asks for one, in the case.
 		v.journal.core.SetDecline("1111", "223")
-		v.clock.Advance(sub.CurrentPeriodEndsAt.Sub(v.clock.Now()))
+		v.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
 		require.Eventually(t, func() bool {
@@ -628,7 +628,7 @@ func TestNoticesFollowState(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
 		recipient := notify.Recipient{Audience: notify.AudienceUser, ID: a.alice.ID}
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		waiting := subscriptionState(t, a, sub.ID, "past_due")
@@ -657,7 +657,7 @@ func TestNoticesFollowState(t *testing.T) {
 		require.NoError(t, err)
 
 		// The next retry declines too: the same notice now has one retry fewer.
-		a.clock.Advance(waiting.Dunning.NextRetryAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*waiting.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		var second notify.Item
 		require.Eventually(t, func() bool {
@@ -697,7 +697,7 @@ func TestNoticesFollowState(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT GREATEST(current_period_ends_at, COALESCE(provider_read_at, current_period_ends_at)) + interval '48 hours' FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1",
 			sub.ID.UUID()).Scan(&grace))
 		require.NotNil(t, grace)
-		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
+		a.clock.advanceTo(grace.Add(time.Minute))
 		remote := *sub.RailSubscriptionID
 		read := accounts.accounts["sk_test_old"].core.Hold(func(r *http.Request) bool {
 			return r.Method == http.MethodGet && r.URL.Path == "/v1/subscriptions/"+remote
@@ -763,7 +763,7 @@ func TestNoticesFollowState(t *testing.T) {
 		box.refuse.Store(true)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -816,11 +816,10 @@ func TestNoticesFollowState(t *testing.T) {
 	t.Run("OR-J39-S56/a-failure-two-retries-and-a-recovery-delivered-out-of-order-end-withdrawn", func(t *testing.T) {
 		var inbox *notifypg.Store
 		gate := &noticeGate{}
-		// The case ends days after the renewal came due: keep that in the past.
-		a, p, sub := purchasedMembershipWith(t, 30*24, func(w *world) { w.clock.Advance(-15 * 24 * time.Hour) }, heldInbox(t, &inbox, gate.held))
+		a, p, sub := purchasedMembershipWith(t, 30*24, heldInbox(t, &inbox, gate.held))
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		var waiting *billing.Subscription
 		for failures := 1; failures <= 3; failures++ {
@@ -834,7 +833,7 @@ func TestNoticesFollowState(t *testing.T) {
 					waiting.Dunning.NextRetryAt != nil && waiting.Dunning.NextRetryAt.After(a.clock.Now())
 			}, 20*time.Second, 20*time.Millisecond, "failure %d is counted and its retry scheduled", failures)
 			if failures < 3 {
-				a.clock.Advance(waiting.Dunning.NextRetryAt.Sub(a.clock.Now()))
+				a.clock.advanceTo(*waiting.Dunning.NextRetryAt)
 			}
 		}
 		failed := loggedFacts(t, a.world, "payment_method_failed")
@@ -866,7 +865,7 @@ func TestNoticesFollowState(t *testing.T) {
 		// The next retry is paid: the notice is withdrawn.
 		gate.open()
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(waiting.Dunning.NextRetryAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*waiting.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "active")
 		noticesDelivered(t, a.world)
@@ -877,7 +876,7 @@ func TestNoticesFollowState(t *testing.T) {
 		var box *remoteInbox
 		a, p, sub := purchasedMembershipWith(t, 7*24, httpInbox(t, &box))
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -897,7 +896,7 @@ func TestNoticesFollowState(t *testing.T) {
 
 		b, q, other := purchasedMembershipWith(t, 7*24)
 		q.core.SetDecline("4242", "insufficient_funds")
-		b.clock.Advance(other.CurrentPeriodEndsAt.Sub(b.clock.Now()))
+		b.clock.advanceTo(*other.CurrentPeriodEndsAt)
 		runRegistered(t, startFleet(t, b.world), "openrails.billing_pass", 2)
 		subscriptionState(t, b, other.ID, "past_due")
 		require.Equal(t, 1, noticeCount(t, b, "payment_method_failed"))
@@ -908,11 +907,11 @@ func TestNoticesFollowState(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		waiting := subscriptionState(t, a, sub.ID, "past_due")
-		a.clock.Advance(waiting.Dunning.NextRetryAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*waiting.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		// A decline is recorded before the case advances: wait for the retry
 		// it scheduled, not for the attempt count alone.
@@ -923,7 +922,7 @@ func TestNoticesFollowState(t *testing.T) {
 				waiting.Dunning.NextRetryAt != nil && waiting.Dunning.NextRetryAt.After(a.clock.Now())
 		}, 20*time.Second, 20*time.Millisecond, "the retry declines and the next is scheduled")
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(waiting.Dunning.NextRetryAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*waiting.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "active")
 
@@ -1098,7 +1097,7 @@ func authenticationNoticeClosed(t *testing.T, lost bool) {
 	var inbox *notifypg.Store
 	a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
 	p.core.SetDecline("4242", "auth")
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	var item notify.Item

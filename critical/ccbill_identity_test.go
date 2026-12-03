@@ -397,16 +397,9 @@ func TestCCBillIdentity(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S97/a-second-rebill-past-the-cycles-billing-day-is-an-extra-capture", func(t *testing.T) {
-		// One in the morning UTC, in the past: the cycle fell due the evening
-		// before, so CCBill's next renewal date is a day off the cadence.
-		a := ccbillWebhookWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			at := now.Truncate(24 * time.Hour).Add(time.Hour)
-			if at.After(now) {
-				at = at.Add(-24 * time.Hour)
-			}
-			w.clock.Advance(at.Sub(now))
-		})
+		// One in the morning UTC: the cycle fell due the evening before, so
+		// CCBill's next renewal date is a day off the cadence.
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(time.Hour)) })
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC()
@@ -435,14 +428,7 @@ func TestCCBillIdentity(t *testing.T) {
 	t.Run("OR-J38-S136/a-rebill-at-half-past-one-utc-on-ccbills-own-dates-sets-its-first-terms-and-is-billed", func(t *testing.T) {
 		// Half past one UTC is the evening before in CCBill's Arizona: its
 		// renewal date and the next one are a day behind the charge's UTC day.
-		a := ccbillWebhookWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			at := now.Truncate(24 * time.Hour).Add(90 * time.Minute)
-			if at.After(now) {
-				at = at.Add(-24 * time.Hour)
-			}
-			w.clock.Advance(at.Sub(now))
-		})
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(90 * time.Minute)) })
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		day, ended := now.Truncate(24*time.Hour).Add(-24*time.Hour), now.Add(-2*time.Hour)
@@ -693,14 +679,7 @@ func TestCCBillIdentity(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S48/a-notice-for-a-subscription-openrails-does-not-hold-answers-200-and-a-rebill-retries-until-it-books", func(t *testing.T) {
-		a := ccbillWebhookWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			at := now.Truncate(24 * time.Hour).Add(time.Hour)
-			if at.After(now) {
-				at = at.Add(-24 * time.Hour)
-			}
-			w.clock.Advance(at.Sub(now))
-		})
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(time.Hour)) })
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
@@ -875,9 +854,7 @@ func TestCCBillIdentity(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S43/a-late-sale-on-an-invoice-paid-by-card-is-kept-for-refund", func(t *testing.T) {
-		// A payment is never recorded in the database's future.
 		a, provider := newPaymentWorld(t, func(w *world) {
-			w.clock.Advance(-30 * 24 * time.Hour)
 			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 			m := cfgMerchant(w.cfg, "alpha")
 			m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
@@ -982,9 +959,7 @@ func TestCCBillIdentity(t *testing.T) {
 // or on a CCBill FlexForm: the lines that buy it and the FlexForm's PSP.
 func ccbillMembership(t *testing.T, configure ...func(*world)) (*authorityWorld, *providerLedger, []billing.LineParams, billing.PSPID) {
 	t.Helper()
-	// A payment is never recorded in the database's future.
 	a, provider := newPaymentWorld(t, append([]func(*world){func(w *world) {
-		w.clock.Advance(-30 * 24 * time.Hour)
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
@@ -1056,7 +1031,7 @@ func secondLateSale(t *testing.T, canceled bool) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 	} else {
 		require.False(t, invoice.ExpiresAt.IsZero())
-		advanceTo(a.world, invoice.ExpiresAt.Add(time.Minute))
+		a.clock.advanceTo(invoice.ExpiresAt.Add(time.Minute))
 	}
 	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card"})

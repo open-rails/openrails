@@ -30,14 +30,15 @@ func TestRevenueBases(t *testing.T) {
 }
 
 // The membership (a day, $10.00), a monthly plan ($10.00) and a lifetime
-// purchase ($5.00), all on 15 June 2026 for a merchant keeping its books in
+// purchase ($5.00), all on 15 June for a merchant keeping its books in
 // New York; the membership charged back and the dispute won, $2.00 of the
 // purchase refunded. June's revenue is the membership whole, the plan's 378
 // of 720 hours to New York's 1 July and the purchase less its refund.
 func subscriptionsOnBothBases(t *testing.T) {
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
-	start := time.Date(2026, time.June, 15, 10, 0, 0, 0, time.UTC)
+	start := nextYearly(time.Date(2026, time.June, 15, 10, 0, 0, 0, time.UTC), 1)
+	y := start.Year()
 	m := newDisputedMembership(t, atClock(start), inZone("America/New_York"))
 	a, w := m.a, m.a.world
 	buy(t, a, m.p, "bases-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "bases-monthly", 10_000_000, 1)}}, 10_000_000)
@@ -61,24 +62,24 @@ func subscriptionsOnBothBases(t *testing.T) {
 
 	// The plan's deferred revenue runs off at New York's 1 July (378 of its
 	// 720 hours, dated on 30 June there) and at its end.
-	month := func(y int, mo time.Month) string {
+	month := func(mo time.Month) string {
 		return time.Date(y, mo, 1, 0, 0, 0, 0, york).UTC().Format(time.RFC3339)
 	}
 	ahead := billing.QueryMetricsParams{Measures: []string{"scheduled_revenue"}, By: []string{"time", "account"}, Grain: "month",
-		Range: &billing.MetricsRange{From: "2026-06-20", To: "2026-07-31"}}
-	require.Equal(t, map[string]int64{month(2026, time.June) + "|subscription_revenue": 5_250_000, month(2026, time.July) + "|subscription_revenue": 4_750_000},
+		Range: &billing.MetricsRange{From: isoDay(y, time.June, 20), To: isoDay(y, time.July, 31)}}
+	require.Equal(t, map[string]int64{month(time.June) + "|subscription_revenue": 5_250_000, month(time.July) + "|subscription_revenue": 4_750_000},
 		keyed(t, metricTable(t, a.alpha, ahead), "scheduled_revenue", "time", "account"))
 
 	// The pass after New York's 1 July posts what the waterfall said.
-	july := time.Date(2026, time.July, 1, 0, 0, 0, 0, york)
-	a.clock.Advance(july.Add(2 * time.Hour).Sub(a.clock.Now()))
+	july := time.Date(y, time.July, 1, 0, 0, 0, 0, york)
+	a.clock.advanceTo(july.Add(2 * time.Hour))
 	require.False(t, runPass(t, fleet))
 
-	from, to := time.Date(2026, time.June, 1, 0, 0, 0, 0, york), time.Date(2026, time.August, 1, 0, 0, 0, 0, york)
-	window := &billing.MetricsRange{From: "2026-06-01", To: "2026-07-31"}
+	from, to := time.Date(y, time.June, 1, 0, 0, 0, 0, york), time.Date(y, time.August, 1, 0, 0, 0, 0, york)
+	window := &billing.MetricsRange{From: isoDay(y, time.June, 1), To: isoDay(y, time.July, 31)}
 	revenue := keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"recognized_revenue"}, By: []string{"time", "account"}, Grain: "month", Range: window}),
 		"recognized_revenue", "time", "account")
-	june := month(2026, time.June)
+	june := month(time.June)
 	require.Equal(t, map[string]int64{
 		june + "|subscription_revenue": 15_250_000, june + "|one_time_revenue": 5_000_000, june + "|refunds": -2_000_000,
 	}, revenue, "the membership whole, the plan's June in New York, the purchase less its refund; the chargeback's contra came back")
@@ -101,17 +102,17 @@ func subscriptionsOnBothBases(t *testing.T) {
 	// Deferred revenue as each month ends (the months ahead as of now), each
 	// named by its start: as June ended, the plan's July.
 	balances := keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"time", "account"}, Grain: "month",
-		Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-08-31"}, Filters: map[string][]string{"account": {"deferred_revenue"}}}), "balance", "time", "account")
+		Range: &billing.MetricsRange{From: isoDay(y, time.June, 1), To: isoDay(y, time.August, 31)}, Filters: map[string][]string{"account": {"deferred_revenue"}}}), "balance", "time", "account")
 	require.EqualValues(t, 4_750_000, balances[from.UTC().Format(time.RFC3339)+"|deferred_revenue"])
 	// The months not yet over hold what is deferred now: nothing is
 	// recognised ahead of the clock.
 	require.EqualValues(t, 4_750_000, balances[july.UTC().Format(time.RFC3339)+"|deferred_revenue"])
 	require.EqualValues(t, 4_750_000, balances[to.UTC().Format(time.RFC3339)+"|deferred_revenue"])
-	require.EqualValues(t, 4_750_000, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"), "as New York's June ends")
+	require.EqualValues(t, 4_750_000, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)), "as New York's June ends")
 	now := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, Range: &billing.MetricsRange{Last: "1d"},
 		Filters: map[string][]string{"account": {"deferred_revenue"}, "currency": {"USD"}}}))
 	require.EqualValues(t, 4_750_000, whole(t, now["balance"]))
-	require.Equal(t, map[string]int64{month(2026, time.July) + "|subscription_revenue": 4_750_000},
+	require.Equal(t, map[string]int64{month(time.July) + "|subscription_revenue": 4_750_000},
 		keyed(t, metricTable(t, a.alpha, ahead), "scheduled_revenue", "time", "account"), "the waterfall keeps what is still to post")
 	booksAudited(t, w)
 }
@@ -120,13 +121,13 @@ func subscriptionsOnBothBases(t *testing.T) {
 // usage of $30.00 beyond a balance owed and remitted a day later.
 func creditsAndUsageOnBothBases(t *testing.T) {
 	t.Run("credits", func(t *testing.T) {
-		s := newCreditShop(t, func(w *world) { w.clock.Advance(-50 * time.Hour) })
+		s := newCreditShop(t)
 		a, w := s.a, s.a.world
 		bought := a.clock.Now()
 		s.buy(t, s.pack(t, "bases-pack", 11_000_000, 10_000_000, 1), 10_000_000, "bases-pack")
 		s.spend(t, 1_000_000, "bases-one")
 		// A lot's money is dated when its movements happened.
-		heldAt := time.Now().Add(time.Hour)
+		heldAt := a.clock.Now().Add(time.Hour)
 		held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"},
 			Range:   &billing.MetricsRange{From: bought.Add(-time.Hour).Format(time.RFC3339), To: heldAt.Format(time.RFC3339)},
 			Filters: map[string][]string{"account": {"deferred_revenue_credit"}}}
@@ -135,7 +136,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 
 		a.clock.Advance(49 * time.Hour)
 		expireLapsed(t, s)
-		end := time.Now().Add(2 * time.Hour)
+		end := a.clock.Now().Add(2 * time.Hour)
 		span := &billing.MetricsRange{From: bought.Add(-time.Hour).Format(time.RFC3339), To: end.Format(time.RFC3339)}
 		require.Equal(t, map[string]int64{"usage_revenue": 909_090, "breakage_revenue": 9_090_910}, revenueIn(t, a.alpha, span, "USD"),
 			"the credit spent is usage revenue, the ten lapsed breakage")
@@ -299,7 +300,8 @@ func TestRevenueOnRead(t *testing.T) {
 }
 
 func revenueFiguresPlanByIndex(t *testing.T) {
-	start := time.Date(2026, time.June, 15, 10, 0, 0, 0, time.UTC)
+	start := nextYearly(time.Date(2026, time.June, 15, 10, 0, 0, 0, time.UTC), 1)
+	y := start.Year()
 	s := newCreditShop(t, atClock(start))
 	a, w := s.a, s.a.world
 	buy(t, a, s.p, "s19-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s19-monthly", 10_000_000, 1)}}, 10_000_000)
@@ -325,7 +327,7 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 			}
 			for _, by := range variants {
 				for _, timed := range []bool{false, true} {
-					q := billing.QueryMetricsParams{Measures: []string{name}, By: by, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-07-31"}}
+					q := billing.QueryMetricsParams{Measures: []string{name}, By: by, Range: &billing.MetricsRange{From: isoDay(y, time.June, 1), To: isoDay(y, time.July, 31)}}
 					if measure.Per != "" && !slices.Contains(by, measure.Per) {
 						q.Filters = map[string][]string{measure.Per: {"deferred_revenue"}}
 					}
@@ -366,14 +368,14 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	// ends.
 	a.clock.Advance(10*24*time.Hour + time.Hour)
 	require.False(t, runPass(t, fleet))
-	june := billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "cash"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-30"}}
+	june := billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "cash"}, By: []string{"account"}, Range: &billing.MetricsRange{From: isoDay(y, time.June, 1), To: isoDay(y, time.June, 30)}}
 	sold := billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"product_id"}, Range: june.Range}
-	held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"}, Range: &billing.MetricsRange{From: "2026-06-01", To: "2026-06-25"}}
+	held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"}, Range: &billing.MetricsRange{From: isoDay(y, time.June, 1), To: isoDay(y, time.June, 25)}}
 	read := func(q billing.QueryMetricsParams) []map[string]any { return metricTable(t, a.alpha, q) }
 	heldBefore := read(held)
 	require.NotEmpty(t, keyed(t, heldBefore, "balance", "account"))
 
-	a.clock.Advance(time.Date(2026, time.July, 2, 0, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
+	a.clock.advanceTo(time.Date(y, time.July, 2, 0, 0, 0, 0, time.UTC))
 	require.False(t, runPass(t, fleet))
 	before, soldBefore := read(june), read(sold)
 	require.NotZero(t, keyed(t, before, "recognized_revenue", "account")["subscription_revenue"], "June's share of the plan, recognised as June ended")

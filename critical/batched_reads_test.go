@@ -588,7 +588,7 @@ func TestDailyTransactionsRead(t *testing.T) {
 		}, 2*time.Minute, 100*time.Millisecond, "the bootstrap marks where the daily read begins")
 
 		// NMI renews the member after the read began.
-		advanceTo(c.a.world, c.a.clock.Now().Add(2*time.Hour))
+		c.a.clock.Advance(2 * time.Hour)
 		renewal := c.p.core.AddScheduleSale(m.schedule, c.a.clock.Now().Add(-time.Hour).Truncate(time.Second))
 		require.NoError(t, c.p.persist(t.Context()))
 		searches := len(c.p.core.Searches())

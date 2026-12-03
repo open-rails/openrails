@@ -146,9 +146,8 @@ func newEndpointWorld(t *testing.T) (*solanaWorld, *endpointFront) {
 	s.node.SetSOLBalance(s.payer.PublicKey(), 10_000_000_000)
 	s.node.Fund(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint), 100_000_000)
 	s.authorityWorld = newAuthorityWorld(t, func(w *world) {
-		// Provider receipts must lie in the database's past.
-		w.clock.Advance(-30 * 24 * time.Hour)
-		w.clock.Advance(w.clock.Now().Truncate(time.Second).Sub(w.clock.Now()))
+		// The chain dates a block to the second.
+		w.clock.advanceTo(w.clock.Now().Truncate(time.Second).Add(time.Second))
 		s.node.SetClock(w.clock.Now)
 		w.posture = "full"
 		// The buyer's request limit is not under test.

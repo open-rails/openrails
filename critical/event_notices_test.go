@@ -171,15 +171,15 @@ func eventNoticeJobs(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivert
 }
 
 // noticesSettle runs each waiting notice job now (River schedules a
-// follow-up or retry on its wall clock) until every one has completed and
-// the endpoint accepted want positions.
+// follow-up or retry after a backoff) until every one has completed and the
+// endpoint accepted want positions.
 func noticesSettle(t *testing.T, fleet *river.Client[pgx.Tx], ep *noticeEndpoint, want []int64) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		done := true
 		for _, job := range eventNoticeJobs(t, fleet) {
 			require.NotContains(t, []rivertype.JobState{rivertype.JobStateCancelled, rivertype.JobStateDiscarded}, job.State, "notice job %d: %v", job.ID, job.Errors)
-			if jobWaits(job) {
+			if jobWaits(fleet, job) {
 				_, _ = fleet.JobRetry(t.Context(), job.ID)
 			}
 			done = done && job.State == rivertype.JobStateCompleted

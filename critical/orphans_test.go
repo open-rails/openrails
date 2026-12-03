@@ -210,7 +210,7 @@ func TestOrphans(t *testing.T) {
 		require.Equal(t, billing.FindingStatus("reconcile_required"), f.Status, "within its race no person is asked")
 
 		// Its race over with the sale still unknown, a person is asked.
-		advanceTo(a.world, a.clock.Now().Add(61*time.Minute))
+		a.clock.Advance(61 * time.Minute)
 		settle(t, fleet, kindPlace)
 		f = causeFinding(t, a.alpha, "life.subscription.unknown")
 		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
@@ -251,7 +251,7 @@ func TestOrphans(t *testing.T) {
 
 		// Nothing polls it: hours on, the billing pass's read retry scan and
 		// a wake read nothing.
-		advanceTo(c.a.world, c.a.clock.Now().Add(3*time.Hour))
+		c.a.clock.Advance(3 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Never(t, func() bool { return nmiTraffic(c.p.core) != traffic }, 2*time.Second, 100*time.Millisecond, "nothing reaches NMI")
@@ -499,7 +499,7 @@ func TestOrphanHandOffs(t *testing.T) {
 				return
 			}
 			for _, j := range jobs.Jobs {
-				if jobWaits(j) {
+				if jobWaits(tw.fleet, j) {
 					_, _ = tw.fleet.JobRetry(ctx, j.ID)
 				}
 			}

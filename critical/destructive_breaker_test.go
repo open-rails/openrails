@@ -314,7 +314,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
 
 		// Days on, staff trip the merchant's breaker minutes before it is due.
-		advanceTo(a.world, deleteAt.Add(-10*time.Minute))
+		a.clock.advanceTo(deleteAt.Add(-10 * time.Minute))
 		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(2) })
 		grants := destructiveAccesses(t, a, 3, "tripping-access")
 		for _, g := range grants[:2] {
@@ -336,7 +336,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// Alice's delete comes due while tripped: it waits on the trip.
 		fleet := quietFleet(t, a.world)
-		advanceTo(a.world, deleteAt.Add(time.Minute))
+		a.clock.advanceTo(deleteAt.Add(time.Minute))
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			held := nmiDeletes(t, a.world)
@@ -358,7 +358,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// A day after the trip the recheck of its cause ends it, and the
 		// delete runs once.
-		advanceTo(a.world, hold.OpenedAt.Add(24*time.Hour))
+		a.clock.advanceTo(hold.OpenedAt.Add(24 * time.Hour))
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
 		require.Eventually(t, func() bool {
 			return !p.core.ScheduleLive(schedule)
@@ -384,7 +384,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		// Its hour rolls back under quota, then its day all but a minute: it
 		// still holds, and refuses the revoke.
 		for _, at := range []time.Time{hold.OpenedAt.Add(61 * time.Minute), release.Add(-time.Minute)} {
-			advanceTo(a.world, at)
+			a.clock.advanceTo(at)
 			requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
 			require.Nil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
 			require.Nil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
@@ -392,7 +392,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// A day after the trip the next action is admitted, and the trip ends
 		// at its release with no person.
-		advanceTo(a.world, release)
+		a.clock.advanceTo(release)
 		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]))
 		require.NotNil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
 		ended := listHold(t, a.alpha, hold.ID)

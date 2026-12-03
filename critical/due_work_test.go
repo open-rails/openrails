@@ -116,7 +116,7 @@ func TestDueWork(t *testing.T) {
 			}
 			return total
 		}
-		a.clock.Advance(due.Add(59 * time.Minute).Sub(a.clock.Now()))
+		a.clock.advanceTo(due.Add(59 * time.Minute))
 		require.Empty(t, renewals(), "inside its deadline a renewal is neither attempted nor missed")
 		require.Zero(t, missed())
 		a.clock.Advance(2 * time.Minute)
@@ -147,7 +147,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE subscription_id = $1 AND next_collection_attempt_at IS NOT NULL",
 			sub.ID.UUID()).Scan(&scheduled))
 		require.Zero(t, scheduled, "the provider runs its own retries")
-		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
+		a.clock.advanceTo(grace.Add(time.Minute))
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
@@ -170,7 +170,7 @@ func TestDueWork(t *testing.T) {
 		// NMI answers no read: only the due pass's deadline moves the row.
 		p.core.FailRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusServiceUnavailable, 1_000_000)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Add(24*time.Hour - time.Minute).Sub(a.clock.Now()))
+		a.clock.advanceTo(due.Add(24*time.Hour - time.Minute))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -193,7 +193,7 @@ func TestDueWork(t *testing.T) {
 			return r.Form.Get("order_id") == sub.ID.UUID().String() || slices.Contains(strings.Split(r.Form.Get("subscription_id"), ","), schedule)
 		}, nmimock.HoldRequest)
 		defer hold.Release()
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		_, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
@@ -213,7 +213,7 @@ func TestDueWork(t *testing.T) {
 		t.Run("stripe", func(t *testing.T) {
 			a, accounts, sub := stripeMembership(t)
 			end, remote := *sub.CurrentPeriodEndsAt, "/v1/subscriptions/"+*sub.RailSubscriptionID
-			a.clock.Advance(end.Add(47 * time.Hour).Sub(a.clock.Now()))
+			a.clock.advanceTo(end.Add(47 * time.Hour))
 			fleet := quietFleet(t, a.world)
 			asked := accounts.count("sk_test_old", remote)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -247,7 +247,7 @@ func TestDueWork(t *testing.T) {
 			require.Equal(t, billing.SubscriptionActive, settled.Status, "CCBill's read settles the member")
 			require.NotNil(t, settled.CurrentPeriodEndsAt)
 			paid := *settled.CurrentPeriodEndsAt
-			w.clock.Advance(paid.Add(47 * time.Hour).Sub(w.clock.Now()))
+			w.clock.advanceTo(paid.Add(47 * time.Hour))
 			fleet := quietFleet(t, w)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			require.Equal(t, billing.SubscriptionActive, onlySubscription(t, w.alpha, customer).Status)
@@ -372,7 +372,7 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J29-S75/a-staff-revoke-tells-the-customer-once-without-a-missing-notice-finding", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
-			publicPastClock(w, 0)
+			atMicrosecond(w)
 		})
 		customer := billing.CustomerID(uuid.New())
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
@@ -399,7 +399,7 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J29-S76/a-timed-grant-lapse-sends-once-without-a-missing-notice-finding", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
-			publicPastClock(w, 0)
+			atMicrosecond(w)
 		})
 		customer := billing.CustomerID(uuid.New())
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
@@ -440,7 +440,7 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
 			w.posture = "full"
-			publicPastClock(w, 50*24*time.Hour)
+			atMicrosecond(w)
 		})
 		w := a.world
 		database, err := producerDB(w.pool, w.schema)
@@ -607,7 +607,7 @@ func TestDueWork(t *testing.T) {
 	})
 	t.Run("OR-J04-S70/the-hourly-health-pass-raises-held-renewals", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Add(3 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(3 * time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))

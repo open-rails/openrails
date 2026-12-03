@@ -185,7 +185,7 @@ func readsDrained(t *testing.T, c *claimWorld, fleet *river.Client[pgx.Tx]) {
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable))
 		require.NoError(t, err)
 		for _, job := range jobs.Jobs {
-			if !jobAsleep(job) {
+			if !jobAsleep(fleet, job) {
 				return false
 			}
 		}

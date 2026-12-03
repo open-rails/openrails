@@ -56,7 +56,7 @@ func effectAmounts(t *testing.T, p *providerLedger) []int64 {
 // renewed onto its price.
 func renewTo(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], at time.Time, want map[billing.SubscriptionID]billing.PriceID) {
 	t.Helper()
-	a.clock.Advance(at.Sub(a.clock.Now()))
+	a.clock.advanceTo(at)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	for id, price := range want {
 		require.Eventually(t, func() bool {
@@ -97,7 +97,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.ScheduledChangeChange, bobs.ScheduledChange.Source, "his own change comes first")
 		fleet := startFleet(t, a.world)
-		a.clock.Advance(first.Sub(a.clock.Now()) - time.Microsecond)
+		a.clock.advanceTo(first.Add(-time.Microsecond))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Len(t, p.effects(t), 2, "a migration never collects early")
 		renewTo(t, a, fleet, first, map[billing.SubscriptionID]billing.PriceID{alice.ID: *alice.PriceID, bob.ID: reserved.ID})
@@ -244,7 +244,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		p.responseGate = gate
 		p.mu.Unlock()
 		defer gate.unblock()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {
@@ -448,7 +448,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		nmiRenewalReadback(t, a, p, sub)
@@ -483,7 +483,7 @@ func wakeOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation").States(rivertype.JobStateScheduled, rivertype.JobStateRetryable, rivertype.JobStateAvailable).First(200))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
-		if !jobWaits(job) {
+		if !jobWaits(fleet, job) {
 			continue
 		}
 		_, err = fleet.JobRetry(t.Context(), job.ID)

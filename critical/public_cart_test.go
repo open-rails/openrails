@@ -137,7 +137,7 @@ func TestPublicCart(t *testing.T) {
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"checkout_session_not_expirable"`)
 		pending := openPurchase(t, a, price.ID, 1)
-		a.clock.Advance(pending.ExpiresAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(pending.ExpiresAt)
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+pending.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "expired-payment"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"checkout_session_not_payable"`)

@@ -689,7 +689,7 @@ func lapsedProofNeverCloses(t *testing.T) {
 	// Limited writes admit the renewal and hold its charge unsent.
 	setWritePosture(t, a.world, "limited", a.alpha.MerchantID())
 	fleet := quietFleet(t, a.world)
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var collection uuid.UUID
 	var stale gen.BillingProviderIntent
@@ -743,7 +743,7 @@ func resumedBudgetAcrossRuns(t *testing.T) {
 	bob, bobVault := n.importBob(t)
 	n.card("202")
 	n.p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-	n.a.clock.Advance(start.Add(36*24*time.Hour + time.Hour).Sub(n.a.clock.Now()))
+	n.a.clock.advanceTo(start.Add(36*24*time.Hour + time.Hour))
 	require.Len(t, n.p.core.RunDue(), 9, "NMI declines both schedules through the pause")
 	require.NoError(t, n.p.persist(t.Context()))
 	fleet := startFleet(t, n.a.world)
@@ -752,7 +752,7 @@ func resumedBudgetAcrossRuns(t *testing.T) {
 	subscriptionState(t, n.a, bob.ID, "past_due")
 	settleOperations(t, fleet)
 
-	n.a.clock.Advance(start.Add(36*24*time.Hour + 2*time.Hour).Sub(n.a.clock.Now()))
+	n.a.clock.advanceTo(start.Add(36*24*time.Hour + 2*time.Hour))
 	merchantID := n.a.alpha.MerchantID().UUID()
 	var runs []int64
 	for _, args := range []blocks.DueArgs{{MerchantID: merchantID}, {MerchantID: merchantID, After: 1}} {

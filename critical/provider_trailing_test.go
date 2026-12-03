@@ -71,7 +71,7 @@ func settle(t *testing.T, fleet *river.Client[pgx.Tx], kinds ...string) []*river
 		jobs = res.Jobs
 		for _, j := range jobs {
 			switch {
-			case jobWaits(j):
+			case jobWaits(fleet, j):
 				_, _ = fleet.JobRetry(t.Context(), j.ID)
 				return false
 			case j.State == rivertype.JobStateAvailable || j.State == rivertype.JobStateRunning || j.State == rivertype.JobStatePending:

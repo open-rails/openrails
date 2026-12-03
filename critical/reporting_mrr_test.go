@@ -48,11 +48,14 @@ func TestReportingMRR(t *testing.T) {
 // day 0, Alice on days 1 and 2, both on day 3, which is each one's figure.
 func levelsAsDaysEnd(t *testing.T) {
 	day := 24 * time.Hour
-	d0 := time.Now().UTC().Truncate(day).Add(-6 * day)
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(d0.Add(day + 10*time.Hour).Sub(w.clock.Now())) })
+	var d0 time.Time
+	a, p := newPaymentWorld(t, func(w *world) {
+		d0 = w.clock.nextLocalMidnight(time.UTC)
+		w.clock.advanceTo(d0.Add(day + 10*time.Hour))
+	})
 	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	buyCard(t, a, p, a.aliceToken, plan, "levels-alice", "4242")
-	a.clock.Advance(d0.Add(3*day + 9*time.Hour).Sub(a.clock.Now()))
+	a.clock.advanceTo(d0.Add(3*day + 9*time.Hour))
 	buyCard(t, a, p, a.bobToken, plan, "levels-bob", "4343")
 	a.clock.Advance(2 * time.Hour)
 
@@ -225,7 +228,7 @@ func mrrRefunded(t *testing.T) {
 // only plan ends at once; then Alice cancels the day plan and its end churns
 // her, with no job. None is left.
 func mrrLeaves(t *testing.T) {
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+	a, p := newPaymentWorld(t)
 	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	yearly := func(key string, currency catalog.Currency) billing.PriceID {
 		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
@@ -261,14 +264,14 @@ func mrrLeaves(t *testing.T) {
 
 	customerCancel(t, a, day.ID)
 	require.EqualValues(t, 1, customers(), "Alice adds her MRR until the end")
-	a.clock.Advance(day.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*day.CurrentPeriodEndsAt)
 	require.EqualValues(t, 0, customers(), "the period's end churns Alice")
 	require.Equal(t, map[string]int64{"USD 0 0": 2, "EUR 0 0": 1}, products())
 	require.EqualValues(t, 0, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"},
 		Range: &billing.MetricsRange{From: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}}))["subscribers"]))
 }
 
-// Alice and Bob over four calendar months, M0 to M3, five to two months back:
+// Alice and Bob over four calendar months, M0 to M3, from the next month:
 //   - M0: Alice's yearly membership and Bob's yearly plan are new.
 //   - M1: Alice adds a plan in EUR; Bob adds a larger plan and the merchant
 //     ends his first (expansion, contraction).
@@ -278,13 +281,15 @@ func mrrLeaves(t *testing.T) {
 //     back, is ended again (churn outside the base) and comes back again,
 //     cancels at period end and is resumed.
 func recurringMeasures(t *testing.T) {
-	now := time.Now().UTC()
-	start := time.Date(now.Year(), now.Month()-5, 1, 0, 0, 0, 0, time.UTC)
+	var start time.Time
 	month := func(n int) time.Time { return start.AddDate(0, n, 0) }
 	on := func(n int) time.Time { return month(n).Add(4*24*time.Hour + 12*time.Hour) }
 	days := func(n int) int { return month(n+1).AddDate(0, 0, -1).Day() }
 	bucket := func(n int) string { return month(n).Format(time.RFC3339) }
-	a, p, membership := purchasedMembershipWith(t, 8760, func(w *world) { w.clock.Advance(on(0).Sub(w.clock.Now())) })
+	a, p, membership := purchasedMembershipWith(t, 8760, func(w *world) {
+		start = w.clock.nextMonthStart(time.UTC)
+		w.clock.advanceTo(on(0))
+	})
 	effects := p.effects(t)
 	paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: membership.ID})
 	require.NoError(t, err)
@@ -300,7 +305,7 @@ func recurringMeasures(t *testing.T) {
 		_, err := a.alpha.Subscriptions().Cancel(t.Context(), id, billing.CancelSubscriptionParams{Reason: "Merchant ends the plan", RevokeAccess: true})
 		require.NoError(t, err)
 	}
-	at := func(when time.Time) { a.clock.Advance(when.Sub(a.clock.Now())) }
+	at := func(when time.Time) { a.clock.advanceTo(when) }
 
 	first := buyAs(t, a, p, a.bobToken, year, 120_000_000, "bob-year")
 	at(on(1))

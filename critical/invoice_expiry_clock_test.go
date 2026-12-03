@@ -78,7 +78,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		created := openPurchase(t, s.authorityWorld, price.ID, 1)
 		// Quoted ten minutes before the purchase expires: the quote and its late
 		// window outlive it.
-		s.clock.Advance(created.ExpiresAt.Sub(s.clock.Now()) - 10*time.Minute)
+		s.clock.advanceTo(created.ExpiresAt.Add(-10 * time.Minute))
 		pay := billing.PayParams{ExpectedTotal: 10_000_000, Payment: billing.PaymentParams{TokenSymbol: "USDC"}}
 		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+created.ID.String()+"/pay", s.aliceToken, pay, map[string]string{"Idempotency-Key": "solana-expiring-pay"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -125,8 +125,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 	})
 
 	t.Run("OR-J09-S70/challenge-and-hosted-confirm-after-expiry-close-the-invoice-before-the-pass", func(t *testing.T) {
-		// A payment is never recorded in the database's future.
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t)
 		passlessFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		input := saleInput(t, a, p)

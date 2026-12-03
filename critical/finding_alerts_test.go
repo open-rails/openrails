@@ -303,7 +303,7 @@ func TestFindingAlerts(t *testing.T) {
 		s.node.SetSOLBalance(s.cranker.PublicKey(), 1_000)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool {
 			low, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.solana.cranker_low_gas"})
@@ -454,14 +454,14 @@ func TestFindingAlerts(t *testing.T) {
 			w.deps.Email = mail
 		})
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-		a.clock.Advance(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// It waits on the merchant's destructive arming, under that cause's
 		// finding.

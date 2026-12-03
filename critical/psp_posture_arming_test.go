@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/config"
@@ -29,7 +28,7 @@ func TestPSPPostureArming(t *testing.T) {
 		t.Run("live-account-enters-test-mode", func(t *testing.T) {
 			// A live PSP never runs beside a fake provider in an engine, so its
 			// arming and write gate are driven directly against the gateway fixture.
-			clock := clockwork.NewFakeClock()
+			clock := newBusinessClock(t)
 			t.Cleanup(providerposture.Process().SetClock(clock.Now))
 			gateway := nmimock.NewUnstarted(nmimock.Options{Clock: clock.Now})
 			gateway.SetTestMode(false)

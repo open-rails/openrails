@@ -226,7 +226,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		var session billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &session))
 		path := "/v1/me/checkout-sessions/" + session.ID.String()
-		advanceTo(a.world, session.ExpiresAt.Add(time.Minute))
+		a.clock.advanceTo(session.ExpiresAt.Add(time.Minute))
 		bill := billFor(t, a, "bill-after-session-expiry", price)
 		require.Equal(t, billing.InvoiceOpen, bill.Status, "a bill opens beside the expired session before the pass")
 		require.False(t, runPass(t, fleet))

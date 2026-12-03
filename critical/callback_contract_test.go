@@ -85,7 +85,7 @@ func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *rive
 	require.NoError(t, err)
 	require.NotEmpty(t, jobs.Jobs)
 	for _, row := range jobs.Jobs {
-		if jobWaits(row) {
+		if jobWaits(fleet, row) {
 			_, err := fleet.JobRetry(t.Context(), row.ID)
 			require.NoError(t, err)
 		}
@@ -189,7 +189,7 @@ func TestCallbackContracts(t *testing.T) {
 	t.Run("OR-J28-S05/callback-during-fetch-keeps-a-follow-up-until-new-evidence-is-read", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		queue := hostFleet(t, a.world)
 		gate := p.core.Hold(func(r *http.Request) bool {
 			if !strings.HasSuffix(r.URL.Path, "/query.php") {

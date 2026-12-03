@@ -166,7 +166,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		require.Nil(t, historical.EvaluatedAt)
 		require.EqualValues(t, 3, localWire.requests.Load())
 
-		a.clock.Advance(grant.EndsAt.Add(-time.Second).Sub(a.clock.Now()))
+		a.clock.advanceTo(grant.EndsAt.Add(-time.Second))
 		nearEnd, nearEndWire := newCachedEntitlementClient(t, a, merchant, a.alphaKey.Secret, 30*time.Second, nil)
 		assertMixed(nearEnd, true)
 		assertHeld(nearEnd, true)

@@ -522,7 +522,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S44/access-ended-notices-are-deduplicated-per-product", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
-			publicPastClock(w, 0)
+			atMicrosecond(w)
 		})
 		customer := billing.CustomerID(uuid.New())
 		productA, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pass-a", DisplayName: "Pass A"})
@@ -726,7 +726,7 @@ func TestCustomerMessages(t *testing.T) {
 		fleet, held := heldFleet(t, a.world)
 		held.send(t, fleet)
 		p.core.SetDecline("4242", "stolen_card")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "canceled")
 		liveMoney(t, a.world)
@@ -745,7 +745,7 @@ func TestCustomerMessages(t *testing.T) {
 		// The cancel lands 200ns into the microsecond its period starts,
 		// which the stored start loses: the period it saves still ends after
 		// it starts.
-		inMicrosecond := func(w *world) { w.clock.Advance(200 - time.Duration(w.clock.Now().Nanosecond()%1000)) }
+		inMicrosecond := func(w *world) { w.clock.Advance(time.Duration((1200 - w.clock.Now().Nanosecond()%1000) % 1000)) }
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) }, inMicrosecond)
 		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Terms violation", RevokeAccess: true})
 		require.NoError(t, err)
@@ -911,9 +911,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S25/a-staff-refund-completed-a-week-late-sends-its-receipt", func(t *testing.T) {
 		mail := &alertMailbox{}
-		// Begun nine days ago: the refund settles eight days on, never in
-		// the future.
-		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail; w.clock.Advance(-9 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-late-by-staff"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, a, raw)

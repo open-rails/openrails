@@ -22,6 +22,16 @@ import (
 // A renewal a provider runs is what the engine records of it: the invoice
 // its bill records (keyed by the bill's source, or by the invoice a bill was
 // recorded onto), the attempts that tried it, and an NMI miss decided once.
+// nextDate is the next day of month, 00:00 UTC, at or after the clock.
+func nextDate(c *businessClock, month time.Month, day int) time.Time {
+	now := c.Now()
+	at := time.Date(now.Year(), month, day, 0, 0, 0, 0, time.UTC)
+	if at.Before(now) {
+		at = time.Date(now.Year()+1, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	return at
+}
+
 func TestProviderRenewals(t *testing.T) {
 	t.Run("OR-J41-S38/a-checkout-buying-two-subscriptions-records-each-once-on-one-invoice", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
@@ -82,7 +92,7 @@ func TestProviderRenewals(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, cur.Dunning)
 		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.Advance(cur.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
+		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		recovered := subscriptionState(t, n.a, n.sub.ID, "active")
@@ -105,9 +115,10 @@ func TestProviderRenewals(t *testing.T) {
 	})
 
 	t.Run("OR-J15-S129/an-nmi-decline-after-a-month-end-renewal-holds-its-cycle-for-a-later-charge", func(t *testing.T) {
-		start := time.Date(2025, time.December, 31, 0, 0, 0, 0, time.UTC)
-		jan31, feb28, mar31 := time.Date(2026, time.January, 31, 0, 0, 0, 0, time.UTC), time.Date(2026, time.February, 28, 0, 0, 0, 0, time.UTC), time.Date(2026, time.March, 31, 0, 0, 0, 0, time.UTC)
-		a, p := newNMIWorld(t, func(w *world) { advanceTo(w, start) })
+		var start time.Time
+		a, p := newNMIWorld(t, func(w *world) { start = nextDate(w.clock, time.December, 31); w.clock.advanceTo(start) })
+		year := start.Year() + 1
+		jan31, feb28, mar31 := time.Date(year, time.January, 31, 0, 0, 0, 0, time.UTC), time.Date(year, time.March, 0, 0, 0, 0, 0, time.UTC), time.Date(year, time.March, 31, 0, 0, 0, 0, time.UTC)
 		p.core.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Months: 1})
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-monthly", DisplayName: "NMI monthly", Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
@@ -131,10 +142,10 @@ func TestProviderRenewals(t *testing.T) {
 		// NMI renews on the 31st, then declines on the 28th, the 31st's day
 		// clamped; one read meets both.
 		vault := p.core.Schedule(schedule).Vault
-		advanceTo(a.world, jan31.Add(time.Hour))
+		a.clock.advanceTo(jan31.Add(time.Hour))
 		require.NotEmpty(t, p.core.RunDue())
 		p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-		advanceTo(a.world, feb28.Add(time.Hour))
+		a.clock.advanceTo(feb28.Add(time.Hour))
 		require.NotEmpty(t, p.core.RunDue())
 		require.NoError(t, p.persist(t.Context()))
 		a.clock.Advance(time.Hour)
@@ -160,7 +171,7 @@ func TestProviderRenewals(t *testing.T) {
 		// replays to its invoice and the charge is booked on it.
 		p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Decline = "" })
 		later := p.core.AddScheduleSale(schedule, feb28.Add(2*24*time.Hour))
-		advanceTo(a.world, feb28.Add(2*24*time.Hour+time.Hour))
+		a.clock.advanceTo(feb28.Add(2*24*time.Hour + time.Hour))
 		require.NoError(t, p.persist(t.Context()))
 		read()
 		again := cycleInvoices(t, a, sub.ID)
@@ -187,9 +198,10 @@ func TestProviderRenewals(t *testing.T) {
 	})
 
 	t.Run("OR-J15-S138/an-nmi-month-end-schedule-adopted-on-the-28th-bills-the-31st-on-its-price", func(t *testing.T) {
-		start := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
-		jan31, feb28, mar31 := time.Date(2026, time.January, 31, 0, 0, 0, 0, time.UTC), time.Date(2026, time.February, 28, 0, 0, 0, 0, time.UTC), time.Date(2026, time.March, 31, 0, 0, 0, 0, time.UTC)
-		a, p := newNMIWorld(t, func(w *world) { advanceTo(w, start) })
+		var start time.Time
+		a, p := newNMIWorld(t, func(w *world) { start = nextDate(w.clock, time.February, 1); w.clock.advanceTo(start) })
+		year := start.Year()
+		jan31, feb28, mar31 := time.Date(year, time.January, 31, 0, 0, 0, 0, time.UTC), time.Date(year, time.March, 0, 0, 0, 0, 0, time.UTC), time.Date(year, time.March, 31, 0, 0, 0, 0, time.UTC)
 		p.core.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Months: 1})
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-monthly", DisplayName: "NMI monthly", Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
@@ -213,7 +225,7 @@ func TestProviderRenewals(t *testing.T) {
 
 		// NMI charges on the 28th, then on the 31st; each is read after.
 		for _, due := range []time.Time{feb28, mar31} {
-			advanceTo(a.world, due.Add(time.Hour))
+			a.clock.advanceTo(due.Add(time.Hour))
 			require.NotEmpty(t, p.core.RunDue())
 			require.NoError(t, p.persist(t.Context()))
 			a.clock.Advance(time.Hour)
@@ -239,7 +251,7 @@ func TestProviderRenewals(t *testing.T) {
 		p.core.Void(sale.TransactionID)
 		require.NoError(t, p.persist(t.Context()))
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_reversed" }, 20*time.Second, 20*time.Millisecond)
 		reads, _ := verificationRead(t, a, sub.ID)
@@ -323,7 +335,7 @@ func TestProviderRenewals(t *testing.T) {
 		renewal := p.core.AddScheduleSale(schedule, due)
 		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 		require.NoError(t, p.persist(t.Context()))
-		advanceTo(a.world, due.Add(2*time.Hour))
+		a.clock.advanceTo(due.Add(2 * time.Hour))
 		readHistory(t, verifier, mid, psp)
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
@@ -379,7 +391,7 @@ func TestProviderRenewals(t *testing.T) {
 		p.core.AddScheduleSale(schedule, due)
 		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = upgraded })
 		require.NoError(t, p.persist(t.Context()))
-		advanceTo(a.world, due.Add(2*time.Hour))
+		a.clock.advanceTo(due.Add(2 * time.Hour))
 		readHistory(t, verifier, mid, psp)
 		read(func(s *nmimock.Schedule) { s.Amount = "12.00" })
 		history("the new terms are accepted from the next cycle")
@@ -395,7 +407,7 @@ func TestProviderRenewals(t *testing.T) {
 		renewal := p.core.AddScheduleSale(schedule, upgraded)
 		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = upgraded.Add(7 * 24 * time.Hour) })
 		require.NoError(t, p.persist(t.Context()))
-		advanceTo(a.world, upgraded.Add(2*time.Hour))
+		a.clock.advanceTo(upgraded.Add(2 * time.Hour))
 		require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, upgraded.Add(-time.Hour), a.clock.Now()))
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
@@ -464,22 +476,15 @@ type ccbillRebill struct {
 
 func newCCBillRebill(t *testing.T) *ccbillRebill {
 	t.Helper()
-	a := ccbillWebhookWorld(t, func(w *world) {
-		// Ten days back: its rebills land before the database's now.
-		now := w.clock.Now().UTC().Add(-10 * 24 * time.Hour)
-		at := now.Truncate(24 * time.Hour).Add(time.Hour)
-		if at.After(now) {
-			at = at.Add(-24 * time.Hour)
-		}
-		w.clock.Advance(at.Sub(w.clock.Now()))
-	})
+	// It starts at 01:00 UTC.
+	a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(time.Hour)) })
 	price := ccbillMemberPrice(t, a.alpha)
 	c := &ccbillRebill{a: a, customer: customerOf(a.alice)}
 	c.start = a.clock.Now().UTC().Truncate(time.Second)
 	c.paid = c.start.Add(24 * time.Hour)
 	importLegacyCCBill(t, a, c.start)(legacyCCBillMember(c.customer, price, ccbillStored, "0812233445566778801", c.paid))
 	c.sub = onlySubscription(t, a.alpha, c.customer).ID
-	a.clock.Advance(ccbillPaidThrough(c.paid).Add(time.Hour).Sub(a.clock.Now()))
+	a.clock.advanceTo(ccbillPaidThrough(c.paid).Add(time.Hour))
 	return c
 }
 

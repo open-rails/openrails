@@ -210,13 +210,13 @@ func TestSettingsFollow(t *testing.T) {
 		a, _, customer := usageBillingAccount(t, false)
 		graduatedMeter(t, a.alpha)
 		oneUsage(t, a.alpha, usageInput(customer, "before-the-change", 1))
-		september := time.Date(2026, time.September, 25, 0, 0, 0, 0, time.UTC)
-		require.Equal(t, september, nextUsageBill(t, a.alpha, customer).UTC())
+		bill := billDate(a.clock.Now())
+		require.Equal(t, bill, nextUsageBill(t, a.alpha, customer).UTC())
 		c, err := a.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err)
 		require.Nil(t, c.Settings.UsageBilling[0].BillingAnchor, "the customer bills on the merchant's day, no anchor of its own")
 
-		// The 20th falls inside the period [Aug 25, Sep 25): it ends on its
+		// The 20th falls inside the period that ends on the 25th: it ends on its
 		// scheduled date, and usage in it keeps its place in the bands.
 		a.restartWith(t, func(cfg *openrails.Config) {
 			m := cfgMerchant(*cfg, "alpha")
@@ -225,9 +225,9 @@ func TestSettingsFollow(t *testing.T) {
 			m.UsageBilling = &terms
 			setCfgMerchant(cfg, "alpha", m)
 		})
-		require.Equal(t, september, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
+		require.Equal(t, bill, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-change", 1))
-		a.clock.Advance(september.Add(time.Second).Sub(a.clock.Now()))
+		a.clock.advanceTo(bill.Add(time.Second))
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
 		var invoices []billing.Invoice
@@ -244,14 +244,14 @@ func TestSettingsFollow(t *testing.T) {
 		}
 		before := available()
 		late := usageInput(customer, "late-before-the-bill", 1)
-		dated := september.Add(-10 * time.Minute)
+		dated := bill.Add(-10 * time.Minute)
 		late.OccurredAt, late.AdmittedAt = dated, ptr(dated)
 		a.clock.Advance(10 * time.Minute)
 		settleUsage(t, a.alpha, streamMintedAt(dated), numbered(1, late)...)
-		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in [Aug 25, Sep 25), past the first band")
+		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in the period the bill ended, past the first band")
 
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-bill", 1))
-		require.Equal(t, time.Date(2026, time.October, 20, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
+		require.Equal(t, dayOfMonth(bill, 20), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
 	})
 
 	t.Run("OR-J23-S74/a-sessions-length-changes-while-it-counts-usage", func(t *testing.T) {

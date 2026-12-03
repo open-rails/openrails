@@ -49,7 +49,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			require.NoError(t, err)
 			require.Eventually(t, func() bool {
 				row, err := queue.JobGet(t.Context(), job.Job.ID)
-				return err == nil && (jobWaits(row) || row.State == rivertype.JobStateCompleted)
+				return err == nil && (jobWaits(queue, row) || row.State == rivertype.JobStateCompleted)
 			}, 15*time.Second, 20*time.Millisecond)
 		}
 		second.kill(t)
@@ -126,7 +126,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 			require.Equal(t, http.StatusOK, status, raw)
 		}
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -143,7 +143,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 	})
 	t.Run("OR-J17-S05/cancel-after-paid-boundary-has-no-resume-or-new-charge", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Hour))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription

@@ -67,7 +67,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 				p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "223", "Expired card" })
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-				a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+				a.clock.advanceTo(due.Add(time.Hour))
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
 				require.NoError(t, a.engine.Start(t.Context()))
@@ -166,7 +166,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				runAccountUpdater(t, a, p, tc.result, tc.named(vault, *sub.RailSubscriptionID))
 				due := *sub.CurrentPeriodEndsAt
 				sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
-				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+				a.clock.advanceTo(due.Add(25 * time.Hour))
 				convergeNMISubscription(t, a, fleet, sub)
 				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 				require.NotNil(t, waiting.Dunning)

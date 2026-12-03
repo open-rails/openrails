@@ -111,6 +111,7 @@ func bootImportWorldDeclaring(t *testing.T, declare bool, configure func(*world)
 				declared[key] = importStripePSP("sk_test_import")
 			case "ccbill":
 				iw.ccbill = ccbillmock.New()
+				iw.ccbill.SetClock(w.clock.Now)
 				t.Cleanup(iw.ccbill.Close)
 				sandbox.CCBillDataLinkURL = iw.ccbill.URL()
 				declared[key] = importCCBillPSP("0000", "critical-datalink-password")

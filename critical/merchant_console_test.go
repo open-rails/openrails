@@ -203,7 +203,7 @@ func settleJobs(ctx context.Context, fleet *river.Client[pgx.Tx], kinds ...strin
 		idle := true
 		for _, j := range res.Jobs {
 			switch {
-			case jobWaits(j):
+			case jobWaits(fleet, j):
 				if _, err := fleet.JobRetry(ctx, j.ID); err != nil {
 					return err
 				}
@@ -477,7 +477,7 @@ products:
 		// Alice buys a pack of each of alpha's units, CREDITS (scale 2) and
 		// GOLD (scale 0), by card: credit held in units the registry does not
 		// know.
-		s, _ := unitPaymentWorld(t, 0)
+		s, _ := unitPaymentWorld(t)
 		credits := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
 		gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 		s.buy(t, credits["usd"], 20_000_000, "console-buy-credits")
@@ -969,7 +969,7 @@ products:
 	t.Run("OR-J38-S58/console-customer-page-shows-spending-limits-where-credit-is-sold", func(t *testing.T) {
 		// A merchant selling credit: Alice's page shows what she may run up
 		// and spend, and staff set her limit there.
-		s, _ := unitPaymentWorld(t, 0)
+		s, _ := unitPaymentWorld(t)
 		credits := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
 		s.buy(t, credits["usd"], 20_000_000, "limits-buy-credits")
 		staff := consoleStaff(t, s.a, "console-support", billing.MerchantCustomerRead, billing.MerchantCustomerManage, billing.MerchantConfigRead, billing.MerchantCatalogRead)

@@ -25,7 +25,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 			a.alpha.MerchantID().UUID(), sub.CustomerID.UUID())
 		require.NoError(t, err)
 		require.NotZero(t, tag.RowsAffected())
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
@@ -40,7 +40,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
 		// Passes before its due-by charge nothing.
 		end := *waiting.Dunning.FinalRetryAt
-		a.clock.Advance(end.Add(-time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(end.Add(-time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		require.Len(t, p.effects(t), 1, "only the purchase was charged")
@@ -101,7 +101,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		require.Len(t, p.core.Attempts(), sent+1)
 		// The retry is charged when due, pays the invoice and fulfils it.
 		p.core.SetDecline("4242", "")
-		a.clock.Advance(next.Sub(a.clock.Now()))
+		a.clock.advanceTo(*next)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
 			current, err = a.alpha.Invoices().Get(t.Context(), invoice.ID)

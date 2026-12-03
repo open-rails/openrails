@@ -303,9 +303,9 @@ func TestBackgroundJobs(t *testing.T) {
 			return len(renewals.Items)
 		}
 		// Past the due pass's deadline and the Solana one.
-		s.clock.Advance(due.Add(90 * time.Minute).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(90 * time.Minute))
 		require.Zero(t, missed(), "a Solana renewal is pulled by its scheduled operation, not the due pass")
-		s.clock.Advance(due.Add(3*time.Hour + time.Minute).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(3*time.Hour + time.Minute))
 		require.Zero(t, missed(), "the period's pull operation, still owed, decides its cycle")
 	})
 	t.Run("OR-J15-S30/a-failed-nmi-verification-read-waits-for-the-hourly-retry", func(t *testing.T) {
@@ -324,7 +324,7 @@ func TestBackgroundJobs(t *testing.T) {
 			reads.Add(1)
 			return true
 		}, http.StatusServiceUnavailable, 1_000_000)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		down.Store(true)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -419,7 +419,7 @@ func wakeJobs(t *testing.T, fleet *river.Client[pgx.Tx], kind string) {
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kind).States(rivertype.JobStateScheduled, rivertype.JobStateRetryable, rivertype.JobStateAvailable).First(200))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
-		if !jobWaits(job) {
+		if !jobWaits(fleet, job) {
 			continue
 		}
 		_, err = fleet.JobRetry(t.Context(), job.ID)

@@ -106,7 +106,7 @@ func weeklyTarget(t *testing.T, c *claimWorld, source billing.PriceID, key strin
 
 func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S09/a-migrations-source-archive-is-a-catalog-edit-a-document-does-not-undo", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t)
 		document := func(name string) *catalog.Application {
 			doc, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"plans":{"display_name":"` + name + `","entitlements":["plans:member"],` +
 				`"prices":{"basic":{"kind":"fixed","fixed":{"amount":"10 USD","billing_interval_hours":24,"access_duration_hours":24},"archived":false}}}}}`))
@@ -429,7 +429,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Equal(t, higher.ProductID, plan[0].ToProductID)
 		require.Equal(t, "Higher membership", plan[0].ToProductName)
 		require.EqualValues(t, 20_000_000, *plan[0].NewAmount)
-		a.clock.Advance(alice.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*alice.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), alice.ID)

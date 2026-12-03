@@ -135,7 +135,7 @@ func subscriptionCollections(t *testing.T, a *authorityWorld, id billing.Subscri
 // executeEngineRenewal admits and executes the due obligation through its normal runner.
 func executeEngineRenewal(t *testing.T, a *authorityWorld, sub *billing.Subscription) gen.BillingProviderIntent {
 	t.Helper()
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	rt := embedded.Graph(a.engine).Runtime
 	var row gen.BillingProviderIntent
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -286,7 +286,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response=3&response_code=410&responsetext=Invalid+merchant+configuration"))}, nil
 			})
 			require.NotNil(t, current.Dunning.NextRetryAt)
-			advanceTo(a.world, *current.Dunning.NextRetryAt)
+			a.clock.advanceTo(*current.Dunning.NextRetryAt)
 			rt := embedded.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				var err error
@@ -462,7 +462,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Equal(t, intents.StatusFailedTerminal, row.Status)
 			require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
 			require.Equal(t, "not_executed", intents.EvidenceString(row, "not_executed_code"))
-			advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(25*time.Hour+time.Second))
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25*time.Hour + time.Second))
 			require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "proven nonexecution restores the held-renewal allowance")
 			current := subscriptionState(t, a, sub.ID, "active")
 			require.Nil(t, current.Dunning)
@@ -491,14 +491,14 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		advanceTo(a.world, due.Add(time.Hour))
+		a.clock.advanceTo(due.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, 1, subscriptionCollections(t, a, sub.ID), "the next pass sends nothing")
 		require.EqualValues(t, 1, sends.Load())
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "access holds through the allowance")
 
 		// After its backoff the renewal is sent again, and refused again.
-		advanceTo(a.world, due.Add(intents.MerchantRefusalBackoff.Base+time.Second))
+		a.clock.advanceTo(due.Add(intents.MerchantRefusalBackoff.Base + time.Second))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
 			var settled int
@@ -507,9 +507,9 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond)
 		require.EqualValues(t, 2, sends.Load())
 
-		advanceTo(a.world, due.Add(allowance-time.Minute))
+		a.clock.advanceTo(due.Add(allowance - time.Minute))
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
-		advanceTo(a.world, due.Add(allowance+time.Second))
+		a.clock.advanceTo(due.Add(allowance + time.Second))
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "suspend ends a held renewal's access at its allowance")
 		current := subscriptionState(t, a, sub.ID, "active")
 		require.Nil(t, current.Dunning)
@@ -955,7 +955,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 		p.core.SetDecline("4242", "")
 		p.core.LoseSales(1)
-		advanceTo(a.world, *current.Dunning.NextRetryAt)
+		a.clock.advanceTo(*current.Dunning.NextRetryAt)
 		rt := embedded.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -1094,7 +1094,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 					}))
 					require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 					require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "an unanswered sent charge restores access")
-					advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(18*time.Hour))
+					a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(18 * time.Hour))
 					require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "a sent charge outlasts the suspend allowance")
 					counts := func() int {
 						var n int
@@ -1158,7 +1158,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 				}))
 				require.Equal(t, intents.StatusFailedTerminal, row.Status)
 				require.Equal(t, !late, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
-				advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(19*time.Hour))
+				a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(19 * time.Hour))
 				require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 				subscriptionState(t, a, sub.ID, "active")
 			})
@@ -1170,13 +1170,13 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t, suspendHeld)
 				if held {
 					setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
-					advanceTo(a.world, *sub.CurrentPeriodEndsAt)
+					a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				} else {
 					p.core.QueryUnavailable(true)
 					row := executeEngineRenewal(t, a, sub)
 					require.Empty(t, intents.EvidenceString(row, "submitted_at"))
 				}
-				advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(16*time.Hour+47*time.Minute))
+				a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(16*time.Hour + 47*time.Minute))
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 				a.clock.Advance(2 * time.Minute)
 				require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))

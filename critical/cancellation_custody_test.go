@@ -234,7 +234,7 @@ func TestCancellationCustody(t *testing.T) {
 		p.responseGate = gate
 		p.mu.Unlock()
 		defer gate.unblock()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {
@@ -421,7 +421,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					require.Equal(t, at.Before(accessEnd), access.Entitlements["nmi:engine"])
 				}
 				if a.clock.Now().Before(accessEnd) {
-					a.clock.Advance(accessEnd.Sub(a.clock.Now()) + time.Hour)
+					a.clock.advanceTo(accessEnd.Add(time.Hour))
 				}
 				require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 					_, err := rt.IntentRunner().VerifyByID(ctx, row.ID)

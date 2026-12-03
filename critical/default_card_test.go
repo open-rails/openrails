@@ -111,7 +111,7 @@ func TestDefaultCard(t *testing.T) {
 		// Both renew on the new default, each citing its own agreement.
 		fleet := startVaultFleet(t, v)
 		due := *older.CurrentPeriodEndsAt
-		v.clock.Advance(due.Sub(v.clock.Now()))
+		v.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewedPast(t, v.authorityWorld, older.ID, due)
 		renewedPast(t, v.authorityWorld, newer.ID, *newer.CurrentPeriodEndsAt)
@@ -170,7 +170,7 @@ func TestDefaultCard(t *testing.T) {
 		// The next renewal charges it, citing that agreement.
 		fleet := startVaultFleet(t, v)
 		due := *sub.CurrentPeriodEndsAt
-		v.clock.Advance(due.Sub(v.clock.Now()))
+		v.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewedPast(t, v.authorityWorld, sub.ID, due)
 		require.Equal(t, 1, approvedSales(v.journal, "1111"))
@@ -205,7 +205,7 @@ func TestDefaultCard(t *testing.T) {
 		fleet := startVaultFleet(t, v)
 		v.journal.core.SetDecline("1111", "202")
 		due := *sub.CurrentPeriodEndsAt
-		v.clock.Advance(due.Sub(v.clock.Now()))
+		v.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, sub.ID, "past_due")
 

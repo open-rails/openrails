@@ -243,7 +243,7 @@ const (
 
 func TestMRR(t *testing.T) {
 	t.Run("OR-J42-S01/new-expansion-contraction-churn-reactivation-once-normalised-per-currency", func(t *testing.T) {
-		a, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, provider := newPaymentWorld(t)
 		alice := customerOf(a.alice)
 		daily := mrrPlan(t, a.alpha, "mrr-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		annual := mrrPlan(t, a.alpha, "mrr-annual", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
@@ -372,7 +372,7 @@ func TestMRR(t *testing.T) {
 
 		_, err = invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "mrr-downgrade-again", sub.ID, downgrade)
 		require.NoError(t, err)
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
@@ -492,11 +492,17 @@ func TestMRR(t *testing.T) {
 	t.Run("OR-J42-S06/mrr-as-a-past-local-day-ends-equals-the-movements-before-it", func(t *testing.T) {
 		zone, err := time.LoadLocation("America/New_York")
 		require.NoError(t, err)
-		// New York leaves daylight time at 2:00 on 2 November 2025: that day
-		// has 25 hours, 04:00 to 05:00 UTC the next day.
-		bought := time.Date(2025, time.November, 1, 22, 0, 0, 0, time.UTC)
+		// New York leaves daylight time at 2:00 on a Sunday: that day has 25
+		// hours, 04:00 to 05:00 UTC the next day.
+		var fallBack time.Time
 		a, provider := newPaymentWorld(t, func(w *world) {
-			w.clock.Advance(bought.Sub(w.clock.Now()))
+			fallBack = w.clock.nextZoneShift(zone, -time.Hour)
+			if fallBack.Sub(w.clock.Now()) < 24*time.Hour {
+				w.clock.advanceTo(fallBack)
+				fallBack = w.clock.nextZoneShift(zone, -time.Hour)
+			}
+			sunday := fallBack.In(zone)
+			w.clock.advanceTo(time.Date(sunday.Year(), sunday.Month(), sunday.Day()-1, 18, 0, 0, 0, zone))
 			m := cfgMerchant(w.cfg, "alpha")
 			m.Accounting = &billing.AccountingSettings{Timezone: "America/New_York"}
 			setCfgMerchant(&w.cfg, "alpha", m)
@@ -511,8 +517,11 @@ func TestMRR(t *testing.T) {
 
 		// Saturday 18:00 EDT, Sunday 23:30 EST and Monday 00:15 EST: UTC
 		// days would put the second and third on one day.
+		y, m, d := fallBack.In(zone).Date()
+		localDay := func(offset int) time.Time { return time.Date(y, m, d+offset, 0, 0, 0, 0, zone) }
+		date := func(offset int) string { return localDay(offset).Format(time.DateOnly) }
 		first := buyMRRPlan(t, a, provider, small, 120_000_000, "mrr-year-small")
-		a.clock.Advance(time.Date(2025, time.November, 3, 4, 30, 0, 0, time.UTC).Sub(a.clock.Now()))
+		a.clock.advanceTo(time.Date(y, m, d, 23, 30, 0, 0, zone))
 		buyMRRPlan(t, a, provider, large, 240_000_000, "mrr-year-large")
 		a.clock.Advance(45 * time.Minute)
 		_, err = a.alpha.Subscriptions().Cancel(t.Context(), first.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends the small plan", RevokeAccess: true})
@@ -525,38 +534,37 @@ func TestMRR(t *testing.T) {
 		// merchant's zone, the 25-hour day included.
 		days := map[string]int64{}
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, By: []string{"time"}, Grain: "day",
-			Range: &billing.MetricsRange{From: "2025-11-01", To: "2025-11-04"}}) {
+			Range: &billing.MetricsRange{From: date(-1), To: date(2)}}) {
 			if n := whole(t, row["mrr_movements"]); n != 0 {
 				day, err := time.Parse(time.RFC3339, fmt.Sprint(row["time"]))
 				require.NoError(t, err)
 				days[day.In(zone).Format(time.DateOnly)] = n
 			}
 		}
-		require.Equal(t, map[string]int64{"2025-11-01": 10_000_000, "2025-11-02": 20_000_000, "2025-11-03": -10_000_000}, days, "New York days")
+		require.Equal(t, map[string]int64{date(-1): 10_000_000, date(0): 20_000_000, date(1): -10_000_000}, days, "New York days")
 
 		// MRR as each local day ends (the read's instant, for the day in
 		// progress) is the movements before it, the day named by its start.
 		ends := map[string]int64{}
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day",
-			Range: &billing.MetricsRange{From: "2025-11-01", To: "2025-11-04"}}) {
+			Range: &billing.MetricsRange{From: date(-1), To: date(2)}}) {
 			ends[fmt.Sprint(row["time"])] = whole(t, row["mrr"])
 		}
 		for _, sample := range []struct {
 			day  int
 			want int64
-		}{{1, 10_000_000}, {2, 30_000_000}, {3, 20_000_000}, {4, 20_000_000}} {
-			start := time.Date(2025, time.November, sample.day, 0, 0, 0, 0, zone)
-			end := time.Date(2025, time.November, sample.day+1, 0, 0, 0, 0, zone)
+		}{{-1, 10_000_000}, {0, 30_000_000}, {1, 20_000_000}, {2, 20_000_000}} {
+			start, end := localDay(sample.day), localDay(sample.day+1)
 			if now := a.clock.Now(); end.After(now) {
 				end = now
 			}
 			fromMovements, err := pgx.CollectExactlyOneRow(mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), settledBy(t, a.world),
 				"SELECT COALESCE(sum(delta), 0)::bigint FROM mrr_mv WHERE currency = $2 AND occurred_at < $3", "USD", end), pgx.RowTo[int64])
 			require.NoError(t, err)
-			require.Equal(t, sample.want, fromMovements, "MRR as New York's %d November ended", sample.day)
+			require.Equal(t, sample.want, fromMovements, "MRR as New York's %s ended", date(sample.day))
 			read, ok := ends[start.UTC().Format(time.RFC3339)]
-			require.True(t, ok, "New York's %d November is named by its start", sample.day)
-			require.Equal(t, sample.want, read, "the metrics read of New York's %d November", sample.day)
+			require.True(t, ok, "New York's %s is named by its start", date(sample.day))
+			require.Equal(t, sample.want, read, "the metrics read of New York's %s", date(sample.day))
 		}
 		require.Len(t, ends, 4)
 	})

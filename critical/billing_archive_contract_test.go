@@ -70,7 +70,10 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *openrails.Client) {
 	t.Helper()
 	target, client := archiveTarget(t, s.world, func(w *world) {
-		w.clock.Advance(s.clock.Now().Sub(w.clock.Now()))
+		// The source's clock, unless the wall has passed it since.
+		if at := s.clock.Now(); at.After(w.clock.Now()) {
+			w.clock.advanceTo(at)
+		}
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 		w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 	})
@@ -229,7 +232,7 @@ func TestBillingArchive(t *testing.T) {
 		lapse := start.Add(time.Hour)
 		expiring, lot := fundForBalance(t, source, 1200, &lapse)
 		artifact := archiveBytes(t, source.alpha)
-		target, client := archiveTarget(t, source, func(w *world) { advanceTo(w, start) })
+		target, client := archiveTarget(t, source, func(w *world) { w.clock.advanceTo(start) })
 		_, err = importArchive(t.Context(), client, bytes.NewReader(artifact))
 		require.NoError(t, err)
 		fleet := quietFleet(t, target)
@@ -240,11 +243,11 @@ func TestBillingArchive(t *testing.T) {
 			credit, creditErr := findBalanceDeadline(t, fleet, expiring, lapse)
 			return chargeErr == nil && creditErr == nil && charge != nil && credit != nil
 		}, 10*time.Second, 20*time.Millisecond, "the restored active charge and credit lot schedule their deadlines")
-		advanceTo(target, lapse)
+		target.clock.advanceTo(lapse)
 		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, expiring, lapse))
 		require.EqualValues(t, 1200, lotExpired(t, client, lot))
 		requireDepletedNotice(t, target, expiring, "expired")
-		advanceTo(target, cutoff)
+		target.clock.advanceTo(cutoff)
 		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, running, cutoff))
 		requireDepletedNotice(t, target, running, "")
 	})
@@ -789,7 +792,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, fleet.Stop(t.Context()))
 		sends := s.wire.sends()
 		pullAt := due.Add(pullMargin)
-		advanceTo(target, pullAt)
+		target.clock.advanceTo(pullAt)
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
 		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
@@ -801,7 +804,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, fleet.Stop(t.Context()))
 		require.Equal(t, sends, s.wire.sends(), "a restored pull sends nothing before the operator arms")
 		armedAt := pullAt.Add(5 * time.Minute)
-		advanceTo(target, armedAt)
+		target.clock.advanceTo(armedAt)
 		// Raising the writes releases the pull: the workers stopped, it runs
 		// once they start.
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
@@ -834,7 +837,7 @@ func TestBillingArchive(t *testing.T) {
 		// The cranker pulls her first renewal.
 		require.NoError(t, fleet.Stop(t.Context()))
 		sends := s.wire.sends()
-		advanceTo(s.world, sub.CurrentPeriodEndsAt.Add(pullMargin))
+		s.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(pullMargin))
 		renewedAt := s.clock.Now()
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
@@ -882,7 +885,7 @@ func TestBillingArchive(t *testing.T) {
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		sends = s.wire.sends()
-		advanceTo(target, renewedAt.Add(168*time.Hour+pullMargin))
+		target.clock.advanceTo(renewedAt.Add(168*time.Hour + pullMargin))
 		nextAt := target.clock.Now()
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))

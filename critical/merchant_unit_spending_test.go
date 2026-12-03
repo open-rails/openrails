@@ -53,11 +53,10 @@ func TestMerchantUnits(t *testing.T) {
 }
 
 // unitPaymentWorld declares GOLD and CREDITS on alpha, whose card PSP is
-// Stripe; back starts the clock that long ago, so a test can advance it.
-func unitPaymentWorld(t *testing.T, back time.Duration, configure ...func(*billing.MerchantDeclaration)) (*unitShop, *providerLedger) {
+// Stripe.
+func unitPaymentWorld(t *testing.T, configure ...func(*billing.MerchantDeclaration)) (*unitShop, *providerLedger) {
 	t.Helper()
 	a, p := newPaymentWorld(t, func(w *world) {
-		w.clock.Advance(-back)
 		alpha := cfgMerchant(w.cfg, "alpha")
 		alpha.Currencies = []billing.MerchantCurrency{goldUnit, creditsUnit}
 		for _, change := range configure {
@@ -200,7 +199,7 @@ func unitDeposited(t *testing.T, a *authorityWorld, unit catalog.Currency) map[s
 }
 
 func unitPacks(t *testing.T) {
-	s, p := unitPaymentWorld(t, 0)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	small := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
@@ -283,7 +282,7 @@ func unitPacks(t *testing.T) {
 }
 
 func unitPackInEUR(t *testing.T) {
-	s, p := unitPaymentWorld(t, 0)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"}, unitPrice{"eur", 18_000_000, "EUR"})
 	preview, err := invoke[*billing.Preview](t.Context(), a.alpha, "PreviewInvoice", billing.PreviewParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: gold["eur"]}}})
@@ -315,7 +314,7 @@ func unitPackInEUR(t *testing.T) {
 }
 
 func unitAllowanceAndGift(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 800*24*time.Hour)
+	s, _ := unitPaymentWorld(t)
 	a := s.a
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pro", DisplayName: "Pro", Entitlements: []string{"pro:member"},
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "GOLD", Amount: ptr(int64(100)), ExpiresAfterDays: ptr(90)}})
@@ -332,7 +331,7 @@ func unitAllowanceAndGift(t *testing.T) {
 	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	due := *sub.CurrentPeriodEndsAt
-	a.clock.Advance(due.Sub(a.clock.Now()))
+	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	require.Eventually(t, func() bool {
@@ -367,7 +366,7 @@ func unitAllowanceAndGift(t *testing.T) {
 }
 
 func unitPricedProduct(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 0)
+	s, _ := unitPaymentWorld(t)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	sword := s.item(t, "sword", catalog.OwnershipUnique, 50, "GOLD", "shop:sword")
@@ -484,7 +483,7 @@ func useImages(t *testing.T, a *authorityWorld, customer billing.CustomerID, id 
 }
 
 func unitUsage(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 0, calendarMonthDeclared)
+	s, _ := unitPaymentWorld(t, calendarMonthDeclared)
 	a := s.a
 	images := imageMeter(t, a)
 	tokens, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
@@ -563,7 +562,7 @@ func unitUsage(t *testing.T) {
 
 func unitOverrun(t *testing.T) {
 	// A delegated invoker's failed-usage limit in dollars binds no unit.
-	s, _ := unitPaymentWorld(t, 0, calendarMonthDeclared, func(alpha *billing.MerchantDeclaration) {
+	s, _ := unitPaymentWorld(t, calendarMonthDeclared, func(alpha *billing.MerchantDeclaration) {
 		alpha.DelegatedInvokerWastedSpendLimits = []billing.BudgetWindow{{Key: "burst", WindowSeconds: 900, Limit: 5_000_000, Currency: "USD"}}
 	})
 	a := s.a
@@ -633,7 +632,7 @@ func unitOverrun(t *testing.T) {
 }
 
 func unitExpiry(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 800*24*time.Hour)
+	s, _ := unitPaymentWorld(t)
 	a := s.a
 	gold := s.pack(t, "gold-monthly", "GOLD", 400, 30, unitPrice{"usd", 20_000_000, "USD"})
 	potion := s.item(t, "potion", catalog.OwnershipConsumable, 50, "GOLD")
@@ -643,7 +642,7 @@ func unitExpiry(t *testing.T) {
 	lot := lots(t, a.alpha, s.alice, "GOLD")[0]
 	require.Equal(t, lot.StartsAt.AddDate(0, 0, 30), *lot.ExpiresAt)
 
-	a.clock.Advance(lot.ExpiresAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*lot.ExpiresAt)
 	status, raw = s.spend(t, potion, "potion-at-expiry")
 	require.Equal(t, http.StatusPaymentRequired, status, "a lapsed lot is never drawn: %s", raw)
 	fleet := startFleet(t, a.world)
@@ -668,9 +667,8 @@ func unitExpiry(t *testing.T) {
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 
 	// Usage captured while a lot lived posts before it lapses: the lot pays
-	// it, and only what is left expires. Usage is recent: the event store
-	// keeps 80 days of it, so this world's clock starts two days back.
-	u, _ := unitPaymentWorld(t, 48*time.Hour)
+	// it, and only what is left expires.
+	u, _ := unitPaymentWorld(t)
 	b := u.a
 	imageMeter(t, b)
 	lapsing := billing.CustomerID(uuid.New())
@@ -733,7 +731,7 @@ func usageChargedBetween(t *testing.T, a *authorityWorld, customer billing.Custo
 }
 
 func unitRefundByLot(t *testing.T) {
-	s, p := unitPaymentWorld(t, 0)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	potion := s.item(t, "potion", catalog.OwnershipConsumable, 100, "GOLD")
@@ -800,8 +798,7 @@ func unitRefundByLot(t *testing.T) {
 }
 
 func unitReversalsAsSettled(t *testing.T) {
-	// R1 settles 20 minutes on; the clock starts an hour back.
-	s, p := unitPaymentWorld(t, time.Hour)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	toolkit, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "toolkit", DisplayName: "Toolkit", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"toolkit:owned"}})
@@ -900,7 +897,7 @@ func reversalCash(t *testing.T, a *authorityWorld, payment billing.PaymentID) []
 }
 
 func unitPriceFalls(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 0, calendarMonthDeclared)
+	s, _ := unitPaymentWorld(t, calendarMonthDeclared)
 	a := s.a
 	earlyInMonth(a.world)
 	images, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "images", DisplayName: "Images"})
@@ -955,7 +952,7 @@ func unitPriceFalls(t *testing.T) {
 }
 
 func unitLeaseUsage(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 0)
+	s, _ := unitPaymentWorld(t)
 	a := s.a
 	imageMeter(t, a)
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
@@ -970,7 +967,7 @@ func unitLeaseUsage(t *testing.T) {
 }
 
 func unitFirstBalance(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 0)
+	s, _ := unitPaymentWorld(t)
 	a := s.a
 	hold := func() pgx.Tx {
 		t.Helper()
@@ -1061,7 +1058,7 @@ func calendarMonthDeclared(m *billing.MerchantDeclaration) {
 }
 
 func unitInvoiceRevenue(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 0)
+	s, _ := unitPaymentWorld(t)
 	a := s.a
 	// $20 for 400 GOLD that lapse in 30 days, and €18 for 400 that last a
 	// year: the dollars are drawn first.
@@ -1162,8 +1159,7 @@ func unitPass(t *testing.T, s *unitShop, gold int64) billing.InvoiceID {
 }
 
 func unitPackChargeback(t *testing.T) {
-	// The clock starts far enough back to advance through the pass.
-	s, p := unitPaymentWorld(t, 40*24*time.Hour)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	dollars := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	s.buy(t, dollars["usd"], 20_000_000, "buy-gold")
@@ -1199,8 +1195,7 @@ func unitPackChargeback(t *testing.T) {
 }
 
 func unitPackRefund(t *testing.T) {
-	// The clock starts far enough back to advance through the pass.
-	s, p := unitPaymentWorld(t, 20*24*time.Hour)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	dollars := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	s.buy(t, dollars["usd"], 20_000_000, "buy-gold")
@@ -1225,8 +1220,7 @@ func unitPackRefund(t *testing.T) {
 }
 
 func unitChargebackSplit(t *testing.T) {
-	// The clock starts far enough back to advance through the pass.
-	s, p := unitPaymentWorld(t, 20*24*time.Hour)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	imageMeter(t, a)
 	dollars := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
@@ -1257,7 +1251,7 @@ func unitChargebackSplit(t *testing.T) {
 }
 
 func unitChargebackOneCurrency(t *testing.T) {
-	s, p := unitPaymentWorld(t, 0)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	// $20 for 400 GOLD lasting 300 days, then €18 for 400 lasting a year:
 	// the dollars are drawn first.
@@ -1283,7 +1277,7 @@ func unitChargebackOneCurrency(t *testing.T) {
 }
 
 func unitGiftInvoice(t *testing.T) {
-	s, _ := unitPaymentWorld(t, 0)
+	s, _ := unitPaymentWorld(t)
 	a := s.a
 	statue := s.item(t, "statue", catalog.OwnershipConsumable, 100, "GOLD", "statue:owned")
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "gift"}})
@@ -1298,7 +1292,7 @@ func unitGiftInvoice(t *testing.T) {
 }
 
 func unitLineReleases(t *testing.T) {
-	s, p := unitPaymentWorld(t, 0)
+	s, p := unitPaymentWorld(t)
 	a := s.a
 	dollars := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	s.buy(t, dollars["usd"], 20_000_000, "buy-gold")
