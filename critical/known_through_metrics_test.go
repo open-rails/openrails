@@ -167,7 +167,7 @@ func pspIDOf(t *testing.T, client *openrails.Client, key string) billing.PSPID {
 // through now; with stale, a second book first, on nmi, read at its as_of
 // and its credentials removed since (the connected one is then live). NMI
 // renewed every member meanwhile.
-func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacyNMIBook) {
+func staleAndLive(t *testing.T, stale bool, configure ...func(*world)) (a *authorityWorld, nmi, live legacyNMIBook) {
 	t.Helper()
 	// The world's card vault names nmi: without a stale book, nmi is the
 	// connected PSP.
@@ -175,7 +175,7 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 	if stale {
 		liveKey = "live"
 	}
-	a, p := newNMIWorld(t, func(w *world) {
+	a, p := newNMIWorld(t, append([]func(*world){func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs = billing.PSPs{liveKey: openrails.NMIPSP{GatewayID: "critical-" + liveKey, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
@@ -184,7 +184,7 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 				WebhookSigningSecret: "critical-stale-webhook", TokenizationKey: "critical-stale-collect"}.PSPConfig()
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)
-	})
+	}}, configure...)...)
 	if stale {
 		nmi = importNMIBookAs(t, a, p, "nmi", 3*24*time.Hour, 10*24*time.Hour)
 	}
@@ -430,7 +430,12 @@ func TestKnownThroughMetrics(t *testing.T) {
 	})
 
 	t.Run("OR-J42-S48/console-notes-what-is-out-of-date-beside-the-range-and-draws-it-missing", func(t *testing.T) {
-		a, _, _ := staleAndLive(t, true)
+		// The console judges a figure stale on the browser's wall clock: the
+		// world's 24 days end before it, its day still at UTC midnight.
+		a, _, _ := staleAndLive(t, true, func(w *world) {
+			behindWall(26*24*time.Hour, "the console judges staleness on the browser's wall clock")(w)
+			w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC))
+		})
 		staff := consoleStaff(t, a, "console-metrics", billing.MerchantMetricsRead, billing.MerchantConfigRead)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil, "console-dashboard-notes-what-is-out-of-date")
 		require.NotZero(t, counts["POST /v1/metrics/batch"], "the dashboard reads its widgets")
