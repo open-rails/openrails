@@ -216,6 +216,49 @@ func TestIncidentScopes(t *testing.T) {
 			require.Contains(t, string(raw), `"code":"resource_not_found"`)
 		}
 	})
+
+	t.Run("OR-J01-S65/another-merchants-credential-reaches-no-incident-of-alphas", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		database := incidentDB(t, a.world)
+		raise(t, a.world, database, incidents.Incident{Type: incidents.OperationUnsettled, Subject: incidents.OperationStuck}, incidents.Item{Key: "operation-1"})
+		incident := onlyIncident(t, a.world, incidents.OperationUnsettled)
+		before, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
+		require.NoError(t, err)
+		everything := []billing.Permission{billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerRead, billing.MerchantCustomerManage}
+		alphaStaff := consoleStaff(t, a, "alpha-incidents", everything...)
+		betaStaff := consoleStaffIn(t, a, a.betaGroup, "beta-incidents", everything...)
+		path := "/v1/merchant/incidents/" + incident.ID.String()
+		status, raw := a.request(t, http.MethodGet, path, alphaStaff, nil)
+		require.Equal(t, http.StatusOK, status, "its own merchant's staff reach it: %s", raw)
+
+		until := a.clock.Now().Add(time.Hour)
+		for _, call := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, path, nil},
+			{http.MethodGet, path + "/items", nil},
+			{http.MethodPost, path + "/acknowledge", nil},
+			{http.MethodPost, path + "/snooze", billing.SnoozeIncidentParams{Until: &until}},
+			{http.MethodPost, path + "/dismiss", billing.DismissIncidentParams{Reason: "not ours"}},
+			{http.MethodPost, path + "/dismiss", billing.DismissIncidentParams{Reason: "not ours", Item: "operation-1"}},
+			{http.MethodPost, path + "/resolve", billing.ResolveIncidentParams{Reason: "not ours"}},
+			{http.MethodPost, path + "/resolve", billing.ResolveIncidentParams{Reason: "not ours", Item: "operation-1"}},
+		} {
+			status, raw := a.request(t, call.method, call.path, betaStaff, call.body)
+			require.Equal(t, http.StatusNotFound, status, "%s %s: %s", call.method, call.path, raw)
+			require.Contains(t, string(raw), `"code":"resource_not_found"`)
+		}
+		for _, query := range []string{"", "&state=resolved", "&state=dismissed", "&include_snoozed=true", "&type=" + incidents.OperationUnsettled, "&ids=" + incident.ID.String()} {
+			status, raw := a.request(t, http.MethodGet, "/v1/merchant/incidents?limit=100"+query, betaStaff, nil)
+			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
+			require.NotContains(t, string(raw), incident.ID.String(), "beta's list never names alpha's incident: %s", query)
+		}
+		after, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
+		require.NoError(t, err)
+		same(t, *before, *after, "another merchant's calls leave the incident as it was")
+		require.Equal(t, []string{"operation-1"}, incidentItems(t, a.alpha, incident.ID))
+	})
 }
 
 func TestRefundApprovals(t *testing.T) {
