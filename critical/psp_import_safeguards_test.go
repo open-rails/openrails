@@ -105,7 +105,7 @@ func TestPSPImportSafeguards(t *testing.T) {
 		asked := iw.clock.Now().AddDate(-10, 0, 0).Add(time.Hour).Truncate(time.Second)
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &asked})
 		require.NotNil(t, imp.HistorySince)
-		require.True(t, asked.Equal(*imp.HistorySince), "history starts where asked: %s, not %s", asked, *imp.HistorySince)
+		sameInstant(t, asked, *imp.HistorySince, "history starts where asked")
 
 		// A provider record twenty years old starts the history ten years back.
 		imp = iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
