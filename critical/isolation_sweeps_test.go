@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/stretchr/testify/require"
 )
@@ -48,7 +49,7 @@ func (p party) add(kind string, values ...string) {
 
 // pathKinds name what a path wildcard holds: by the wildcard itself, else by
 // the collection segment before it.
-var pathKinds = map[string]string{"{customer_id}": "CustomerID", "{price_id}": "PriceID", "{currency}": "currency"}
+var pathKinds = map[string]string{"{customer_id}": "CustomerID", "{price_id}": "PriceID", "{currency}": "currency", "{action}": "action"}
 
 var collectionKinds = map[string]string{
 	"invoices": "InvoiceID", "checkout-sessions": "CheckoutSessionID", "products": "ProductID", "prices": "PriceID",
@@ -518,7 +519,8 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	a.setLimits(func(*destructive.Limits) {})
 	p.add("IncidentID", onlyTrip(t, a.alpha).ID.String())
 
-	p.add("IncidentID", raiseRecommendation(t, a, "isolation:ack", recommend.Recommendation{Action: recommend.ActionAckResume}).String())
+	p.add("IncidentID", raiseRecommendation(t, a, "isolation:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate)).String())
+	p.add("action", string(incidents.ActionRefundCharge))
 	imported, err := invoke[*billing.PSPImport](ctx, a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
 	require.NoError(t, err)
 	p.add("PSPImportID", imported.ID.String())

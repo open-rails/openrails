@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -28,10 +29,10 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
-// refundProposal is alice's paid NMI membership canceled, its charge raised
-// as alpha's refund proposal the way a provider read raises one: approving it
-// queues the charge's full refund. Destructive actions are armed.
-func refundProposal(t *testing.T) (*authorityWorld, *nmiJournal, billing.IncidentID, billing.Payment) {
+// refundIncident is alice's paid NMI membership canceled, its charge raised
+// as alpha's charge-after-cancel incident the way a provider read raises one:
+// its refund_charge action refunds the charge. Destructive actions are armed.
+func refundIncident(t *testing.T) (*authorityWorld, *nmiJournal, billing.IncidentID, billing.Payment) {
 	t.Helper()
 	a, p, sub := nmiEngineMembership(t)
 	armDestructive(t, a, true)
@@ -47,12 +48,29 @@ func refundProposal(t *testing.T) (*authorityWorld, *nmiJournal, billing.Inciden
 		if err != nil {
 			return err
 		}
-		return reconcile.ProposeRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID, a.clock.Now())
+		return reconcile.RaiseRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID)
 	}))
-	proposal := onlyIncident(t, a.world, incidents.PullChargeAfterCancel)
-	require.NotNil(t, proposal.Change)
-	require.Equal(t, billing.ChangeRefundChargeAfterCancel, proposal.Change.Kind)
-	return a, p, proposal.ID, payment
+	incident := onlyIncident(t, a.world, incidents.PullChargeAfterCancel)
+	require.Equal(t, []string{string(incidents.ActionRefundCharge)}, incident.Actions)
+	return a, p, incident.ID, payment
+}
+
+// refundAction approves incident's refund_charge as person.
+func refundAction(t *testing.T, a *authorityWorld, person string, incident billing.IncidentID) (int, []byte, error) {
+	return a.do(t.Context(), http.MethodPost, "/v1/merchant/incidents/"+incident.String()+"/actions/refund_charge", person,
+		billing.IncidentActionParams{Reason: "charged after the cancel"}, nil)
+}
+
+// refundedAtNMI refunds sale at NMI itself, as a person in NMI's dashboard
+// does: OpenRails learns of it only by reading NMI.
+func refundedAtNMI(t *testing.T, p *nmiJournal, sale string) {
+	t.Helper()
+	form := url.Values{"security_key": {"critical-nmi-key"}, "type": {"refund"}, "transactionid": {sale}}
+	req := httptest.NewRequest(http.MethodPost, "https://secure.nmi.com/api/transact.php", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	out := httptest.NewRecorder()
+	p.core.ServeHTTP(out, req)
+	require.Contains(t, out.Body.String(), "response=1", "NMI refunds the sale")
 }
 
 // refundsAsked counts the refunds OpenRails asked NMI for and the refund
@@ -90,10 +108,10 @@ func refundsRun(t *testing.T, a *authorityWorld, p *nmiJournal, cents int64) {
 }
 
 func TestFindingTenancy(t *testing.T) {
-	t.Run("OR-J01-S62/another-merchants-staff-reach-no-incident-or-proposal-and-refund-nothing", func(t *testing.T) {
-		a, p, proposal, payment := refundProposal(t)
-		issue := raiseRecommendation(t, a, "ownership:refund", recommend.CancelAndRefundRec(billing.SubscriptionID{}, payment.ID))
-		ids := []billing.IncidentID{proposal, issue}
+	t.Run("OR-J01-S62/another-merchants-staff-reach-no-incident-or-action-and-refund-nothing", func(t *testing.T) {
+		a, p, refund, payment := refundIncident(t)
+		issue := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
+		ids := []billing.IncidentID{refund, issue}
 		everything := []billing.Permission{billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantPendingActionsRead,
 			billing.MerchantPendingActionsManage, billing.MerchantCustomerRead, billing.MerchantCustomerManage}
 		alphaStaff := consoleStaff(t, a, "alpha-staff", everything...)
@@ -123,8 +141,6 @@ func TestFindingTenancy(t *testing.T) {
 				verb string
 				body any
 			}{
-				{"resolve", billing.ResolveIncidentParams{Approve: true, Item: "ownership:refund", Reason: "refund it"}},
-				{"resolve", billing.ResolveIncidentParams{Approve: true, Reason: "refund it"}},
 				{"resolve", billing.ResolveIncidentParams{Reason: "handled"}},
 				{"dismiss", billing.DismissIncidentParams{Item: "ownership:refund", Reason: "not ours"}},
 			} {
@@ -132,24 +148,13 @@ func TestFindingTenancy(t *testing.T) {
 				require.Equal(t, http.StatusNotFound, status, "%s %s: %s", call.verb, path, raw)
 				require.Contains(t, string(raw), `"code":"resource_not_found"`)
 			}
-		}
-
-		// The batch routes decide only the caller's own: another merchant's
-		// ids are no proposal of its.
-		for _, call := range []struct {
-			name string
-			args []any
-		}{
-			{"ApproveProposals", []any{uuid.NewString(), billing.ApproveProposalsParams{IDs: ids, Notes: "refund it"}}},
-			{"DismissProposals", []any{billing.DismissProposalsParams{IDs: ids, Notes: "not ours"}}},
-			{"ApprovePendingActions", []any{billing.PendingActionDecisionParams{Proposals: ids, Reason: "refund it"}}},
-			{"DenyPendingActions", []any{billing.PendingActionDecisionParams{Proposals: ids, Reason: "not ours"}}},
-		} {
-			_, err := invoke[any](t.Context(), a.beta, call.name, call.args...)
-			requireCode(t, err, billing.CodeInvalidParam)
+			// Its actions take a person: beta's host in person finds none.
+			_, err := invoke[*billing.IncidentActionResult](t.Context(), a.beta, "ActOnIncident", id, incidents.ActionRefundCharge,
+				billing.IncidentActionParams{Reason: "refund it"})
+			requireCode(t, err, billing.CodeResourceNotFound)
 		}
 		// Nor do its lists name them.
-		for _, list := range []string{"/v1/merchant/incidents?limit=100", "/v1/merchant/incidents?limit=100&type=pull.*", "/v1/merchant/pending-actions/proposals?limit=100"} {
+		for _, list := range []string{"/v1/merchant/incidents?limit=100", "/v1/merchant/incidents?limit=100&type=pull.*"} {
 			status, raw := a.request(t, http.MethodGet, list, betaStaff, nil)
 			require.Equal(t, http.StatusOK, status, "%s: %s", list, raw)
 			for _, id := range ids {
@@ -268,19 +273,74 @@ func TestIncidentScopes(t *testing.T) {
 }
 
 func TestRefundApprovals(t *testing.T) {
-	t.Run("OR-J20-S203/a-refund-approved-twice-or-after-its-refund-refunds-once", func(t *testing.T) {
-		approve := func(a *authorityWorld, person, key string, proposal billing.IncidentID) (int, []byte, error) {
-			return a.do(t.Context(), http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", person,
-				billing.ApproveProposalsParams{IDs: []billing.IncidentID{proposal}, Notes: "charged after the cancel"}, map[string]string{"Idempotency-Key": key})
+	t.Run("OR-J20-S204/a-refund-action-re-reads-refunds-once-names-its-approver-and-clears", func(t *testing.T) {
+		a, p, incident, payment := refundIncident(t)
+		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		reads := len(p.core.CallsTo(http.MethodPost, "query.php", nil))
+		status, raw, err := refundAction(t, a, person, incident)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var out billing.IncidentActionResult
+		require.NoError(t, json.Unmarshal(raw, &out))
+		require.Len(t, out.Done, 1)
+		require.Equal(t, "payment:"+payment.ID.UUID().String(), out.Done[0].Key)
+		require.Greater(t, len(p.core.CallsTo(http.MethodPost, "query.php", nil)), reads, "the charge is read back at NMI before the refund")
+		// Its refund runs through the operations ledger, once.
+		if out.Done[0].Outcome == billing.IncidentActionQueued {
+			refundsRun(t, a, p, 1000)
 		}
+		sent, queued := refundsAsked(t, a, p)
+		require.Equal(t, 1, sent, "NMI is asked once")
+		require.Equal(t, 1, queued)
+		require.EqualValues(t, 1000, p.refundedTotal(t))
+		// The item records who approved it and clears once the refund
+		// completed: the incident resolves as theirs.
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", incident, billing.IncidentItemListParams{IncludeCleared: true})
+		require.NoError(t, err)
+		require.Len(t, items.Items, 1)
+		item := items.Items[0]
+		require.NotNil(t, item.Action)
+		require.Equal(t, string(incidents.ActionRefundCharge), *item.Action)
+		require.NotNil(t, item.ActedBy)
+		require.NotNil(t, item.ClearedAt, "the item clears once its refund completed")
+		eventually(t, func() bool {
+			f, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident)
+			return err == nil && f.State == billing.IncidentResolved && f.ResolvedBy != nil && *f.ResolvedBy == *item.ActedBy
+		}, 10*time.Second, 50*time.Millisecond, "the incident resolves as the approver's")
+		// Approved again, it refunds nothing more.
+		status, raw, err = refundAction(t, a, person, incident)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		sent, queued = refundsAsked(t, a, p)
+		require.Equal(t, 1, sent)
+		require.Equal(t, 1, queued)
+	})
+	t.Run("OR-J20-S205/a-refund-action-after-the-charge-was-refunded-at-the-psp-sends-nothing", func(t *testing.T) {
+		a, p, incident, payment := refundIncident(t)
+		// Someone refunds it in NMI's dashboard: only a read of NMI shows it.
+		refundedAtNMI(t, p, payment.TransactionID)
+		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw, err := refundAction(t, a, person, incident)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"incident_facts_moved"`)
+		sent, queued := refundsAsked(t, a, p)
+		require.Equal(t, 1, sent, "only the dashboard's refund reached NMI")
+		require.Zero(t, queued, "OpenRails queued no refund")
+		f, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident)
+		require.NoError(t, err)
+		require.Equal(t, billing.IncidentOpen, f.State, "refused, it stays open for its next read")
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", incident, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, items.Items, 1)
+		require.Nil(t, items.Items[0].Action, "nothing was approved")
+	})
+	t.Run("OR-J20-S203/a-refund-approved-twice-or-after-its-refund-refunds-once", func(t *testing.T) {
 		approvers := func(a *authorityWorld) (string, string) {
-			perms := []billing.Permission{billing.MerchantPendingActionsRead, billing.MerchantPendingActionsManage, billing.MerchantConfigRead, billing.MerchantConfigManage,
-				billing.MerchantCustomerRead, billing.MerchantCustomerManage}
+			perms := []billing.Permission{billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerRead, billing.MerchantCustomerManage}
 			return consoleStaff(t, a, "approver-one", perms...), consoleStaff(t, a, "approver-two", perms...)
 		}
-
-		t.Run("proposal-twice-at-once", func(t *testing.T) {
-			a, p, proposal, _ := refundProposal(t)
+		twice := func(t *testing.T, a *authorityWorld, act func(person string) (int, []byte, error)) {
 			one, two := approvers(a)
 			type answer struct {
 				status int
@@ -295,23 +355,26 @@ func TestRefundApprovals(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					<-start
-					answers[i].status, answers[i].raw, answers[i].err = approve(a, person, []string{"approval-one", "approval-two"}[i], proposal)
+					answers[i].status, answers[i].raw, answers[i].err = act(person)
 				}()
 			}
 			close(start)
 			wg.Wait()
-			outcomes := map[billing.ProposalOutcome]int{}
+			ok := 0
 			for _, got := range answers {
 				require.NoError(t, got.err)
-				require.Equal(t, http.StatusOK, got.status, string(got.raw))
-				var res billing.ProposalResults
-				require.NoError(t, json.Unmarshal(got.raw, &res))
-				require.Len(t, res.Data, 1)
-				outcomes[res.Data[0].Outcome]++
+				if got.status == http.StatusOK {
+					ok++
+					continue
+				}
+				require.Contains(t, []int{http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity}, got.status, string(got.raw))
 			}
-			require.Equal(t, map[billing.ProposalOutcome]int{billing.ProposalApproved: 1, billing.ProposalAlreadyResolved: 1}, outcomes)
-			_, queued := refundsAsked(t, a, p)
-			require.Equal(t, 1, queued, "one refund is queued")
+			require.GreaterOrEqual(t, ok, 1, "one approval refunds")
+		}
+
+		t.Run("action-twice-at-once", func(t *testing.T) {
+			a, p, incident, _ := refundIncident(t)
+			twice(t, a, func(person string) (int, []byte, error) { return refundAction(t, a, person, incident) })
 			refundsRun(t, a, p, 1000)
 			sent, queued := refundsAsked(t, a, p)
 			require.Equal(t, 1, sent, "NMI is asked once")
@@ -319,51 +382,27 @@ func TestRefundApprovals(t *testing.T) {
 		})
 
 		t.Run("recommendation-twice-at-once", func(t *testing.T) {
-			a, p, _, payment := refundProposal(t)
-			issue := raiseRecommendation(t, a, "ownership:refund", recommend.CancelAndRefundRec(billing.SubscriptionID{}, payment.ID))
-			one, two := approvers(a)
-			statuses := make([]int, 2)
-			errs := make([]error, 2)
-			start := make(chan struct{})
-			var wg sync.WaitGroup
-			for i, person := range []string{one, two} {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					<-start
-					statuses[i], _, errs[i] = a.do(t.Context(), http.MethodPost, "/v1/merchant/incidents/"+issue.String()+"/resolve", person,
-						billing.ResolveIncidentParams{Approve: true, Item: "ownership:refund", Reason: "charged twice"})
-				}()
-			}
-			close(start)
-			wg.Wait()
-			require.NoError(t, errs[0])
-			require.NoError(t, errs[1])
-			require.Contains(t, statuses, http.StatusOK, "one approval refunds")
-			_, queued := refundsAsked(t, a, p)
-			require.Equal(t, 1, queued, "one refund is queued")
+			a, p, _, payment := refundIncident(t)
+			issue := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
+			twice(t, a, func(person string) (int, []byte, error) {
+				return a.do(t.Context(), http.MethodPost, "/v1/merchant/incidents/"+issue.String()+"/actions/refund_charge", person,
+					billing.IncidentActionParams{Items: []string{"ownership:refund"}, Reason: "charged twice"}, nil)
+			})
 			refundsRun(t, a, p, 1000)
 			sent, _ := refundsAsked(t, a, p)
 			require.Equal(t, 1, sent, "NMI is asked once")
 		})
 
-		t.Run("proposal-after-its-refund", func(t *testing.T) {
-			a, p, proposal, payment := refundProposal(t)
+		t.Run("action-after-its-refund", func(t *testing.T) {
+			a, p, incident, payment := refundIncident(t)
 			_, err := a.alpha.Payments().Refund(t.Context(), "refunded-first", payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Refunded by support"})
 			require.NoError(t, err)
 			refundsRun(t, a, p, 1000)
 			one, _ := approvers(a)
-			status, raw, err := approve(a, one, "approval-after-refund", proposal)
+			status, raw, err := refundAction(t, a, one, incident)
 			require.NoError(t, err)
-			require.Equal(t, http.StatusOK, status, string(raw))
-			var res billing.ProposalResults
-			require.NoError(t, json.Unmarshal(raw, &res))
-			require.Len(t, res.Data, 1)
-			got := res.Data[0]
-			require.Contains(t, []billing.ProposalOutcome{billing.ProposalApproved, billing.ProposalSuperseded, billing.ProposalAlreadyResolved}, got.Outcome, "%+v", got)
-			if got.Outcome == billing.ProposalApproved {
-				require.NotEqual(t, "queued", got.Execution["refund"], "nothing remains to refund: %v", got.Execution)
-			}
+			require.Equal(t, http.StatusConflict, status, string(raw))
+			require.Contains(t, string(raw), `"code":"incident_facts_moved"`)
 			sent, queued := refundsAsked(t, a, p)
 			require.Equal(t, 1, queued, "only the support refund is queued")
 			require.Equal(t, 1, sent, "NMI is asked once")

@@ -109,7 +109,7 @@ func TestDestructiveControls(t *testing.T) {
 		self, err := a.alpha.ActingFor(trigger)
 		require.NoError(t, err)
 		for _, client := range []*openrails.Client{a.alphaRemote, a.betaRemote, a.alpha, self} {
-			_, err := invoke[*billing.IncidentResolution](t.Context(), client, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "untrusted clear"})
+			_, err := invoke[*billing.Incident](t.Context(), client, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "untrusted clear"})
 			require.Error(t, err)
 		}
 		// A person without the merchant's configuration authority cannot.
@@ -125,9 +125,9 @@ func TestDestructiveControls(t *testing.T) {
 		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
 		// A person holding the merchant's configuration authority resets it
 		// over HTTP: a merchant's trip needs no root unlock.
-		reset, err := invoke[*billing.IncidentResolution](t.Context(), a.remote(t, a.alpha.MerchantID(), a.aliceToken), "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed"})
+		reset, err := invoke[*billing.Incident](t.Context(), a.remote(t, a.alpha.MerchantID(), a.aliceToken), "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, reset.Incident.State)
+		require.Equal(t, billing.IncidentResolved, reset.State)
 		_, _, resolvedBy := holdEvidence(t, a.alpha, hold)
 		require.NotNil(t, resolvedBy)
 		require.Contains(t, *resolvedBy, a.alice.ID)
@@ -136,10 +136,10 @@ func TestDestructiveControls(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
 		reviewer, err := a.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		reset, err := invoke[*billing.IncidentResolution](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed seven independent corrections"})
+		reset, err := invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed seven independent corrections"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, reset.Incident.State)
-		require.Equal(t, hold.ID, reset.Incident.ID)
+		require.Equal(t, billing.IncidentResolved, reset.State)
+		require.Equal(t, hold.ID, reset.ID)
 		_, _, resolvedBy := holdEvidence(t, a.alpha, hold)
 		require.NotNil(t, resolvedBy)
 		require.Equal(t, holdReviewer.Issuer+"|"+holdReviewer.ID, *resolvedBy, "the reset records the person the host named")
@@ -154,9 +154,9 @@ func TestDestructiveControls(t *testing.T) {
 	})
 	t.Run("OR-J34-S04/an-application-cannot-resolve-or-dismiss-a-trip", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
-		_, err := invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Approve: true, Reason: "attempt bypass"})
+		_, err := invoke[*billing.IncidentActionResult](t.Context(), a.alphaRemote, "ActOnIncident", hold.ID, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "attempt bypass"})
 		requireCode(t, err, billing.CodePersonRequired)
-		_, err = invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "hide incident"})
+		_, err = invoke[*billing.Incident](t.Context(), a.alphaRemote, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "hide incident"})
 		requireCode(t, err, billing.CodePersonRequired)
 		_, err = invoke[*billing.Incident](t.Context(), a.alphaRemote, "DismissIncident", hold.ID, billing.DismissIncidentParams{Reason: "hide incident"})
 		requireCode(t, err, billing.CodeIncidentNotActionable)

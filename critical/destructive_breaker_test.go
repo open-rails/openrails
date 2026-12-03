@@ -553,7 +553,7 @@ func TestDestructiveBreaker(t *testing.T) {
 			// Nor by the host naming the person who tripped it.
 			self, err := a.alpha.ActingFor(trigger)
 			require.NoError(t, err)
-			_, err = invoke[*billing.IncidentResolution](t.Context(), self, "ResolveIncident", trip.ID, reason)
+			_, err = invoke[*billing.Incident](t.Context(), self, "ResolveIncident", trip.ID, reason)
 			requireCode(t, err, billing.CodePermissionRequired)
 			require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).State)
 
@@ -733,10 +733,10 @@ func TestDestructiveBreaker(t *testing.T) {
 		// restarted, alpha's refused revoke fits.
 		reviewer, err := w.beta.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		resolved, err := invoke[*billing.IncidentResolution](t.Context(), reviewer, "ResolveIncident", trip.ID, billing.ResolveIncidentParams{Reason: "reviewed the deployment's revocations"})
+		resolved, err := invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", trip.ID, billing.ResolveIncidentParams{Reason: "reviewed the deployment's revocations"})
 		require.NoError(t, err)
-		require.Equal(t, trip.ID, resolved.Incident.ID)
-		require.Equal(t, billing.IncidentResolved, resolved.Incident.State)
+		require.Equal(t, trip.ID, resolved.ID)
+		require.Equal(t, billing.IncidentResolved, resolved.State)
 		require.Empty(t, deploymentTrips(t, w.alpha))
 		require.NoError(t, revokeAccess(t.Context(), w.alpha, alphas[0]))
 	})
@@ -759,8 +759,13 @@ func TestDestructiveBreaker(t *testing.T) {
 		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 		require.NoError(t, err)
 		require.Len(t, ids, 2)
-		approve := billing.PendingActionDecisionParams{Reason: "reviewed: declined cards' vaults", IDs: []billing.ProviderIntentID{billing.ProviderIntentID(ids[0]), billing.ProviderIntentID(ids[1])}}
-		status, raw := a.request(t, http.MethodPost, "/v1/merchant/pending-actions/approve", a.aliceToken, approve)
+		// Limited writes hold the system's discards; Alice releases both.
+		runVaultDiscards(t, a)
+		require.Len(t, p.core.Vaults(), 2, "limited writes hold them")
+		held := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlLimited, "")
+		require.Len(t, held, 1)
+		release := billing.IncidentActionParams{Reason: "reviewed: declined cards' vaults", Operations: []billing.ProviderIntentID{billing.ProviderIntentID(ids[0]), billing.ProviderIntentID(ids[1])}}
+		status, raw := actOn(t, a, a.aliceToken, held[0].ID, incidents.ActionReleaseHeld, release)
 		require.Equal(t, http.StatusOK, status, string(raw))
 
 		// The first fits the hour's quota of one; the second trips it, as

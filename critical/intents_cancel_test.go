@@ -197,14 +197,20 @@ func TestIntentsCancel(t *testing.T) {
 				Scan(&r.Status, &r.Payload, &r.Attempts, &r.Reason, &r.ApprovedBy, &r.ApprovalReason, &r.CanceledBy, &r.CancelReason, &r.ApprovedAt, &r.CanceledAt))
 			return r
 		}
+		// A person's approval or cancel, as a hold's release and discard
+		// record them.
 		decide := func(decision string, id billing.ProviderIntentID, reason string) {
 			t.Helper()
-			status, raw := a.request(t, http.MethodPost, "/v1/merchant/pending-actions/"+decision, a.aliceToken,
-				billing.PendingActionDecisionParams{IDs: []billing.ProviderIntentID{id}, Reason: reason})
-			require.Equal(t, http.StatusOK, status, string(raw))
-			var out billing.PendingActionDecision
-			require.NoError(t, json.Unmarshal(raw, &out))
-			require.Len(t, out.Decided, 1, string(raw))
+			store := intents.NewStore(store)
+			if decision == "approve" {
+				out, err := store.Approve(ctx, intents.ApproveRequest{IDs: []uuid.UUID{id.UUID()}, By: "critical-person", Reason: reason, At: a.clock.Now()})
+				require.NoError(t, err)
+				require.Len(t, out.Approved, 1)
+				return
+			}
+			out, err := store.Cancel(ctx, intents.CancelRequest{Filter: intents.CancelFilter{IDs: []uuid.UUID{id.UUID()}}, By: "critical-person", Reason: reason})
+			require.NoError(t, err)
+			require.Len(t, out.Canceled, 1)
 		}
 
 		// A person approves it, then denies it before it runs.
@@ -233,11 +239,6 @@ func TestIntentsCancel(t *testing.T) {
 		require.True(t, revived.CanceledAt.Equal(*denied.CanceledAt), "who canceled it, and why, survives the revive")
 		require.Equal(t, denied.CanceledBy, revived.CanceledBy)
 		require.Equal(t, denied.CancelReason, revived.CancelReason)
-		pending, err := invoke[*billing.ListPage[billing.PendingAction]](t.Context(), a.alpha, "ListPendingActions", billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
-		require.NoError(t, err)
-		require.Len(t, pending.Items, 1)
-		require.True(t, pending.Items[0].Approvable, "it waits for a person again")
-		require.Nil(t, pending.Items[0].ApprovedBy)
 
 		// Approved again, the same terms queued again keep the approval; new
 		// terms clear it.

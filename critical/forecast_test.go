@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/forecast"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -196,10 +197,14 @@ func TestForecast(t *testing.T) {
 		require.Equal(t, before, ledgerFootprint(t, a), "a forecast writes nothing")
 		require.Equal(t, writes, providerWrites(p, n.schedule), "a forecast asks no provider for anything")
 
-		pending, err := invoke[*billing.ListPage[billing.PendingAction]](t.Context(), a.alpha, "ListPendingActions", billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
-		require.NoError(t, err)
-		require.Len(t, pending.Items, 1)
-		deleteID := pending.Items[0].ID
+		var deletes []billing.ProviderIntentID
+		for _, item := range f.Items {
+			if item.Kind == "nmi_delete_subscription" && item.Intent != nil {
+				deletes = append(deletes, *item.Intent)
+			}
+		}
+		require.Len(t, deletes, 1)
+		deleteID := deletes[0]
 		require.Equal(t, []string{
 			"charge/engine_renewal/" + renewal.ID.String(),
 			"charge/engine_retry/" + retry.ID.String(),
@@ -216,7 +221,7 @@ func TestForecast(t *testing.T) {
 		}
 		end := forecastItem(t, f, billing.ForecastEnd, wait.ID)
 		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly, billing.BlockerDestructiveDisarmed}, end.Blockers)
-		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly, billing.BlockerDestructiveDisarmed}, pending.Items[0].Blockers)
+		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly, billing.BlockerDestructiveDisarmed}, forecastIntent(t, f, deleteID).Blockers)
 		var ended []string
 		for _, it := range f.Items {
 			if it.Category == billing.ForecastMessage && it.SubscriptionID != nil {
@@ -311,26 +316,42 @@ func newPendingWorld(t *testing.T) *pendingWorld {
 	return w
 }
 
-// waiting are the world's pending actions by subscription.
-func (w *pendingWorld) waiting(t *testing.T, token string) map[billing.SubscriptionID]billing.PendingAction {
+// forecastIntent is f's item of the queued operation id.
+func forecastIntent(t *testing.T, f *billing.Forecast, id billing.ProviderIntentID) billing.ForecastItem {
 	t.Helper()
-	status, raw := w.a.request(t, http.MethodGet, "/v1/merchant/pending-actions", token, nil)
+	for _, item := range f.Items {
+		if item.Intent != nil && *item.Intent == id {
+			return item
+		}
+	}
+	t.Fatalf("the forecast names no operation %s", id)
+	return billing.ForecastItem{}
+}
+
+// held are the world's waiting charges by subscription, as its forecast
+// names them.
+func (w *pendingWorld) held(t *testing.T, token string) map[billing.SubscriptionID]billing.ForecastItem {
+	t.Helper()
+	status, raw := w.a.request(t, http.MethodGet, "/v1/merchant/forecast", token, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
-	var page billing.ListPage[billing.PendingAction]
-	require.NoError(t, json.Unmarshal(raw, &page))
-	out := map[billing.SubscriptionID]billing.PendingAction{}
-	for _, action := range page.Items {
-		if action.SubscriptionID != nil && action.Category == billing.ForecastCharge {
-			out[*action.SubscriptionID] = action
+	var f billing.Forecast
+	require.NoError(t, json.Unmarshal(raw, &f))
+	out := map[billing.SubscriptionID]billing.ForecastItem{}
+	for _, item := range f.Items {
+		if item.Intent != nil && item.SubscriptionID != nil && item.Category == billing.ForecastCharge {
+			out[*item.SubscriptionID] = item
 		}
 	}
 	return out
 }
 
-func (w *pendingWorld) decide(t *testing.T, decision string, params billing.PendingActionDecisionParams) (int, billing.PendingActionDecision, []byte) {
+// act approves action on the merchant's hold of control.
+func (w *pendingWorld) act(t *testing.T, control string, action incidents.Action, params billing.IncidentActionParams) (int, billing.IncidentActionResult, []byte) {
 	t.Helper()
-	status, raw := w.a.request(t, http.MethodPost, "/v1/merchant/pending-actions/"+decision, w.a.aliceToken, params)
-	var out billing.PendingActionDecision
+	found := incidentsOf(t, w.a.alpha, incidents.HoldControls, control, "")
+	require.Len(t, found, 1, "the merchant's %s writes hold what waits", control)
+	status, raw := w.a.request(t, http.MethodPost, "/v1/merchant/incidents/"+found[0].ID.String()+"/actions/"+string(action), w.a.aliceToken, params)
+	var out billing.IncidentActionResult
 	if status == http.StatusOK {
 		require.NoError(t, json.Unmarshal(raw, &out))
 	}
@@ -354,122 +375,115 @@ func pendingDecision(t *testing.T, a *authorityWorld, intent billing.ProviderInt
 }
 
 func TestPendingActions(t *testing.T) {
-	t.Run("OR-J06-S94/approve-runs-a-waiting-system-charge-as-a-persons-request-and-deny-cancels-one-that-never-ran", func(t *testing.T) {
+	t.Run("OR-J06-S94/releasing-a-hold-runs-a-waiting-system-charge-as-a-persons-request-and-discarding-cancels-one-that-never-ran", func(t *testing.T) {
 		w := newPendingWorld(t)
-		waiting := w.waiting(t, w.a.aliceToken)
+		waiting := w.held(t, w.a.aliceToken)
 		require.Len(t, waiting, 3, "the two renewals and the schedule's recovery wait")
-		for _, action := range waiting {
-			require.Equal(t, []billing.PendingActionBlocker{billing.BlockerLimited}, action.Blockers)
-			require.True(t, action.Approvable)
+		for _, item := range waiting {
+			require.Equal(t, []billing.PendingActionBlocker{billing.BlockerLimited}, item.Blockers)
 		}
 		alice, bob, recovery := waiting[w.alice.ID], waiting[w.bob.ID], waiting[w.schedule.ID]
-		require.False(t, alice.Deniable, "a renewal is an obligation: it is not denied")
-		require.True(t, recovery.Deniable)
 		sales, bobs := approvedSales(w.p, "1111"), approvedSales(w.p, "2222")
 
-		status, out, raw := w.decide(t, "approve", billing.PendingActionDecisionParams{IDs: []billing.ProviderIntentID{alice.ID}, Reason: "reviewed: the customer renews"})
+		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "reviewed: the customer renews"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Len(t, out.Decided, 1)
-		require.NotNil(t, out.Decided[0].ApprovedBy)
-		require.Empty(t, out.Decided[0].Blockers, "approved, writes limited hold it no more")
-		require.NotNil(t, out.Decided[0].ApprovalReason)
-		require.Equal(t, "reviewed: the customer renews", *out.Decided[0].ApprovalReason)
-		by, why, _ := pendingDecision(t, w.a, alice.ID)
-		require.Equal(t, *out.Decided[0].ApprovedBy, by)
+		require.Len(t, out.Done, 1)
+		require.Equal(t, billing.IncidentActionCompleted, out.Done[0].Outcome)
+		by, why, _ := pendingDecision(t, w.a, *alice.Intent)
 		require.True(t, strings.HasPrefix(by, "staff:"), by)
-		require.Equal(t, "reviewed: the customer renews", why, "the intent records who approved it and why")
+		require.Equal(t, "reviewed: the customer renews", why, "the operation records who released it and why")
+		require.Empty(t, w.held(t, w.a.aliceToken)[w.alice.ID].Blockers, "released, writes limited hold it no more")
 		wakeOperations(t, w.fleet)
-		eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "under limited writes the approved renewal runs at once")
+		eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "under limited writes the released renewal runs at once")
 		subscriptionState(t, w.a, w.alice.ID, "active")
 		settleOperations(t, w.fleet)
-		require.Equal(t, bobs, approvedSales(w.p, "2222"), "bob's renewal, not approved, still waits")
-		require.Equal(t, bob.ID, w.waiting(t, w.a.aliceToken)[w.bob.ID].ID)
+		require.Equal(t, bobs, approvedSales(w.p, "2222"), "bob's renewal, not released, still waits")
+		require.Equal(t, *bob.Intent, *w.held(t, w.a.aliceToken)[w.bob.ID].Intent)
 
-		status, out, raw = w.decide(t, "approve", billing.PendingActionDecisionParams{IDs: []billing.ProviderIntentID{alice.ID}, Reason: "again"})
+		status, out, raw = w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "again"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Empty(t, out.Decided, "a decided action is not decided twice")
-		require.Len(t, out.Skipped, 1)
-		_, why, _ = pendingDecision(t, w.a, alice.ID)
+		require.Equal(t, billing.IncidentActionSkipped, out.Done[0].Outcome, "a released operation is not released twice")
+		_, why, _ = pendingDecision(t, w.a, *alice.Intent)
 		require.Equal(t, "reviewed: the customer renews", why, "nor is its reason replaced")
 
-		filter := &billing.PendingActionFilter{Type: "manual_rebill"}
-		status, out, raw = w.decide(t, "deny", billing.PendingActionDecisionParams{Filter: filter, Reason: "legacy schedule", DryRun: true})
+		// Discarding names what it discards; a renewal is an obligation and is
+		// left.
+		status, _, raw = w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Reason: "legacy schedule"})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		status, out, raw = w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*bob.Intent, *recovery.Intent}, Reason: "legacy schedule"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Len(t, out.Decided, 1, "a dry run counts what it would deny")
-		status, _, raw = w.decide(t, "deny", billing.PendingActionDecisionParams{Filter: filter, Expect: ptr(2), Reason: "legacy schedule"})
-		require.Equal(t, http.StatusConflict, status, string(raw))
-		require.Contains(t, string(raw), string(billing.CodeExpectedCountMismatch))
-		status, _, raw = w.decide(t, "deny", billing.PendingActionDecisionParams{Filter: filter, Reason: "legacy schedule"})
-		require.Equal(t, http.StatusBadRequest, status, "a filtered denial names what it expects: %s", raw)
-		status, out, raw = w.decide(t, "deny", billing.PendingActionDecisionParams{Filter: filter, Expect: ptr(1), Reason: "legacy schedule"})
-		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Len(t, out.Decided, 1)
-		require.Equal(t, recovery.ID, out.Decided[0].ID)
-		require.Equal(t, billing.ProviderIntentSuperseded, out.Decided[0].Status, "denied, it never runs")
-		by, why, reason := pendingDecision(t, w.a, recovery.ID)
-		require.Empty(t, by+why, "a denial is no approval")
-		require.True(t, strings.HasPrefix(reason, "canceled by ") && strings.HasSuffix(reason, ": legacy schedule"), "the denial names who and why: %s", reason)
+		require.Len(t, out.Done, 2)
+		require.Equal(t, billing.IncidentActionSkipped, out.Done[0].Outcome, "bob's renewal is not discarded")
+		require.Equal(t, billing.IncidentActionCompleted, out.Done[1].Outcome)
+		discarded := merchantIntents(t, w.a)[recovery.Intent.UUID()]
+		require.Equal(t, "superseded", discarded.Status, "discarded, it never runs")
+		by, why, reason := pendingDecision(t, w.a, *recovery.Intent)
+		require.Empty(t, by+why, "a discard is no release")
+		require.True(t, strings.HasPrefix(reason, "canceled by ") && strings.HasSuffix(reason, ": legacy schedule"), "the discard names who and why: %s", reason)
 		setPosture(t, w.a, "full")
 		wakeOperations(t, w.fleet)
 		settleOperations(t, w.fleet)
-		denied := merchantIntents(t, w.a)[recovery.ID.UUID()]
-		require.Equal(t, "superseded", denied.Status, "with writes full the denied recovery is still never sent")
+		discarded = merchantIntents(t, w.a)[recovery.Intent.UUID()]
+		require.Equal(t, "superseded", discarded.Status, "with writes full the discarded recovery is still never sent")
 	})
 
-	t.Run("OR-J06-S95/approving-or-denying-pending-actions-needs-the-permission-and-a-person", func(t *testing.T) {
+	t.Run("OR-J06-S95/releasing-or-discarding-what-a-hold-holds-needs-the-permission-and-a-person", func(t *testing.T) {
 		a := newAuthorityWorld(t)
+		hold := openControlsHold(t, a)
 		authtest.GrantRole(t, a.auth, a.alphaGroup, iam.UserSubject(a.bob.ID), a.reader)
-		body := billing.PendingActionDecisionParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(uuid.New())}, Reason: "attempt"}
-		for _, route := range []string{"GET /v1/merchant/forecast", "GET /v1/merchant/pending-actions", "POST /v1/merchant/pending-actions/approve", "POST /v1/merchant/pending-actions/deny"} {
-			method, path, _ := strings.Cut(route, " ")
-			var payload any
-			if method == http.MethodPost {
-				payload = body
-			}
-			status, raw := a.request(t, method, path, a.bobToken, payload)
-			require.Equal(t, http.StatusForbidden, status, "%s as a customer-support viewer: %s", route, raw)
+		body := billing.IncidentActionParams{Operations: []billing.ProviderIntentID{billing.ProviderIntentID(uuid.New())}, Reason: "attempt"}
+		status, raw := a.request(t, http.MethodGet, "/v1/merchant/forecast", a.bobToken, nil)
+		require.Equal(t, http.StatusForbidden, status, "the forecast as a customer-support viewer: %s", raw)
+		require.Contains(t, string(raw), string(billing.CodePermissionRequired))
+		for _, action := range []incidents.Action{incidents.ActionReleaseHeld, incidents.ActionDiscardHeld} {
+			status, raw := actOn(t, a, a.bobToken, hold, action, body)
+			require.Equal(t, http.StatusForbidden, status, "%s as a customer-support viewer: %s", action, raw)
 			require.Contains(t, string(raw), string(billing.CodePermissionRequired))
-		}
-		for _, route := range []string{"/v1/merchant/pending-actions/approve", "/v1/merchant/pending-actions/deny"} {
-			status, raw := a.request(t, http.MethodPost, route, a.alphaKey.Secret, body)
-			require.Equal(t, http.StatusForbidden, status, "%s by an API key: %s", route, raw)
+			status, raw = actOn(t, a, a.alphaKey.Secret, hold, action, body)
+			require.Equal(t, http.StatusForbidden, status, "%s by an API key: %s", action, raw)
 			require.Contains(t, string(raw), string(billing.CodePersonRequired))
-			status, raw = a.request(t, http.MethodPost, route, a.aliceToken, body)
-			require.Equal(t, http.StatusNotFound, status, "%s by the merchant's owner reaches the operation: %s", route, raw)
+			status, raw = actOn(t, a, a.aliceToken, hold, action, body)
+			require.Equal(t, http.StatusBadRequest, status, "%s by the merchant's owner reaches the operation: %s", action, raw)
+			require.Contains(t, string(raw), `"param":"operations"`)
 		}
-		status, raw := a.request(t, http.MethodGet, "/v1/merchant/pending-actions", a.alphaKey.Secret, nil)
-		require.Equal(t, http.StatusOK, status, "reading them is not a person's alone: %s", raw)
+		status, raw = a.request(t, http.MethodGet, "/v1/merchant/forecast", a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusOK, status, "reading the forecast is not a person's alone: %s", raw)
 		status, raw = a.request(t, http.MethodGet, "/v1/admin/access", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var access billing.AdminAccess
 		require.NoError(t, json.Unmarshal(raw, &access))
-		require.Equal(t, billing.AccessUpdate, access.PendingActions, "the owner approves and denies")
+		require.Equal(t, billing.AccessUpdate, access.PendingActions, "the owner releases and discards")
 	})
 
-	t.Run("OR-J06-S96/under-readonly-nothing-executes-an-approved-action-waits-for-writes-above-readonly", func(t *testing.T) {
+	t.Run("OR-J06-S96/under-readonly-nothing-executes-a-released-operation-waits-for-writes-above-readonly", func(t *testing.T) {
 		w := newPendingWorld(t)
 		setPosture(t, w.a, "readonly")
-		alice := w.waiting(t, w.a.aliceToken)[w.alice.ID]
+		// Limited no longer holds them: readonly does, once they meet the gate again.
+		runRegistered(t, w.fleet, "openrails.hold_recheck", 1)
+		wakeOperations(t, w.fleet)
+		settleOperations(t, w.fleet)
+		alice := w.held(t, w.a.aliceToken)[w.alice.ID]
 		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, alice.Blockers)
 		writes := providerWrites(w.p, *w.schedule.RailSubscriptionID)
-		status, out, raw := w.decide(t, "approve", billing.PendingActionDecisionParams{IDs: []billing.ProviderIntentID{alice.ID}, Reason: "approve before lifting readonly"})
+		status, out, raw := w.act(t, incidents.ControlReadonly, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "release before lifting readonly"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, out.Decided[0].Blockers, "approved, readonly still holds it")
+		require.Equal(t, billing.IncidentActionCompleted, out.Done[0].Outcome)
+		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, w.held(t, w.a.aliceToken)[w.alice.ID].Blockers, "released, readonly still holds it")
 		for range 2 {
 			w.a.clock.Advance(10 * time.Minute)
 			runRegistered(t, w.fleet, "openrails.billing_pass", 1)
 			wakeOperations(t, w.fleet)
 			settleOperations(t, w.fleet)
 		}
-		require.Equal(t, writes, providerWrites(w.p, *w.schedule.RailSubscriptionID), "under readonly nothing reaches the provider, approved or not")
-		require.Contains(t, w.waiting(t, w.a.aliceToken), w.alice.ID)
+		require.Equal(t, writes, providerWrites(w.p, *w.schedule.RailSubscriptionID), "under readonly nothing reaches the provider, released or not")
+		require.Contains(t, w.held(t, w.a.aliceToken), w.alice.ID)
 
 		sales := approvedSales(w.p, "1111")
 		setPosture(t, w.a, "limited")
 		w.a.clock.Advance(10 * time.Minute)
 		wakeOperations(t, w.fleet)
-		eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "writes above readonly run the approved renewal")
+		eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "writes above readonly run the released renewal")
 		settleOperations(t, w.fleet)
-		require.Contains(t, w.waiting(t, w.a.aliceToken), w.bob.ID, "the unapproved one still waits under limited")
+		require.Contains(t, w.held(t, w.a.aliceToken), w.bob.ID, "the unreleased one still waits under limited")
 	})
 }

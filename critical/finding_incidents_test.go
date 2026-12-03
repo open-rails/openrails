@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -146,13 +145,13 @@ func TestFindingIncidents(t *testing.T) {
 		require.EqualValues(t, 1, dismissed.OpenItems)
 
 		// A person resolves it: it records who and why, and its items clear.
-		resolved, err := invoke[*billing.IncidentResolution](t.Context(), a.alpha, "ResolveIncident", f.ID, billing.ResolveIncidentParams{Reason: "settled at the provider"})
+		resolved, err := invoke[*billing.Incident](t.Context(), a.alpha, "ResolveIncident", f.ID, billing.ResolveIncidentParams{Reason: "settled at the provider"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, resolved.Incident.State)
-		require.NotNil(t, resolved.Incident.ResolvedBy, "a person's resolve records resolved_by")
-		require.Equal(t, *dismissed.ResolvedBy, *resolved.Incident.ResolvedBy)
-		require.Equal(t, "settled at the provider", *resolved.Incident.Reason)
-		require.Zero(t, resolved.Incident.OpenItems)
+		require.Equal(t, billing.IncidentResolved, resolved.State)
+		require.NotNil(t, resolved.ResolvedBy, "a person's resolve records resolved_by")
+		require.Equal(t, *dismissed.ResolvedBy, *resolved.ResolvedBy)
+		require.Equal(t, "settled at the provider", *resolved.Reason)
+		require.Zero(t, resolved.OpenItems)
 		require.Empty(t, incidentItems(t, a.alpha, f.ID))
 	})
 
@@ -294,7 +293,7 @@ func TestFindingIncidents(t *testing.T) {
 		require.Zero(t, listed(billing.IncidentResolved))
 	})
 
-	t.Run("OR-J06-S124/a-dismissed-item-stays-dismissed-and-a-dismissed-proposal-returns-only-on-other-evidence", func(t *testing.T) {
+	t.Run("OR-J06-S124/a-dismissed-item-or-incident-stays-dismissed-while-it-is-seen", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		fleet := hostFleet(t, a.world)
 		database := incidentDB(t, a.world)
@@ -333,36 +332,17 @@ func TestFindingIncidents(t *testing.T) {
 		require.Equal(t, []string{"sub-B"}, incidentItems(t, a.alpha, id), "the dismissed item stays closed beside it")
 		require.Equal(t, 2, incidentNoticeJobs(t, fleet, id), "the new sighting is told")
 
-		change := reconcile.Change{ProposalChange: billing.ProposalChange{Kind: billing.ChangeAdoptSubscription}}
-		raw, err := json.Marshal(change)
+		// A dismissed pull incident stays dismissed while reads see it.
+		pull := incidents.Incident{Type: incidents.PullSubscriptionDrift, Subject: "sub-A"}
+		raise(t, a.world, database, pull)
+		pullID := onlyIncident(t, a.world, pull.Type).ID
+		_, err = invoke[*billing.Incident](t.Context(), a.alpha, "DismissIncident", pullID, billing.DismissIncidentParams{Reason: "keep these terms"})
 		require.NoError(t, err)
-		proposal := incidents.Incident{Type: incidents.PullSubscriptionMismatch, Subject: "sub-A",
-			Change: raw, Source: string(billing.ProposalSourcePull), EvidenceDigest: change.Digest()}
-		raise(t, a.world, database, proposal)
-		proposalID := onlyIncident(t, a.world, proposal.Type).ID
-		result, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "DismissProposals", billing.DismissProposalsParams{IDs: []billing.IncidentID{proposalID}, Notes: "keep these terms"})
+		raise(t, a.world, database, pull)
+		ignored, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", pullID)
 		require.NoError(t, err)
-		require.Len(t, result.Data, 1)
-		require.Equal(t, billing.ProposalDismissed, result.Data[0].Outcome)
-		raise(t, a.world, database, proposal)
-		ignored, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", proposalID)
-		require.NoError(t, err)
-		require.Equal(t, billing.IncidentDismissed, ignored.State, "unchanged proposal evidence stays dismissed")
+		require.Equal(t, billing.IncidentDismissed, ignored.State, "seen again it stays dismissed")
 		require.EqualValues(t, 1, ignored.Episode)
-
-		// The provider states other facts: a new proposal.
-		other := change
-		other.Evidence.Provider = map[string]any{"status": "canceled"}
-		raw, err = json.Marshal(other)
-		require.NoError(t, err)
-		proposal.Change, proposal.EvidenceDigest = raw, other.Digest()
-		raise(t, a.world, database, proposal)
-		proposed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", proposalID)
-		require.NoError(t, err)
-		require.Equal(t, billing.IncidentOpen, proposed.State, "other evidence is proposed again")
-		require.True(t, proposed.NeedsPerson)
-		require.EqualValues(t, 2, proposed.Episode)
-		require.Equal(t, []string{"sub-A"}, incidentItems(t, a.alpha, proposalID))
 	})
 
 	t.Run("OR-J06-S121/clearing-and-raising-items-concurrently-never-deadlocks", func(t *testing.T) {

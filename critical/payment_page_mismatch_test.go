@@ -169,10 +169,10 @@ func TestPaymentPageMismatch(t *testing.T) {
 		armDestructive(t, a, true)
 		open := mismatched()
 		require.Len(t, open, 1)
-		res, err := invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", open[0].ID,
-			billing.ResolveIncidentParams{Approve: true, Item: paymentID.UUID().String(), Reason: "page took a discounted amount"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, a), "ActOnIncident", open[0].ID, incidents.ActionRefundCharge,
+			billing.IncidentActionParams{Items: []string{paymentID.UUID().String()}, Reason: "page took a discounted amount"})
 		require.NoError(t, err)
-		require.Contains(t, []any{"completed", "queued"}, res.Execution["refund"], "%v", res.Execution)
+		require.Contains(t, []any{"completed", "queued"}, res.Done[0].Execution["refund"], "%v", res.Done[0].Execution)
 		eventually(t, func() bool {
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "refund" {

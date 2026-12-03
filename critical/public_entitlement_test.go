@@ -143,7 +143,7 @@ func TestPublicEntitlements(t *testing.T) {
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		asOf := second.StartsAt.Add(30 * time.Minute).UTC().Truncate(time.Second)
-		rec := recommend.RevokeProductAccessRec(second.ID.UUID().String(), asOf.Format(time.RFC3339), nil)
+		rec := recommend.RevokeAccessRec(second.ID.UUID().String(), asOf.Format(time.RFC3339))
 		evidence, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
 		require.NoError(t, err)
 		var incident gen.BillingIncident
@@ -152,7 +152,7 @@ func TestPublicEntitlements(t *testing.T) {
 				Subject: "product_access:" + second.ID.UUID().String(), Evidence: evidence})
 			return err
 		}))
-		_, err = invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", billing.IncidentID(incident.ID), billing.ResolveIncidentParams{Approve: true, Reason: "dated revoke"})
+		_, err = invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, a), "ActOnIncident", billing.IncidentID(incident.ID), incidents.ActionRevokeAccess, billing.IncidentActionParams{Reason: "dated revoke"})
 		require.NoError(t, err)
 		datedRevoke := func() {
 			t.Helper()

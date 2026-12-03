@@ -405,7 +405,7 @@ func TestTransactionPooler(t *testing.T) {
 		// the next trips the merchant again.
 		reviewer, err := r.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		_, err = invoke[*billing.IncidentResolution](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed the burst"})
+		_, err = invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
 		r.clock.Advance(time.Minute)
 		admitted := 0

@@ -5,7 +5,6 @@ package critical_test
 import (
 	"context"
 	"log/slog"
-	"slices"
 	"testing"
 	"time"
 
@@ -136,44 +135,6 @@ func TestCardChanges(t *testing.T) {
 		awaitCardUpdates(t, fleet, 2)
 		same(t, after, readCardRecord(t, a, *sub.PaymentMethodID), "a replayed notice changes nothing")
 		require.Len(t, subscriptionChanges(t, a, sub.ID), changes, "and records nothing")
-	})
-
-	t.Run("OR-J12-S87/a-proposal-computed-before-a-card-change-is-superseded-after-it", func(t *testing.T) {
-		a, p, sub := nmiMembership(t)
-		require.NotNil(t, sub.PaymentMethodID)
-		saved := readCardRecord(t, a, *sub.PaymentMethodID)
-		require.Equal(t, "4242", *saved.Last4)
-
-		// NMI now holds another card than OpenRails: an advisory pull
-		// proposes taking it, computed against the card's version.
-		vault := p.core.Schedule(*sub.RailSubscriptionID).Vault
-		p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Last4, v.Card.Exp = "1881", "0931" })
-		nmiAdvisoryPull(t, a, sub.CurrentPeriodStartsAt.Add(-time.Hour))
-		proposals, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.payment_method.mismatch"})
-		require.NoError(t, err)
-		i := slices.IndexFunc(proposals.Items, func(f billing.Incident) bool {
-			return f.Change != nil && f.Change.Kind == billing.ChangeUpdateCard
-		})
-		require.GreaterOrEqual(t, i, 0, "the pull proposes the vault's card")
-		proposal := proposals.Items[i]
-		require.NotNil(t, proposal.Change.Basis.CardVersion)
-		require.Equal(t, saved.Version, *proposal.Change.Basis.CardVersion, "computed against the card as it stands")
-
-		// The issuer asks for the cardholder: the card's facts stay, its
-		// version moves.
-		startCardFleet(t, a)
-		runAccountUpdater(t, a, p, nmimock.ACUContactCustomer, nmimock.ACUCard{Schedule: *sub.RailSubscriptionID})
-		advised := readCardRecord(t, a, *sub.PaymentMethodID)
-		require.NotNil(t, advised.ContactCardholder)
-		require.Equal(t, "4242", *advised.Last4)
-		require.Equal(t, saved.Version+1, advised.Version)
-		same(t, saved.ChangedAt, advised.ChangedAt, "an advice is no change to the card")
-
-		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "stale-update-card", billing.ApproveProposalsParams{IDs: []billing.IncidentID{proposal.ID}, Notes: "Take the provider's card"})
-		require.NoError(t, err)
-		require.Len(t, approved.Data, 1)
-		require.Equal(t, billing.ProposalSuperseded, approved.Data[0].Outcome, "%+v", approved.Data[0])
-		same(t, advised, readCardRecord(t, a, *sub.PaymentMethodID), "the stale proposal writes nothing")
 	})
 
 	t.Run("OR-J12-S88/a-renewal-an-updated-card-recovers-is-attributed-to-the-updated-card", func(t *testing.T) {

@@ -579,7 +579,7 @@ products:
 			"incident": found[0].ID.String(), "approve": w.subject(), "dismiss": dismissed, "customer": w.kept.customer.String(), "kept": w.keptSub.String()},
 			nil, "console-duplicate-records-cancel-and-refund-or-dismiss")
 		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/dismiss"], "the X dismisses its item")
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/resolve"], "the approval resolves the other")
+		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/actions/cancel_and_refund"], "the approval cancels and refunds the other")
 
 		dup := w.stored(t, claimed{schedule: w.second})
 		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status, "canceled in OpenRails")
@@ -588,17 +588,23 @@ products:
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "read-only: the refunds are held")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: third}).Status, "a dismissal changes no subscription")
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
-		closed, items := w.duplicates(t, billing.IncidentResolved)
-		require.Len(t, closed, 1)
-		require.NotNil(t, closed[0].ResolvedBy, "a person resolved it")
+		// The approved item names who approved it and stays open until its
+		// held refunds run.
+		open, items := w.duplicates(t, "")
+		require.Len(t, open, 1)
 		require.Len(t, items, 2)
 		for _, item := range items {
-			require.NotNil(t, item.ClearedAt, item.Key)
 			if item.Key == dismissed {
+				require.NotNil(t, item.ClearedAt, item.Key)
 				require.NotNil(t, item.DismissedAt, "the X dismisses its item")
-			} else {
-				require.Nil(t, item.DismissedAt, "approved, not dismissed")
+				continue
 			}
+			require.Nil(t, item.DismissedAt, "approved, not dismissed")
+			require.NotNil(t, item.Action)
+			require.Equal(t, string(incidents.ActionCancelAndRefund), *item.Action)
+			require.NotNil(t, item.ActedBy)
+			require.NotNil(t, item.Operation, "it clears once its refund runs")
+			require.Nil(t, item.ClearedAt, "read-only: its refund waits")
 		}
 	})
 
@@ -948,26 +954,6 @@ products:
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
 			"console-sidebar-is-the-viewports-height-whatever-the-page")
 		require.Empty(t, writes(counts), "reading pages writes nothing")
-	})
-
-	t.Run("OR-J38-S120/console-pending-actions-decides-every-proposal", func(t *testing.T) {
-		a := newAuthorityWorld(t)
-		for range 30 {
-			raiseProposal(t, a, billing.ChangeRecordCharge)
-		}
-		ends := raiseProposal(t, a, billing.ChangeCancelSubscription)
-		// The inbox's own permissions, without the merchant's configuration.
-		staff := consoleStaff(t, a, "console-inbox", billing.MerchantPendingActionsRead, billing.MerchantPendingActionsManage)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
-			"console-pending-actions-decides-every-proposal")
-		require.GreaterOrEqual(t, counts["GET /v1/merchant/pending-actions/proposals"], 2, "the inbox pages its proposals on the server")
-		require.NotZero(t, counts["POST /v1/merchant/pending-actions/deny"], "the inbox decides through the pending actions")
-		denied, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", ends)
-		require.NoError(t, err)
-		require.Equal(t, billing.IncidentDismissed, denied.State)
-		open, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListProposals", billing.ProposalListParams{PageRequest: billing.PageRequest{Limit: 100}})
-		require.NoError(t, err)
-		require.Len(t, open.Items, 30, "only the denied change closed")
 	})
 
 	t.Run("OR-J38-S34/console-failed-pull-and-read-only-access", func(t *testing.T) {

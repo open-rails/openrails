@@ -341,7 +341,7 @@ func TestOrphansKept(t *testing.T) {
 
 		// Resolving or dismissing it whole would throw the provider's report
 		// away.
-		_, err := invoke[*billing.IncidentResolution](t.Context(), tw.alphaRemote, "ResolveIncident", f.ID, billing.ResolveIncidentParams{Reason: "not ours"})
+		_, err := invoke[*billing.Incident](t.Context(), tw.alphaRemote, "ResolveIncident", f.ID, billing.ResolveIncidentParams{Reason: "not ours"})
 		_, code := refusalCode(t, err)
 		require.Equal(t, billing.CodeIncidentNotActionable, code)
 		_, err = invoke[*billing.Incident](t.Context(), tw.alphaRemote, "DismissIncident", f.ID, billing.DismissIncidentParams{Reason: "not ours"})

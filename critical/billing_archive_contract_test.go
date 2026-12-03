@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/stripemock"
 
 	solanago "github.com/gagliardetto/solana-go"
@@ -38,7 +39,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/solanafake"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 	"github.com/stretchr/testify/require"
@@ -461,42 +461,29 @@ func TestBillingArchive(t *testing.T) {
 		require.True(t, rebillsHeld)
 		require.False(t, destructiveArmed)
 	})
-	t.Run("OR-J31-S18/a-merchant-that-approved-a-proposal-exports-and-restores", func(t *testing.T) {
-		// CCBill charged a member canceled before it: an advisory pull raises
-		// the record-charge proposal, and a person approves it.
-		var feed *httptest.Server
-		var rebill time.Time
-		a := ccbillWebhookWorld(t, func(w *world) {
-			rebill = w.clock.Now().Truncate(time.Second).Add(-time.Hour)
-			feed = dataLinkFeedFor(t, ccbillProvider, "0912233445566778801", rebill)
-			declareCCBill(w, feed.URL)
-		})
-		price := ccbillMemberPrice(t, a.alpha)
-		due := rebill.Add(-time.Hour)
-		member, sale := legacyCCBillMember(customerOf(a.alice), price, ccbillStored, "0812233445566778801", due)
-		member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
-		importLegacyCCBill(t, a, a.clock.Now())(member, sale)
-		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
-		missing, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.charge.missing"})
+	t.Run("OR-J31-S18/an-incident-items-approved-action-and-its-operation-export-and-restore", func(t *testing.T) {
+		// A refund approved on an incident waits on the operations ledger
+		// while writes are readonly: its item names the operation it queued.
+		a, _, incident, _ := refundIncident(t)
+		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), a.alpha, "ActOnIncident", incident, incidents.ActionRefundCharge,
+			billing.IncidentActionParams{Reason: "charged after the cancel"})
 		require.NoError(t, err)
-		require.Len(t, missing.Items, 1)
-		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "archived-approval", billing.ApproveProposalsParams{IDs: []billing.IncidentID{missing.Items[0].ID}, Notes: "Record the confirmed provider charge"})
-		require.NoError(t, err)
-		require.Len(t, approved.Data, 1)
-		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
-		require.NotNil(t, approved.RunID, "the approval is recorded as a run")
+		require.Len(t, res.Done, 1)
+		require.Equal(t, billing.IncidentActionQueued, res.Done[0].Outcome)
+		op := *res.Done[0].Operation
 
-		// The book exports and restores; the run stays where it ran, and the
-		// destination holds only its own restore receipt.
+		// The book exports and restores with the item's action and its
+		// operation.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		rows, err := target.pool.Query(t.Context(), "SELECT kind FROM "+pgx.Identifier{target.schema, "maintenance_runs"}.Sanitize()+" WHERE merchant_id = $1", client.MerchantID().UUID())
-		require.NoError(t, err)
-		kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		require.NoError(t, err)
-		require.Equal(t, []string{"billing_restore"}, kinds)
+		var action, intent string
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT action, intent_id::text FROM "+pgx.Identifier{target.schema, "incident_items"}.Sanitize()+
+			" WHERE merchant_id = $1 AND intent_id IS NOT NULL", client.MerchantID().UUID()).Scan(&action, &intent))
+		require.Equal(t, string(incidents.ActionRefundCharge), action)
+		require.Equal(t, op.UUID().String(), intent, "the restored item names its restored operation")
 	})
 	t.Run("OR-J31-S19/a-late-checkout-payment-held-for-refund-moves-with-its-session", func(t *testing.T) {
 		// A stalled hosted page completes after the customer bought the book

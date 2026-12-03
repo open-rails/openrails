@@ -91,10 +91,10 @@ func TestDuplicateCharges(t *testing.T) {
 		armDestructive(t, w.a, true)
 		found, record := w.record(t)
 
-		res, err := invoke[*billing.IncidentResolution](t.Context(), w.a.alphaRemote, "ResolveIncident", found.ID, billing.ResolveIncidentParams{Approve: true, Item: record.Key, Reason: "charged twice"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found.ID, incidents.ActionRefundCharge, billing.IncidentActionParams{Items: []string{record.Key}, Reason: "charged twice"})
 		require.NoError(t, err)
-		require.Contains(t, []any{"completed", "queued"}, res.Execution["refund"], "%v", res.Execution)
-		require.Nil(t, res.Execution["cancel"], "nothing is canceled")
+		require.Contains(t, []any{"completed", "queued"}, res.Done[0].Execution["refund"], "%v", res.Done[0].Execution)
+		require.Nil(t, res.Done[0].Execution["cancel"], "nothing is canceled")
 		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
 			return slicesEqual(refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), []int64{0, 0, 1000})
@@ -112,9 +112,9 @@ func TestDuplicateCharges(t *testing.T) {
 		setWritePosture(t, w.a.world, "readonly", w.a.alpha.MerchantID())
 		found, record := w.record(t)
 
-		res, err := invoke[*billing.IncidentResolution](t.Context(), w.a.alphaRemote, "ResolveIncident", found.ID, billing.ResolveIncidentParams{Approve: true, Item: record.Key, Reason: "charged twice"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found.ID, incidents.ActionRefundCharge, billing.IncidentActionParams{Items: []string{record.Key}, Reason: "charged twice"})
 		require.NoError(t, err, "the approval stands while writes are held")
-		require.Equal(t, "queued", res.Execution["refund"])
+		require.Equal(t, "queued", res.Done[0].Execution["refund"])
 		// The held refund sleeps until the writes change.
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
 		settleOperations(t, w.fleet)

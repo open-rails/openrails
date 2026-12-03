@@ -208,7 +208,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.NoError(t, err)
 		for _, f := range open.Items {
 			require.NotEqual(t, incidents.BillingDuplicate, f.Type, "no second charge: %+v", f)
-			require.False(t, f.Change != nil && f.Change.Kind == billing.ChangeRefundChargeAfterCancel, "nothing to refund: %+v", f)
+			require.NotEqual(t, incidents.PullChargeAfterCancel, f.Type, "nothing to refund: %+v", f)
 		}
 	})
 

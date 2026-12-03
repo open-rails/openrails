@@ -218,10 +218,10 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
 
-		res, err := invoke[*billing.IncidentResolution](t.Context(), w.a.alphaRemote, "ResolveIncident", found[0].ID, billing.ResolveIncidentParams{Approve: true, Item: records[0].Key, Reason: "billed twice"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "billed twice"})
 		require.NoError(t, err)
-		require.Equal(t, "canceled", res.Execution["cancel"])
-		refunds := res.Execution["refunds"].([]any)
+		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
+		refunds := res.Done[0].Execution["refunds"].([]any)
 		require.Len(t, refunds, len(w.secondSales))
 		for _, r := range refunds {
 			require.Contains(t, []any{"completed", "queued"}, r.(map[string]any)["refund"], "%v", r)
@@ -253,17 +253,20 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
 
-		res, err := invoke[*billing.IncidentResolution](t.Context(), w.a.alphaRemote, "ResolveIncident", found[0].ID, billing.ResolveIncidentParams{Approve: true, Item: records[0].Key, Reason: "billed twice"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "billed twice"})
 		require.NoError(t, err, "the approval stands while writes are held")
-		require.Equal(t, "canceled", res.Execution["cancel"])
-		for _, r := range res.Execution["refunds"].([]any) {
+		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
+		for _, r := range res.Done[0].Execution["refunds"].([]any) {
 			require.Equal(t, "queued", r.(map[string]any)["refund"], "%v", r)
 		}
 		require.Equal(t, string(billing.SubscriptionCanceled), w.stored(t, claimed{schedule: w.second}).Status, "canceled in OpenRails")
-		closed, records := w.duplicates(t, billing.IncidentResolved)
-		require.Len(t, closed, 1)
-		require.NotNil(t, closed[0].ResolvedBy, "resolved as the person's")
-		require.NotNil(t, records[0].ClearedAt)
+		// The item names who approved it and waits for its held refund.
+		open, records := w.duplicates(t, "")
+		require.Len(t, open, 1)
+		require.NotNil(t, records[0].Action)
+		require.NotNil(t, records[0].ActedBy)
+		require.NotNil(t, records[0].Operation)
+		require.Nil(t, records[0].ClearedAt, "it clears once its refund runs")
 		require.Nil(t, records[0].DismissedAt)
 
 		// Each held operation sleeps until the writes change.
@@ -361,10 +364,10 @@ func TestEmailDuplicates(t *testing.T) {
 		require.Len(t, records, 1)
 		require.Equal(t, "email", records[0].Body["local"].(map[string]any)["match"])
 
-		res, err := invoke[*billing.IncidentResolution](t.Context(), w.a.alphaRemote, "ResolveIncident", found[0].ID, billing.ResolveIncidentParams{Approve: true, Item: records[0].Key, Reason: "registered twice"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "registered twice"})
 		require.NoError(t, err, "a shared email is one account")
-		require.Equal(t, "canceled", res.Execution["cancel"])
-		require.Len(t, res.Execution["refunds"].([]any), len(w.secondSales))
+		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
+		require.Len(t, res.Done[0].Execution["refunds"].([]any), len(w.secondSales))
 		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
 			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})

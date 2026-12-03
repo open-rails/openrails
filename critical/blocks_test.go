@@ -242,13 +242,7 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, "psp", *f.Hold)
 		require.Equal(t, json.Number("2"), f.Evidence["operations"])
 		require.Equal(t, map[string]any{"nmi_delete_subscription": json.Number("2")}, f.Evidence["by_type"])
-		pending, err := invoke[*billing.ListPage[billing.PendingAction]](t.Context(), c.a.alpha, "ListPendingActions", billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
-		require.NoError(t, err)
-		require.Len(t, pending.Items, 2)
-		for _, op := range pending.Items {
-			require.NotNil(t, op.BlockedBy)
-			require.Equal(t, held, *op.BlockedBy, "each pending action names its holding incident")
-		}
+		require.Equal(t, held, heldOn(t, c.a.world, "nmi_delete_subscription", 2), "each waiting operation names its holding incident")
 	})
 
 	t.Run("OR-J62-S02/adding-the-credentials-resolves-its-incident-and-runs-what-waited-at-once-in-order", func(t *testing.T) {
