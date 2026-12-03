@@ -7130,12 +7130,12 @@
     {
       "id": "OR-J63-S05",
       "journey": "J63",
-      "name": "A host deleting a customer in process cancels its live subscriptions as an account deletion, ending its access, and erases its personal data; its billing stays"
+      "name": "A host deleting a customer in process cancels its live subscriptions as an account deletion, an unverified one too, ending its access, and erases its personal data; its billing stays"
     },
     {
       "id": "OR-J63-S06",
       "journey": "J63",
-      "name": "A WithTx handle's running charge commits or rolls back with the host's transaction, and every other call on it is refused"
+      "name": "A WithTx handle's running charge commits or rolls back with the host's transaction, and every other call on it is refused, cached and batched catalog reads included"
     },
     {
       "id": "OR-J63-S07",
@@ -7151,6 +7151,11 @@
       "id": "OR-J63-S09",
       "journey": "J63",
       "name": "Deleting a customer whose subscriptions' cancels cannot all be admitted cancels none: every subscription and its access stay"
+    },
+    {
+      "id": "OR-J63-S10",
+      "journey": "J63",
+      "name": "The Go client reads and sets the merchant's controls in process and over HTTP (a person's credential; an API key is refused person_required): readonly parks a refund, full runs it"
     }
   ]
 }

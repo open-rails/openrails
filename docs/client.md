@@ -250,8 +250,10 @@ A merchant's configuration is its display name, settings, alert webhooks, PSPs a
 | `Get` | read name, settings and `revision`; never credentials |
 | `Update` | merge settings (Vault only); `ExpectedRevision` refuses a concurrent edit (`409 revision_mismatch`) |
 | `Import` | land a legacy book declared as facts at one `AsOf`, keyed by source ids; a re-post reports `skipped` ([imports](#imports-and-archives)) |
+| `GetControls` | read the operator controls live: `writes` (`readonly`, `limited`, `full`), `rebills_held`, `destructive_armed` and the last change |
+| `UpdateControls` | change them at once, with a `Reason` recorded in the history; the next operation runs under them |
 
-PSPs, custodians, operator controls and the configuration history are the console's and the `openrails` CLI's ([HTTP-only](#http-only-operations)). A new merchant is `readonly`, rebills held and destructive actions disarmed until an operator changes its controls ([standalone.md](standalone.md#merchant-controls)).
+A new merchant is `readonly`, rebills held and destructive actions disarmed until its controls change ([standalone.md](standalone.md#merchant-controls)). `UpdateControls` takes the host in process, or the person `Client.ActingFor` names; over HTTP a person's credential (`403 person_required` for an API key), so a hosted product lets its merchants toggle them with their own sign-in. PSPs, custodians and the configuration history are the console's and the `openrails` CLI's ([HTTP-only](#http-only-operations)).
 
 ## Invoices and checkout
 
@@ -662,7 +664,7 @@ These routes have no Go operation: they are support, operator and reporting work
 - **Catalog edits:** `/v1/catalog/products`, `/v1/catalog/prices`, `/v1/catalog/meters`, `/v1/catalog/limits`, `/v1/catalog/provider-prices`, `GET /v1/catalog/document` (an editable snapshot with each object's `expected_revision`), price history and verification, and listing or canceling price migrations.
 - **Plan changes:** change, resume, preview, change options, a subscription's own card, its history and the dunning plan, under `/v1/admin/subscriptions`; customers change plans in billing-ui (`/v1/me`).
 - **Support:** customer lists and search, payment methods, shared cards, balance transactions, usage, limit resets, invoice lists, voids, waivers and write-offs, checkout lists and expiry, renewals, payment lists and attempts, disputes and external payments, under `/v1/admin` and `/v1/app`.
-- **Merchant operations:** PSPs (`/v1/merchant/psps`), custodians, connections, provider reads, controls (`/v1/merchant/controls`), the configuration history (`GET /v1/merchant/changes`), alert webhooks, PSP imports, message previews and tests, the billing archive.
+- **Merchant operations:** PSPs (`/v1/merchant/psps`), custodians, connections, provider reads, the configuration history (`GET /v1/merchant/changes`), alert webhooks, PSP imports, message previews and tests, the billing archive.
 - **Findings and approvals:** findings, proposals, pending actions, provider intents and destructive holds, under `/v1/merchant`.
 - **Reporting:** metrics, the revenue report, dispute programs, the dashboard and the forecast, under `/v1/metrics` and `/v1/merchant`.
 - **Meta:** `GET /v1/config` (embedded: `Engine.PublicConfig`) and `GET /v1/admin/access`.

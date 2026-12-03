@@ -508,13 +508,21 @@ func TestClientModes(t *testing.T) {
 		m := newModesWorld(t)
 		a, ctx, customer := m.a, t.Context(), m.customer
 		sub := m.subscribe(t, "deleted-plan")
+		// An OpenRails-owned subscription its provider could not confirm, as an
+		// import lands one: unverified.
+		unconfirmed := m.subscribeTo(t, "deleted-extra", m.extra)
+		_, err := a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status = 'unverified', unverified_reason = 'unconfirmed' WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), unconfirmed.UUID())
+		require.NoError(t, err)
 		require.NoError(t, a.alpha.Customers().Delete(ctx, customer), "in process: the host's own account deletion")
-		ended, err := a.alpha.Subscriptions().Get(ctx, sub)
+		for _, id := range []billing.SubscriptionID{sub, unconfirmed} {
+			ended, err := a.alpha.Subscriptions().Get(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionCanceled, ended.Status, "the account's subscriptions end with it, the unverified one too")
+		}
+		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, ended.Status, "the account's subscription ends with it")
-		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}})
-		require.NoError(t, err)
-		require.False(t, check.Entitlements["modes"], "its access ended now")
+		require.False(t, check.Entitlements["modes"] || check.Entitlements["extra"], "its access ended now")
 		require.NotEmpty(t, collect(t, a.alpha.Subscriptions().List(ctx, billing.SubscriptionListParams{CustomerID: customer})), "its billing stays")
 		require.NoError(t, a.alpha.Customers().Delete(ctx, customer), "deleting again changes nothing")
 	})
@@ -535,6 +543,7 @@ func TestClientModes(t *testing.T) {
 		require.ErrorContains(t, err, "WithTx")
 		_, err = host.Merchant().Get(ctx)
 		require.ErrorContains(t, err, "WithTx", "a cached read too")
+		require.ErrorContains(t, firstErr(host.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"modes-plan"}})), "WithTx", "and a batched catalog read")
 		require.NoError(t, tx.Rollback(ctx))
 		_, err = w.alpha.Charges().Get(ctx, "in-tx")
 		requireCode(t, err, billing.CodeRunningChargeNotFound)
@@ -616,6 +625,47 @@ func TestClientModes(t *testing.T) {
 		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
 		require.NoError(t, err)
 		require.True(t, check.Entitlements["modes"] && check.Entitlements["extra"], "and its access")
+	})
+
+	t.Run("OR-J63-S10/the-merchants-controls-change-live-in-either-mode", func(t *testing.T) {
+		m := newModesWorld(t)
+		a, ctx := m.a, t.Context()
+		payment, _ := m.buy(t, m.pack, 5_000_000, "controls-pack")
+		m.fleet = quietFleet(t, a.world)
+		refunds := func() int {
+			n := 0
+			for _, effect := range m.p.effects(t) {
+				if effect.Kind == "refund" {
+					n++
+				}
+			}
+			return n
+		}
+		// Over HTTP the controls need a person's credential: the console's.
+		person := a.remote(t, a.alpha.MerchantID(), a.aliceToken)
+		_, err := a.alphaRemote.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesReadOnly), Reason: "an API key"})
+		requireCode(t, err, billing.CodePersonRequired)
+		for _, md := range []struct {
+			name            string
+			controls, staff *openrails.Client
+		}{{"embedded", a.alpha, a.alpha}, {"remote", person, a.alphaRemote}} {
+			held, err := md.controls.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesReadOnly), Reason: "review " + md.name})
+			require.NoError(t, err, md.name)
+			require.Equal(t, billing.ProviderWritesReadOnly, held.Writes)
+			read, err := md.controls.Merchant().GetControls(ctx)
+			require.NoError(t, err)
+			require.Equal(t, billing.ProviderWritesReadOnly, read.Writes, "read back at once")
+			require.Equal(t, "review "+md.name, *read.Reason)
+			before := refunds()
+			_, err = md.staff.Payments().Refund(ctx, "parked-"+md.name, payment, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "controls"})
+			require.NoError(t, err, "accepted: it waits on the writes")
+			settleOperations(t, m.fleet)
+			require.Equal(t, before, refunds(), "readonly: nothing reaches the provider")
+			raised, err := md.controls.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "review done " + md.name})
+			require.NoError(t, err)
+			require.Equal(t, billing.ProviderWritesFull, raised.Writes)
+			require.Eventually(t, func() bool { return refunds() == before+1 }, 20*time.Second, 50*time.Millisecond, "full: the parked refund runs (%s)", md.name)
+		}
 	})
 }
 

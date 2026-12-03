@@ -6753,6 +6753,59 @@
           "tier:merchant",
           "request"
         ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "EnsureCustomers",
+        "description": "EnsureCustomers makes the customers the body names that OpenRails has not billed yet, so they are listed and read like any other. Ensuring one again changes nothing.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnsureCustomersParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "invalid_query"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
       }
     },
     "/v1/admin/customers/{customer_id}": {
@@ -6889,15 +6942,13 @@
           "tier:merchant",
           "request"
         ]
-      }
-    },
-    "/v1/admin/customers/{customer_id}/erase": {
-      "post": {
+      },
+      "delete": {
         "tags": [
           "admin"
         ],
-        "operationId": "EraseCustomer",
-        "description": "EraseCustomer erases a customer's personal data the merchant's directory no longer names: its contact, its message log, its notification facts, its checkouts' attribution and what its usage carried. Its billing stays. The host calls it when the account is deleted; a customer the merchant has no record of is a no-op.",
+        "operationId": "DeleteCustomer",
+        "description": "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
         "parameters": [
           {
             "name": "customer_id",
@@ -6936,9 +6987,15 @@
           "root": "root:customer:manage"
         },
         "x-openrails-errors": [
+          "cancel_unsupported_on_rail",
           "invalid_customer_id",
+          "invalid_param",
+          "payment_in_progress",
+          "resource_conflict",
           "service_credential_customer_scope_denied",
-          "service_unavailable"
+          "service_unavailable",
+          "subscription_not_active",
+          "subscription_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -8735,7 +8792,7 @@
           "app"
         ],
         "operationId": "Consume",
-        "description": "Consume takes params.Quantity units (1 when zero) of a named meter from params.CustomerID's limits on it exactly, under the customer's lock: for an action rare enough to decide one at a time, such as a vote. It answers the customer's lines on the meter after it. A line the units do not fit is refused limit_reached with its reset, and a customer holding no limit on the meter allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey is required: a retry with it for the customer answers the same consumption; with another meter or quantity it is idempotency_key_reused. A meter a metered price prices is refused meter_priced: its usage goes through a Gate. Reverse the consumption if the action fails.",
+        "description": "Consume decides a strict admission (params.Strict): params.Usage takes its units of each meter reading its event type from params.CustomerID's limits exactly, under the customer's lock, all or none. It answers what it took and the customer's lines on those meters after it. A line the units do not fit is refused limit_reached with its reset, and a customer holding no limit on them allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey (a Gate sends the request id) is required: a retry with it for the customer answers the same consumption; with other units it is idempotency_key_reused. A meter a metered price prices is refused meter_priced. Reverse the consumption if the action fails.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8758,7 +8815,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConsumeParams"
+                "$ref": "#/components/schemas/AdmitParams"
               }
             }
           }
@@ -16187,6 +16244,52 @@
           "application_permissions"
         ]
       },
+      "AdmitParams": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "invoker": {
+            "type": "string"
+          },
+          "invoker_type": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "delegated"
+            ]
+          },
+          "resource": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "estimated_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/UsageEstimate"
+          },
+          "source": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "strict": {
+            "type": "boolean"
+          }
+        }
+      },
       "Agreement": {
         "type": "object",
         "properties": {
@@ -18338,6 +18441,9 @@
           },
           "include_validity": {
             "type": "boolean"
+          },
+          "tenure": {
+            "type": "boolean"
           }
         }
       },
@@ -18863,21 +18969,6 @@
           "errors_since"
         ]
       },
-      "ConsumeParams": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "meter": {
-            "type": "string"
-          },
-          "quantity": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
-      },
       "Consumption": {
         "type": "object",
         "properties": {
@@ -18887,12 +18978,18 @@
           "customer_id": {
             "type": "string"
           },
-          "meter": {
-            "type": "string"
-          },
-          "quantity": {
-            "type": "string",
-            "description": "A number as a decimal string."
+          "units": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "limits": {
             "type": "array",
@@ -18936,8 +19033,7 @@
         "required": [
           "id",
           "customer_id",
-          "meter",
-          "quantity",
+          "units",
           "limits",
           "refusal",
           "consumed_at",
@@ -21401,6 +21497,17 @@
           "first_paid_at"
         ]
       },
+      "EnsureCustomersParams": {
+        "type": "object",
+        "properties": {
+          "customer_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "EntitlementChange": {
         "type": "object",
         "properties": {
@@ -21504,6 +21611,19 @@
                 "type": "null"
               }
             ]
+          },
+          "tenure": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -21511,7 +21631,8 @@
           "quantities",
           "held",
           "evaluated_at",
-          "valid_until"
+          "valid_until",
+          "tenure"
         ]
       },
       "EntitlementReplacement": {
@@ -32428,6 +32549,28 @@
           "rows",
           "discount"
         ]
+      },
+      "UsageEstimate": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "dimensions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        }
       },
       "UsageHold": {
         "type": "object",

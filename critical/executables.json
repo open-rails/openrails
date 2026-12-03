@@ -4572,6 +4572,9 @@
     ],
     "OR-J63-S09": [
       "TestClientModes/OR-J63-S09/a-deletion-whose-cancels-cannot-all-run-changes-nothing"
+    ],
+    "OR-J63-S10": [
+      "TestClientModes/OR-J63-S10/the-merchants-controls-change-live-in-either-mode"
     ]
   }
 }

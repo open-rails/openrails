@@ -202,6 +202,14 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{})
 			return err
 		}},
+		{"GET /v1/merchant/controls", "/v1/merchant/controls", "", nil, func(c *Client) error {
+			_, err := c.Merchant().GetControls(ctx)
+			return err
+		}},
+		{"PATCH /v1/merchant/controls", "/v1/merchant/controls", "", billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesReadOnly), Reason: "review"}, func(c *Client) error {
+			_, err := c.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesReadOnly), Reason: "review"})
+			return err
+		}},
 		{"POST /v1/merchant/billing-import", "/v1/merchant/billing-import", "", billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()}, func(c *Client) error {
 			_, err := c.Merchant().Import(ctx, billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()})
 			return err

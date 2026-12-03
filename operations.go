@@ -341,7 +341,7 @@ func (g Charges) List(ctx context.Context, params billing.RunningChargeListParam
 	return paged(ctx, g.c, "GET /v1/app/running-charges", &params, &params.Cursor, (*service.Service).ListRunningCharges)
 }
 
-// Merchant is the merchant's own configuration.
+// Merchant is the merchant's own configuration and operator controls.
 type Merchant struct{ c *Client }
 
 // Merchant is the handle's merchant configuration operations.
@@ -356,6 +356,25 @@ func (g Merchant) Get(ctx context.Context) (*billing.MerchantConfigurationState,
 func (g Merchant) Update(ctx context.Context, params billing.UpdateMerchantConfigurationParams) (*billing.MerchantConfigurationState, error) {
 	return call(ctx, g.c, "PATCH /v1/merchant/configuration", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.MerchantConfigurationState, error) {
 		return s.UpdateMerchantConfiguration(ctx, params)
+	})
+}
+
+// GetControls reads the merchant's operator controls, never from a cache:
+// its provider writes, whether its rebills are held, whether its
+// destructive actions are armed, and the last change.
+func (g Merchant) GetControls(ctx context.Context) (*billing.MerchantControls, error) {
+	return call(ctx, g.c, "GET /v1/merchant/controls", nil, "", nil, func(ctx context.Context, s *service.Service) (*billing.MerchantControls, error) {
+		return s.MerchantControls(ctx)
+	})
+}
+
+// UpdateControls changes the controls params names at once and records the
+// change with params.Reason; the next operation runs under them. Over HTTP
+// only a person's credential changes them (person_required otherwise); in
+// process, the host or the person it acts for.
+func (g Merchant) UpdateControls(ctx context.Context, params billing.UpdateMerchantControlsParams) (*billing.MerchantControls, error) {
+	return call(ctx, g.c, "PATCH /v1/merchant/controls", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.MerchantControls, error) {
+		return s.UpdateMerchantControls(ctx, params)
 	})
 }
 

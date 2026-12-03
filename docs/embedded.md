@@ -176,7 +176,20 @@ sign-ins are its customers and staff, and an optional tenant `Binding`.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
   declared merchant is created on first boot and keeps its UUID;
   `Engine.DeclaredMerchant(slug)` returns it.
-- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, with `openrails merchant writes full` and `openrails merchant rebills release` against the engine's database, or in the console's merchant controls (`PATCH /v1/merchant/controls`, a person or the in-process host, with a `Reason`), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
+- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Merchant().UpdateControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
+
+  ```go guide:merchant-writes
+  controls, err := shop.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{
+  	Writes:      catalog.Value(billing.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
+  	RebillsHeld: catalog.Value(false),                      // renewals and retries run
+  	Reason:      reason,                                    // recorded in the merchant's configuration history
+  })
+  if err != nil {
+  	return err
+  }
+  _, err = fmt.Fprintf(out, "writes %s, rebills held %t\n", controls.Writes, controls.RebillsHeld)
+  return err
+  ```
 - **`Issuer`** binds sign-ins: a request whose credential comes from that
   issuer acts at that merchant (one merchant per issuer per engine). Several
   merchants on one issuer bind through the credential's scope instead
