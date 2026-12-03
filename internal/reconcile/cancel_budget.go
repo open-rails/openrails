@@ -140,7 +140,7 @@ func AdmitCancels(ctx context.Context, database *db.DB, merchantID uuid.UUID, pl
 				before, planned, limit, book)
 			return nil
 		}
-		if _, err := q.AdmitCancelWindow(ctx, gen.AdmitCancelWindowParams{MerchantID: merchantID, WindowSeconds: window, Admitted: before + int32(planned)}); err != nil {
+		if _, err := q.AdmitCancelWindow(ctx, gen.AdmitCancelWindowParams{MerchantID: merchantID, WindowSeconds: window, Admitted: int64(before) + int64(planned)}); err != nil {
 			return fmt.Errorf("count the merchant's admitted cancellations: %w", err)
 		}
 		admitted = true
