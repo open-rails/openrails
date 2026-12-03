@@ -264,7 +264,7 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 		return billing.ListPage[billing.Incident]{}, err
 	}
 	cut := pagination.Cut(rows, limit, func(f gen.BillingIncident) any {
-		return position{Rank: int32(incidents.Severity(f.Severity).Rank()), At: f.CreatedAt, ID: f.ID}
+		return position{Rank: incidents.Severity(f.Severity).Rank(), At: f.CreatedAt, ID: f.ID}
 	})
 	views, err := incidents.Views(ctx, q, cut.Items, e.now())
 	return billing.ListPage[billing.Incident]{Items: views, Next: cut.Next}, err
