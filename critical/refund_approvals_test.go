@@ -93,7 +93,10 @@ func TestFindingTenancy(t *testing.T) {
 		everything := []billing.Permission{billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantPendingActionsRead,
 			billing.MerchantPendingActionsManage, billing.MerchantCustomerRead, billing.MerchantCustomerManage}
 		alphaStaff := consoleStaff(t, a, "alpha-staff", everything...)
-		betaStaff := consoleStaffIn(t, a, a.betaGroup, "beta-staff", everything...)
+		// A person's sign-in binds to the merchant declaring its issuer,
+		// alpha here: beta's staff are its owner key, and its host in
+		// person on the routes only a person takes.
+		betaStaff := a.betaKey.Secret
 		before := map[billing.FindingID]billing.Finding{}
 		for _, id := range ids {
 			f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", id)
@@ -128,17 +131,16 @@ func TestFindingTenancy(t *testing.T) {
 		// ids are no proposal of its, and acknowledging or snoozing them
 		// changes none.
 		for _, call := range []struct {
-			path string
-			body any
+			name string
+			args []any
 		}{
-			{"/v1/merchant/pending-actions/proposals/approve", billing.ApproveProposalsParams{IDs: ids, Notes: "refund it"}},
-			{"/v1/merchant/pending-actions/proposals/dismiss", billing.DismissProposalsParams{IDs: ids, Notes: "not ours"}},
-			{"/v1/merchant/pending-actions/approve", billing.PendingActionDecisionParams{Proposals: ids, Reason: "refund it"}},
-			{"/v1/merchant/pending-actions/deny", billing.PendingActionDecisionParams{Proposals: ids, Reason: "not ours"}},
+			{"ApproveProposals", []any{uuid.NewString(), billing.ApproveProposalsParams{IDs: ids, Notes: "refund it"}}},
+			{"DismissProposals", []any{billing.DismissProposalsParams{IDs: ids, Notes: "not ours"}}},
+			{"ApprovePendingActions", []any{billing.PendingActionDecisionParams{Proposals: ids, Reason: "refund it"}}},
+			{"DenyPendingActions", []any{billing.PendingActionDecisionParams{Proposals: ids, Reason: "not ours"}}},
 		} {
-			status, raw := a.request(t, http.MethodPost, call.path, betaStaff, call.body, map[string]string{"Idempotency-Key": uuid.NewString()})
-			require.Equal(t, http.StatusBadRequest, status, "%s: %s", call.path, raw)
-			require.Contains(t, string(raw), `"code":"invalid_param"`)
+			_, err := invoke[any](t.Context(), a.beta, call.name, call.args...)
+			requireCode(t, err, billing.CodeInvalidParam)
 		}
 		until := a.clock.Now().Add(24 * time.Hour)
 		for _, call := range []struct {
