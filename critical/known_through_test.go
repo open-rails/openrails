@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -219,13 +220,7 @@ func staleImport(t *testing.T) (*authorityWorld, *nmiJournal, legacyNMIBook, *ri
 
 func TestKnownThrough(t *testing.T) {
 	t.Run("OR-J15-S79/a-live-psp-whose-reads-fail-for-a-day-is-stale-then-caught-up", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, p := newNMIWorld(t, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.AlertEmail = ptr("ops@alpha.example")
-			setCfgMerchant(&w.cfg, "alpha", m)
-			w.deps.Email = mail
-		})
+		a, p := newNMIWorld(t)
 		b := importNMIBook(t, a, p, 24*time.Hour, 3*24*time.Hour, 4*24*time.Hour)
 		fleet := quietFleet(t, a.world)
 		// The book's history read runs before business time jumps: run after,
@@ -285,9 +280,9 @@ func TestKnownThrough(t *testing.T) {
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		catchUpsSettled(t, fleet)
-		alertsSettled(t, fleet)
 		require.Len(t, pspEvents(t, a.alpha, billing.HostEventPSPStale), 1, "never repeated")
-		require.Equal(t, 1, mail.count("PSP data is out of date"))
+		stale := onlyIncident(t, a.world, incidents.PSPStale)
+		require.Equal(t, 1, incidentNoticeJobs(t, fleet, stale.ID), "its incident is told once")
 
 		// NMI answers again: the catch-up reads the gap first.
 		down.Store(false)
@@ -311,8 +306,7 @@ func TestKnownThrough(t *testing.T) {
 		require.Zero(t, f.CatchUp.Canceled)
 		require.Zero(t, f.CatchUp.Unconfirmed)
 		require.Eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPRecovered)) == 1 }, 20*time.Second, 20*time.Millisecond)
-		alertsSettled(t, fleet)
-		require.Equal(t, 1, mail.count("PSP data is up to date"))
+		require.Equal(t, billing.IncidentResolved, onlyIncidentOf(t, a.world, incidents.PSPStale).State, "caught up, its incident resolves")
 		require.Zero(t, troubleNotices(t, a.world, b.customers), "no payment-failed, past-due or cancellation notice")
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})

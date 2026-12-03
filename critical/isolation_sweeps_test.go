@@ -55,8 +55,8 @@ var collectionKinds = map[string]string{
 	"subscriptions": "SubscriptionID", "price-migrations": "PriceMigrationID", "product-access": "ProductAccessID",
 	"credit-grants": "CreditGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
-	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "findings": "FindingID",
-	"destructive-holds": "DestructiveHoldID", "erasure-holds": "DestructiveHoldID", "alert-webhooks": "AlertWebhookID",
+	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
+	"destructive-holds": "DestructiveHoldID", "erasure-holds": "DestructiveHoldID",
 	"agreements": "MandateID", "meters": "meter", "limits": "limit", "custodians": "custodian", "running-charges": "reference",
 }
 
@@ -73,8 +73,8 @@ var idTypes = func() map[string]reflect.Type {
 	out := map[string]reflect.Type{}
 	for _, id := range []any{billing.CustomerID{}, billing.ProductID{}, billing.SubscriptionID{}, billing.PaymentID{}, billing.PaymentMethodID{},
 		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ConsumptionID{},
-		billing.CreditGrantID{}, billing.DestructiveHoldID{}, billing.DisputeID{}, billing.FindingID{}, billing.PriceMigrationID{},
-		billing.ProductAccessID{}, billing.ProviderIntentID{}, billing.PSPImportID{}, billing.UsageStreamID{}, billing.AlertWebhookID{}} {
+		billing.CreditGrantID{}, billing.DestructiveHoldID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
+		billing.ProductAccessID{}, billing.ProviderIntentID{}, billing.PSPImportID{}, billing.UsageStreamID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
 	}
@@ -464,7 +464,7 @@ func buyerLimitsOff(w *world) {
 // alphaEstate is alpha's real objects of every kind a route names: alice's
 // Stripe membership with its invoice, payment, attempt, card and agreement,
 // an inquiry against it, an open invoice and checkout, catalog objects,
-// usage, a running charge, credit, product access, a finding, a PSP import
+// usage, a running charge, credit, product access, an incident, a PSP import
 // and a destructive hold.
 func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	t.Helper()
@@ -519,7 +519,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	a.setLimits(func(*destructive.Limits) {})
 	p.add("DestructiveHoldID", listIDs(t, a, owner, "/v1/merchant/destructive-holds")...)
 
-	p.add("FindingID", raiseRecommendation(t, a, "isolation:ack", recommend.Recommendation{Action: recommend.ActionAckResume}).String())
+	p.add("IncidentID", raiseRecommendation(t, a, "isolation:ack", recommend.Recommendation{Action: recommend.ActionAckResume}).String())
 	imported, err := invoke[*billing.PSPImport](ctx, a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
 	require.NoError(t, err)
 	p.add("PSPImportID", imported.ID.String())

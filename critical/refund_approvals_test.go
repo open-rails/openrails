@@ -18,6 +18,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -27,7 +28,7 @@ import (
 // refundProposal is alice's paid NMI membership canceled, its charge raised
 // as alpha's refund proposal the way a provider read raises one: approving it
 // queues the charge's full refund. Destructive actions are armed.
-func refundProposal(t *testing.T) (*authorityWorld, *nmiJournal, billing.FindingID, billing.Payment) {
+func refundProposal(t *testing.T) (*authorityWorld, *nmiJournal, billing.IncidentID, billing.Payment) {
 	t.Helper()
 	a, p, sub := nmiEngineMembership(t)
 	armDestructive(t, a, true)
@@ -45,7 +46,7 @@ func refundProposal(t *testing.T) (*authorityWorld, *nmiJournal, billing.Finding
 		}
 		return reconcile.ProposeRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID, a.clock.Now())
 	}))
-	proposal := onlyFinding(t, a.world, "pull.charge.after_cancel")
+	proposal := onlyIncident(t, a.world, incidents.PullChargeAfterCancel)
 	require.NotNil(t, proposal.Change)
 	require.Equal(t, billing.ChangeRefundChargeAfterCancel, proposal.Change.Kind)
 	return a, p, proposal.ID, payment
@@ -86,47 +87,49 @@ func refundsRun(t *testing.T, a *authorityWorld, p *nmiJournal, cents int64) {
 }
 
 func TestFindingTenancy(t *testing.T) {
-	t.Run("OR-J01-S62/another-merchants-staff-reach-no-finding-or-proposal-and-refund-nothing", func(t *testing.T) {
+	t.Run("OR-J01-S62/another-merchants-staff-reach-no-incident-or-proposal-and-refund-nothing", func(t *testing.T) {
 		a, p, proposal, payment := refundProposal(t)
 		issue := raiseRecommendation(t, a, "ownership:refund", recommend.CancelAndRefundRec(billing.SubscriptionID{}, payment.ID))
-		ids := []billing.FindingID{proposal, issue}
+		ids := []billing.IncidentID{proposal, issue}
 		everything := []billing.Permission{billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantPendingActionsRead,
 			billing.MerchantPendingActionsManage, billing.MerchantCustomerRead, billing.MerchantCustomerManage}
 		alphaStaff := consoleStaff(t, a, "alpha-staff", everything...)
 		betaStaff := consoleStaffIn(t, a, a.betaGroup, "beta-staff", everything...)
-		before := map[billing.FindingID]billing.Finding{}
+		before := map[billing.IncidentID]billing.Incident{}
 		for _, id := range ids {
-			f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", id)
+			f, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", id)
 			require.NoError(t, err)
 			before[id] = *f
 		}
 
-		// Each finding route naming one: the merchant's own staff reach it,
+		// Each incident route naming one: the merchant's own staff reach it,
 		// another merchant's find nothing.
 		for _, id := range ids {
-			path := "/v1/merchant/findings/" + id.String()
-			for _, read := range []string{path, path + "/subjects"} {
+			path := "/v1/merchant/incidents/" + id.String()
+			for _, read := range []string{path, path + "/items"} {
 				status, raw := a.request(t, http.MethodGet, read, alphaStaff, nil)
 				require.Equal(t, http.StatusOK, status, "%s: %s", read, raw)
 				status, raw = a.request(t, http.MethodGet, read, betaStaff, nil)
 				require.Equal(t, http.StatusNotFound, status, "%s: %s", read, raw)
 				require.Contains(t, string(raw), `"code":"resource_not_found"`)
 			}
-			for _, resolve := range []billing.ResolveFindingParams{
-				{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund it"},
-				{Outcome: billing.FindingApprove, Notes: "refund it"},
-				{Outcome: billing.FindingResolve, Notes: "handled"},
-				{Outcome: billing.FindingDismiss, SubjectKey: "ownership:refund", Notes: "not ours"},
+			for _, call := range []struct {
+				verb string
+				body any
+			}{
+				{"resolve", billing.ResolveIncidentParams{Approve: true, Item: "ownership:refund", Reason: "refund it"}},
+				{"resolve", billing.ResolveIncidentParams{Approve: true, Reason: "refund it"}},
+				{"resolve", billing.ResolveIncidentParams{Reason: "handled"}},
+				{"dismiss", billing.DismissIncidentParams{Item: "ownership:refund", Reason: "not ours"}},
 			} {
-				status, raw := a.request(t, http.MethodPost, path+"/resolve", betaStaff, resolve)
-				require.Equal(t, http.StatusNotFound, status, "%s %s: %s", resolve.Outcome, path, raw)
+				status, raw := a.request(t, http.MethodPost, path+"/"+call.verb, betaStaff, call.body)
+				require.Equal(t, http.StatusNotFound, status, "%s %s: %s", call.verb, path, raw)
 				require.Contains(t, string(raw), `"code":"resource_not_found"`)
 			}
 		}
 
 		// The batch routes decide only the caller's own: another merchant's
-		// ids are no proposal of its, and acknowledging or snoozing them
-		// changes none.
+		// ids are no proposal of its.
 		for _, call := range []struct {
 			path string
 			body any
@@ -140,23 +143,8 @@ func TestFindingTenancy(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, status, "%s: %s", call.path, raw)
 			require.Contains(t, string(raw), `"code":"invalid_param"`)
 		}
-		until := a.clock.Now().Add(24 * time.Hour)
-		for _, call := range []struct {
-			path string
-			body any
-		}{
-			{"/v1/merchant/findings/acknowledge", billing.AcknowledgeFindingsParams{IDs: ids}},
-			{"/v1/merchant/findings/snooze", billing.SnoozeFindingsParams{IDs: ids, Until: &until}},
-		} {
-			status, raw := a.request(t, http.MethodPost, call.path, betaStaff, call.body)
-			require.Equal(t, http.StatusOK, status, "%s: %s", call.path, raw)
-			var changed billing.FindingResults
-			require.NoError(t, json.Unmarshal(raw, &changed))
-			require.Empty(t, changed.Findings, "%s changes no finding of another merchant", call.path)
-		}
-
 		// Nor do its lists name them.
-		for _, list := range []string{"/v1/merchant/findings?limit=100", "/v1/merchant/findings?limit=100&type=pull.*", "/v1/merchant/pending-actions/proposals?limit=100"} {
+		for _, list := range []string{"/v1/merchant/incidents?limit=100", "/v1/merchant/incidents?limit=100&type=pull.*", "/v1/merchant/pending-actions/proposals?limit=100"} {
 			status, raw := a.request(t, http.MethodGet, list, betaStaff, nil)
 			require.Equal(t, http.StatusOK, status, "%s: %s", list, raw)
 			for _, id := range ids {
@@ -165,9 +153,9 @@ func TestFindingTenancy(t *testing.T) {
 		}
 
 		for _, id := range ids {
-			after, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", id)
+			after, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", id)
 			require.NoError(t, err)
-			same(t, before[id], *after, "another merchant's calls leave the finding as it was")
+			same(t, before[id], *after, "another merchant's calls leave the incident as it was")
 		}
 		sent, queued := refundsAsked(t, a, p)
 		require.Zero(t, queued, "no refund is queued")
@@ -178,9 +166,9 @@ func TestFindingTenancy(t *testing.T) {
 
 func TestRefundApprovals(t *testing.T) {
 	t.Run("OR-J20-S203/a-refund-approved-twice-or-after-its-refund-refunds-once", func(t *testing.T) {
-		approve := func(a *authorityWorld, person, key string, proposal billing.FindingID) (int, []byte, error) {
+		approve := func(a *authorityWorld, person, key string, proposal billing.IncidentID) (int, []byte, error) {
 			return a.do(t.Context(), http.MethodPost, "/v1/merchant/pending-actions/proposals/approve", person,
-				billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal}, Notes: "charged after the cancel"}, map[string]string{"Idempotency-Key": key})
+				billing.ApproveProposalsParams{IDs: []billing.IncidentID{proposal}, Notes: "charged after the cancel"}, map[string]string{"Idempotency-Key": key})
 		}
 		approvers := func(a *authorityWorld) (string, string) {
 			perms := []billing.Permission{billing.MerchantPendingActionsRead, billing.MerchantPendingActionsManage, billing.MerchantConfigRead, billing.MerchantConfigManage,
@@ -240,8 +228,8 @@ func TestRefundApprovals(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					<-start
-					statuses[i], _, errs[i] = a.do(t.Context(), http.MethodPost, "/v1/merchant/findings/"+issue.String()+"/resolve", person,
-						billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "charged twice"})
+					statuses[i], _, errs[i] = a.do(t.Context(), http.MethodPost, "/v1/merchant/incidents/"+issue.String()+"/resolve", person,
+						billing.ResolveIncidentParams{Approve: true, Item: "ownership:refund", Reason: "charged twice"})
 				}()
 			}
 			close(start)

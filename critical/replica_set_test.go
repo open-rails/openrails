@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -33,18 +34,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// replicaFinding is the merchant's life.replica_set finding: its severity and
-// whether it is open; "" when it has none.
-func replicaFinding(t *testing.T, w *world, merchant billing.MerchantID) (severity string, open bool) {
+// replicaIncident is the merchant's replicas.disagree incident, or with a
+// zero merchant the deployment's: its severity and whether it is open; ""
+// when it has none.
+func replicaIncident(t *testing.T, w *world, merchant billing.MerchantID) (severity string, open bool) {
 	t.Helper()
-	var resolved *time.Time
-	err := w.pool.QueryRow(t.Context(), "SELECT severity, resolved_at FROM "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+
-		" WHERE merchant_id = $1 AND finding_type = 'life.replica_set' ORDER BY created_at DESC LIMIT 1", merchant.UUID()).Scan(&severity, &resolved)
+	var scope *uuid.UUID
+	if !merchant.IsZero() {
+		id := merchant.UUID()
+		scope = &id
+	}
+	var state string
+	err := w.pool.QueryRow(t.Context(), "SELECT severity, state FROM "+pgx.Identifier{w.schema, "incidents"}.Sanitize()+
+		" WHERE merchant_id IS NOT DISTINCT FROM $1 AND type = $2", scope, incidents.ReplicasDisagree).Scan(&severity, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false
 	}
 	require.NoError(t, err)
-	return severity, resolved == nil
+	return severity, state == incidents.StateOpen
 }
 
 // checkReplicaSet runs the replica set's pass once, on whichever replica
@@ -207,7 +214,7 @@ func TestReplicaSet(t *testing.T) {
 		require.Len(t, tw.orphans(t), 1, "applied once")
 	})
 
-	t.Run("OR-J04-S107/a-replica-declaring-a-merchant-differently-raises-the-finding-and-sends-no-provider-write", func(t *testing.T) {
+	t.Run("OR-J04-S107/a-replica-declaring-a-merchant-differently-raises-the-incident-and-sends-no-provider-write", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
@@ -226,10 +233,10 @@ func TestReplicaSet(t *testing.T) {
 		require.Contains(t, p0.Reason, "merchant configuration")
 		require.False(t, posture(a.beta.MerchantID()).ReadOnly(), "a merchant both declare alike writes on")
 		checkReplicaSet(t, set)
-		severity, open := replicaFinding(t, a.world, a.alpha.MerchantID())
+		severity, open := replicaIncident(t, a.world, a.alpha.MerchantID())
 		require.True(t, open)
 		require.Equal(t, "critical", severity)
-		_, open = replicaFinding(t, a.world, a.beta.MerchantID())
+		_, open = replicaIncident(t, a.world, a.beta.MerchantID())
 		require.False(t, open)
 		for _, r := range set.replicas {
 			err := replicaProbe(t, r.engine)(t.Context())
@@ -244,11 +251,11 @@ func TestReplicaSet(t *testing.T) {
 		require.Len(t, p.effects(t), charged, "no renewal is charged")
 		require.Len(t, p.core.Mutations(""), writes, "and nothing is written to Stripe")
 
-		// The other host stops: the replicas agree, the finding resolves and
+		// The other host stops: the replicas agree, the incident resolves and
 		// the next pass collects the renewal once.
 		require.NoError(t, set.replicas[1].engine.Close(t.Context()))
 		checkReplicaSet(t, set)
-		_, open = replicaFinding(t, a.world, a.alpha.MerchantID())
+		_, open = replicaIncident(t, a.world, a.alpha.MerchantID())
 		require.False(t, open, "resolved once they agree")
 		require.False(t, posture(a.alpha.MerchantID()).ReadOnly())
 		a.clock.advanceTo(nextHour(a.clock.Now()))
@@ -257,7 +264,7 @@ func TestReplicaSet(t *testing.T) {
 		renewalSettled(t, a, p, sub, due)
 	})
 
-	t.Run("OR-J04-S108/a-replica-on-another-redis-raises-the-finding-and-sends-no-provider-write", func(t *testing.T) {
+	t.Run("OR-J04-S108/a-replica-on-another-redis-raises-the-incident-and-sends-no-provider-write", func(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 24, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		due := *sub.CurrentPeriodEndsAt
 		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Redis = otherRedis(t) })
@@ -270,10 +277,13 @@ func TestReplicaSet(t *testing.T) {
 		}
 		checkReplicaSet(t, set)
 		for _, m := range []billing.MerchantID{a.alpha.MerchantID(), a.beta.MerchantID()} {
-			severity, open := replicaFinding(t, a.world, m)
+			severity, open := replicaIncident(t, a.world, m)
 			require.True(t, open)
 			require.Equal(t, "critical", severity)
 		}
+		severity, open := replicaIncident(t, a.world, billing.MerchantID{})
+		require.True(t, open, "the deployment's incident names the Redis too")
+		require.Equal(t, "high", severity)
 		charged := len(p.effects(t))
 		a.clock.advanceTo(nextHour(due))
 		passOnEveryReplica(t, set)
@@ -349,7 +359,7 @@ func TestReplicaSet(t *testing.T) {
 		nmiRenewalReadback(t, a, p, sub)
 	})
 
-	t.Run("OR-J04-S112/replicas-of-different-versions-raise-the-finding-hold-nothing-and-leave-a-newer-kind-to-the-newer-build", func(t *testing.T) {
+	t.Run("OR-J04-S112/replicas-of-different-versions-raise-the-deployments-incident-hold-nothing-and-leave-a-newer-kind-to-the-newer-build", func(t *testing.T) {
 		w := newWorld(t, fullWrites)
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, true)
@@ -362,10 +372,12 @@ func TestReplicaSet(t *testing.T) {
 		checkReplicaSet(t, set)
 		for _, m := range declaredMerchants(w) {
 			require.False(t, controls.View{DB: worldDB(t, w)}.Posture(t.Context(), m.UUID()).ReadOnly(), "differing versions hold no write")
-			severity, open := replicaFinding(t, w, m)
-			require.True(t, open)
-			require.Equal(t, "high", severity)
+			_, open := replicaIncident(t, w, m)
+			require.False(t, open, "no merchant's writes wait on a version")
 		}
+		severity, open := replicaIncident(t, w, billing.MerchantID{})
+		require.True(t, open, "the deployment's incident names the versions")
+		require.Equal(t, "high", severity)
 		err = replicaProbe(t, set.replicas[0].engine)(t.Context())
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "OpenRails version")
@@ -475,8 +487,8 @@ func TestReplicaSet(t *testing.T) {
 		backdateReplicas(t, w, 10*time.Minute)
 		require.NoError(t, replicaProbe(t, alone)(t.Context()), "it agrees with the set")
 		checkReplicaSet(t, set)
-		for _, m := range declaredMerchants(w) {
-			_, open := replicaFinding(t, w, m)
+		for _, m := range append(declaredMerchants(w), billing.MerchantID{}) {
+			_, open := replicaIncident(t, w, m)
 			require.False(t, open)
 		}
 		require.Never(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) > 1 }, 5*time.Second, 100*time.Millisecond,

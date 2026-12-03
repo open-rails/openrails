@@ -142,7 +142,7 @@ func TestPSPImportReads(t *testing.T) {
 		tw.stripe.RenewSubscription(sub, true)
 		tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Equal(t, "life.customer.unlinked", tw.orphan(t, sub).Type)
+		require.Equal(t, "customer.unlinked", tw.orphan(t, sub).Kind)
 
 		tw.send(t, "checkout.session.completed", stripemock.Object{"id": "cs_link_bob", "object": "checkout.session", "mode": "setup", "status": "complete",
 			"customer": customer, "metadata": map[string]string{"user_id": tw.bob.ID}})

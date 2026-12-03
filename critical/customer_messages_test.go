@@ -31,7 +31,9 @@ import (
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -452,7 +454,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.Empty(t, mail.all(), "a test PSP's facts send no message")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice))
 	})
-	t.Run("OR-J39-S05/a-message-past-the-hourly-cap-waits-with-a-finding", func(t *testing.T) {
+	t.Run("OR-J39-S05/a-message-past-the-hourly-cap-waits-with-an-incident", func(t *testing.T) {
 		clearOfCapWindowEdge(t)
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
@@ -470,11 +472,10 @@ func TestCustomerMessages(t *testing.T) {
 		}, 30*time.Second, 20*time.Millisecond, "the message past the cap waits, its job snoozed")
 		require.WithinDuration(t, time.Now(), waiting[0].ScheduledAt, messages.RateWindow, "until the next window")
 		require.Len(t, mail.to(a.alice.Email), 10)
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.customer.messages_rate_limited"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Equal(t, alice.String(), findings.Items[0].SubjectKey)
-		require.Equal(t, billing.FindingStatus("requires_review"), findings.Items[0].Status)
+		limited := incidentsOf(t, a.alpha, incidents.MessagesRateLimited, "", "")
+		require.Len(t, limited, 1)
+		require.Equal(t, alice.String(), limited[0].ItemKey)
+		require.True(t, limited[0].NeedsPerson)
 	})
 	t.Run("OR-J39-S41/a-failing-sender-is-retried-and-a-deployment-without-one-sends-nothing", func(t *testing.T) {
 		t.Run("a-mail-outage", func(t *testing.T) {
@@ -593,11 +594,10 @@ func TestCustomerMessages(t *testing.T) {
 				receiptEvent:   {Enabled: &off},
 			}})
 		})
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.merchant_config.not_served"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Equal(t, "messages", findings.Items[0].SubjectKey)
-		require.Contains(t, fmt.Sprint(findings.Items[0].Evidence["reason"]), "events.invoice.paid: not an event type", "the refusal names the event type")
+		refused := incidentsOf(t, a.alpha, incidents.ConfigInvalid, merchantdocs.RefusedDocument, "")
+		require.Len(t, refused, 1)
+		require.Equal(t, merchantdocs.RefusedDocument+"messages", refused[0].Subject)
+		require.Contains(t, fmt.Sprint(refused[0].Evidence["reason"]), "events.invoice.paid: not an event type", "the refusal names the event type")
 		// Nothing of the refused document is served: the receipt sends by
 		// default.
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "refused-document-receipt")

@@ -20,9 +20,11 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -179,9 +181,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				if code != 461 {
 					require.NotNil(t, current.Dunning.NextRetryAt)
 				}
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-				require.NoError(t, err)
-				require.Empty(t, findings.Items)
+				require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""))
 				require.Equal(t, 1, calls)
 				p.money(t, 1, 1000)
 			})
@@ -216,24 +216,22 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.payments.system_errors"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
+				failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "system_errors:", "")
+				require.Len(t, failing, 1)
 				severity, evidenceKey := "high", "renewal_refusal_codes"
 				if code == 410 || code == 411 {
 					severity, evidenceKey = "critical", "credential_codes"
 				}
-				require.Equal(t, severity, findings.Items[0].Severity)
-				require.Equal(t, []any{fmt.Sprint(code)}, findings.Items[0].Evidence["local"].(map[string]any)[evidenceKey])
-				require.EqualValues(t, 26*60, findings.Items[0].Evidence["local"].(map[string]any)["window_minutes"])
+				require.Equal(t, severity, failing[0].Severity)
+				require.Equal(t, []any{fmt.Sprint(code)}, failing[0].Evidence["local"].(map[string]any)[evidenceKey])
+				require.EqualValues(t, 26*60, failing[0].Evidence["local"].(map[string]any)["window_minutes"])
 				a.clock.Advance(25 * time.Hour)
 				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.payments.system_errors"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1, "the refusal stays open through the longest wait between sends")
-				require.Equal(t, severity, findings.Items[0].Severity)
-				require.Equal(t, []any{fmt.Sprint(code)}, findings.Items[0].Evidence["local"].(map[string]any)[evidenceKey])
-				require.Contains(t, *findings.Items[0].RecommendedAction, "in the last 26 hours")
+				failing = incidentsOf(t, a.alpha, incidents.PaymentsFailing, "system_errors:", "")
+				require.Len(t, failing, 1, "the refusal stays open through the longest wait between sends")
+				require.Equal(t, severity, failing[0].Severity)
+				require.Equal(t, []any{fmt.Sprint(code)}, failing[0].Evidence["local"].(map[string]any)[evidenceKey])
+				require.Contains(t, *failing[0].Action, "in the last 26 hours")
 				require.NoError(t, fleet.StopAndCancel(t.Context()))
 
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
@@ -343,11 +341,10 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.NoError(t, a.engine.Start(t.Context()))
 			require.NoError(t, fleet.Start(t.Context()))
 			runRegistered(t, fleet, "openrails.merchant_health", 1)
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.payments.system_errors"})
-			require.NoError(t, err)
-			require.Len(t, findings.Items, 1)
-			require.Equal(t, "high", findings.Items[0].Severity)
-			require.Equal(t, []any{"440"}, findings.Items[0].Evidence["local"].(map[string]any)["renewal_refusal_codes"])
+			failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "system_errors:", "")
+			require.Len(t, failing, 1)
+			require.Equal(t, "high", failing[0].Severity)
+			require.Equal(t, []any{"440"}, failing[0].Evidence["local"].(map[string]any)["renewal_refusal_codes"])
 		})
 		t.Run("lost-answer-440", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)
@@ -605,10 +602,9 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
 			return err
 		}))
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Contains(t, *findings.Items[0].RecommendedAction, "openrails intents resolve --intent "+row.ID.String())
+		unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, "")
+		require.Len(t, unsettled, 1)
+		require.Contains(t, *unsettled[0].Action, "openrails intents resolve --intent "+row.ID.String())
 		candidate, found, err := intents.LoadCollectionCandidate(row)
 		require.NoError(t, err)
 		require.True(t, found)
@@ -648,9 +644,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
-		findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved", Status: "fixed"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
+		require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, billing.IncidentResolved), 1)
 		require.Contains(t, string(row.ResultEvidence), `"operator_resolution"`)
 		p.money(t, 2, 2000)
 	})
@@ -813,7 +807,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		}))
 		require.Len(t, p.effects(t), 1)
 	})
-	t.Run("OR-J14-S17/a-vanished-vault-raises-one-finding-and-keeps-retrying", func(t *testing.T) {
+	t.Run("OR-J14-S17/a-vanished-vault-raises-one-incident-and-keeps-retrying", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
@@ -828,7 +822,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		rt := embedded.Graph(a.engine).Runtime
 		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-		var findingID billing.FindingID
+		var incidentID billing.IncidentID
 		for run := 0; run < 3; run++ {
 			if run > 0 {
 				a.clock.Advance(intents.ParkRetryInterval + time.Second)
@@ -843,20 +837,20 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&cardStatus))
 			require.Equal(t, "active", cardStatus)
 			subscriptionState(t, a, sub.ID, "active")
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.renewal.vault_missing"})
-			require.NoError(t, err)
-			require.Len(t, findings.Items, 1)
-			finding := findings.Items[0]
+			missing := incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, "")
+			require.Len(t, missing, 1)
+			incident := missing[0]
 			if run == 0 {
-				findingID = finding.ID
+				incidentID = incident.ID
 			}
-			require.Equal(t, findingID, finding.ID)
-			require.Equal(t, billing.FindingStatus("requires_review"), finding.Status)
-			require.Equal(t, "high", finding.Severity)
-			require.Equal(t, row.ID.String(), finding.SubjectKey)
-			require.NotNil(t, finding.PSPID, "the finding groups under the PSP whose key reads the card missing")
-			require.Equal(t, sub.PSPID, *finding.PSPID)
-			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, finding.Evidence, "the finding carries ids only")
+			require.Equal(t, incidentID, incident.ID)
+			require.Equal(t, billing.IncidentOpen, incident.State)
+			require.True(t, incident.NeedsPerson)
+			require.Equal(t, "high", incident.Severity)
+			require.Equal(t, row.ID.String(), incident.ItemKey)
+			require.NotNil(t, incident.PSPID, "the incident groups under the PSP whose key reads the card missing")
+			require.Equal(t, sub.PSPID, *incident.PSPID)
+			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, incident.Evidence, "the incident carries ids only")
 		}
 		p.core.ClearIntercepts()
 		a.clock.Advance(intents.ParkRetryInterval + time.Second)
@@ -865,15 +859,12 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			return err
 		}))
 		require.Equal(t, intents.StatusSucceeded, row.Status)
-		open, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.renewal.vault_missing"})
-		require.NoError(t, err)
-		require.Empty(t, open.Items)
-		fixed, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.renewal.vault_missing", Status: "fixed"})
-		require.NoError(t, err)
-		require.Len(t, fixed.Items, 1)
-		require.Equal(t, findingID, fixed.Items[0].ID)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, ""))
+		resolved := incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, billing.IncidentResolved)
+		require.Len(t, resolved, 1)
+		require.Equal(t, incidentID, resolved[0].ID)
 	})
-	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-finding", func(t *testing.T) {
+	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-incident", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			status int
@@ -898,9 +889,9 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&cardStatus))
 				require.Equal(t, "active", cardStatus)
-				var findings int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+" WHERE merchant_id=$1 AND finding_type='life.renewal.vault_missing'", a.alpha.MerchantID().UUID()).Scan(&findings))
-				require.Zero(t, findings)
+				var raised int
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+" WHERE merchant_id=$1 AND type=$2 AND subject=$3", a.alpha.MerchantID().UUID(), incidents.CardMissing, money.RenewalVaultMissing).Scan(&raised))
+				require.Zero(t, raised)
 			})
 		}
 	})
@@ -998,7 +989,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 		p.money(t, 1, 1000)
 	})
-	t.Run("OR-J04-S95/an-unresolved-renewal-finding-survives-a-grace-write-failure", func(t *testing.T) {
+	t.Run("OR-J04-S95/an-unresolved-renewal-incident-survives-a-grace-write-failure", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t, suspendHeld)
 		p.core.LoseSales(1)
 		row := executeEngineRenewal(t, a, sub)
@@ -1016,10 +1007,9 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		require.Empty(t, intents.EvidenceString(row, "unresolved_renewal_grace_at"))
 		require.NotNil(t, row.LastFailureReason)
 		require.Contains(t, *row.LastFailureReason, "critical grace write fault")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Equal(t, row.ID.String(), findings.Items[0].SubjectKey)
+		unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, "")
+		require.Len(t, unsettled, 1)
+		require.Equal(t, row.ID.String(), unsettled[0].ItemKey)
 		p.money(t, 1, 1000)
 	})
 	t.Run("OR-J04-S93/a-successful-renewal-keeps-its-access-write-count", func(t *testing.T) {

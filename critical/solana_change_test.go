@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
@@ -131,9 +132,9 @@ func (s *solanaWorld) charges(t *testing.T, customer billing.CustomerID, signatu
 	return amounts
 }
 
-func (s *solanaWorld) unbooked(t *testing.T) []billing.Finding {
+func (s *solanaWorld) unbooked(t *testing.T) []billing.Incident {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+	page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), s.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 	require.NoError(t, err)
 	return page.Items
 }

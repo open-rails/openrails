@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -267,8 +268,8 @@ func TestPSPReadRows(t *testing.T) {
 		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
 		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND blocked_by = $3 AND reasons @> '{import,requested,unverified}'", sub.ID.UUID(), cause),
 			"one blocked row holds all three")
-		f := causeFinding(t, c.a.alpha, "life.block.psp_credentials")
-		require.EqualValues(t, 1, f.Evidence["reads"], "its finding counts one read")
+		f := onlyIncident(t, c.a.world, incidents.HoldPSPCredentials)
+		require.EqualValues(t, 1, f.Evidence["reads"], "its incident counts one read")
 		require.EqualValues(t, 1, connectionQueued(t, c.a, "nmi"), "its connection counts one subscription waiting")
 		require.EqualValues(t, 1, readOf(t, c, "nmi").CatchUp.Queued, "its catch-up counts one")
 	})

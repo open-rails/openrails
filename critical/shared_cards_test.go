@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -178,9 +179,7 @@ func TestSharedCards(t *testing.T) {
 		require.Empty(t, w.sharedCards(t, billing.SharedCardListParams{CustomerID: w.cat.customer}))
 		require.Empty(t, w.sharedCards(t, billing.SharedCardListParams{CustomerID: w.eve.customer}))
 
-		// A discovery view, not a finding: nothing is raised for it.
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.a.alpha, "ListFindings", billing.FindingListParams{Type: findingDuplicateSubscription})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items, "separate accounts sharing a card are no duplicate")
+		// A discovery view, not an incident: nothing is raised for it.
+		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateSubscriptions, ""), "separate accounts sharing a card are no duplicate")
 	})
 }

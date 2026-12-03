@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -25,34 +26,33 @@ import (
 	"github.com/riverqueue/river/rivertype"
 )
 
-// orphanTypes are the findings whose records are provider facts OpenRails
-// cannot place, one finding per cause.
-var orphanTypes = []string{"catalog.price.unmapped", "life.charge.unknown", "life.customer.unlinked", "life.subscription.unknown"}
-
-// orphan is one open orphan record: its finding's type and cause, and what
-// it keeps.
+// orphan is one open orphan item: its cause's kind and key, and what it
+// keeps.
 type orphan struct {
-	Type     string
+	Kind     string
 	Cause    string
 	Subject  string
 	Evidence map[string]any
 }
 
-// openOrphans are alpha's open orphan records, by the provider reference
-// their subject names (a subscription's, a price's, an event's).
+// openOrphans are alpha's open orphan items, by the provider reference their
+// key names (a subscription's, a price's, an event's).
 func openOrphans(t *testing.T, w *world) map[string]orphan {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT r.finding_type, f.cause_key, r.subject_key, r.evidence FROM "+pgx.Identifier{w.schema, "operator_finding_records"}.Sanitize()+
-		" r JOIN "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+" f ON f.merchant_id = r.merchant_id AND f.id = r.finding_id"+
-		" WHERE r.merchant_id = $1 AND r.cleared_at IS NULL AND r.finding_type = ANY($2)", w.alpha.MerchantID().UUID(), orphanTypes)
+	rows, err := w.pool.Query(t.Context(), "SELECT n.subject, i.key, i.body FROM "+pgx.Identifier{w.schema, "incident_items"}.Sanitize()+
+		" i JOIN "+pgx.Identifier{w.schema, "incidents"}.Sanitize()+" n ON n.id = i.incident_id"+
+		" WHERE i.merchant_id = $1 AND i.cleared_at IS NULL AND i.type = $2", w.alpha.MerchantID().UUID(), incidents.OrphanUnplaced)
 	require.NoError(t, err)
 	defer rows.Close()
 	out := map[string]orphan{}
 	for rows.Next() {
 		var o orphan
 		var raw []byte
-		require.NoError(t, rows.Scan(&o.Type, &o.Cause, &o.Subject, &raw))
-		require.NoError(t, json.Unmarshal(raw, &o.Evidence))
+		require.NoError(t, rows.Scan(&o.Cause, &o.Subject, &raw))
+		o.Kind, _, _ = strings.Cut(o.Cause, ":")
+		if raw != nil {
+			require.NoError(t, json.Unmarshal(raw, &o.Evidence))
+		}
 		out[subjectRef(o.Subject)] = o
 	}
 	require.NoError(t, rows.Err())
@@ -82,8 +82,8 @@ func subjectRef(subject string) string {
 	return subject
 }
 
-// TestOrphans is journey J62's provider facts with no home: each is a record
-// of its cause's finding, placed again when the cause is released.
+// TestOrphans is journey J62's provider facts with no home: each is an item
+// of its cause's incident, placed again when the cause is released.
 func TestOrphans(t *testing.T) {
 	t.Run("OR-J62-S09/mapping-a-price-lands-its-orphaned-subscriptions-and-clears-its-import-records", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
@@ -100,10 +100,10 @@ func TestOrphans(t *testing.T) {
 		recs = tw.apply(t, imp.ID)
 		require.Equal(t, billing.PSPImportBlocked, recs[staged].State, "its plan is unmapped")
 		require.NotNil(t, recs[staged].Customer, "it keeps its customer while it waits")
-		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, staged).Type, "the applied import hands it over")
+		require.Equal(t, "price.unmapped", tw.orphan(t, staged).Kind, "the applied import hands it over")
 
 		// Alice's schedule on the same plan arrives by webhook: one cause,
-		// one finding, two records.
+		// one incident, two items.
 		aliceVault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
 		tw.ownVault(t, customerOf(tw.alice), aliceVault)
 		live := tw.nmiSchedule(t, aliceVault, "silver", "10.00")
@@ -113,8 +113,9 @@ func TestOrphans(t *testing.T) {
 		for _, ref := range []string{staged, live} {
 			require.Equal(t, cause, tw.orphan(t, ref).Cause)
 		}
-		finding := tw.findings(t, "catalog.price.unmapped")["silver"]
-		require.EqualValues(t, 2, finding.SubjectCount)
+		incident := tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["silver"]
+		require.Equal(t, cause, incident.Subject)
+		require.EqualValues(t, 2, incident.OpenItems)
 		require.Empty(t, tw.subscriptions(t, customerOf(tw.bob)))
 		require.Empty(t, tw.subscriptions(t, customerOf(tw.alice)))
 
@@ -133,7 +134,7 @@ func TestOrphans(t *testing.T) {
 			require.True(t, tw.entitled(t, who, "member:silver"))
 		}
 		require.Empty(t, tw.orphans(t), "each landed and its record cleared")
-		require.NotNil(t, tw.findings(t, "catalog.price.unmapped")["silver"].ResolvedAt, "the finding closes with its last record")
+		require.NotNil(t, tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["silver"].ResolvedAt, "the incident resolves with its last item")
 		// Mapping returned the import's record to linked; the placement's
 		// adoption landed it as that record, which its read settled.
 		require.Equal(t, billing.PSPImportRead, tw.records(t, imp.ID)[staged].State, "the import's record waits no longer")
@@ -159,7 +160,7 @@ func TestOrphans(t *testing.T) {
 				"billing_address": "1 Kept Street", "customer_purchase_ip": "203.0.113.9"},
 			"payment_method_details": map[string]any{"type": "card", "card": map[string]any{"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"}}})
 		o := tw.orphan(t, dispute)
-		require.Equal(t, "life.charge.unknown", o.Type)
+		require.Equal(t, "charge.unknown", o.Kind)
 		require.Equal(t, charge, causeRef(o.Cause))
 		require.Nil(t, disputePayment(t, tw.world, dispute), "recorded on no charge")
 		kept, err := json.Marshal(o.Evidence)
@@ -184,7 +185,7 @@ func TestOrphans(t *testing.T) {
 		}, 30*time.Second, 50*time.Millisecond, "its chargeback reverses the charge once")
 		// The placement clears the record after the replay commits.
 		require.Eventually(t, func() bool { return len(tw.orphans(t)) == 0 }, 30*time.Second, 50*time.Millisecond, "the kept event clears once placed")
-		require.NotNil(t, tw.findings(t, "life.charge.unknown")[charge].ResolvedAt)
+		require.NotNil(t, tw.incidentsOf(t, incidents.OrphanUnplaced, "charge.unknown:")[charge].ResolvedAt)
 	})
 
 	t.Run("OR-J62-S11/an-unknown-object-webhook-past-its-race-is-kept-and-placed-later", func(t *testing.T) {
@@ -204,16 +205,17 @@ func TestOrphans(t *testing.T) {
 		require.Len(t, kept, 1)
 		o, ok := kept[ccbillEventKey(t, kept)]
 		require.True(t, ok)
-		require.Equal(t, "life.subscription.unknown", o.Type)
+		require.Equal(t, "subscription.unknown", o.Kind)
 		require.Equal(t, strings.TrimLeft(subscription, "0"), causeRef(o.Cause))
-		f := causeFinding(t, a.alpha, "life.subscription.unknown")
-		require.Equal(t, billing.FindingStatus("reconcile_required"), f.Status, "within its race no person is asked")
+		f := onlyIncident(t, a.world, incidents.OrphanUnplaced)
+		require.Equal(t, o.Cause, f.Subject)
+		require.False(t, f.NeedsPerson, "within its race no person is asked")
 
 		// Its race over with the sale still unknown, a person is asked.
 		a.clock.Advance(61 * time.Minute)
 		settle(t, fleet, kindPlace)
-		f = causeFinding(t, a.alpha, "life.subscription.unknown")
-		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
+		f = onlyIncident(t, a.world, incidents.OrphanUnplaced)
+		require.True(t, f.NeedsPerson)
 		require.Len(t, openOrphans(t, a.world), 1, "it is still kept")
 
 		// The sale lands at last: the kept void applies to it.
@@ -225,7 +227,7 @@ func TestOrphans(t *testing.T) {
 		sub := onlySubscription(t, a.alpha, customerOf(a.alice))
 		require.Equal(t, billing.SubscriptionCanceled, sub.Status, "a voided sale grants nothing")
 		require.Empty(t, openOrphans(t, a.world))
-		require.True(t, findingClosed(t, a.alpha, f.ID), "its finding closes with its last record")
+		require.True(t, incidentClosed(t, a.alpha, f.ID), "its incident resolves with its last item")
 	})
 
 	t.Run("OR-J62-S12/a-blocked-psp-read-makes-no-provider-call-until-its-cause-is-released", func(t *testing.T) {
@@ -245,9 +247,9 @@ func TestOrphans(t *testing.T) {
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alphaRemote, "CreateProviderRead", billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
 		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
-		f := causeFinding(t, c.a.alpha, "life.block.psp_credentials")
-		require.Equal(t, cause, f.CauseKey)
-		require.EqualValues(t, 1, f.Evidence["reads"], "its finding counts the read")
+		f := onlyIncident(t, c.a.world, incidents.HoldPSPCredentials)
+		require.Equal(t, cause, f.Subject)
+		require.EqualValues(t, 1, f.Evidence["reads"], "its incident counts the read")
 
 		// Nothing polls it: hours on, the billing pass's read retry scan and
 		// a wake read nothing.
@@ -265,7 +267,7 @@ func TestOrphans(t *testing.T) {
 			return blockedReads(t, c.a.world, cause) == 0 && c.count(t, "psp_reads", "'requested' = ANY(reasons)") == 0
 		}, 30*time.Second, 50*time.Millisecond, "the release reads it")
 		require.Greater(t, c.p.core.Reads()["v5:subscriptions/{id}"], scheduleReads, "the read reached NMI")
-		require.True(t, findingClosed(t, c.a.alpha, f.ID), "the release closes the cause's finding")
+		require.True(t, incidentClosed(t, c.a.alpha, f.ID), "the release resolves the cause's incident")
 	})
 }
 
@@ -336,33 +338,37 @@ func TestOrphansKept(t *testing.T) {
 				"payment_method_details": map[string]any{"type": "card", "card": map[string]any{"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"}}}
 		}
 		tw.send(t, "charge.dispute.created", dispute("needs_response"))
-		f := causeFinding(t, tw.alpha, "life.charge.unknown")
+		f := onlyIncident(t, tw.world, incidents.OrphanUnplaced)
 
-		// Resolving it whole would throw the provider's report away.
-		_, err := invoke[*billing.FindingResolution](t.Context(), tw.alphaRemote, "ResolveFinding", f.ID, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "not ours"})
+		// Resolving or dismissing it whole would throw the provider's report
+		// away.
+		_, err := invoke[*billing.IncidentResolution](t.Context(), tw.alphaRemote, "ResolveIncident", f.ID, billing.ResolveIncidentParams{Reason: "not ours"})
 		_, code := refusalCode(t, err)
-		require.Equal(t, billing.CodeFindingNotActionable, code)
-		_, err = invoke[*billing.FindingResolution](t.Context(), tw.alphaRemote, "ResolveFinding", f.ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "event:dp_kept"})
+		require.Equal(t, billing.CodeIncidentNotActionable, code)
+		_, err = invoke[*billing.Incident](t.Context(), tw.alphaRemote, "DismissIncident", f.ID, billing.DismissIncidentParams{Reason: "not ours"})
+		_, code = refusalCode(t, err)
+		require.Equal(t, billing.CodeIncidentNotActionable, code)
+		_, err = invoke[*billing.Incident](t.Context(), tw.alphaRemote, "DismissIncident", f.ID, billing.DismissIncidentParams{Item: "event:dp_kept"})
 		_, code = refusalCode(t, err)
 		require.Equal(t, billing.CodeInvalidParam, code, "a discard says why")
-		require.Equal(t, "life.charge.unknown", tw.orphan(t, "dp_kept").Type, "it is still kept")
+		require.Equal(t, "charge.unknown", tw.orphan(t, "dp_kept").Kind, "it is still kept")
 
 		// A person discards it, saying why: their name and reason stay on it.
-		_, err = invoke[*billing.FindingResolution](t.Context(), tw.alphaRemote, "ResolveFinding", f.ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "event:dp_kept", Notes: "a charge of another merchant"})
+		_, err = invoke[*billing.Incident](t.Context(), tw.alphaRemote, "DismissIncident", f.ID, billing.DismissIncidentParams{Item: "event:dp_kept", Reason: "a charge of another merchant"})
 		require.NoError(t, err)
 		require.Empty(t, tw.orphans(t))
-		require.True(t, findingClosed(t, tw.alpha, f.ID))
+		require.True(t, incidentClosed(t, tw.alpha, f.ID))
 		record := keptRecord(t, tw.world, "event:dp_kept")
 		require.NotNil(t, record.DismissedBy)
-		require.Equal(t, "a charge of another merchant", record.Evidence["dismissed_notes"])
+		require.Equal(t, "a charge of another merchant", record.Evidence["dismissed_reason"])
 
 		// Stripe reports the case again: nothing reopens, and the report is
 		// stored on the discarded record.
 		tw.send(t, "charge.dispute.updated", dispute("lost"))
-		require.True(t, findingClosed(t, tw.alpha, f.ID), "a discarded fact seen again asks no one")
+		require.True(t, incidentClosed(t, tw.alpha, f.ID), "a discarded fact seen again asks no one")
 		record = keptRecord(t, tw.world, "event:dp_kept")
 		require.Equal(t, "lost", record.Evidence["event"].(map[string]any)["status"], "what came is stored")
-		require.Equal(t, "a charge of another merchant", record.Evidence["dismissed_notes"], "beside why it was discarded")
+		require.Equal(t, "a charge of another merchant", record.Evidence["dismissed_reason"], "beside why it was discarded")
 	})
 
 	t.Run("OR-J62-S15/a-merchant-with-kept-facts-is-refused-an-archive-until-they-are-placed", func(t *testing.T) {
@@ -374,21 +380,21 @@ func TestOrphansKept(t *testing.T) {
 		tw.stripe.TagSubscription(sub, "user_id", tw.alice.ID, start)
 		tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type)
+		require.Equal(t, "price.unmapped", tw.orphan(t, sub).Kind)
 
 		var archive bytes.Buffer
 		err := exportArchive(t.Context(), tw.alpha, &archive)
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
-		require.Equal(t, "operator_finding_records", refused.Metadata["table"], "an archive would drop what is kept")
+		require.Equal(t, "incident_items", refused.Metadata["table"], "an archive would drop what is kept")
 		require.Empty(t, archive.Bytes())
 
 		tw.mapStripe(t, tw.stripeProduct(t, "gold", "member:gold"), "stripe-gold", "price_gold")
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Empty(t, tw.orphans(t))
 		if err := exportArchive(t.Context(), tw.alpha, &archive); errors.As(err, &refused) {
-			require.NotEqual(t, "operator_finding_records", refused.Metadata["table"], "nothing kept refuses it")
+			require.NotEqual(t, "incident_items", refused.Metadata["table"], "nothing kept refuses it")
 		}
 	})
 
@@ -405,11 +411,11 @@ func TestOrphansKept(t *testing.T) {
 		tw.send(t, "charge.dispute.created", stripemock.Object{"id": dispute, "object": "dispute", "amount": int64(1500), "currency": "usd", "charge": charge,
 			"status": "needs_response", "reason": "fraudulent", "created": tw.clock.Now().Unix(),
 			"payment_method_details": map[string]any{"type": "card", "card": map[string]any{"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"}}})
-		require.Equal(t, "life.charge.unknown", tw.orphan(t, dispute).Type)
+		require.Equal(t, "charge.unknown", tw.orphan(t, dispute).Kind)
 
 		// What it kept no longer applies: no handler reads its type.
-		_, err := tw.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{tw.schema, "operator_finding_records"}.Sanitize()+
-			` SET evidence = jsonb_set(evidence, '{event_type}', '"charge.unreadable"') WHERE merchant_id = $1 AND subject_key = $2`, tw.alpha.MerchantID().UUID(), "event:"+dispute)
+		_, err := tw.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{tw.schema, "incident_items"}.Sanitize()+
+			` SET body = jsonb_set(body, '{event_type}', '"charge.unreadable"') WHERE merchant_id = $1 AND key = $2`, tw.alpha.MerchantID().UUID(), "event:"+dispute)
 		require.NoError(t, err)
 
 		// The charge is recorded: its placement fails until its attempts run
@@ -424,7 +430,7 @@ func TestOrphansKept(t *testing.T) {
 		require.Len(t, jobs, 1)
 		require.Equal(t, rivertype.JobStateCompleted, jobs[0].State, "%v", jobs[0].Errors)
 		require.Contains(t, tw.orphan(t, dispute).Evidence["placement_error"], "no such kept event")
-		require.Equal(t, billing.FindingStatus("requires_review"), causeFinding(t, tw.alpha, "life.charge.unknown").Status)
+		require.True(t, onlyIncident(t, tw.world, incidents.OrphanUnplaced).NeedsPerson)
 		require.Nil(t, disputePayment(t, tw.world, dispute))
 
 		// Nothing tries it again: the recheck of the open causes queues no
@@ -437,9 +443,9 @@ func TestOrphansKept(t *testing.T) {
 }
 
 // TestOrphanHandOffs is J62's facts moving between their holders: one
-// finding holds a fact at a time, and an import's hand-off is waited for.
+// incident holds a fact at a time, and an import's hand-off is waited for.
 func TestOrphanHandOffs(t *testing.T) {
-	t.Run("OR-J62-S17/a-schedule-between-no-plan-and-an-unmapped-plan-is-held-by-one-finding-at-a-time", func(t *testing.T) {
+	t.Run("OR-J62-S17/a-schedule-between-no-plan-and-an-unmapped-plan-is-held-by-one-incident-at-a-time", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
 		sub := tw.nmiSchedule(t, tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"}), "", "10.00")
@@ -449,25 +455,25 @@ func TestOrphanHandOffs(t *testing.T) {
 			completedOnce(t, tw.fleet, kindConverge)
 		}
 		converge("evt_planless")
-		require.True(t, openRecord(t, tw.world, "life.subscription.unattributed", subject), "it names no plan")
+		require.True(t, openItem(t, tw.world, incidents.OrphanUnattributed, subject), "it names no plan")
 		require.Empty(t, tw.waiting(t))
-		planless := tw.findings(t, "life.subscription.unattributed")[sub]
+		planless := tw.incidentsOf(t, incidents.OrphanUnattributed, "")[sub]
 
 		// NMI puts it on a plan OpenRails does not map: it waits on the plan,
-		// and leaves the finding that said it had none.
+		// and leaves the incident that said it had none.
 		tw.nmi.EditSchedule(sub, func(s *nmimock.Schedule) { s.Plan = "silver" })
 		converge("evt_planned")
-		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type)
-		require.False(t, openRecord(t, tw.world, "life.subscription.unattributed", subject))
-		require.True(t, findingClosed(t, tw.alpha, planless.ID), "its last record left")
-		unmapped := tw.findings(t, "catalog.price.unmapped")["silver"]
+		require.Equal(t, "price.unmapped", tw.orphan(t, sub).Kind)
+		require.False(t, openItem(t, tw.world, incidents.OrphanUnattributed, subject))
+		require.True(t, incidentClosed(t, tw.alpha, planless.ID), "its last item left")
+		unmapped := tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["silver"]
 
 		// Its plan taken off again, it goes back the other way.
 		tw.nmi.EditSchedule(sub, func(s *nmimock.Schedule) { s.Plan = "" })
 		converge("evt_unplanned")
 		require.Empty(t, tw.waiting(t))
-		require.True(t, openRecord(t, tw.world, "life.subscription.unattributed", subject))
-		require.True(t, findingClosed(t, tw.alpha, unmapped.ID), "the plan's finding closes with its last record")
+		require.True(t, openItem(t, tw.world, incidents.OrphanUnattributed, subject))
+		require.True(t, incidentClosed(t, tw.alpha, unmapped.ID), "the plan's incident resolves with its last item")
 	})
 
 	t.Run("OR-J62-S18/a-converge-asking-whether-an-import-holds-a-subscription-waits-for-the-import-handing-it-over", func(t *testing.T) {
@@ -508,8 +514,8 @@ func TestOrphanHandOffs(t *testing.T) {
 		require.NoError(t, hold.Rollback(ctx))
 		require.NoError(t, <-deleted)
 		completedOnce(t, tw.fleet, kindConverge)
-		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type, "the deleted import's schedule waits on its plan")
-		require.Nil(t, tw.findings(t, "catalog.price.unmapped")["silver"].ResolvedAt)
+		require.Equal(t, "price.unmapped", tw.orphan(t, sub).Kind, "the deleted import's schedule waits on its plan")
+		require.Nil(t, tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["silver"].ResolvedAt)
 	})
 }
 
@@ -522,13 +528,12 @@ func nmiTraffic(m *nmimock.Mock) int {
 	return n
 }
 
-// openRecord reports an open record of subject on alpha's findings of
-// findingType.
-func openRecord(t *testing.T, w *world, findingType, subject string) bool {
+// openItem reports an open item key on alpha's incidents of typ.
+func openItem(t *testing.T, w *world, typ, key string) bool {
 	t.Helper()
 	var open bool
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{w.schema, "operator_finding_records"}.Sanitize()+
-		" WHERE merchant_id = $1 AND finding_type = $2 AND subject_key = $3 AND cleared_at IS NULL)", w.alpha.MerchantID().UUID(), findingType, subject).Scan(&open))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{w.schema, "incident_items"}.Sanitize()+
+		" WHERE merchant_id = $1 AND type = $2 AND key = $3 AND cleared_at IS NULL)", w.alpha.MerchantID().UUID(), typ, key).Scan(&open))
 	return open
 }
 
@@ -547,7 +552,7 @@ func awaitLockWait(t *testing.T, w *world, query string, nudge func()) {
 	}, 30*time.Second, 50*time.Millisecond, "%s waits on a lock", query)
 }
 
-// keptRecord is alpha's orphan record of subject, open or not.
+// keptRecord is alpha's orphan item of key, open or not.
 type keptRow struct {
 	DismissedBy *string
 	Evidence    map[string]any
@@ -557,8 +562,8 @@ func keptRecord(t *testing.T, w *world, subject string) keptRow {
 	t.Helper()
 	var out keptRow
 	var raw []byte
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT dismissed_by, evidence FROM "+pgx.Identifier{w.schema, "operator_finding_records"}.Sanitize()+
-		" WHERE merchant_id = $1 AND subject_key = $2 AND finding_type = ANY($3)", w.alpha.MerchantID().UUID(), subject, orphanTypes).Scan(&out.DismissedBy, &raw))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT dismissed_by, body FROM "+pgx.Identifier{w.schema, "incident_items"}.Sanitize()+
+		" WHERE merchant_id = $1 AND key = $2 AND type = $3", w.alpha.MerchantID().UUID(), subject, incidents.OrphanUnplaced).Scan(&out.DismissedBy, &raw))
 	require.NoError(t, json.Unmarshal(raw, &out.Evidence))
 	return out
 }

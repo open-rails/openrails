@@ -136,8 +136,8 @@ func TestNMIRoster(t *testing.T) {
 		require.Equal(t, unverified, sub.Status, "a schedule NMI holds no record of is no ended schedule")
 		require.Nil(t, sub.EndedAt)
 		var absent int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+
-			" WHERE merchant_id = $1 AND finding_type = 'pull.subscription.provider_absent' AND cause_key = $2", a.alpha.MerchantID().UUID(), "subscription:"+sub.ID.UUID().String()).Scan(&absent))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND type = 'pull.subscription.provider_absent' AND subject = $2", a.alpha.MerchantID().UUID(), "subscription:"+sub.ID.UUID().String()).Scan(&absent))
 		require.NotZero(t, absent, "the merchant is told NMI holds no such schedule")
 	})
 }

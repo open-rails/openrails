@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -231,10 +232,9 @@ func TestProviderTime(t *testing.T) {
 		// a person is told.
 		sale("evt_replayed_old", a.clock.Now().Add(-91*24*time.Hour))
 		require.Zero(t, converges())
-		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.webhook.replay_refused"})
-		require.NoError(t, err)
-		require.Len(t, refused.Items, 1)
-		require.Equal(t, "nmi:evt_replayed_old", refused.Items[0].SubjectKey)
+		refused := incidentsOf(t, a.alpha, incidents.PSPWebhooks, incidents.WebhookReplayRefused, "")
+		require.Len(t, refused, 1)
+		require.Equal(t, "nmi:evt_replayed_old", refused[0].ItemKey)
 		sale("evt_recent_new", a.clock.Now().Add(-time.Hour))
 		require.Equal(t, 1, converges(), "a delivery of its own time applies")
 	})
@@ -290,9 +290,7 @@ func TestProviderTime(t *testing.T) {
 		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, after.Status)
-		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.webhook.replay_refused"})
-		require.NoError(t, err)
-		require.Empty(t, refused.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.PSPWebhooks, incidents.WebhookReplayRefused, ""))
 	})
 
 	t.Run("OR-J15-S73/prune-keeps-an-nmi-sale-settled-refunded-or-voided-after-its-window", func(t *testing.T) {

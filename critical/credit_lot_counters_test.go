@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -24,7 +25,7 @@ import (
 // and what spends, expiries and withdrawals took. Its view reads them.
 func TestCreditLotCounters(t *testing.T) {
 	t.Run("OR-J22-S10/lot-view-equals-its-transactions", lotViewEqualsTransactions)
-	t.Run("OR-J22-S11/refunded-credit-pack-raises-no-refunded-grant-finding", refundedPackRaisesNoGrantFinding)
+	t.Run("OR-J22-S11/refunded-credit-pack-raises-no-refunded-grant-incident", refundedPackRaisesNoGrantIncident)
 	t.Run("OR-J22-S13/lapsed-lots-expire-only-what-they-hold", lapsedLotsExpireWhatTheyHold)
 	t.Run("OR-J22-S63/expired-credit-follows-its-original-payment-through-dispute-recovery", expiredLotReversalView)
 	t.Run("OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-lot", usageInvoiceChangeIsBought)
@@ -149,8 +150,8 @@ func lotViewEqualsTransactions(t *testing.T) {
 }
 
 // A refunded pack's lot is withdrawn, not a live grant whose payment was
-// refunded: convergence raises no refunded-source finding for it.
-func refundedPackRaisesNoGrantFinding(t *testing.T) {
+// refunded: convergence raises no excess-grant incident for it.
+func refundedPackRaisesNoGrantIncident(t *testing.T) {
 	m := newMixedSale(t)
 	a := m.a
 	input := billing.CreateMyCheckoutSessionParams{Lines: m.lines[:1], ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
@@ -175,9 +176,7 @@ func refundedPackRaisesNoGrantFinding(t *testing.T) {
 	customer := m.customer.UUID()
 	_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 	require.NoError(t, err)
-	findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant.excess"})
-	require.NoError(t, err)
-	require.Empty(t, findings.Items, "a refunded pack is no live grant of a refunded payment")
+	require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantExcess.Subject, ""), "a refunded pack is no live grant of a refunded payment")
 }
 
 // Two lots lapse before their expiry runs. Usage settled at the first lapse

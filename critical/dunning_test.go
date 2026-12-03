@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -205,7 +206,7 @@ func TestDunning(t *testing.T) {
 		// Alpha's member can be neither renewed nor recorded as refused, so
 		// every pass that reaches it fails.
 		storageFault(t, a.world, a.schema, "provider_intents", fmt.Sprintf("NEW.subscription_id = '%s'", stuck.ID.UUID()))
-		storageFault(t, a.world, a.schema, "operator_finding_records", fmt.Sprintf("NEW.subject_key = '%s'", stuck.ID.UUID()))
+		storageFault(t, a.world, a.schema, "incident_items", fmt.Sprintf("NEW.key = '%s'", stuck.ID.UUID()))
 		a.clock.advanceTo(stuckDue)
 		// The fleet's own periodic schedule queues the billing pass on start;
 		// the next hour's is its retry.
@@ -348,11 +349,10 @@ func TestDunning(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		expires := *waiting.Dunning.FinalRetryAt
-		held := func() billing.Finding {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
-			require.NoError(t, err)
-			require.Len(t, findings.Items, 1)
-			return findings.Items[0]
+		held := func() billing.Incident {
+			found := incidentsOf(t, a.alpha, incidents.HoldControls, string(blocks.MerchantDestructive), "")
+			require.Len(t, found, 1)
+			return found[0]
 		}
 		// The kill switch is off: the expiry waits on the arming, and every
 		// pass takes it again, however soon after the last.

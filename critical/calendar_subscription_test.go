@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -187,9 +188,7 @@ products:
 		refund, err := a.alpha.Payments().Refund(t.Context(), "calendar-first-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund the initial calendar period"})
 		require.NoError(t, err)
 		require.EqualValues(t, -10_000_000, refund.Amount)
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.refund_access"})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items, "the calendar line identifies its exact initial access window")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessRefunded, "", ""), "the calendar line identifies its exact initial access window")
 		access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"calendar:paid"}, At: april.Add(-time.Microsecond)})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["calendar:paid"], "refunding January leaves March's paid access intact")

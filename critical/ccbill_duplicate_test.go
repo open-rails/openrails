@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/convergejob"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 func TestCCBillSaleBesideHeldMembership(t *testing.T) {
@@ -55,17 +56,16 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		_, err = fleet.Insert(t.Context(), convergejob.Args{MerchantID: a.alpha.MerchantID().UUID(), CustomerID: alice.UUID()}, nil)
 		require.NoError(t, err)
 		settle(t, fleet, "openrails.customer_converge")
-		found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: findingDuplicateSubscription})
+		found := incidentsOf(t, a.alpha, incidents.BillingDuplicate, "subscription", "")
+		require.Len(t, found, 1, "an ordinary duplicate item")
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
 		require.NoError(t, err)
-		require.Len(t, found.Items, 1, "an ordinary duplicate record")
-		records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), a.alpha, "ListFindingSubjects", found.Items[0].ID, billing.FindingSubjectListParams{})
-		require.NoError(t, err)
-		require.Len(t, records.Items, 1)
-		require.Equal(t, duplicatePair(dup.ID, kept.ID), records.Items[0].SubjectKey)
-		require.Equal(t, dup.ID.String(), records.Items[0].Evidence["local"].(map[string]any)["duplicate"].(map[string]any)["subscription_id"], "the sale's subscription is the later one")
+		require.Len(t, items.Items, 1)
+		require.Equal(t, duplicatePair(dup.ID, kept.ID), items.Items[0].Key)
+		require.Equal(t, dup.ID.String(), items.Items[0].Body["local"].(map[string]any)["duplicate"].(map[string]any)["subscription_id"], "the sale's subscription is the later one")
 
 		armDestructive(t, a, true)
-		res, err := invoke[*billing.FindingResolution](t.Context(), a.alphaRemote, "ResolveFinding", found.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records.Items[0].SubjectKey, Notes: "bought twice"})
+		res, err := invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", found[0].ID, billing.ResolveIncidentParams{Approve: true, Item: items.Items[0].Key, Reason: "bought twice"})
 		require.NoError(t, err)
 		require.Equal(t, "canceled", res.Execution["cancel"])
 		require.Equal(t, "queued", res.Execution["provider_cancel"], "canceled through CCBill's cancel")

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -68,7 +69,7 @@ func TestDeclineCauses(t *testing.T) {
 			})
 		}
 	})
-	t.Run("OR-J45-S10/the-system-errors-finding-counts-the-rails-own-errors-not-the-issuers", func(t *testing.T) {
+	t.Run("OR-J45-S10/the-system-errors-incident-counts-the-rails-own-errors-not-the-issuers", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, code, issuer, owner string
 			cycle, raised             bool
@@ -122,13 +123,12 @@ func TestDeclineCauses(t *testing.T) {
 				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.payments.system_errors"})
-				require.NoError(t, err)
+				found := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "system_errors:", "")
 				if tc.raised {
-					require.Len(t, found.Items, 1, "one error in twenty attempts is past 2%")
+					require.Len(t, found, 1, "one error in twenty attempts is past 2%")
 					return
 				}
-				require.Empty(t, found.Items, "this attempt must not raise a system-error finding")
+				require.Empty(t, found, "this attempt must not raise a system-error incident")
 			})
 		}
 	})

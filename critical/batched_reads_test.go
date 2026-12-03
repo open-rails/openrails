@@ -18,8 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/pspreads"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // What OpenRails reads of an import's NMI schedules is queued and read in
@@ -159,11 +162,12 @@ func TestBatchedProviderReads(t *testing.T) {
 				"%s leaves at its end", m.id)
 		}
 		// An operator is told once that the price's live subscriptions are
-		// billed otherwise: one finding for the cause, counting both; an ended
+		// billed otherwise: one incident for the cause, counting both; an ended
 		// one's history and Bea's agreeing terms raise none.
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.subscription.price_mismatch'"), "one finding per cause, never one per subscription")
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND cause_key LIKE 'price:%:12000000:USD:168H'"+
-			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND recommended_action LIKE '2 subscriptions on %'"))
+		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND left(subject, length($3::text)) = $3::text", incidents.SubscriptionTerms, mrrhistory.TermsMismatch), "one incident per cause, never one per subscription")
+		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND state = 'open' AND subject LIKE $3::text || 'price:%:12000000:USD:168H'"+
+			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND action LIKE '2 subscriptions on %'",
+			incidents.SubscriptionTerms, mrrhistory.TermsMismatch))
 	})
 	t.Run("OR-J60-S26/a-books-live-subscriptions-are-read-before-its-ended-ones", func(t *testing.T) {
 		c := newClaimWorld(t)
@@ -295,15 +299,15 @@ func TestPSPHistoryRead(t *testing.T) {
 			c.a.alpha.MerchantID().UUID(), paid).Scan(&serviced))
 		require.True(t, serviced)
 
-		// One finding of the cause on the PSP; each charge is a record of it.
-		require.Equal(t, 1, c.count(t, "operator_finding_records", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+before.TransactionID))
-		// A charge on a vault no customer holds waits for the vault's link: a
-		// record of the vault's finding, recorded nowhere until then.
+		// One incident of the problem; each charge is an item of it.
+		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.ProviderUnapplied, "transaction:"+before.TransactionID))
+		// A charge on a vault no customer holds waits for the vault's link: an
+		// item of the vault's incident, recorded nowhere until then.
 		require.Eventually(t, func() bool {
-			return c.count(t, "operator_finding_records", "finding_type = 'life.customer.unlinked' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+foreign.TransactionID) == 1
+			return c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.OrphanUnplaced, "transaction:"+foreign.TransactionID) == 1
 		}, time.Minute, 100*time.Millisecond, "a charge on a vault no customer holds waits for its vault")
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.customer.unlinked' AND cause_key = $2 AND resolved_at IS NULL",
-			"customer.unlinked:"+pspIDOf(t, c.a.alpha, "nmi").UUID().String()+":"+stranger))
+		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND subject = $3 AND state = 'open'",
+			incidents.OrphanUnplaced, "customer.unlinked:"+pspIDOf(t, c.a.alpha, "nmi").UUID().String()+":"+stranger))
 		require.Zero(t, c.count(t, "payments", "transaction_id = $2", foreign.TransactionID), "and recorded nowhere")
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id <> $2 AND subscription_id IS NOT NULL", before.TransactionID), "the schedule's own charge is its subscription's")
 
@@ -360,7 +364,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		}, time.Minute, 100*time.Millisecond, "both its charges are its payments, $10.00 each")
 		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND ended_at BETWEEN $3 AND $4", later, last.At.Add(-time.Second), last.At.Add(time.Second)),
 			"NMI states no end: it ended at its last charge")
-		require.Zero(t, c.count(t, "operator_findings", "finding_type = 'life.history.unknown_schedule'"), "nothing is left unrecorded")
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND subject = $3", incidents.ProviderUnapplied, reconcile.HistoryUnknownSchedule), "nothing is left unrecorded")
 		require.Zero(t, c.count(t, "payments", "subscription_id IS NULL"), "no charge of it is a customer payment")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})

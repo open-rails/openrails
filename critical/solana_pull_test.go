@@ -12,6 +12,7 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
@@ -121,7 +122,7 @@ func TestSolanaPulls(t *testing.T) {
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a pull refused before the chain's period end is no evidence the period was paid")
-		unbooked, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		unbooked, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), s.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 		require.NoError(t, err)
 		require.Empty(t, unbooked.Items)
 		s.clock.Advance(2 * time.Minute)
@@ -287,16 +288,14 @@ func TestSolanaPulls(t *testing.T) {
 		require.Len(t, payments.Items, 2, "the subscribe payment and exactly one renewal")
 		require.EqualValues(t, 20_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 	})
-	t.Run("OR-J37-S09/low-cranker-gas-after-a-signed-pull-is-a-finding-until-funded", func(t *testing.T) {
+	t.Run("OR-J37-S09/low-cranker-gas-after-a-signed-pull-is-an-incident-until-funded", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
 		cranker := s.cranker.PublicKey().String()
-		lowGas := func() []billing.Finding {
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.solana.cranker_low_gas"})
-			require.NoError(t, err)
-			var open []billing.Finding
-			for _, f := range page.Items {
-				if strings.HasSuffix(f.SubjectKey, ":"+cranker) {
+		lowGas := func() []billing.Incident {
+			var open []billing.Incident
+			for _, f := range incidentsOf(t, s.alpha, incidents.SolanaCranker, incidents.CrankerLowGas, "") {
+				if strings.HasSuffix(f.ItemKey, ":"+cranker) {
 					open = append(open, f)
 				}
 			}
@@ -320,7 +319,7 @@ func TestSolanaPulls(t *testing.T) {
 
 		s.node.SetSOLBalance(s.cranker.PublicKey(), 1_000)
 		renew()
-		require.Len(t, lowGas(), 1, "a pull signed with a low cranker raises its finding")
+		require.Len(t, lowGas(), 1, "a pull signed with a low cranker raises its incident")
 		require.Equal(t, "high", lowGas()[0].Severity)
 
 		s.node.SetSOLBalance(s.cranker.PublicKey(), 10_000_000_000)
@@ -366,7 +365,7 @@ func TestSolanaPulls(t *testing.T) {
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT idempotency_key FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending'").Scan(&next))
 		require.Equal(t, fmt.Sprintf("solana_pull:%s:%d", sub.ID.UUID(), due.Add(pullMargin).Add(168*time.Hour).Unix()), next, "the next pull is the subscription's, due at its period end")
 	})
-	t.Run("OR-J37-S84/a-plan-whose-owner-no-listed-cranker-holds-waits-on-its-finding-unpulled", func(t *testing.T) {
+	t.Run("OR-J37-S84/a-plan-whose-owner-no-listed-cranker-holds-waits-on-its-incident-unpulled", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
 		// The key that owns the plan is no listed cranker's: rotated away.
@@ -390,8 +389,8 @@ func TestSolanaPulls(t *testing.T) {
 		settleOperations(t, fleet)
 		require.Equal(t, sends, s.wire.sends(), "nothing is signed for a plan no listed cranker owns")
 		var severity string
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT severity FROM "+pgx.Identifier{s.schema, "operator_findings"}.Sanitize()+
-			" WHERE finding_type = 'life.block.solana_plan_owner' AND cause_key = $1 AND resolved_at IS NULL", "solana.plan_owner:"+rotated).Scan(&severity))
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT severity FROM "+pgx.Identifier{s.schema, "incidents"}.Sanitize()+
+			" WHERE type = 'solana.cranker' AND subject = $1 AND state = 'open'", "solana.plan_owner:"+rotated).Scan(&severity))
 		require.Equal(t, "high", severity)
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)

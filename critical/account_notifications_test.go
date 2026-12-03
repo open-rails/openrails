@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingfact"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -71,10 +72,12 @@ func inboxSchema(t *testing.T, w *world) string {
 }
 
 // inboxChannels is the host's inbox in process (User Intelligence), each
-// merchant its own producer. Host/client authorization is the host's to test.
+// merchant its own producer, operators told of its incidents.
+// Host/client authorization is the host's to test.
 type inboxChannels struct {
-	store *notifypg.Store
-	held  func(change) bool
+	store     *notifypg.Store
+	held      func(change) bool
+	operators []string
 }
 
 func (c inboxChannels) Channel(merchant billing.MerchantID) *openrails.NotificationChannel {
@@ -85,7 +88,30 @@ func (c inboxChannels) Channel(merchant billing.MerchantID) *openrails.Notificat
 	if c.held != nil {
 		p = heldPublisher{Publisher: p, held: c.held}
 	}
-	return &openrails.NotificationChannel{Merchant: merchant, Publisher: p, Issuers: []string{authtest.Issuer}}
+	return &openrails.NotificationChannel{Merchant: merchant, Publisher: p, Issuers: []string{authtest.Issuer}, Operators: c.operators}
+}
+
+// operatorInbox is the host's inbox in process with one operator, an inbox
+// user told of every merchant's incidents.
+type operatorInbox struct {
+	store    *notifypg.Store
+	operator string
+}
+
+func withOperatorInbox(t *testing.T, box **operatorInbox) func(*world) {
+	t.Helper()
+	return func(w *world) {
+		store, err := notifypg.New(w.pool, notifypg.Config{Schema: inboxSchema(t, w), Scope: "accounts"})
+		require.NoError(t, err)
+		*box = &operatorInbox{store: store, operator: uuid.NewString()}
+		w.deps.Notifications = inboxChannels{store: store, operators: []string{(*box).operator}}
+	}
+}
+
+// notices are the operator's notices: published and not withdrawn.
+func (b *operatorInbox) notices(t *testing.T) []notify.Item {
+	t.Helper()
+	return accountNotices(t, b.store, b.operator)
 }
 
 // change is one delivery to a notice as a test sees it.
@@ -363,8 +389,8 @@ func TestAccountNotificationChannel(t *testing.T) {
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
-			return err == nil && len(findings.Items) == 1
+			held, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.HoldControls})
+			return err == nil && len(held.Items) == 1 && held.Items[0].Subject == "merchant.destructive"
 		}, 20*time.Second, 20*time.Millisecond, "the new provider outcome must commit before the export")
 		subscriptionState(t, a, sub.ID, "past_due")
 		noticesDelivered(t, a.world)

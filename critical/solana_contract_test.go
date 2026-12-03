@@ -238,8 +238,6 @@ type solanaFixtureOptions struct {
 	fx http.RoundTripper
 	// dunning is the merchant's dunning policy.
 	dunning *billing.DunningPolicy
-	// alerts receives the merchant's operator alerts.
-	alerts *alertMailbox
 }
 
 func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOptions) *solanaWorld {
@@ -277,10 +275,6 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 		m.PSPs = billing.PSPs{"solana": openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
 		if option.dunning != nil {
 			m.MerchantSettings.DunningPolicy = option.dunning
-		}
-		if option.alerts != nil {
-			m.AlertEmail = ptr("ops@alpha.example")
-			w.deps.Email = option.alerts
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)
 		if recurring {
@@ -972,26 +966,26 @@ func TestSolanaContracts(t *testing.T) {
 			s.advance(t, time.Second)
 			kept := s.unbookedTransfers(t)
 			return kept[short] == "underpaid" && kept[late] == "late"
-		}, 20*time.Second, 100*time.Millisecond, "each uncredited transfer is a record under it")
+		}, 20*time.Second, 100*time.Millisecond, "each uncredited transfer is an item under it")
 		s.noAccess(t, invoice)
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: invoice.CustomerID})
 		require.NoError(t, err)
 		require.Empty(t, payments.Items, "nothing is credited")
 
-		// The record keeps what a refund needs.
+		// The item keeps what a refund needs.
 		var evidence map[string]any
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT evidence -> 'metadata' FROM "+pgx.Identifier{s.schema, "operator_finding_records"}.Sanitize()+
-			" WHERE finding_type = 'consistency.ledger.unbooked' AND subject_key = $1", "solana-pay:"+short).Scan(&evidence))
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT body -> 'metadata' FROM "+pgx.Identifier{s.schema, "incident_items"}.Sanitize()+
+			" WHERE type = 'ledger.unbooked' AND key = $1", "solana-pay:"+short).Scan(&evidence))
 		require.Equal(t, "9000000", evidence["received_amount"])
 		require.Equal(t, "10000000", evidence["expected_amount"])
 		require.Equal(t, s.payer.PublicKey().String(), evidence["payer"])
 		require.Equal(t, s.treasury.PublicKey().String(), evidence["recipient"])
 		require.Equal(t, ref, evidence["reference"])
 
-		// A person refunds the short transfer and dismisses its record saying how.
-		findings := s.unbooked(t)
-		require.Len(t, findings, 1, "one finding holds every uncredited transfer")
-		_, err = invoke[*billing.FindingResolution](t.Context(), s.alpha, "ResolveFinding", findings[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "solana-pay:" + short, Notes: "refunded 9 USDC to the payer"})
+		// A person refunds the short transfer and dismisses its item saying how.
+		unbooked := s.unbooked(t)
+		require.Len(t, unbooked, 1, "one incident holds every uncredited transfer")
+		_, err = invoke[*billing.Incident](t.Context(), s.alpha, "DismissIncident", unbooked[0].ID, billing.DismissIncidentParams{Item: "solana-pay:" + short, Reason: "refunded 9 USDC to the payer"})
 		require.NoError(t, err)
 
 		// Read again, neither transfer is raised again or credited.
@@ -1001,7 +995,7 @@ func TestSolanaContracts(t *testing.T) {
 			s.advance(t, time.Second)
 			return s.wire.readCount(short) > reads && s.scannedThrough(t, ref) == late
 		}, 20*time.Second, 100*time.Millisecond, "the history is read again")
-		require.Equal(t, map[string]string{late: "late"}, s.unbookedTransfers(t), "the dismissed record stays settled")
+		require.Equal(t, map[string]string{late: "late"}, s.unbookedTransfers(t), "the dismissed item stays settled")
 		s.noAccess(t, invoice)
 	})
 	t.Run("OR-J37-S82/a-second-transfer-to-a-paid-reference-is-kept-and-credits-nothing", func(t *testing.T) {
@@ -1081,12 +1075,12 @@ func (s *solanaWorld) scannedThrough(t *testing.T, reference string) string {
 	return *seen
 }
 
-// unbookedTransfers are the open records of uncredited Solana transfers, by
+// unbookedTransfers are the open items of uncredited Solana transfers, by
 // signature, with why each was not credited.
 func (s *solanaWorld) unbookedTransfers(t *testing.T) map[string]string {
 	t.Helper()
-	rows, err := s.pool.Query(t.Context(), "SELECT substr(subject_key, length('solana-pay:') + 1), evidence -> 'metadata' ->> 'review_reason' FROM "+
-		pgx.Identifier{s.schema, "operator_finding_records"}.Sanitize()+" WHERE finding_type = 'consistency.ledger.unbooked' AND subject_key LIKE 'solana-pay:%' AND cleared_at IS NULL")
+	rows, err := s.pool.Query(t.Context(), "SELECT substr(key, length('solana-pay:') + 1), body -> 'metadata' ->> 'review_reason' FROM "+
+		pgx.Identifier{s.schema, "incident_items"}.Sanitize()+" WHERE type = 'ledger.unbooked' AND key LIKE 'solana-pay:%' AND cleared_at IS NULL")
 	require.NoError(t, err)
 	out := map[string]string{}
 	for rows.Next() {

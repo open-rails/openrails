@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -218,14 +219,14 @@ func TestRefundRecovery(t *testing.T) {
 				row = refundOperation(t, a, payment, "unseen", true)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.Contains(t, *row.LastFailureReason, "safe Stripe replay window has closed")
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1, "a refund held past the window is named")
-				finding := findings.Items[0]
-				require.Equal(t, row.ID.String(), finding.SubjectKey)
-				require.Contains(t, *finding.RecommendedAction, "Stripe cannot confirm the refund of 10.00 USD")
-				require.Contains(t, *finding.RecommendedAction, "openrails intents resolve --intent "+row.ID.String())
-				require.Equal(t, payment.String(), finding.Evidence["payment_id"])
+				unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, "")
+				require.Len(t, unsettled, 1, "a refund held past the window is named")
+				incident := unsettled[0]
+				require.True(t, incident.NeedsPerson)
+				require.Equal(t, row.ID.String(), incident.ItemKey)
+				require.Contains(t, *incident.Action, "Stripe cannot confirm the refund of 10.00 USD")
+				require.Contains(t, *incident.Action, "openrails intents resolve --intent "+row.ID.String())
+				require.Equal(t, payment.String(), incident.Evidence["payment_id"])
 				p.core.ClearIntercepts()
 
 				rt := embedded.Graph(a.engine).Runtime
@@ -277,13 +278,10 @@ func TestRefundRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.Zero(t, read.AmountRefunded, "the released amount is refundable again")
 				}
-				fixed, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "fixed"})
-				require.NoError(t, err)
-				require.Len(t, fixed.Items, 1)
-				require.Equal(t, finding.ID, fixed.Items[0].ID)
-				open, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
-				require.NoError(t, err)
-				require.Empty(t, open.Items)
+				resolved := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, billing.IncidentResolved)
+				require.Len(t, resolved, 1)
+				require.Equal(t, incident.ID, resolved[0].ID)
+				require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, ""))
 			})
 		}
 		t.Run("another-refunds-receipt", func(t *testing.T) {
@@ -513,20 +511,20 @@ func TestRefundRecovery(t *testing.T) {
 				row = refundOperation(t, a, payment, "unknown", true)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.Equal(t, reason, *row.LastFailureReason)
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
-				finding := findings.Items[0]
-				require.Equal(t, row.ID.String(), finding.SubjectKey)
-				require.Equal(t, "high", finding.Severity)
-				require.Contains(t, *finding.RecommendedAction, "openrails intents resolve")
+				unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, "")
+				require.Len(t, unsettled, 1)
+				incident := unsettled[0]
+				require.True(t, incident.NeedsPerson)
+				require.Equal(t, row.ID.String(), incident.ItemKey)
+				require.Equal(t, "high", incident.Severity)
+				require.Contains(t, *incident.Action, "openrails intents resolve")
 				if profile == "lost-response" {
-					require.Contains(t, *finding.RecommendedAction, "5.00 USD")
+					require.Contains(t, *incident.Action, "5.00 USD")
 				} else {
-					require.Contains(t, *finding.RecommendedAction, "4.00 USD")
+					require.Contains(t, *incident.Action, "4.00 USD")
 				}
-				require.Equal(t, payment.String(), finding.Evidence["payment_id"])
-				require.Equal(t, reason, finding.Evidence["reason"])
+				require.Equal(t, payment.String(), incident.Evidence["payment_id"])
+				require.Equal(t, reason, incident.Evidence["reason"])
 				rt := embedded.Graph(a.engine).Runtime
 				resolve := func(resolution intents.Resolution) error {
 					return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -580,13 +578,10 @@ func TestRefundRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.EqualValues(t, -4_000_000, remaining.Amount)
 				}
-				findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "fixed"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
-				require.Equal(t, finding.ID, findings.Items[0].ID)
-				active, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
-				require.NoError(t, err)
-				require.Empty(t, active.Items)
+				resolved := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, billing.IncidentResolved)
+				require.Len(t, resolved, 1)
+				require.Equal(t, incident.ID, resolved[0].ID)
+				require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, ""))
 			})
 		}
 	})

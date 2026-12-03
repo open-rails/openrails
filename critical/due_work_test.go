@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -17,11 +18,12 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -44,18 +46,6 @@ func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
 		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'premium_ended'", customer.UUID().String()).Scan(&n))
 	return n
-}
-
-// missingNoticeFindings lists the statuses of the merchant's
-// notify.access_ended.missing findings, whatever their status.
-func missingNoticeFindings(t *testing.T, w *world) []string {
-	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT "+findingStatusSQL+" FROM "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+
-		" WHERE finding_type = 'notify.access_ended.missing' ORDER BY id")
-	require.NoError(t, err)
-	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	require.NoError(t, err)
-	return statuses
 }
 
 // stripePastDueMembership imports a Stripe subscription whose provider is
@@ -369,7 +359,7 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Equal(t, 1, accessEndedNotices(t, w, customer), "once")
 	})
-	t.Run("OR-J29-S75/a-staff-revoke-tells-the-customer-once-without-a-missing-notice-finding", func(t *testing.T) {
+	t.Run("OR-J29-S75/a-staff-revoke-tells-the-customer-once", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
 			atMicrosecond(w)
@@ -393,10 +383,9 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
-		require.Equal(t, 1, accessEndedNotices(t, w, customer))
-		require.Empty(t, missingNoticeFindings(t, w), "the revoke told the customer itself")
+		require.Equal(t, 1, accessEndedNotices(t, w, customer), "the revoke told the customer itself")
 	})
-	t.Run("OR-J29-S76/a-timed-grant-lapse-sends-once-without-a-missing-notice-finding", func(t *testing.T) {
+	t.Run("OR-J29-S76/a-timed-grant-lapse-sends-once", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
 			atMicrosecond(w)
@@ -415,8 +404,7 @@ func TestDueWork(t *testing.T) {
 		w.clock.Advance(2 * time.Hour)
 		for range 2 {
 			runRegistered(t, fleet, "openrails.merchant_health", 1)
-			require.Equal(t, 1, accessEndedNotices(t, w, customer))
-			require.Empty(t, missingNoticeFindings(t, w), "a lapse is the pass's normal send, not a missed notice")
+			require.Equal(t, 1, accessEndedNotices(t, w, customer), "a lapse is the pass's normal send, once")
 		}
 	})
 	t.Run("OR-J29-S77/a-subscription-end-with-a-missing-notice-is-found-and-told-once", func(t *testing.T) {
@@ -433,8 +421,7 @@ func TestDueWork(t *testing.T) {
 		for range 2 {
 			_, err = repair.Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
 			require.NoError(t, err)
-			require.Equal(t, 1, accessEndedNotices(t, w, customer))
-			require.Equal(t, []string{"auto_fixed"}, missingNoticeFindings(t, w), "the missed notice is found once and repaired")
+			require.Equal(t, 1, accessEndedNotices(t, w, customer), "the missed notice is found once and repaired")
 		}
 	})
 	t.Run("OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale", func(t *testing.T) {
@@ -449,13 +436,15 @@ func TestDueWork(t *testing.T) {
 		approve := func(accessID billing.ProductAccessID, asOf time.Time) {
 			t.Helper()
 			rec := recommend.RevokeProductAccessRec(accessID.UUID().String(), asOf.UTC().Format(time.RFC3339), nil)
-			var finding reconcile.FindingRecord
+			evidence, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+			require.NoError(t, err)
+			var incident gen.BillingIncident
 			require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-				finding, err = (&reconcile.PGStore{DB: database, Now: w.clock.Now}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: reconcile.FindingAccessUnjustified,
-					SubjectKey: "product_access:" + accessID.UUID().String(), Severity: reconcile.SeverityHigh, Evidence: map[string]any{recommend.EvidenceKey: rec.Map()}})
+				incident, err = incidents.Raise(ctx, database.Gen(ctx), incidents.Incident{Merchant: w.alpha.MerchantID().UUID(), Type: incidents.AccessUnjustified,
+					Subject: "product_access:" + accessID.UUID().String(), Evidence: evidence})
 				return err
 			}))
-			_, err = invoke[*billing.FindingResolution](t.Context(), a.alphaRemote, "ResolveFinding", billing.FindingID(finding.ID), billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "dated revoke"})
+			_, err = invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", billing.IncidentID(incident.ID), billing.ResolveIncidentParams{Approve: true, Reason: "dated revoke"})
 			require.NoError(t, err)
 		}
 		customer := billing.CustomerID(uuid.New())
@@ -473,8 +462,7 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, fleet.Start(t.Context()))
 		for range 2 {
 			runRegistered(t, fleet, "openrails.merchant_health", 1)
-			require.Equal(t, 1, accessEndedNotices(t, w, customer))
-			require.Empty(t, missingNoticeFindings(t, w), "a deferred staff revoke is the pass's normal send")
+			require.Equal(t, 1, accessEndedNotices(t, w, customer), "a deferred staff revoke is the pass's normal send")
 		}
 
 		oldCustomer := billing.CustomerID(uuid.New())
@@ -490,8 +478,7 @@ func TestDueWork(t *testing.T) {
 		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
 		require.NoError(t, err)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
-		require.Zero(t, accessEndedNotices(t, w, oldCustomer))
-		require.Empty(t, missingNoticeFindings(t, w), "a stale close tells nothing")
+		require.Zero(t, accessEndedNotices(t, w, oldCustomer), "a stale close tells nothing")
 	})
 	t.Run("OR-J29-S73/only-an-explicit-decline-excuses-an-abandoned-operation", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
@@ -511,8 +498,10 @@ func TestDueWork(t *testing.T) {
 				a.alpha.MerchantID().UUID(), key, status, a.clock.Now().Add(24*time.Hour), psp, expires, evidence).Scan(&id))
 			return "provider_intent:" + id.String()
 		}
-		// The PSP's abandoned operations are one finding; each is a record.
-		records := func() map[string]bool { return typeRecords(t, a.alpha, "life.provider_intent.abandoned") }
+		// The PSP's abandoned operations are one incident; each is an item.
+		records := func() map[string]bool {
+			return typeItems(t, a.alpha, incidents.OperationUnsettled, incidents.OperationAbandoned)
+		}
 		cleared := func() int {
 			n := 0
 			for _, open := range records() {
@@ -540,7 +529,7 @@ func TestDueWork(t *testing.T) {
 		requireOpen(ended, undeclined...)
 		require.NotContains(t, records(), ended["declined"], "a decline is no abandoned operation")
 
-		// An open finding outlives its operation ending, unless it was declined.
+		// An open item outlives its operation ending, unless it was declined.
 		past := a.clock.Now().Add(-time.Hour)
 		overdue := map[string]string{}
 		for name := range terminal {
@@ -555,7 +544,7 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		requireOpen(overdue, undeclined...)
 		require.Contains(t, records(), overdue["declined"])
-		require.False(t, records()[overdue["declined"]], "a declined operation is no longer abandoned: its record clears")
+		require.False(t, records()[overdue["declined"]], "a declined operation is no longer abandoned: its item clears")
 		require.Equal(t, 1, cleared())
 
 		// Past the lookback the list no longer re-raises them: closing is the
@@ -584,8 +573,10 @@ func TestDueWork(t *testing.T) {
 				a.alpha.MerchantID().UUID(), key, status, attempts, next, failure, psp, now.Add(-48*time.Hour)).Scan(&id))
 			return id.String()
 		}
-		// The PSP's stuck operations are one finding; each is a record.
-		stuck := func() map[string]bool { return typeRecords(t, a.alpha, "life.provider_intent.stuck") }
+		// The PSP's stuck operations are one incident; each is an item.
+		stuck := func() map[string]bool {
+			return typeItems(t, a.alpha, incidents.OperationUnsettled, incidents.OperationStuck)
+		}
 		scheduled := seed("scheduled-a-week-ahead", "pending", 0, now.Add(7*24*time.Hour), nil)
 		recent := seed("due-an-hour-ago", "pending", 0, now.Add(-time.Hour), nil)
 		lost := seed("due-a-day-ago", "pending", 0, now.Add(-25*time.Hour), nil)
@@ -612,10 +603,8 @@ func TestDueWork(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		held := func() []billing.Finding {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.renewal.held"})
-			require.NoError(t, err)
-			return findings.Items
+		held := func() []billing.Incident {
+			return incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalHeld, "")
 		}
 		require.Empty(t, held())
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
@@ -626,9 +615,9 @@ func TestDueWork(t *testing.T) {
 			return err == nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
-		require.Empty(t, held(), "the finding closes once the renewal is attempted")
+		require.Empty(t, held(), "the incident resolves once the renewal is attempted")
 	})
-	t.Run("OR-J06-S65/a-psp-whose-webhooks-went-silent-while-pulls-find-its-charges-raises-a-finding", func(t *testing.T) {
+	t.Run("OR-J06-S65/a-psp-whose-webhooks-went-silent-while-pulls-find-its-charges-raises-an-incident", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			w.posture = "full"
 			m := cfgMerchant(w.cfg, "alpha")
@@ -675,12 +664,10 @@ func TestDueWork(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		silence := func(status billing.FindingStatus) map[string]billing.Finding {
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "life.webhooks.silent", Status: status})
-			require.NoError(t, err)
-			out := map[string]billing.Finding{}
-			for _, finding := range page.Items {
-				out[finding.SubjectKey] = finding
+		silence := func(state billing.IncidentState) map[string]billing.Incident {
+			out := map[string]billing.Incident{}
+			for _, incident := range incidentsOf(t, w.alpha, incidents.PSPWebhooks, "silent:", state) {
+				out[incident.ItemKey] = incident
 			}
 			return out
 		}
@@ -690,32 +677,32 @@ func TestDueWork(t *testing.T) {
 		open := silence("")
 		require.Len(t, open, 1, "a PSP with no charges, or one that never sent webhooks, is not silent")
 		require.Contains(t, open, subject, "the PSP whose webhooks stopped while pulls find its charges is silent")
-		require.Equal(t, billing.FindingStatus("requires_review"), open[subject].Status)
+		require.True(t, open[subject].NeedsPerson)
 		require.Equal(t, "high", open[subject].Severity)
 
 		charge("silent", "webhook", now.Add(-30*time.Minute))
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
-		require.Empty(t, silence(""), "the finding clears once its webhooks resume")
-		closed := silence("fixed")
+		require.Empty(t, silence(""), "the incident resolves once its webhooks resume")
+		closed := silence(billing.IncidentResolved)
 		require.Contains(t, closed, subject)
-		require.Equal(t, "auto_vanished", *closed[subject].Resolution)
+		require.Nil(t, closed[subject].ResolvedBy, "OpenRails resolved it")
 	})
 }
 
-// typeRecords are the records of a type's findings, open or resolved, each
-// with whether it is open: an aggregated type's finding holds a record per
-// affected subject.
-func typeRecords(t *testing.T, client *openrails.Client, findingType string) map[string]bool {
+// typeItems are the items of a type's incidents about subject, open or
+// resolved, each with whether it is open.
+func typeItems(t *testing.T, client *openrails.Client, typ, subject string) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
-	for _, status := range []billing.FindingStatus{"fixed", ""} {
-		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), client, "ListFindings", billing.FindingListParams{Type: findingType, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
-		require.NoError(t, err)
-		for _, f := range page.Items {
-			records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), client, "ListFindingSubjects", f.ID, billing.FindingSubjectListParams{IncludeCleared: true, PageRequest: billing.PageRequest{Limit: 100}})
+	for _, state := range []billing.IncidentState{billing.IncidentResolved, billing.IncidentOpen} {
+		for _, f := range incidentsOf(t, client, typ, subject, state) {
+			if f.Subject != subject {
+				continue
+			}
+			items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), client, "ListIncidentItems", f.ID, billing.IncidentItemListParams{IncludeCleared: true, PageRequest: billing.PageRequest{Limit: 100}})
 			require.NoError(t, err)
-			for _, r := range records.Items {
-				out[r.SubjectKey] = out[r.SubjectKey] || r.ClearedAt == nil
+			for _, item := range items.Items {
+				out[item.Key] = out[item.Key] || item.ClearedAt == nil
 			}
 		}
 	}

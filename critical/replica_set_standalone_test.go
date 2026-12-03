@@ -334,7 +334,7 @@ func TestReplicaSetWithStandalone(t *testing.T) {
 		require.Contains(t, held.Reason, "merchant configuration")
 		require.False(t, posture(a.beta.MerchantID()).ReadOnly(), "a merchant every process declares alike writes on")
 		checkReplicaSet(t, set)
-		severity, open := replicaFinding(t, a.world, a.alpha.MerchantID())
+		severity, open := replicaIncident(t, a.world, a.alpha.MerchantID())
 		require.True(t, open)
 		require.Equal(t, "critical", severity)
 		for _, r := range set.replicas {

@@ -211,8 +211,7 @@ func TestUsageReceivable(t *testing.T) {
 
 		// Then the dispute is won: the chargeback's $0.009 loss comes back
 		// first (the change lot is still the customer's), and the customer,
-		// having paid twice, is credited the other $14.321 at face, with a
-		// finding for the merchant.
+		// having paid twice, is credited the other $14.321 at face.
 		recovery := win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
 		owedIsReceivable(t, a, customer, 0)
 		require.Equal(t, []int64{14_321_000}, owedTransactions(t, w, "owed_reopened"), "nothing is owed again")
@@ -221,9 +220,6 @@ func TestUsageReceivable(t *testing.T) {
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(units), 0) FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND source='dispute_won_credit' AND source_id=$2",
 			w.alpha.MerchantID().UUID(), recovery.String()).Scan(&credited))
 		require.EqualValues(t, 14_321_000, credited)
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: "credits.dispute_credit"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
 		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the change's loss given back; paying twice is credit, not revenue")
 		require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 		booksAudited(t, w)
@@ -279,9 +275,6 @@ func TestUsageReceivable(t *testing.T) {
 			win(t, w, service, payment, chargeback.ID, 9_330_000, "won-recovery")
 			owedIsReceivable(t, a, customer, 0)
 			balance(t, a.alpha, customer, 9_000, 0, 9_000)
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: "credits.dispute_credit"})
-			require.NoError(t, err)
-			require.Empty(t, findings.Items, "the customer is owed no credit")
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			booksAudited(t, w)
 		})

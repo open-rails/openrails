@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -149,13 +150,14 @@ func windows(t *testing.T, a *authorityWorld, product billing.ProductID) int {
 	return len(page.Items)
 }
 
-func lateFinding(t *testing.T, a *authorityWorld, kind string, payment billing.PaymentID) billing.Finding {
+// lateIncident is alpha's one charge.unexpected incident about subject, its
+// item the payment.
+func lateIncident(t *testing.T, a *authorityWorld, subject string, payment billing.PaymentID) billing.Incident {
 	t.Helper()
-	found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: kind})
-	require.NoError(t, err)
-	require.Len(t, found.Items, 1)
-	require.Equal(t, payment.UUID().String(), found.Items[0].SubjectKey)
-	return found.Items[0]
+	found := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, subject, "")
+	require.Len(t, found, 1)
+	require.Equal(t, payment.UUID().String(), found[0].ItemKey)
+	return found[0]
 }
 
 func TestSingleOwnership(t *testing.T) {
@@ -237,7 +239,7 @@ func TestSingleOwnership(t *testing.T) {
 		require.Nil(t, held.InvoiceID)
 		require.NotNil(t, held.Payment.PaymentID)
 		awaitStripeRefunds(t, p, 800)
-		lateFinding(t, a, "life.checkout_session.late_payment", *held.Payment.PaymentID)
+		lateIncident(t, a, incidents.ChargeLateCheckout, *held.Payment.PaymentID)
 		require.Equal(t, 1, windows(t, a, bookProduct))
 		require.Equal(t, 1, windows(t, a, filmProduct))
 
@@ -328,9 +330,7 @@ func TestSingleOwnership(t *testing.T) {
 
 		// An empty order search proves nothing: the stalled sale stays unresolved.
 		unresolved := func(t *testing.T) int {
-			found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), nmi.alpha, "ListFindings", billing.FindingListParams{Type: payment.SaleUnresolvedFinding, Status: "requires_review"})
-			require.NoError(t, err)
-			return len(found.Items)
+			return len(incidentsOf(t, nmi.alpha, incidents.OperationUnsettled, payment.SaleUnresolved, ""))
 		}
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
@@ -351,7 +351,7 @@ func TestSingleOwnership(t *testing.T) {
 			settled, err = nmi.alpha.Checkouts().Get(t.Context(), cart.ID)
 			return err == nil && settled.Status == billing.CheckoutSessionComplete
 		}, 30*time.Second, 100*time.Millisecond)
-		require.Zero(t, unresolved(t), "the settled sale closes its finding")
+		require.Zero(t, unresolved(t), "the settled sale resolves its incident")
 		payment, err := nmi.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 8_000_000, payment.Amount)
@@ -364,10 +364,10 @@ func TestSingleOwnership(t *testing.T) {
 		require.EqualValues(t, 500, sale.RefundedCents, "NMI refunds the book's $5.00 of the $8.00 sale")
 		require.Equal(t, 1, windows(t, nmi, bookProduct), "the book is not delivered twice")
 		require.Equal(t, 1, windows(t, nmi, filmProduct))
-		finding := lateFinding(t, nmi, "life.invoice.late_payment", payment.ID)
-		require.Equal(t, "5000000", finding.Evidence["refund_amount"])
-		refunded, ok := finding.Evidence["refunded_lines"].([]any)
-		require.True(t, ok, "%v", finding.Evidence)
+		incident := lateIncident(t, nmi, incidents.ChargeLateInvoice, payment.ID)
+		require.Equal(t, "5000000", incident.Evidence["refund_amount"])
+		refunded, ok := incident.Evidence["refunded_lines"].([]any)
+		require.True(t, ok, "%v", incident.Evidence)
 		require.Len(t, refunded, 1)
 		require.Equal(t, "5000000", refunded[0].(map[string]any)["amount"])
 	})
@@ -394,8 +394,8 @@ func TestSingleOwnership(t *testing.T) {
 		awaitStripeRefunds(t, p, 900)
 		require.False(t, entitledTo(t, a.alpha, customerOf(a.alice), "cart-pro:owned"), "the sibling's tier group was held")
 		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "cart-addon:owned"))
-		finding := lateFinding(t, a, "life.invoice.late_payment", *settled.Payment.PaymentID)
-		require.Equal(t, "9000000", finding.Evidence["refund_amount"])
+		incident := lateIncident(t, a, incidents.ChargeLateInvoice, *settled.Payment.PaymentID)
+		require.Equal(t, "9000000", incident.Evidence["refund_amount"])
 
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
 		require.Never(t, func() bool { return len(stripeRefunds(t, p)) > 1 }, time.Second, 100*time.Millisecond)
@@ -423,7 +423,7 @@ func TestSingleOwnership(t *testing.T) {
 		require.Nil(t, closed.Number)
 		require.NotNil(t, closed.Payment.PaymentID)
 		awaitStripeRefunds(t, p, 500)
-		lateFinding(t, a, "life.invoice.late_payment", *closed.Payment.PaymentID)
+		lateIncident(t, a, incidents.ChargeLateInvoice, *closed.Payment.PaymentID)
 		require.Equal(t, 1, windows(t, a, product))
 	})
 }

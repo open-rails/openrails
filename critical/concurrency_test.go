@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -105,7 +106,8 @@ func TestConcurrency(t *testing.T) {
 // (nothing under the key), claims it again and sends; Stripe holds B's call.
 // A then commits every outcome late: none lands on B's claim, each is kept
 // beside it, and B's refund settles once. A lapsed claim's success on an
-// operation that finished otherwise raises life.operation.fenced_outcome.
+// operation that finished otherwise is an item of the unsettled-operation
+// incident.
 func staleClaimFenced(t *testing.T) {
 	s := newSales(t)
 	w := s.a.world
@@ -203,10 +205,9 @@ func staleClaimFenced(t *testing.T) {
 	ended, err := store.Get(ctx, id2)
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusFailedTerminal, ended.Status, "the late answer is not applied")
-	open, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.a.alpha, "ListFindings", billing.FindingListParams{Type: intents.FencedOutcomeFinding})
-	require.NoError(t, err)
-	require.Len(t, open.Items, 1)
-	require.Equal(t, id2.String(), open.Items[0].SubjectKey)
+	open := incidentsOf(t, s.a.alpha, incidents.OperationUnsettled, intents.FencedOutcome, "")
+	require.Len(t, open, 1)
+	require.Equal(t, []string{id2.String()}, incidentItems(t, s.a.alpha, open[0].ID))
 }
 
 // A claim lapses mid-call. No wake or explicit retry claims the in_flight row

@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -104,10 +105,10 @@ func TestProviderRenewals(t *testing.T) {
 		again := cycleInvoices(t, n.a, n.sub.ID)
 		require.Equal(t, declined[0].id, again[0].id)
 		require.Len(t, again, 1, "no invoice is opened for a cycle the decline never tried")
-		unresolved, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), n.a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.bill.unresolved"})
+		unresolved, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), n.a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.PullBillUnresolved})
 		require.NoError(t, err)
 		for _, f := range unresolved.Items {
-			require.NotContains(t, []string{f.SubjectKey, f.CauseKey}, "receipt:"+decline.TransactionID, "the decline is placed")
+			require.NotContains(t, []string{f.ItemKey, f.Subject}, "receipt:"+decline.TransactionID, "the decline is placed")
 		}
 		after, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
@@ -181,11 +182,11 @@ func TestProviderRenewals(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.True(t, slices.ContainsFunc(payments.Items, func(pay billing.Payment) bool { return pay.TransactionID == later.TransactionID }), "the later charge is booked")
-		unresolved, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.bill.unresolved"})
+		unresolved, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.PullBillUnresolved})
 		require.NoError(t, err)
 		for _, f := range unresolved.Items {
 			for _, id := range []string{decline.TransactionID, later.TransactionID} {
-				require.NotContains(t, []string{f.SubjectKey, f.CauseKey}, "receipt:"+id)
+				require.NotContains(t, []string{f.ItemKey, f.Subject}, "receipt:"+id)
 			}
 		}
 		renewal, err := invoke[*billing.Renewal](t.Context(), a.alpha, "GetRenewal", billing.NewRenewalID(sub.ID, feb28))
@@ -236,9 +237,7 @@ func TestProviderRenewals(t *testing.T) {
 		for _, c := range cycles {
 			require.Equal(t, "paid", c.status)
 		}
-		found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.schedule.off_cadence"})
-		require.NoError(t, err)
-		require.Empty(t, found.Items, "NMI's next date is no announcement of a cadence")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.SubscriptionTerms, "off_cadence:", ""), "NMI's next date is no announcement of a cadence")
 	})
 
 	t.Run("OR-J15-S128/a-reversed-nmi-cycle-is-decided-once-and-never-collected", func(t *testing.T) {
@@ -268,9 +267,8 @@ func TestProviderRenewals(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "the verifier read the cycle again")
 		require.Equal(t, "provider_reversed", renewalMiss(t, a, sub.ID))
 		require.Equal(t, 1, renewalMisses(t, a, sub.ID), "decided once")
-		missed, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.rebill.missed"})
-		require.NoError(t, err)
-		require.Len(t, missed.Items, 1)
+		missed := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalMissed, "")
+		require.Len(t, missed, 1)
 		require.Empty(t, p.charges(), "a reversed cycle is never charged again")
 		p.money(t, 2, 1000)
 		current := subscriptionState(t, a, sub.ID, "unverified")
@@ -456,7 +454,7 @@ func TestProviderRenewals(t *testing.T) {
 		c.later(37 * time.Hour)
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "a redelivery is no listing")
-		require.Equal(t, forged[1:], found[0].SubjectKey)
+		require.Equal(t, forged[1:], found[0].ItemKey)
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), c.alpha, "ListPayments", billing.PaymentListParams{CustomerID: c.alice, TransactionID: forged[1:]})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "recorded once")

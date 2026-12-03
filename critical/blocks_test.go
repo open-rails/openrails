@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
@@ -57,21 +58,25 @@ func allBlocked(t *testing.T, w *world, intentType string, n int, cause string) 
 	return true
 }
 
-// causeFinding is the one finding of findingType at client.
-func causeFinding(t *testing.T, client *openrails.Client, findingType string) billing.Finding {
+// causeIncident is the one open incident of typ about cause at client.
+func causeIncident(t *testing.T, client *openrails.Client, typ, cause string) billing.Incident {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), client, "ListFindings", billing.FindingListParams{Type: findingType})
-	require.NoError(t, err)
-	require.Len(t, page.Items, 1, "one finding for the cause")
-	return page.Items[0]
+	var out []billing.Incident
+	for _, f := range incidentsOf(t, client, typ, cause, "") {
+		if f.Subject == cause {
+			out = append(out, f)
+		}
+	}
+	require.Len(t, out, 1, "one incident for the cause")
+	return out[0]
 }
 
-// findingClosed reports the finding resolved.
-func findingClosed(t *testing.T, client *openrails.Client, id billing.FindingID) bool {
+// incidentClosed reports the incident no longer open.
+func incidentClosed(t *testing.T, client *openrails.Client, id billing.IncidentID) bool {
 	t.Helper()
-	f, err := invoke[*billing.Finding](t.Context(), client, "GetFinding", id)
+	f, err := invoke[*billing.Incident](t.Context(), client, "GetIncident", id)
 	require.NoError(t, err)
-	return f.ResolvedAt != nil
+	return f.State != billing.IncidentOpen
 }
 
 // serialFleet is a started fleet of one worker and no periodic pass: it runs
@@ -155,7 +160,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 }
 
 func TestBlocks(t *testing.T) {
-	t.Run("OR-J62-S01/a-psp-without-credentials-holds-its-operations-on-them-with-no-provider-call-and-one-finding", func(t *testing.T) {
+	t.Run("OR-J62-S01/a-psp-without-credentials-holds-its-operations-on-them-with-no-provider-call-and-one-incident", func(t *testing.T) {
 		h, fleet, schedules, cause, calls := credentialsGone(t)
 		c := h.claimWorld
 		require.Equal(t, calls, len(c.p.core.Calls()), "nothing reaches NMI")
@@ -171,10 +176,10 @@ func TestBlocks(t *testing.T) {
 		same(t, before, opsOf(t, c.a.world, "nmi_delete_subscription"), "no attempt and no wake")
 		require.Equal(t, calls, len(c.p.core.Calls()), "still nothing reaches NMI")
 
-		// One finding names the cause and what waits on it.
-		f := causeFinding(t, c.a.alpha, "life.block.psp_credentials")
-		require.Equal(t, cause, f.CauseKey)
-		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
+		// One incident names the cause and what waits on it.
+		f := causeIncident(t, c.a.alpha, incidents.HoldPSPCredentials, cause)
+		require.Equal(t, billing.IncidentOpen, f.State)
+		require.True(t, f.NeedsPerson)
 		require.EqualValues(t, 2, f.Evidence["operations"])
 		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(2)}, f.Evidence["by_type"])
 		pending, err := invoke[*billing.ListPage[billing.PendingAction]](t.Context(), c.a.alpha, "ListPendingActions", billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
@@ -187,9 +192,9 @@ func TestBlocks(t *testing.T) {
 	})
 
 	t.Run("OR-J62-S02/adding-the-credentials-runs-what-waited-on-them-at-once-in-order", func(t *testing.T) {
-		h, _, schedules, _, _ := credentialsGone(t)
+		h, _, schedules, cause, _ := credentialsGone(t)
 		c := h.claimWorld
-		f := causeFinding(t, c.a.alpha, "life.block.psp_credentials")
+		f := causeIncident(t, c.a.alpha, incidents.HoldPSPCredentials, cause)
 
 		// The operator adds the key in Vault, announcing nothing: the watch
 		// reads it a minute on, and its release runs both, oldest first.
@@ -209,10 +214,10 @@ func TestBlocks(t *testing.T) {
 			}
 			return true
 		}, 20*time.Second, 50*time.Millisecond, "each delete is recorded done")
-		require.True(t, findingClosed(t, c.a.alpha, f.ID), "the release closes the cause's finding")
+		require.True(t, incidentClosed(t, c.a.alpha, f.ID), "the release closes the cause's incident")
 	})
 
-	t.Run("OR-J62-S03/a-trips-lapse-releases-what-it-held-and-closes-its-finding-with-no-destructive-action", func(t *testing.T) {
+	t.Run("OR-J62-S03/a-trips-lapse-releases-what-it-held-and-closes-its-incident-with-no-destructive-action", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
 		schedule := *sub.RailSubscriptionID
@@ -229,9 +234,9 @@ func TestBlocks(t *testing.T) {
 		}
 		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
 		hold := onlyTrip(t, a.alpha)
-		finding := tripFinding(t, a.alpha, hold)
+		incident := tripIncident(t, a.alpha, hold)
 		cause := "breaker:merchant:" + a.alpha.MerchantID().UUID().String()
-		require.Equal(t, cause, finding.CauseKey)
+		require.Equal(t, cause, incident.Subject)
 
 		// The delete comes due while tripped: it waits on the trip.
 		fleet := quietFleet(t, a.world)
@@ -245,7 +250,7 @@ func TestBlocks(t *testing.T) {
 		spent := destructiveActionCount(t, a.world)
 
 		// A day after the trip, with no destructive action asked for, the
-		// recheck ends it: its finding closes and the delete runs once.
+		// recheck ends it: its incident closes and the delete runs once.
 		a.clock.advanceTo(hold.OpenedAt.Add(24*time.Hour + time.Minute))
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
 		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "the lapse runs the held delete")
@@ -253,7 +258,7 @@ func TestBlocks(t *testing.T) {
 		ended := listHold(t, a.alpha, hold.ID)
 		require.NotNil(t, ended.ClearedAt)
 		require.True(t, hold.OpenedAt.Add(24*time.Hour).Equal(*ended.ClearedAt), "it ended at its release: %s", ended.ClearedAt)
-		require.True(t, findingClosed(t, a.alpha, finding.ID), "its finding closes with it")
+		require.True(t, incidentClosed(t, a.alpha, incident.ID), "its incident closes with it")
 		require.Equal(t, spent, destructiveActionCount(t, a.world), "no destructive action ended it")
 	})
 
@@ -273,15 +278,14 @@ func TestBlocks(t *testing.T) {
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
 		require.Zero(t, p.core.ScheduleDeletes(schedule))
-		f := causeFinding(t, a.alpha, "life.block.destructive")
-		require.Equal(t, "merchant.destructive", f.CauseKey)
+		f := causeIncident(t, a.alpha, incidents.HoldControls, "merchant.destructive")
 		require.EqualValues(t, 1, f.Evidence["operations"])
 
-		// Arming runs it at once, and closes the finding.
+		// Arming runs it at once, and closes the incident.
 		operator(t, a.world, "destructive", "arm", "alpha", "the cancel is reviewed")
 		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "arming sends the held delete")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
-		require.True(t, findingClosed(t, a.alpha, f.ID))
+		require.True(t, incidentClosed(t, a.alpha, f.ID))
 	})
 
 	t.Run("OR-J62-S05/a-card-removal-the-writes-hold-runs-when-they-are-raised", func(t *testing.T) {
@@ -305,7 +309,7 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, billing.PaymentMethodRemovalPending, readCardRemoval(t, raw).Status)
 		require.True(t, allBlocked(t, a.world, "nmi_vault_delete", 1, "merchant.readonly"), "the removal waits on the readonly writes")
 		require.Len(t, journal.core.Vaults(), 1, "nothing reaches NMI")
-		f := causeFinding(t, a.alpha, "life.block.writes")
+		f := causeIncident(t, a.alpha, incidents.HoldControls, "merchant.readonly")
 		require.Equal(t, map[string]any{"nmi_vault_delete": float64(1)}, f.Evidence["by_type"])
 
 		// Raising the writes runs it, with no new request.
@@ -315,7 +319,7 @@ func TestBlocks(t *testing.T) {
 			ops := opsOf(t, a.world, "nmi_vault_delete")
 			return len(ops) == 1 && ops[0].Status == "succeeded"
 		}, 20*time.Second, 50*time.Millisecond, "the removal is recorded done")
-		require.True(t, findingClosed(t, a.alpha, f.ID))
+		require.True(t, incidentClosed(t, a.alpha, f.ID))
 	})
 
 	t.Run("OR-J62-S06/a-customer-cancel-held-by-readonly-writes-runs-once-they-are-limited", func(t *testing.T) {
@@ -343,7 +347,7 @@ func TestBlocks(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J62-S07/a-trip-nothing-waits-on-ends-at-its-lapse-and-closes-its-finding", func(t *testing.T) {
+	t.Run("OR-J62-S07/a-trip-nothing-waits-on-ends-at-its-lapse-and-closes-its-incident", func(t *testing.T) {
 		a := newAuthorityWorld(t, merchantHourly(2))
 		grants := destructiveAccesses(t, a, 3, "idle-trip-access")
 		for _, g := range grants[:2] {
@@ -351,20 +355,20 @@ func TestBlocks(t *testing.T) {
 		}
 		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
 		hold := onlyTrip(t, a.alpha)
-		finding := tripFinding(t, a.alpha, hold)
+		incident := tripIncident(t, a.alpha, hold)
 		fleet := quietFleet(t, a.world)
 
 		// A day on, with no destructive action and nothing queued, the
-		// recheck ends the trip at its release and closes its finding.
+		// recheck ends the trip at its release and closes its incident.
 		a.clock.advanceTo(hold.OpenedAt.Add(24*time.Hour + time.Minute))
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
 		ended := listHold(t, a.alpha, hold.ID)
 		require.NotNil(t, ended.ClearedAt, "the trip ends at its lapse")
 		require.True(t, hold.OpenedAt.Add(24*time.Hour).Equal(*ended.ClearedAt), "at its release: %s", ended.ClearedAt)
-		require.True(t, findingClosed(t, a.alpha, finding.ID), "its finding closes with it")
+		require.True(t, incidentClosed(t, a.alpha, incident.ID), "its incident closes with it")
 	})
 
-	t.Run("OR-J62-S08/a-causes-finding-closes-once-nothing-waits-on-it", func(t *testing.T) {
+	t.Run("OR-J62-S08/a-causes-incident-closes-once-nothing-waits-on-it", func(t *testing.T) {
 		a, _, sub := nmiMembership(t)
 		_, err := a.alphaRemote.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err)
@@ -374,17 +378,17 @@ func TestBlocks(t *testing.T) {
 			return allBlocked(t, a.world, "nmi_delete_subscription", 1, "merchant.destructive")
 		}, 20*time.Second, 50*time.Millisecond, "the disarmed merchant holds the delete")
 		settleOperations(t, fleet)
-		f := causeFinding(t, a.alpha, "life.block.destructive")
+		f := causeIncident(t, a.alpha, incidents.HoldControls, "merchant.destructive")
 
 		// The host cancels the waiting delete in process (a person-only
 		// action), the merchant still disarmed: nothing waits on the cause,
-		// and the recheck closes its finding.
+		// and the recheck closes its incident.
 		op := opsOf(t, a.world, "nmi_delete_subscription")[0]
 		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
 		runRegistered(t, fleet, "openrails.block_recheck", 1)
-		require.True(t, findingClosed(t, a.alpha, f.ID), "with nothing waiting on its cause, the finding closes")
+		require.True(t, incidentClosed(t, a.alpha, f.ID), "with nothing waiting on its cause, the incident closes")
 		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()), "the cause itself still holds")
 	})
 }

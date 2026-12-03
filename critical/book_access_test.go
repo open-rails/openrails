@@ -19,9 +19,8 @@ import (
 
 // Access a book supplied a provider-owned subscription is provisional: the
 // first read that dates its paid-through ends what runs past it there (a
-// live one keeps its renewal grace), keeps the book's end beside it, logs
-// it and lists it on one informational finding of the read batch. A comp,
-// and access a read cannot date, stay as they were.
+// live one keeps its renewal grace), keeps the book's end beside it and logs
+// it. A comp, and access a read cannot date, stay as they were.
 
 // bookWindow is the access a book supplied a subscription, as it now stands.
 type bookWindow struct {
@@ -75,24 +74,6 @@ func accessAt(t *testing.T, w *world, customer billing.CustomerID, entitlement s
 	}
 }
 
-// shortenedRecords are the records of the read batches' findings of
-// shortened access, each window once.
-func shortenedRecords(t *testing.T, w *world) []string {
-	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "import.access.shortened", Status: "auto_fixed"})
-	require.NoError(t, err)
-	var keys []string
-	for _, f := range page.Items {
-		require.Equal(t, billing.FindingClassInfo, f.Class, "an informational finding, out of the bell")
-		subjects, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), w.alpha, "ListFindingSubjects", f.ID, billing.FindingSubjectListParams{IncludeCleared: true})
-		require.NoError(t, err)
-		for _, s := range subjects.Items {
-			keys = append(keys, s.SubjectKey)
-		}
-	}
-	return keys
-}
-
 func TestBookAccess(t *testing.T) {
 	t.Run("OR-J61-S30/an-imported-cancels-far-book-end-ends-at-nmis-paid-through", func(t *testing.T) {
 		c := newClaimWorld(t)
@@ -137,8 +118,6 @@ func TestBookAccess(t *testing.T) {
 		require.Equal(t, []string{"churn", "new"}, kindsOf(kinds))
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access' AND decision = 'provider_paid_through' AND from_grace_ends_at = $3 AND to_grace_ends_at = $4",
 			sub, bookEnd, paid), "the subscription's change log records it")
-		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, c.a.world), "one finding of the read batch lists the window")
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.access.shortened' AND alert_pending_at IS NULL"), "it never alerts")
 		require.Equal(t, actionsBeforeRead, c.count(t, "destructive_actions", "true"), "settling a book's access adds no destructive action")
 
 		// A later read dates it again and changes nothing.
@@ -153,7 +132,6 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, paid.Equal(endedAt(t, c.a.world, sub)))
 		require.True(t, paid.Equal(churnAt(t, c.a.world, ann.customer)))
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub))
-		require.Len(t, shortenedRecords(t, c.a.world), 1)
 		require.Equal(t, actionsBeforeRead, c.count(t, "destructive_actions", "true"), "rechecking settled access adds no destructive action")
 	})
 
@@ -175,7 +153,6 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, bookEnd.Equal(*window.EndsAt), "the book's end stands")
 		require.True(t, window.Provisional, "a later read that dates it may still settle it")
 		require.Zero(t, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub))
-		require.Empty(t, shortenedRecords(t, c.a.world))
 	})
 
 	t.Run("OR-J61-S32/a-comp-running-past-the-paid-through-is-untouched", func(t *testing.T) {
@@ -207,7 +184,6 @@ func TestBookAccess(t *testing.T) {
 		require.NotNil(t, grantEnd)
 		require.True(t, compEnd.Equal(*grantEnd), "the comp keeps its end")
 		c.accessUntil(t, cal, compEnd)
-		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, c.a.world), "only the book's window is listed")
 	})
 
 	t.Run("OR-J61-S33/a-live-import-a-read-dates-keeps-its-renewal-grace", func(t *testing.T) {
@@ -232,7 +208,6 @@ func TestBookAccess(t *testing.T) {
 			require.True(t, got.Entitlements["nmi:member"], "entitled at %s", at)
 		}
 		require.Zero(t, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub), "a live member's access is not cut at its paid-through")
-		require.Empty(t, shortenedRecords(t, c.a.world))
 	})
 
 	t.Run("OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry", func(t *testing.T) {
@@ -270,7 +245,6 @@ func TestBookAccess(t *testing.T) {
 		require.True(t, paid.Equal(*window.EndsAt), "it ends at CCBill's expiry: %s, want %s", window.EndsAt, paid)
 		require.True(t, bookEnd.Equal(*window.GrantedEnd), "the book's end is kept beside it")
 		require.Equal(t, 1, recoveryCount(t, w, "subscription_changes", "subscription_id = $2 AND kind = 'access' AND from_grace_ends_at = $3 AND to_grace_ends_at = $4", sub, bookEnd, paid))
-		require.Equal(t, []string{"access:" + window.ID.String()}, shortenedRecords(t, w))
 		require.True(t, paid.Equal(endedAt(t, w, sub)), "the subscription ends at CCBill's expiry too")
 		require.NotNil(t, ccbillSubscription(t, w, ref).startedAt, "her signup dates her start")
 		require.True(t, paid.Equal(churnAt(t, w, customer)), "her churn is dated at the expiry, not the book's end")

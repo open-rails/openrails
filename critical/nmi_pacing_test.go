@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -210,9 +211,7 @@ func TestNMIPacing(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusFailedRetryable, row.Status, "the read sent nothing: it is retried")
 		require.Empty(t, intents.EvidenceString(row, "submitted_at"), "no sale was fenced")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items, "no sale was sent, so no charge is in doubt")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""), "no sale was sent, so no charge is in doubt")
 		p.money(t, 1, 1000)
 
 		// NMI answers again: the next attempt reads the order and sends once.
@@ -228,8 +227,6 @@ func TestNMIPacing(t *testing.T) {
 			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")
 		p.money(t, 2, 2000)
-		findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""))
 	})
 }

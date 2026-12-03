@@ -114,7 +114,7 @@ func TestPSPReconcile(t *testing.T) {
 
 		// An API key approves, dismisses and applies nothing: a person does.
 		key := iw.alphaKey.Secret
-		ids := []string{billing.FindingID(uuid.New()).String()}
+		ids := []string{billing.IncidentID(uuid.New()).String()}
 		for _, path := range []string{"/v1/merchant/pending-actions/proposals/approve", "/v1/merchant/pending-actions/proposals/dismiss", "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"} {
 			status, raw := iw.request(t, http.MethodPost, path, key, map[string]any{"ids": ids, "notes": "automation"}, map[string]string{"Idempotency-Key": "key-" + path})
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", path, raw)

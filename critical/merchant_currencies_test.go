@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/stretchr/testify/require"
 )
@@ -140,7 +141,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.Nil(t, after.UsageBilling)
 
 		// A Vault edit made outside OpenRails that removes the counted unit
-		// keeps serving its declaration, with a finding.
+		// keeps serving its declaration, with an incident.
 		path := a.cfg.Vault.KVMount + "/data/openrails/merchants/" + a.alpha.MerchantID().UUID().String() + "/merchant"
 		stored, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), path)
 		require.NoError(t, err)
@@ -151,12 +152,12 @@ func TestMerchantCurrencies(t *testing.T) {
 		_, err = a.pool.Exec(t.Context(), "SELECT pg_notify($1, $2)", merchantdocs.Channel(a.schema), a.alpha.MerchantID().UUID().String())
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
+			page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alphaRemote, "ListIncidents", billing.IncidentListParams{Type: incidents.ConfigInvalid})
 			if err != nil {
 				return false
 			}
-			for _, f := range findings.Items {
-				if f.SubjectKey == "currencies" && (f.Status == "reconcile_required" || f.Status == "requires_review") {
+			for _, f := range page.Items {
+				if f.Subject == merchantdocs.RefusedDocument+"currencies" {
 					return true
 				}
 			}
@@ -266,12 +267,12 @@ func TestMerchantCurrencies(t *testing.T) {
 		setCfgMerchant(&a.cfg, "alpha", alpha)
 		a.restart(t)
 		require.Eventually(t, func() bool {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
+			page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.ConfigInvalid})
 			if err != nil {
 				return false
 			}
-			for _, f := range findings.Items {
-				if f.SubjectKey == "currencies" && (f.Status == "reconcile_required" || f.Status == "requires_review") {
+			for _, f := range page.Items {
+				if f.Subject == merchantdocs.RefusedDocument+"currencies" {
 					return true
 				}
 			}

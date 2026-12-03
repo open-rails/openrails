@@ -17,7 +17,6 @@ import (
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
-	riverjobs "github.com/open-rails/openrails/internal/river"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -138,15 +137,6 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 			setControl(t, w, "rebills_held", false, id)
 		}
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
-	}
-	// A mailbox reading what was sent first sends the alerts due, as the
-	// sweep does after its digest window.
-	if mailbox, ok := w.deps.Email.(interface{ sweepWith(func()) }); ok {
-		database, err := producerDB(w.pool, w.schema)
-		require.NoError(t, err)
-		mailbox.sweepWith(func() {
-			_ = riverjobs.SweepFindingAlerts(context.Background(), database, time.Nanosecond, w.clock.Now())
-		})
 	}
 	return w
 }

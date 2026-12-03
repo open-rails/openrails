@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -227,7 +229,7 @@ func TestCardCustody(t *testing.T) {
 		journal.money(t, 0, 0)
 	})
 
-	t.Run("OR-J12-S92/a-card-its-vault-reports-gone-stops-charging-with-a-finding-and-cancels-nothing", func(t *testing.T) {
+	t.Run("OR-J12-S92/a-card-its-vault-reports-gone-stops-charging-with-an-incident-and-cancels-nothing", func(t *testing.T) {
 		a, journal, vendor := custodyWorld(t)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP("owned"))
 		require.NoError(t, err)
@@ -268,10 +270,9 @@ func TestCardCustody(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, cards.Items, 1)
 		require.Equal(t, billing.PaymentMethodRemoved, cards.Items[0].Status, "a card its vault no longer holds is removed")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "card.vault.card_gone"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Contains(t, findingRecords(t, a.alpha, findings.Items[0].ID), card.ID.UUID().String())
+		gone := incidentsOf(t, a.alpha, incidents.CardMissing, webhooks.CardGone, "")
+		require.Len(t, gone, 1)
+		require.Contains(t, incidentItems(t, a.alpha, gone[0].ID), card.ID.UUID().String())
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "the membership it paid is not canceled")

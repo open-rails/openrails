@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -68,12 +69,11 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Error(t, err)
 		p.money(t, 1, 1000)
 		// The delete waits on the merchant's destructive arming, under its
-		// one finding.
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Equal(t, "merchant.destructive", findings.Items[0].CauseKey)
-		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(1)}, findings.Items[0].Evidence["by_type"])
+		// one incident.
+		held := incidentsOf(t, a.alpha, incidents.HoldControls, "", "")
+		require.Len(t, held, 1)
+		require.Equal(t, "merchant.destructive", held[0].Subject)
+		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(1)}, held[0].Evidence["by_type"])
 		// This documented operator SQL changes only the owned fixture's
 		// deployment switch, and releases what waited on it. The retained
 		// financial operation is never edited; the actual registered workers

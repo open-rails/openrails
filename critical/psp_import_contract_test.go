@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -1207,8 +1208,8 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, raw)
 		settle(t, iw.fleet, "openrails.subscription_converge")
 		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)), "nothing lands it on its first item's price")
-		unattributed := onlyFinding(t, iw.world, "life.subscription.unattributed")
-		require.Equal(t, "several_prices", unattributed.CauseKey)
+		unattributed := onlyIncident(t, iw.world, incidents.OrphanUnattributed)
+		require.Equal(t, "several_prices", unattributed.Subject)
 
 		// Stripe's seats are its own: the subscription is its price's.
 		iw.converge(t, customerOf(iw.bob), seats)

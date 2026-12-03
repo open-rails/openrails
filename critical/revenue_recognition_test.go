@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -412,10 +413,9 @@ func TestRevenueRecognition(t *testing.T) {
 		// payment: read through now, its figures are known.
 		destinationRead(t, a.world, a.alpha)
 		require.EqualValues(t, 10_000_000, paidRevenue(t, a.alpha, a.world), "the card's bill, earned and deferred; the late payment waits for its refund")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.checkout_session.late_payment"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Equal(t, late.String(), findings.Items[0].SubjectKey)
+		lateIncidents := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeLateCheckout, "")
+		require.Len(t, lateIncidents, 1)
+		require.Equal(t, late.String(), lateIncidents[0].ItemKey)
 	})
 
 	t.Run("OR-J41-S12/a-purchase-earns-over-the-access-its-grant-gives-once-granted", func(t *testing.T) {
@@ -496,9 +496,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, map[string]int64{"2026-08|subscription_revenue": 10_000_000}, revenueByMonth(t, w.alpha, time.UTC, "2026-08-01", "2026-08-31", "USD"),
 			"a charge that serves nothing is earned at payment")
 		require.Zero(t, heldAsDayEnds(t, w.alpha, "deferred_revenue", "USD", "2026-08-03"))
-		after, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.after_cancel"})
-		require.NoError(t, err)
-		require.Len(t, after.Items, 1, "and the charge is a person's to refund")
+		require.Len(t, incidentsOf(t, w.alpha, incidents.PullChargeAfterCancel, "", ""), 1, "and the charge is a person's to refund")
 	})
 
 	t.Run("OR-J41-S16/no-payment-funds-a-bill-beyond-what-it-brought", func(t *testing.T) {

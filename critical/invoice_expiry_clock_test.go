@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -94,19 +95,21 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000,
 			Reference: waiting.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})
 		require.NoError(t, err)
-		var review *billing.Finding
+		var review *billing.IncidentItem
 		require.Eventually(t, func() bool {
 			s.clock.Advance(time.Second)
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.checkout_session.late_payment"})
-			require.NoError(t, err)
-			for i, f := range findings.Items {
-				if f.Evidence["transaction_id"] == sig {
-					review = &findings.Items[i]
+			for _, f := range incidentsOf(t, s.alpha, incidents.ChargeUnexpected, incidents.ChargeLateCheckout, "") {
+				items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), s.alpha, "ListIncidentItems", f.ID, billing.IncidentItemListParams{PageRequest: billing.PageRequest{Limit: 100}})
+				require.NoError(t, err)
+				for i, item := range items.Items {
+					if item.Body["transaction_id"] == sig {
+						review = &items.Items[i]
+					}
 				}
 			}
 			return review != nil
 		}, 20*time.Second, 100*time.Millisecond, "the poller must settle the landed transfer")
-		require.Equal(t, created.ID.UUID().String(), review.Evidence["checkout_session_id"])
+		require.Equal(t, created.ID.UUID().String(), review.Body["checkout_session_id"])
 		expired, err := s.alpha.Checkouts().Get(t.Context(), created.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)

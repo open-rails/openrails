@@ -81,7 +81,7 @@ func startCardFleet(t *testing.T, a *authorityWorld) *river.Client[pgx.Tx] {
 }
 
 // nmiAdvisoryPull runs alpha's NMI provider pull from since in advisory mode:
-// it records findings and their proposals and writes nothing else.
+// it raises incidents and their proposals and writes nothing else.
 func nmiAdvisoryPull(t *testing.T, a *authorityWorld, since time.Time) {
 	t.Helper()
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
@@ -149,9 +149,9 @@ func TestCardChanges(t *testing.T) {
 		vault := p.core.Schedule(*sub.RailSubscriptionID).Vault
 		p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Last4, v.Card.Exp = "1881", "0931" })
 		nmiAdvisoryPull(t, a, sub.CurrentPeriodStartsAt.Add(-time.Hour))
-		proposals, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.payment_method.mismatch"})
+		proposals, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.payment_method.mismatch"})
 		require.NoError(t, err)
-		i := slices.IndexFunc(proposals.Items, func(f billing.Finding) bool {
+		i := slices.IndexFunc(proposals.Items, func(f billing.Incident) bool {
 			return f.Change != nil && f.Change.Kind == billing.ChangeUpdateCard
 		})
 		require.GreaterOrEqual(t, i, 0, "the pull proposes the vault's card")
@@ -169,7 +169,7 @@ func TestCardChanges(t *testing.T) {
 		require.Equal(t, saved.Version+1, advised.Version)
 		same(t, saved.ChangedAt, advised.ChangedAt, "an advice is no change to the card")
 
-		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "stale-update-card", billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal.ID}, Notes: "Take the provider's card"})
+		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "stale-update-card", billing.ApproveProposalsParams{IDs: []billing.IncidentID{proposal.ID}, Notes: "Take the provider's card"})
 		require.NoError(t, err)
 		require.Len(t, approved.Data, 1)
 		require.Equal(t, billing.ProposalSuperseded, approved.Data[0].Outcome, "%+v", approved.Data[0])

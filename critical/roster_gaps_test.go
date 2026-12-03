@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -70,14 +71,13 @@ func TestRosterGaps(t *testing.T) {
 		require.Equal(t, string(billing.SubscriptionActive), c.stored(t, held).Status, "the book's schedule is untouched")
 
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", stray), "a schedule on a vault no customer holds lands nowhere")
-		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.a.alpha, "ListFindings", billing.FindingListParams{Type: "life.customer.unlinked"})
+		unlinked := incidentsOf(t, c.a.alpha, incidents.OrphanUnplaced, "customer.unlinked:", "")
+		require.Len(t, unlinked, 1, "one incident: its unknown vault")
+		require.Equal(t, "customer.unlinked", strings.SplitN(unlinked[0].Subject, ":", 2)[0])
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", unlinked[0].ID, billing.IncidentItemListParams{})
 		require.NoError(t, err)
-		require.Len(t, page.Items, 1, "one finding: its unknown vault")
-		require.Equal(t, "customer.unlinked", strings.SplitN(page.Items[0].CauseKey, ":", 2)[0])
-		records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), c.a.alpha, "ListFindingSubjects", page.Items[0].ID, billing.FindingSubjectListParams{})
-		require.NoError(t, err)
-		require.Len(t, records.Items, 1, "one record per schedule")
-		require.Equal(t, "subscription:"+stray, records.Items[0].SubjectKey)
+		require.Len(t, items.Items, 1, "one item per schedule")
+		require.Equal(t, "subscription:"+stray, items.Items[0].Key)
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})
 

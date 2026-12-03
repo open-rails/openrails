@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -60,9 +61,7 @@ func TestRenewalAgreements(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		current := renewedAt(t, a, fleet, sub.ID, due, due)
 		require.EqualValues(t, 1000, lastCharge(t, p, 2), "one charge for the period")
-		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.due_pass.refused"})
-		require.NoError(t, err)
-		require.Empty(t, refused.Items, "a paid period renews")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, ""), "a paid period renews")
 		renewedAt(t, a, fleet, sub.ID, *current.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 		require.EqualValues(t, 1000, lastCharge(t, p, 3))
 
@@ -260,9 +259,7 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 		require.False(t, access.Entitlements["membership:paid"])
 		_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID()})
 		require.NoError(t, err)
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, ""))
 	}
 	t.Run("OR-J18-S08/upgrade-leaves-ended-paid-periods-unrevoked", func(t *testing.T) { endedPeriodsKept(t, true) })
 	t.Run("OR-J17-S16/admin-revoke-leaves-ended-paid-periods-unrevoked", func(t *testing.T) { endedPeriodsKept(t, false) })

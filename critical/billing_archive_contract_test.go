@@ -475,10 +475,10 @@ func TestBillingArchive(t *testing.T) {
 		member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
 		importLegacyCCBill(t, a, a.clock.Now())(member, sale)
 		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
-		missing, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.missing"})
+		missing, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.charge.missing"})
 		require.NoError(t, err)
 		require.Len(t, missing.Items, 1)
-		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "archived-approval", billing.ApproveProposalsParams{IDs: []billing.FindingID{missing.Items[0].ID}, Notes: "Record the confirmed provider charge"})
+		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "archived-approval", billing.ApproveProposalsParams{IDs: []billing.IncidentID{missing.Items[0].ID}, Notes: "Record the confirmed provider charge"})
 		require.NoError(t, err)
 		require.Len(t, approved.Data, 1)
 		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])

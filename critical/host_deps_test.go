@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
@@ -491,8 +492,8 @@ func TestHostDeps(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
 		require.Eventually(t, func() bool {
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
-			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
+			open := incidentsOf(t, w.alpha, incidents.ConfigInvalid, merchantdocs.IgnoredField, "")
+			return len(open) == 1 && open[0].Subject == merchantdocs.IgnoredField+"merchant: monthly_floor" && open[0].NeedsPerson
 		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
 		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
 	})

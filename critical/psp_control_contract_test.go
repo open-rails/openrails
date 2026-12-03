@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -198,15 +199,14 @@ func pspRefusal(t *testing.T, err error, status int, code billing.ErrorCode) {
 }
 
 func TestPSPControls(t *testing.T) {
-	t.Run("OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-finding", func(t *testing.T) {
+	t.Run("OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-incident", func(t *testing.T) {
 		a, _ := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		finding := onlyFinding(t, a.world, merchants.DuplicateAccountFindingType)
-		require.Contains(t, findingRecords(t, a.alpha, finding.ID), finding.SubjectKey)
-		id, err := uuid.Parse(finding.SubjectKey)
+		incident := duplicateAccount(t, a.world)
+		id, err := uuid.Parse(incident.ItemKey)
 		require.NoError(t, err)
 		duplicate, err := invoke[*billing.PSP](t.Context(), a.alpha, "GetPSP", billing.PSPID(id))
 		require.NoError(t, err)
@@ -222,13 +222,13 @@ func TestPSPControls(t *testing.T) {
 		rearmed, err := invoke[*billing.PSP](t.Context(), a.alpha, "GetPSP", duplicate.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PSPStatusActive, rearmed.Status)
-		closed, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", finding.ID)
+		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
 		require.NoError(t, err)
-		require.NotNil(t, closed.ResolvedAt, "a re-armed PSP clears its duplicate finding")
-		require.Zero(t, closed.SubjectCount)
-		require.Empty(t, findingRecords(t, a.alpha, finding.ID))
+		require.Equal(t, billing.IncidentResolved, closed.State, "a re-armed PSP clears its duplicate incident")
+		require.Zero(t, closed.OpenItems)
+		require.Empty(t, incidentItems(t, a.alpha, incident.ID))
 	})
-	t.Run("OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-finding", func(t *testing.T) {
+	t.Run("OR-J06-S154/on-vault-a-duplicate-psp-re-keyed-or-archived-clears-its-incident", func(t *testing.T) {
 		for _, remedy := range []string{"re-keyed", "archived"} {
 			t.Run(remedy, func(t *testing.T) {
 				a, _ := newPSPWorld(t)
@@ -239,12 +239,10 @@ func TestPSPControls(t *testing.T) {
 					})
 				}
 				require.Eventually(t, func() bool {
-					page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: merchants.DuplicateAccountFindingType})
-					return err == nil && len(page.Items) == 1 && page.Items[0].ResolvedAt == nil
+					return len(incidentsOf(t, a.alpha, incidents.ConfigInvalid, merchants.DuplicateAccount, "")) == 1
 				}, 10*time.Second, 50*time.Millisecond)
-				finding := onlyFinding(t, a.world, merchants.DuplicateAccountFindingType)
-				require.Contains(t, findingRecords(t, a.alpha, finding.ID), finding.SubjectKey)
-				id, err := uuid.Parse(finding.SubjectKey)
+				incident := duplicateAccount(t, a.world)
+				id, err := uuid.Parse(incident.ItemKey)
 				require.NoError(t, err)
 				duplicate, err := invoke[*billing.PSP](t.Context(), a.alpha, "GetPSP", billing.PSPID(id))
 				require.NoError(t, err)
@@ -257,8 +255,8 @@ func TestPSPControls(t *testing.T) {
 					}
 				})
 				require.Eventually(t, func() bool {
-					closed, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", finding.ID)
-					return err == nil && closed.ResolvedAt != nil && len(findingRecords(t, a.alpha, finding.ID)) == 0
+					closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
+					return err == nil && closed.State == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
 				}, 10*time.Second, 50*time.Millisecond)
 			})
 		}
@@ -499,22 +497,8 @@ func TestPSPControls(t *testing.T) {
 		assertNoPSPSecrets(t, rotated)
 		assertNoPSPSecrets(t, archived)
 	})
-	t.Run("OR-J06-S05/merchant-urls-and-provider-redirects-cannot-reach-private-peers", func(t *testing.T) {
+	t.Run("OR-J06-S05/provider-redirects-cannot-reach-private-peers", func(t *testing.T) {
 		a, p := newPSPWorld(t)
-		valid, err := invoke[*billing.AlertWebhook](t.Context(), a.alphaRemote, "CreateAlertWebhook", billing.CreateAlertWebhookParams{Name: "public-control", URL: "https://alerts.invalid/private-hook-token"})
-		require.NoError(t, err)
-		require.Equal(t, "alerts.invalid", valid.DestinationHost)
-		encoded, err := json.Marshal(valid)
-		require.NoError(t, err)
-		require.NotContains(t, string(encoded), "private-hook-token")
-		for _, destination := range []string{"http://127.0.0.1/private", "http://169.254.169.254/latest/meta-data", "http://[::1]/private", "file:///etc/passwd"} {
-			_, err := invoke[*billing.AlertWebhook](t.Context(), a.alphaRemote, "CreateAlertWebhook", billing.CreateAlertWebhookParams{Name: "blocked", URL: destination})
-			pspRefusal(t, err, 400, billing.CodeWebhookInvalid)
-		}
-		hooks, err := invoke[*billing.ListPage[billing.AlertWebhook]](t.Context(), a.alphaRemote, "ListAlertWebhooks", billing.AlertWebhookListParams{})
-		require.NoError(t, err)
-		require.Len(t, hooks.Items, 1)
-		require.Equal(t, valid.ID, hooks.Items[0].ID)
 		var received atomic.Int32
 		private := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received.Add(1); w.WriteHeader(http.StatusNoContent) }))
 		t.Cleanup(private.Close)
@@ -756,56 +740,48 @@ func TestStripeWebhookDueWork(t *testing.T) {
 			"the pass that ran on the old key queues the next at once, not at the daily backstop")
 		require.Len(t, p.provider.core.WebhookEndpoints("acct_e2e"), 1)
 	})
-	t.Run("OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open", func(t *testing.T) {
-		mail := &alertMailbox{}
-		w := undeclaredAccountWorld(t, mail)
+	t.Run("OR-J06-S87/an-unresolved-undeclared-account-is-told-once-and-stays-open", func(t *testing.T) {
+		w := undeclaredAccountWorld(t)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool { return mail.count("undeclared_account") == 1 }, 20*time.Second, 20*time.Millisecond,
-			"the configuration load that finds the account alerts its operator")
+		var undeclared []billing.Incident
+		require.Eventually(t, func() bool {
+			undeclared = incidentsOf(t, w.alpha, incidents.ConfigInvalid, merchantdocs.UndeclaredAccountSubject, "")
+			return len(undeclared) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the configuration load that finds the account opens its incident")
+		require.True(t, undeclared[0].NeedsPerson)
+		require.Equal(t, 1, incidentNoticeJobs(t, fleet, undeclared[0].ID), "its operators are told")
 		for range 3 {
 			w.clock.Advance(24*time.Hour + time.Minute)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			alertsSettled(t, fleet)
 		}
-		require.Equal(t, 1, mail.count("undeclared_account"), "days of passes alert it no more")
-		var open int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "operator_findings"}.Sanitize()+
-			" WHERE finding_type = 'consistency.merchant_config.undeclared_account' AND requires_review AND resolved_at IS NULL").Scan(&open))
-		require.Equal(t, 1, open, "the finding stays open in the review queue")
-	})
-	t.Run("OR-J06-S64/a-finding-alert-whose-delivery-fails-is-delivered-on-retry-once", func(t *testing.T) {
-		mail := &alertMailbox{refuse: 1}
-		w := undeclaredAccountWorld(t, mail)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool { return mail.refusals() == 1 }, 20*time.Second, 20*time.Millisecond,
-			"the alert's first delivery fails")
-		require.Eventually(t, func() bool { return mail.count("undeclared_account") == 1 }, 20*time.Second, 20*time.Millisecond,
-			"its job retries the delivery")
-		// Neither the delivered job nor a later pass sends it again.
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		alertsSettled(t, fleet)
-		require.Equal(t, 1, mail.count("undeclared_account"), "delivered once")
-		require.Equal(t, 1, mail.refusals())
+		require.Equal(t, 1, incidentNoticeJobs(t, fleet, undeclared[0].ID), "days of passes tell it no more")
+		open, err := invoke[*billing.Incident](t.Context(), w.alpha, "GetIncident", undeclared[0].ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.IncidentOpen, open.State, "it stays open for a person")
+		require.True(t, open.NeedsPerson)
+		require.EqualValues(t, 1, open.Episode)
 	})
 }
 
-// undeclaredAccountWorld boots alpha, which has an alert email, with a CCBill
-// membership on an account its declaration no longer names.
-func undeclaredAccountWorld(t *testing.T, mail *alertMailbox) *world {
+// duplicateAccount is alpha's one open duplicate-account incident, with one
+// item: the disarmed PSP.
+func duplicateAccount(t *testing.T, w *world) billing.Incident {
 	t.Helper()
-	w := newWorld(t, func(w *world) {
-		declareCCBill(w, "")
-		m := cfgMerchant(w.cfg, "alpha")
-		m.AlertEmail = ptr("ops@alpha.example")
-		setCfgMerchant(&w.cfg, "alpha", m)
-		w.deps.Email = mail
-	})
+	open := incidentsOf(t, w.alpha, incidents.ConfigInvalid, merchants.DuplicateAccount, "")
+	require.Len(t, open, 1)
+	require.Equal(t, merchants.DuplicateAccount, open[0].Subject)
+	require.Equal(t, []string{open[0].ItemKey}, incidentItems(t, w.alpha, open[0].ID))
+	return open[0]
+}
+
+// undeclaredAccountWorld boots alpha with a CCBill membership on an account
+// its declaration no longer names.
+func undeclaredAccountWorld(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t, func(w *world) { declareCCBill(w, "") })
 	importCCBillAttribution(t, w)
 	// The operator removes the account from the declaration while the
 	// provider still bills a membership on it.
@@ -821,31 +797,13 @@ func undeclaredAccountWorld(t *testing.T, mail *alertMailbox) *world {
 	return w
 }
 
-// alertsSettled waits until no operator alert job is outstanding.
-func alertsSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.operator_alert").States(rivertype.JobStateAvailable,
-			rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled))
-		return err == nil && len(jobs.Jobs) == 0
-	}, 20*time.Second, 20*time.Millisecond, "every operator alert job settles")
-}
-
 // alertMailbox is a message.Sender that records what OpenRails sends,
-// refusing the first refuse. Reading it first runs sweep, the finding alert
-// sweep with no digest window.
+// refusing the first refuse.
 type alertMailbox struct {
 	mu      sync.Mutex
 	sent    []message.Message
 	refuse  int
 	refused int
-	sweep   func()
-}
-
-func (m *alertMailbox) sweepWith(sweep func()) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.sweep = sweep
 }
 
 func (m *alertMailbox) Send(_ context.Context, msg message.Message) error {
@@ -864,19 +822,8 @@ func (m *alertMailbox) Send(_ context.Context, msg message.Message) error {
 
 func (m *alertMailbox) CheckHealth(context.Context) error { return nil }
 
-// swept runs the alert sweep, when the world wired one.
-func (m *alertMailbox) swept() {
-	m.mu.Lock()
-	sweep := m.sweep
-	m.mu.Unlock()
-	if sweep != nil {
-		sweep()
-	}
-}
-
 // count is how many messages mention text.
 func (m *alertMailbox) count(text string) int {
-	m.swept()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
@@ -919,7 +866,6 @@ func mailText(msg message.Message) string {
 
 // refusals is how many sends it refused.
 func (m *alertMailbox) refusals() int {
-	m.swept()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.refused

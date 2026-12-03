@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,15 +94,14 @@ func TestDestructiveControls(t *testing.T) {
 			require.Error(t, err)
 		}
 		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.breaker"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Equal(t, "requires_review", string(findings.Items[0].Status))
+		trips := incidentsOf(t, a.alpha, incidents.HoldBreaker, "", "")
+		require.Len(t, trips, 1)
+		require.True(t, trips[0].NeedsPerson)
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventDestructiveHoldOpened)}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 1)
 		require.Contains(t, string(events.Events[0].Data), hold.ID.String())
-		public, _ := json.Marshal(findings.Items[0])
+		public, _ := json.Marshal(trips[0])
 		require.NotContains(t, string(public), "trigger_actor")
 
 		// A deployment's configured lower merchant quota refuses the third revoke.
@@ -177,19 +177,17 @@ func TestDestructiveControls(t *testing.T) {
 		require.Len(t, stored.Items, 1)
 		require.NotNil(t, stored.Items[0].ClearedAt)
 	})
-	t.Run("OR-J34-S04/finding-resolution-cannot-bypass-destructive-hold", func(t *testing.T) {
+	t.Run("OR-J34-S04/incident-resolution-cannot-bypass-destructive-hold", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.breaker"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		_, err = invoke[*billing.FindingResolution](t.Context(), a.alphaRemote, "ResolveFinding", findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "attempt bypass"})
-		require.Error(t, err)
-		_, err = invoke[*billing.FindingResolution](t.Context(), a.alphaRemote, "ResolveFinding", findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "hide incident"})
-		require.Error(t, err)
-		var refusal *billing.StatusError
-		require.ErrorAs(t, err, &refusal)
-		require.Equal(t, billing.CodePermissionRequired, refusal.Code)
-		// Finding presentation operations cannot clear financial authority.
+		trips := incidentsOf(t, a.alpha, incidents.HoldBreaker, "", "")
+		require.Len(t, trips, 1)
+		_, err := invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", trips[0].ID, billing.ResolveIncidentParams{Approve: true, Reason: "attempt bypass"})
+		requireCode(t, err, billing.CodePermissionRequired)
+		_, err = invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", trips[0].ID, billing.ResolveIncidentParams{Reason: "hide incident"})
+		requireCode(t, err, billing.CodePermissionRequired)
+		_, err = invoke[*billing.Incident](t.Context(), a.alphaRemote, "DismissIncident", trips[0].ID, billing.DismissIncidentParams{Reason: "hide incident"})
+		requireCode(t, err, billing.CodePermissionRequired)
+		// Incident operations cannot clear financial authority.
 		err = a.alphaRemote.Access().Revoke(t.Context(), grants[6].ID, billing.RevokeProductAccessParams{Reason: "another correction"})
 		require.Error(t, err)
 		stored, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})

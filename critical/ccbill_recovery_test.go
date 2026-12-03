@@ -236,7 +236,7 @@ func TestCCBillRecovery(t *testing.T) {
 				"the renewal is the customer's payment at CCBill's amount on the product")
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			require.True(t, sub.CurrentPeriodEndsAt.After(now), "and grants access")
-			require.Equal(t, 1, recoveryCount(t, a.world, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND cleared_at IS NULL AND subject_key = $2",
+			require.Equal(t, 1, recoveryCount(t, a.world, "incident_items", "type = 'import.review' AND cleared_at IS NULL AND key = $2",
 				"subscription:"+sub.ID.UUID().String()), "an operator is told to pick the price, once for the terms")
 		}
 		require.Zero(t, recoveryCount(t, a.world, "subscriptions", "terms_source IS NOT NULL"), "no schedule is inferred")
@@ -576,7 +576,7 @@ func TestCCBillRecovery(t *testing.T) {
 		sub := ccbillSubscription(t, w, "0223344556600001101")
 		require.NotNil(t, sub.price, "its recurring terms name a price")
 		require.Equal(t, prices["option-1495"].String(), *sub.price, "the recurring 14.95 every 30 days, not the first charge's 19.95")
-		require.Zero(t, recoveryCount(t, w, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND cleared_at IS NULL AND subject_key = $2",
+		require.Zero(t, recoveryCount(t, w, "incident_items", "type = 'import.review' AND cleared_at IS NULL AND key = $2",
 			"subscription:"+sub.id.String()), "no operator is asked to pick its price")
 		// The first charge is no term of the price: DataLink's signup names
 		// no transaction, so nothing records it as a payment either.

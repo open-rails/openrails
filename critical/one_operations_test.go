@@ -18,6 +18,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -416,7 +417,7 @@ func TestOneOperationsTable(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), billing.PaymentID(*settled[0].PaymentID))
 		require.NoError(t, err)
 		require.Equal(t, "812233445566778891", payment.TransactionID, "its sale, as CCBill numbers it")
-		require.Zero(t, recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND resolved_at IS NULL"),
+		require.Zero(t, recoveryCount(t, a.world, "incidents", "type = $2 AND state = 'open'", incidents.LedgerUnbooked),
 			"nothing to refund by hand")
 	})
 
@@ -433,7 +434,7 @@ func TestOneOperationsTable(t *testing.T) {
 		event, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
 		repairs := func() int {
-			return recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND evidence::text LIKE '%' || $2 || '%'", "stripe_checkout_unhonored")
+			return recoveryCount(t, a.world, "incident_items", "type = $2 AND body::text LIKE '%' || $3::text || '%'", incidents.LedgerUnbooked, "stripe_checkout_unhonored")
 		}
 		require.Eventually(t, func() bool { return repairs() == 1 }, 20*time.Second, 50*time.Millisecond, "the paid page asks for a refund by hand")
 		current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)

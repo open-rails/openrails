@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -103,21 +105,26 @@ func TestDunningSchedule(t *testing.T) {
 						a.clock.Advance(24 * time.Hour)
 					}
 				}
-				held := func(status billing.FindingStatus) billing.Finding {
-					findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive", Status: status})
+				held := func(state billing.IncidentState) billing.Incident {
+					found := incidentsOf(t, a.alpha, incidents.HoldControls, string(blocks.MerchantDestructive), state)
+					require.Len(t, found, 1)
+					require.Equal(t, state == "", found[0].NeedsPerson)
+					items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{IncludeCleared: true})
 					require.NoError(t, err)
-					require.Len(t, findings.Items, 1)
-					require.Equal(t, "subscription:"+sub.ID.UUID().String(), findings.Items[0].SubjectKey)
-					require.Equal(t, status, findings.Items[0].Status)
-					return findings.Items[0]
+					keys := make([]string, 0, len(items.Items))
+					for _, item := range items.Items {
+						keys = append(keys, item.Key)
+					}
+					require.Contains(t, keys, "subscription:"+sub.ID.UUID().String())
+					return found[0]
 				}
 				current := subscriptionState(t, a, sub.ID, "past_due")
 				require.Nil(t, current.Dunning.NextRetryAt)
-				held("requires_review")
+				held("")
 				access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
 				require.True(t, access.Entitlements["membership:paid"])
-				creates, effects, seen := paymentIntentCreates(p), p.effects(t), held("requires_review").LastSeenAt
+				creates, effects, seen := paymentIntentCreates(p), p.effects(t), held("").LastSeenAt
 				var version int64
 				var grace, advice *time.Time
 				var wait *string
@@ -141,8 +148,8 @@ func TestDunningSchedule(t *testing.T) {
 				}
 				read()
 				require.Equal(t, heldVersion, version, "a disarmed held row is not written by later passes")
-				sameInstant(t, seen, held("requires_review").LastSeenAt)
-				held("requires_review")
+				sameInstant(t, seen, held("").LastSeenAt)
+				held("")
 				subscriptionState(t, a, sub.ID, "past_due")
 				access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
@@ -175,7 +182,7 @@ func TestDunningSchedule(t *testing.T) {
 				if route == "armed" {
 					require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 				}
-				held("fixed")
+				held(billing.IncidentResolved)
 				access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
 				require.False(t, access.Entitlements["membership:paid"])

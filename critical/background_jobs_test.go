@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -270,17 +271,17 @@ func TestBackgroundJobs(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		findings := pgx.Identifier{w.schema, "operator_findings"}.Sanitize()
-		// More merchants than one job's batch each hold a resolved finding
+		resolved := pgx.Identifier{w.schema, "incidents"}.Sanitize()
+		// More merchants than one job's batch each hold a resolved incident
 		// past its retention.
 		_, err := w.pool.Exec(t.Context(), `WITH m AS (INSERT INTO `+pgx.Identifier{w.schema, "merchants"}.Sanitize()+` (slug, status)
 			SELECT 'retention-' || g, 'active' FROM generate_series(1, 201) g RETURNING id)
-			INSERT INTO `+findings+` (merchant_id, finding_type, cause_key, severity, requires_review, resolution, resolved_at, last_seen_at)
-			SELECT id, 'consistency.retention_fixture', 'old', 'low', false, 'admin_fixed', now() - interval '400 days', now() - interval '400 days' FROM m`)
+			INSERT INTO `+resolved+` (merchant_id, type, subject, severity, state, needs_person, resolved_at, last_seen_at)
+			SELECT id, 'config.invalid', 'old', 'low', 'resolved', false, now() - interval '400 days', now() - interval '400 days' FROM m`)
 		require.NoError(t, err)
 		expired := func() int {
 			var n int
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+findings+" WHERE resolved_at < now() - interval '399 days'").Scan(&n))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+resolved+" WHERE resolved_at < now() - interval '399 days'").Scan(&n))
 			return n
 		}
 		require.Equal(t, 201, expired())
@@ -344,8 +345,7 @@ func TestBackgroundJobs(t *testing.T) {
 		a.clock.Advance(time.Minute)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.rebill.missed"})
-			return err == nil && len(findings.Items) == 1
+			return len(incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalMissed, "")) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the hourly retry reads NMI and records the missed cycle")
 		require.Equal(t, "provider_stalled", renewalMiss(t, a, sub.ID))
 		subscriptionState(t, a, sub.ID, "unverified")

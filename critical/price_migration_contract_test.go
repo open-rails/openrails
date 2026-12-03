@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -165,14 +167,13 @@ func TestPriceMigrationContracts(t *testing.T) {
 					result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 					return err == nil && result.Blocked == 1
 				}, 20*time.Second, 50*time.Millisecond, "a push NMI can never take blocks its move")
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.price_migration.blocked"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
-				finding := findings.Items[0]
-				require.Equal(t, migration.ID.String()+"/"+c.reason, finding.SubjectKey)
-				require.Equal(t, c.reason, finding.Evidence["reason"])
-				require.Equal(t, sub.ID.String(), finding.Evidence["subscription_id"])
-				require.NotNil(t, finding.RecommendedAction)
+				blocked := incidentsOf(t, a.alpha, incidents.ConfigInvalid, subscriptions.MigrationBlocked, "")
+				require.Len(t, blocked, 1)
+				incident := blocked[0]
+				require.Equal(t, migration.ID.String()+"/"+c.reason, incident.ItemKey)
+				require.Equal(t, c.reason, incident.Evidence["reason"])
+				require.Equal(t, sub.ID.String(), incident.Evidence["subscription_id"])
+				require.NotNil(t, incident.Action)
 				// Nothing retries it: time passes and the schedule is never written.
 				require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 				for range 3 {

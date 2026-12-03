@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -41,10 +42,8 @@ func TestDestructiveSafeguards(t *testing.T) {
 		sends := s.wire.sends()
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
-		held := func() []billing.Finding {
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
-			require.NoError(t, err)
-			return page.Items
+		held := func() []billing.Incident {
+			return incidentsOf(t, s.alpha, incidents.HoldControls, "merchant.destructive", "")
 		}
 		require.Eventually(t, func() bool { return len(held()) == 1 }, 20*time.Second, 20*time.Millisecond, "the spent schedule's cancellation is refused")
 		settleOperations(t, fleet)

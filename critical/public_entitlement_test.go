@@ -15,11 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/stretchr/testify/require"
@@ -75,13 +76,11 @@ func TestPublicEntitlements(t *testing.T) {
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
-		convergeCustomer := func() []billing.Finding {
+		convergeCustomer := func() []billing.Incident {
 			t.Helper()
 			_, err := converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 			require.NoError(t, err)
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.duplicate.ownership"})
-			require.NoError(t, err)
-			return findings.Items
+			return incidentsOf(t, a.alpha, incidents.BillingDuplicate, "ownership", "")
 		}
 		require.Empty(t, convergeCustomer())
 		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{owned.CustomerID}, ProductIDs: []billing.ProductID{consumable.ID}, LiveOnly: true})
@@ -89,9 +88,9 @@ func TestPublicEntitlements(t *testing.T) {
 		require.Len(t, windows.Items, 2)
 		_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", unique.ID, billing.UpdateProductParams{Ownership: catalog.Value(catalog.OwnershipUnique)})
 		require.NoError(t, err)
-		findings := convergeCustomer()
-		require.Len(t, findings, 1)
-		require.Contains(t, findings[0].SubjectKey, unique.ID.UUID().String())
+		twice := convergeCustomer()
+		require.Len(t, twice, 1)
+		require.Contains(t, twice[0].ItemKey, unique.ID.UUID().String())
 		journal.money(t, 4, 2000)
 	})
 
@@ -138,20 +137,22 @@ func TestPublicEntitlements(t *testing.T) {
 			}
 		}
 
-		// A dated revoke from an Ops finding also revokes the grant, names
+		// A dated revoke from an incident also revokes the grant, names
 		// its staff member, and stays revoked through re-projection.
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		asOf := second.StartsAt.Add(30 * time.Minute).UTC().Truncate(time.Second)
 		rec := recommend.RevokeProductAccessRec(second.ID.UUID().String(), asOf.Format(time.RFC3339), nil)
-		var finding reconcile.FindingRecord
+		evidence, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+		require.NoError(t, err)
+		var incident gen.BillingIncident
 		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-			finding, err = (&reconcile.PGStore{DB: database, Now: a.clock.Now}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: reconcile.FindingAccessUnjustified,
-				SubjectKey: "product_access:" + second.ID.UUID().String(), Severity: reconcile.SeverityHigh, Evidence: map[string]any{recommend.EvidenceKey: rec.Map()}})
+			incident, err = incidents.Raise(ctx, database.Gen(ctx), incidents.Incident{Merchant: a.alpha.MerchantID().UUID(), Type: incidents.AccessUnjustified,
+				Subject: "product_access:" + second.ID.UUID().String(), Evidence: evidence})
 			return err
 		}))
-		_, err = invoke[*billing.FindingResolution](t.Context(), a.alphaRemote, "ResolveFinding", billing.FindingID(finding.ID), billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "dated revoke"})
+		_, err = invoke[*billing.IncidentResolution](t.Context(), a.alphaRemote, "ResolveIncident", billing.IncidentID(incident.ID), billing.ResolveIncidentParams{Approve: true, Reason: "dated revoke"})
 		require.NoError(t, err)
 		datedRevoke := func() {
 			t.Helper()

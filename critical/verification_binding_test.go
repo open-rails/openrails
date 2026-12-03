@@ -20,9 +20,11 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/riverqueue/river"
@@ -385,10 +387,9 @@ func TestVerificationBinding(t *testing.T) {
 		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements[key], "a switch turned off before the pull's convergence holds its retractions")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1, "the pull's convergence saw the drift")
-		require.Equal(t, billing.FindingStatus("reconcile_required"), findings.Items[0].Status)
+		drift := incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, "")
+		require.Len(t, drift, 1, "the pull's convergence saw the drift")
+		require.False(t, drift[0].NeedsPerson, "OpenRails repairs it once the switch allows")
 	})
 }
 

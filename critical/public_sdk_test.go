@@ -22,7 +22,9 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -235,15 +237,7 @@ func TestPublicSDK(t *testing.T) {
 			amounts = append(amounts, effect.Amount)
 		}
 		require.ElementsMatch(t, []int64{2997, 1000, 1000}, amounts, "exact provider cents for purchase, enrollment, and the unused-period upgrade credit")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{})
-		require.NoError(t, err)
-		found := false
-		for _, finding := range findings.Items {
-			if finding.Type == "life.payment_page.unreachable" {
-				found = true
-			}
-		}
-		require.True(t, found, "the SDK's report created its real observable merchant finding")
+		require.Len(t, incidentsOf(t, a.alpha, incidents.ConfigInvalid, service.PayPageUnreachable, ""), 1, "the SDK's report raised its real observable merchant incident")
 
 	})
 	t.Run("OR-J04-S102/the-account-cancel-dialog-asks-no-reason-and-still-cancels", func(t *testing.T) {
