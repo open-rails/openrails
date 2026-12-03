@@ -783,26 +783,31 @@ func actOnHeld(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, a
 	case len(req.Operations) > 0 && req.Expect != nil:
 		r.APIError(api.Coded(billing.CodeInvalidParam, "a release names its operations or expects every one held, not both").WithParam("expect"))
 		return nil, false
-	case len(req.Operations) == 0 && (req.Expect == nil || *req.Expect < 0):
+	case len(req.Operations) == 0 && req.Expect == nil:
 		r.APIError(api.Coded(billing.CodeInvalidParam, string(action)+" names its operations, or expects how many the hold holds to release every one").WithParam("expect"))
 		return nil, false
 	}
 	var ids []uuid.UUID
 	var done []billing.IncidentActionDone
 	if len(req.Operations) == 0 {
+		expect := *req.Expect
+		if expect < 0 || expect >= math.MaxInt32 {
+			r.APIError(api.Coded(billing.CodeInvalidParam, fmt.Sprintf("expect counts the operations the hold holds: 0 to %d", math.MaxInt32-1)).WithParam("expect"))
+			return nil, false
+		}
 		// One past expect tells a count that grew since it was read.
-		held, err := q.ListHeldOperations(ctx, gen.ListHeldOperationsParams{MerchantID: mid, IncidentID: row.ID, RowLimit: int32(min(*req.Expect, math.MaxInt32-1) + 1)})
+		held, err := q.ListHeldOperations(ctx, gen.ListHeldOperationsParams{MerchantID: mid, IncidentID: row.ID, RowLimit: int32(expect) + 1})
 		if err != nil {
 			r.InternalError("list held operations failed", err)
 			return nil, false
 		}
-		if len(held) != *req.Expect {
+		if len(held) != expect {
 			waiting, err := incidents.Held(ctx, q, row.ID)
 			if err != nil {
 				r.InternalError("count held operations failed", err)
 				return nil, false
 			}
-			r.APIError(api.Coded(billing.CodeExpectedCountMismatch, fmt.Sprintf("the hold holds %d operations, not %d; nothing was released", waiting.Operations, *req.Expect)).
+			r.APIError(api.Coded(billing.CodeExpectedCountMismatch, fmt.Sprintf("the hold holds %d operations, not %d; nothing was released", waiting.Operations, expect)).
 				WithParam("expect").WithMetadata(map[string]any{"count": waiting.Operations}))
 			return nil, false
 		}

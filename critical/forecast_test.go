@@ -5,6 +5,7 @@ package critical_test
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -446,6 +447,14 @@ func TestPendingActions(t *testing.T) {
 		status, _, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "release them all"})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"param":"expect"`)
+		unreleased()
+		// No hold holds a negative count, or one past an int32.
+		for _, expect := range []int{-1, math.MaxInt32, 1 << 40} {
+			status, _, raw = w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "release them all", Expect: ptr(expect)})
+			require.Equal(t, http.StatusBadRequest, status, "expect %d: %s", expect, raw)
+			require.Contains(t, string(raw), `"code":"invalid_param"`)
+			require.Contains(t, string(raw), `"param":"expect"`)
+		}
 		unreleased()
 		// Read when two waited, it releases none of the three.
 		status, _, raw = w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "release them all", Expect: ptr(2)})
