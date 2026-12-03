@@ -77,6 +77,7 @@ var registry = []Spec{
 	{Type: "life.history.unplaced", Label: "NMI transaction placed on no subscription", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "life.invoice.late_payment", Label: "Payment after its invoice closed", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.operation.fenced_outcome", Label: "Provider answer reached a finished operation", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
+	{Type: "life.payment_page.mismatch", Label: "Payment page took other than its total", Severity: SeverityCritical, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.payment_page.unreachable", Label: "Payment page unreachable", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.payments.new_card_decline_spike", Label: "New-card declines spiked", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.payments.rebill_failure_spike", Label: "Rebill failures spiked", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertEmail, Hold: thresholdHold},
