@@ -55,6 +55,14 @@ func consoleFirstRun(t *testing.T, cases ...string) (*world, string) {
 	base, log, _ := runServerAt(t, w, keys, true)
 	s := &staffServer{base: base, log: log}
 	require.Eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond, "the server starts its background work: %s", log)
+	for _, detail := range []string{
+		"Billing service initialized successfully",
+		"self-service API routes registered on public handler",
+		"control plane: mounted selective AuthKit route groups",
+		"Starting River background workers",
+	} {
+		require.NotContains(t, log.String(), `"level":"INFO","msg":"`+detail+`"`)
+	}
 	links := s.setupLinks()
 	require.Len(t, links, 1, "a fresh server logs one setup link: %s", log)
 	require.True(t, strings.HasPrefix(links[0], base+"/admin/setup#token="), links[0])

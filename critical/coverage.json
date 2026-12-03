@@ -7033,6 +7033,11 @@
       "name": "A convergence grant stopped before its repair while another replica revokes the membership grants from the revoked period: no live window remains"
     },
     {
+      "id": "OR-J29-S302",
+      "journey": "J29",
+      "name": "An empty retention sweep logs at Debug, and a sweep that deletes rows reports its totals at Info"
+    },
+    {
       "id": "OR-J15-S301",
       "journey": "J15",
       "name": "A PSP read run that cannot tell whether another run reads the PSP (its queue check fails) waits: it reads nothing and the queued read stays for the run that can tell"

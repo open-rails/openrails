@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/shared/opsmetric"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -263,6 +265,39 @@ func TestBackgroundJobs(t *testing.T) {
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)
 		require.ErrorIs(t, err, billing.ErrNotFound)
+	})
+	t.Run("OR-J29-S302/empty-retention-sweeps-are-debug-and-deletions-are-info", func(t *testing.T) {
+		var log lockedBuffer
+		w := newWorld(t, func(w *world) {
+			w.deps.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		})
+		fleet := quietFleet(t, w)
+		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
+
+		findings := pgx.Identifier{w.schema, "operator_findings"}.Sanitize()
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+findings+`
+			(merchant_id, finding_type, cause_key, severity, requires_review, resolution, resolved_at, last_seen_at)
+			VALUES ($1, 'consistency.retention_fixture', 'old', 'low', false, 'admin_fixed', now() - interval '400 days', now() - interval '400 days')`, w.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
+
+		type entry struct {
+			Metric           string `json:"metric"`
+			Level            string `json:"level"`
+			OperatorFindings int64  `json:"operator_findings"`
+		}
+		var sweeps []entry
+		for _, line := range strings.Split(strings.TrimSpace(log.String()), "\n") {
+			var record entry
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			if record.Metric == opsmetric.MetricRetentionSweep {
+				sweeps = append(sweeps, record)
+			}
+		}
+		require.Equal(t, []entry{
+			{Metric: opsmetric.MetricRetentionSweep, Level: "DEBUG"},
+			{Metric: opsmetric.MetricRetentionSweep, Level: "INFO", OperatorFindings: 1},
+		}, sweeps)
 	})
 	t.Run("OR-J29-S40/cleanup-continues-past-a-full-batch-of-merchants", func(t *testing.T) {
 		w := newWorld(t)
