@@ -249,7 +249,7 @@ func TestCompareNamesWhatStoppedEachSide(t *testing.T) {
 	out := b.String()
 	for _, want := range []string{
 		"| 4000 | e38cf4275 | 2000 | 4000 | 500 | 1998.85 | 0.00 | 1.0% | 92.0 |", "| 941 (1990) |", "| settles |",
-		"| 4000 | rc | 0 | 4000 | 3990 | 0.04 |", "| 4100 | none |", "| 150000 | e38cf4275 | did not run |",
+		"| 4000 | rc | 0 | 4000 | 3990 | 0.04 |", "| 4100 | 0% | none |", "| 150000 | e38cf4275 | did not run |",
 		"| stopped by: the first step failing a criterion | 4000 events/s: settles: backlog grew | none |",
 		"| sustained: hot stored at the highest step meeting every step criterion | no step | 150000 events/s step: 149000/s |",
 		"| every step ran | no: ramp-complete: steps 150000 did not run | yes |",

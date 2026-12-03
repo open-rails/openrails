@@ -61,13 +61,13 @@ func compare(out io.Writer, world string, sides []side) {
 	p("")
 	p("Per step, over its measured window; rates a second. Decision p99 is every hot decision's, whatever its path; warm is a decision made without waiting. Postgres counts the whole database, ClickHouse the world's database, Redis every client.")
 	p("")
-	p("| hot events/s | system | hot customers | decided | hot stored | decision p99 ms | warm p99 ms | unavailable | write xacts | commits | tuples written | WAL MB | lock waits > 100 ms (longest ms) | ClickHouse parts in a partition | flush p99 ms | Redis commands | failed criteria |")
-	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	p("| hot events/s | system | hot customers | decided | hot stored | decision p99 ms | warm p99 ms | unavailable | write xacts | commits | tuples written | WAL MB | lock waits > 100 ms (longest ms) | ClickHouse parts in a partition | flush p99 ms | Redis commands | machine CPU | failed criteria |")
+	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 	for _, rate := range rates {
 		for _, s := range sides {
 			i := slices.IndexFunc(s.w.Steps, func(st Step) bool { return st.Rate == rate })
 			if i < 0 {
-				p("| %d | %s | did not run |  |  |  |  |  |  |  |  |  |  |  |  |  |  |", rate, s.label)
+				p("| %d | %s | did not run |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |", rate, s.label)
 				continue
 			}
 			st := s.w.Steps[i]
@@ -88,9 +88,9 @@ func compare(out io.Writer, world string, sides []side) {
 				}
 				failed = strings.Join(names, ", ")
 			}
-			p("| %d | %s | %d | %.0f | %.0f | %s | %s | %s | %.1f | %.1f | %.0f | %.2f | %s | %d | %.0f | %.0f | %s |", rate, s.label, st.Customers, st.Achieved, st.HotStored,
+			p("| %d | %s | %d | %.0f | %.0f | %s | %s | %s | %.1f | %.1f | %.0f | %.2f | %s | %d | %.0f | %.0f | %.0f%% | %s |", rate, s.label, st.Customers, st.Achieved, st.HotStored,
 				ms(hotDecisions(s.w, stepPhase(rate), "").Q(0.99)), ms(st.WarmP99US), unavailable, l.PGWriteXacts, l.PGCommits, l.tuples(), l.PGWALBytes/(1<<20),
-				waits, l.CHMaxParts, l.CHFlushP99MS, l.RedisCommands, failed)
+				waits, l.CHMaxParts, l.CHFlushP99MS, l.RedisCommands, 100*st.MachineBusy, failed)
 		}
 	}
 	p("")
