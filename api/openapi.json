@@ -33314,7 +33314,8 @@
   },
   "x-openrails-error-sets": {
     "event_store": [
-      "event_store_required"
+      "event_store_required",
+      "service_unavailable"
     ],
     "request": [
       "invalid_param",

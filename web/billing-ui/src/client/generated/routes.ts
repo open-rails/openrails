@@ -239,7 +239,7 @@ export const OPENRAILS_ROUTES = [
 
 // The codes every route of a kind answers, by set name.
 export const OPENRAILS_ERROR_SETS: Readonly<Record<string, readonly string[]>> = {
-  "event_store": ["event_store_required"],
+  "event_store": ["event_store_required", "service_unavailable"],
   "request": ["invalid_param", "invalid_query", "invalid_request_body", "request_body_too_large", "unknown_field", "unsupported_media_type"],
   "tier:application": ["application_required", "authentication_required", "authentication_unavailable", "authorization_unavailable", "captcha_invalid", "captcha_required", "credential_expired", "credential_revoked", "database_busy", "host_principal_invalid", "internal_error", "invalid_param", "merchant_mismatch", "merchant_unresolved", "permission_required", "rate_limit_exceeded"],
   "tier:customer": ["authentication_required", "authentication_unavailable", "authorization_unavailable", "captcha_invalid", "captcha_required", "credential_expired", "credential_revoked", "customer_issuer_mismatch", "customer_tenant_mismatch", "database_busy", "internal_error", "invalid_param", "invoker_scoped_principal", "merchant_mismatch", "merchant_unresolved", "permission_required", "rate_limit_exceeded"],
