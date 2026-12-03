@@ -100,6 +100,9 @@ type loading struct {
 	err  error
 }
 
+// loadingKey marks the load running on a context.
+type loadingKey struct{}
+
 // loadRetry is how long a first load that failed answers its error before a
 // caller starts another: a failure every caller would meet (a source or
 // database out of reach) is not run again for each of them.
@@ -321,6 +324,11 @@ func (c *Cache) load(ctx context.Context, id billing.MerchantID, e *entry, force
 				return set, err
 			}
 		}
+		if ctx.Value(loadingKey{}) == l {
+			set := e.set
+			e.mu.Unlock()
+			return set, fmt.Errorf("%w: the merchant's configuration is still loading", ErrUnavailable)
+		}
 		e.mu.Unlock()
 		select {
 		case <-l.done:
@@ -354,6 +362,7 @@ func (c *Cache) begin(id billing.MerchantID, e *entry) (*loading, error) {
 		defer c.reloads.Done()
 		ctx, cancel := context.WithTimeout(c.base, loadTimeout)
 		defer cancel()
+		ctx = context.WithValue(ctx, loadingKey{}, l)
 		l.set, l.err = c.loadNow(ctx, id, e)
 		e.mu.Lock()
 		e.loading = nil
