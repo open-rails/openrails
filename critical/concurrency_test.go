@@ -73,6 +73,7 @@ func stripeRefundPosts(r *http.Request) bool {
 func TestConcurrency(t *testing.T) {
 	t.Run("OR-J29-S201/a-lapsed-claim-writes-no-outcome-over-the-live-claim-and-its-answer-is-kept", staleClaimFenced)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
+	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
 
 // A claims a refund and stalls past its lease. B recovers it, reads Stripe
@@ -242,4 +243,39 @@ func stripeRefundKeyInUse(t *testing.T) {
 	_, err = s.a.alpha.RefundPayment(t.Context(), "s20-201-reissue", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"})
 	require.Error(t, err, "nothing is left to refund")
 	require.Len(t, s.p.core.Refunds(), 1)
+}
+
+// A staff refund is held (readonly writes). The charge is charged back:
+// booking the chargeback releases the unsent refund. With writes full again
+// the refund is superseded when it runs, never sent; the chargeback is the
+// charge's one reversal.
+func chargebackReleasesHeldRefund(t *testing.T) {
+	s := newSales(t)
+	w := s.a.world
+	paid := s.buy(t, "s20-202-sale")
+	setWritePosture(t, w, "readonly", s.a.alpha.MerchantID())
+	refund, err := s.a.alpha.RefundPayment(t.Context(), "s20-202-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"})
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentPending, refund.Status)
+	id := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
+
+	s.chargeback(t, paid.ID, "dp_s20_202")
+	read, err := s.a.alpha.GetPayment(t.Context(), paid.ID)
+	require.NoError(t, err)
+	var chargebacks []billing.Payment
+	for _, r := range read.Refunds {
+		if r.Kind == billing.PaymentChargeback {
+			chargebacks = append(chargebacks, r)
+		}
+	}
+	require.Len(t, chargebacks, 1, "the chargeback is booked")
+	require.EqualValues(t, -10_000_000, chargebacks[0].Amount)
+	released, err := s.a.alpha.GetPayment(t.Context(), refund.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentFailed, released.Status, "the unsent refund is released")
+
+	setWritePosture(t, w, "full", s.a.alpha.MerchantID())
+	runToEnd(t, w, id, intents.StatusSuperseded)
+	require.Empty(t, s.p.core.Submitted("/v1/refunds"), "the refund never reaches Stripe")
+	require.Empty(t, s.p.core.Refunds())
 }

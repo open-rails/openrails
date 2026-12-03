@@ -296,6 +296,63 @@ func (r refundReservations) terminally(ctx context.Context, intent gen.BillingPr
 	return TerminalWithEvidence(reason, evidence)
 }
 
+// errRefundDisputed: a chargeback or open dispute decides the charge, so its
+// refund is not sent.
+var errRefundDisputed = errors.New("a dispute decides the charge; its refund is not sent")
+
+// fenceSend is a refund's last check before its first provider call, under
+// the charge's lock a chargeback's booking takes: its reservation is still
+// pending and, on a first send, no dispute decides the charge
+// (PaymentDisputeDecides); the send fence (refund_sent_at, dated at) commits
+// with the check. A chargeback booked first released the reservation; one
+// booked after sees the fence and leaves the refund to its provider.
+func (r refundReservations) fenceSend(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, at time.Time) error {
+	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txDB := r.DB.NewWithPgxTx(tx)
+		q := txDB.Gen(ctx)
+		if _, err := q.LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID}); err != nil {
+			return fmt.Errorf("lock the refunded charge: %w", err)
+		}
+		reservation, err := payments.NewPaymentService(txDB, r.Clock).GetByID(ctx, p.ReservationID)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(strings.TrimSpace(reservation.Status), payments.PaymentStatusPendingValue) {
+			return fmt.Errorf("%w (reservation %s)", errReservationReleased, reservation.Status)
+		}
+		store := NewStore(txDB)
+		current, err := store.Get(ctx, intent.ID)
+		if err != nil {
+			return err
+		}
+		if EvidenceString(current, refundSentKey) == "" {
+			disputed, err := q.PaymentDisputeDecides(ctx, gen.PaymentDisputeDecidesParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID})
+			if err != nil {
+				return err
+			}
+			if disputed {
+				return errRefundDisputed
+			}
+		}
+		_, err = store.RecordProgressIfAbsent(ctx, intent.ID, refundSentKey, at.UTC().Format(time.RFC3339Nano))
+		return err
+	})
+}
+
+// errReservationReleased: the refund's reservation is no longer pending.
+var errReservationReleased = errors.New("the refund's reservation is no longer pending; nothing is sent")
+
+// refusedSend is the outcome of a refund fenceSend refused, err.
+func (r refundReservations) refusedSend(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, err error) Outcome {
+	switch {
+	case errors.Is(err, errRefundDisputed):
+		return r.terminally(ctx, intent, p, "refund not sent: "+err.Error(), nil)
+	case errors.Is(err, errReservationReleased):
+		return TerminalWithEvidence("refund not sent: "+err.Error(), map[string]any{"destructive_no_effect": true})
+	}
+	return parkedBeforeEffect("fence the refund's send: " + err.Error())
+}
+
 // NMIRefundHandler executes refunds against NMI-backed rails. NMI has no
 // request-level idempotency, so effectively-once rests on the ledger: one
 // intent per caller operation, never blind-retried — any outcome that
@@ -348,10 +405,16 @@ func (h *NMIRefundHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	if intent.Attempts > 1 {
 		return h.recoverReceipt(ctx, intent, p)
 	}
+	if err := h.fenceSend(ctx, intent, p, h.Clock.Now()); err != nil {
+		return h.refusedSend(ctx, intent, p, err)
+	}
 
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
+	}
+	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID, h.Clock.Now()); err != nil {
+		return Ambiguous("nothing sent: " + err.Error())
 	}
 	result, err := client.Refund(ctx, nmi.RefundParams{TransactionID: p.ProviderTarget, Amount: p.AmountCents, Currency: p.Currency})
 	if err != nil {
@@ -492,8 +555,8 @@ func (h *StripeRefundHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 	return h.checkRelevance(ctx, intent)
 }
 
-// refundSentKey fences a Stripe refund's first send, dated by the handler's
-// clock before the request leaves: the replay window is measured on that one
+// refundSentKey fences a refund's first send, dated by the handler's clock
+// before the request leaves: Stripe's replay window is measured on that one
 // clock, as a collection's submitted_at is.
 const refundSentKey = "refund_sent_at"
 
@@ -517,8 +580,8 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 	if _, _, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails); err != nil {
 		return parkedBeforeEffect("stripe not configured: " + err.Error())
 	}
-	if _, err := NewStore(h.DB).RecordProgressIfAbsent(ctx, intent.ID, refundSentKey, h.Clock.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		return parkedBeforeEffect("record the refund's send fence: " + err.Error())
+	if err := h.fenceSend(ctx, intent, p, h.Clock.Now()); err != nil {
+		return h.refusedSend(ctx, intent, p, err)
 	}
 
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)

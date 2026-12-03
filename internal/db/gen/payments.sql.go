@@ -1115,6 +1115,47 @@ func (q *Queries) RecordRefundProviderReceipt(ctx context.Context, arg RecordRef
 	return err
 }
 
+const releaseUnsentRefundReservations = `-- name: ReleaseUnsentRefundReservations :many
+UPDATE billing.payments r SET status = 'failed'
+WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
+  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+  AND EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
+      AND i.intent_type IN ('nmi_refund', 'stripe_refund')
+      AND i.payload->>'reservation_id' = r.id::text
+      AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
+RETURNING r.id
+`
+
+type ReleaseUnsentRefundReservationsParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// A chargeback decides its charge: OpenRails' refunds of it that never left
+// for their provider (no refund_sent_at fence) are released, so the
+// chargeback books and they are never sent. Call under LockPaymentForRefund.
+func (q *Queries) ReleaseUnsentRefundReservations(ctx context.Context, arg ReleaseUnsentRefundReservationsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, releaseUnsentRefundReservations, arg.MerchantID, arg.PaymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const snapshotPaymentCards = `-- name: SnapshotPaymentCards :many
 UPDATE billing.payments
 SET card_brand = $1::text,

@@ -4434,6 +4434,9 @@
     ],
     "OR-J20-S201": [
       "TestConcurrency/OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released"
+    ],
+    "OR-J20-S202": [
+      "TestConcurrency/OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent"
     ]
   }
 }

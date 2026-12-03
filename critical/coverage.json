@@ -6921,6 +6921,11 @@
       "id": "OR-J20-S201",
       "journey": "J20",
       "name": "A Stripe refund resent while its first request still holds the key is answered 409 idempotency_key_in_use: the refund stays unknown with its amount held, settles once from Stripe, and a re-issue finds nothing left to refund"
+    },
+    {
+      "id": "OR-J20-S202",
+      "journey": "J20",
+      "name": "A chargeback of a charge with a held, unsent refund books and releases that refund, which is superseded and never sent"
     }
   ]
 }
