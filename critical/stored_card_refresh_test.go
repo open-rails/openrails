@@ -124,11 +124,23 @@ func (v *vaultCards) saveCard(t *testing.T, bearer, number, brand, last4 string)
 // subscribe buys a membership renewing every hours with a saved card.
 func (v *vaultCards) subscribe(t *testing.T, bearer, key string, hours int, amount int64, method billing.PaymentMethod) billing.Subscription {
 	t.Helper()
+	return v.buy(t, bearer, key, hours, amount, method, false)
+}
+
+// subscribeKeeping is subscribe keeping the customer's default card: the
+// membership keeps method as its own.
+func (v *vaultCards) subscribeKeeping(t *testing.T, bearer, key string, hours int, amount int64, method billing.PaymentMethod) billing.Subscription {
+	t.Helper()
+	return v.buy(t, bearer, key, hours, amount, method, true)
+}
+
+func (v *vaultCards) buy(t *testing.T, bearer, key string, hours int, amount int64, method billing.PaymentMethod, keepDefault bool) billing.Subscription {
+	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), v.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), v.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(hours)}})
 	require.NoError(t, err)
-	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}}
+	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}, KeepDefault: keepDefault}
 	status, raw := v.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, buy, map[string]string{"Idempotency-Key": "buy-" + key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, v.authorityWorld, raw)
@@ -372,8 +384,9 @@ func TestStoredCardRefresh(t *testing.T) {
 		v.journal.money(t, 3, 6300)
 
 		v.armPlatform(t, true)
+		// The monthly keeps its card; the daily stays on the default.
 		monthly := v.saveCard(t, v.aliceToken, "5555555555554444", "mastercard", "4444")
-		v.subscribe(t, v.aliceToken, "monthly", 30*24, 31_000_000, monthly)
+		v.subscribeKeeping(t, v.aliceToken, "monthly", 30*24, 31_000_000, monthly)
 		v.journal.money(t, 4, 9400)
 		checkAhead(t, v, fleet, 2)
 		asked := v.vendor.updaterAsked()

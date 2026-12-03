@@ -53,24 +53,6 @@ func ownCard(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) *billi
 	return current.PaymentMethodID
 }
 
-// buyKeeping is v.subscribe with the customer's choice to keep their default.
-func buyKeeping(t *testing.T, v *vaultCards, key string, method billing.PaymentMethod) billing.Subscription {
-	t.Helper()
-	product, err := invoke[*billing.Product](t.Context(), v.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
-	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), v.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24)}})
-	require.NoError(t, err)
-	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}, KeepDefault: true}
-	status, raw := v.request(t, http.MethodPost, "/v1/me/checkout-sessions", v.aliceToken, buy, map[string]string{"Idempotency-Key": "buy-" + key})
-	require.Equal(t, http.StatusCreated, status, string(raw))
-	invoice := paidCheckoutInvoice(t, v.authorityWorld, raw)
-	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
-	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	sub, err := v.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
-	require.NoError(t, err)
-	return *sub
-}
-
 // lastSale is the latest approved sale on the card ending last4.
 func lastSale(t *testing.T, j *nmiJournal, last4 string) nmimock.Sale {
 	t.Helper()
@@ -187,7 +169,7 @@ func TestDefaultCard(t *testing.T) {
 
 		// The customer keeps their default: the new card pays its own
 		// subscription and nothing else moves.
-		kept := buyKeeping(t, v, "kept-plan", second)
+		kept := v.subscribeKeeping(t, v.aliceToken, "kept-plan", 24, 10_000_000, second)
 		require.Equal(t, &first.ID, defaultCard(t, v.alpha, alice))
 		require.Equal(t, &second.ID, kept.PaymentMethodID, "the purchase keeps the card it chose")
 		card, _ := agreementOf(t, v.authorityWorld, kept.ID)
