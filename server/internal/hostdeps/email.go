@@ -28,5 +28,5 @@ func NewEmailSender(c hostconfig.SMTPConfig) (message.Sender, error) {
 	if err != nil {
 		return nil, err
 	}
-	return email.New(email.Config{Transport: transport, AppName: cmp.Or(strings.TrimSpace(name), "OpenRails")})
+	return email.New(email.Config{Transport: transport, Brand: email.Brand{Name: cmp.Or(strings.TrimSpace(name), "OpenRails")}})
 }
