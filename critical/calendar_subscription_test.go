@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -96,8 +97,12 @@ products:
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var agreements billing.ListPage[billing.Agreement]
 		require.NoError(t, json.Unmarshal(raw, &agreements))
-		require.Len(t, agreements.Items, 1)
-		terms := agreements.Items[0].Subscription
+		// The subscription's agreement, beside the collection agreement of
+		// the default its card became.
+		require.Len(t, agreements.Items, 2)
+		i := slices.IndexFunc(agreements.Items, func(a billing.Agreement) bool { return a.Kind == billing.MandateRecurring })
+		require.GreaterOrEqual(t, i, 0)
+		terms := agreements.Items[i].Subscription
 		require.NotNil(t, terms)
 		require.Equal(t, subID, terms.ID)
 		require.Nil(t, terms.BillingIntervalHours)
