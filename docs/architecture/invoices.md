@@ -95,6 +95,7 @@ currency differs from the invoice. NMI sales, Stripe sales and Stripe Checkout g
 Checkout payment of such a total is refused `payment_option_unavailable` before anything is sent;
 a purchase with payment supplied on creation rejects it before starting a charge. An
 off-channel payment must equal the total (`payment_exceeds_due`).
+A Stripe Checkout session turns Adaptive Pricing off (`adaptive_pricing[enabled]=false`), whatever the account's dashboard says: the customer pays the invoice's currency, never a local one the ledger would have to convert.
 
 Checks:
 - OR-J09-S01 pins 29,970,000 micros as 2997 `usd` cents at Stripe; OR-J09-S06
@@ -102,6 +103,7 @@ Checks:
 - OR-J08-S01: cart and preview return literal line totals.
 - OR-J09-S77: a card payment of a sub-cent total is refused before any charge.
 - OR-J09-S78: Stripe Checkout of a sub-cent total is refused before any session.
+- OR-J08-S102: a Stripe Checkout session asks the bill's currency and amount, with Adaptive Pricing off.
 
 ### 4. Access control and tenant isolation
 `/v1/me` routes act on the authenticated customer. Paying needs an interactive customer credential or a pay URL tied to that exact invoice and checkout origin. The application routes require `merchant:invoices:manage` or `root:invoices:manage`. Staff invoice reads use customer-support permissions. Invoice queries use the merchant scope.

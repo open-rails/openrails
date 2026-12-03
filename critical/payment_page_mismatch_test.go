@@ -19,6 +19,22 @@ import (
 const findingPageMismatch = "life.payment_page.mismatch"
 
 func TestPaymentPageMismatch(t *testing.T) {
+	t.Run("OR-J08-S102/a-stripe-page-asks-exactly-the-bills-currency-and-amount-and-no-local-price", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		_, price := publicSale(t, a, "page-terms", 9_990_000, nil)
+		bill := billFor(t, a, "page-terms", price.ID)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
+			billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "page-terms"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		sent := p.core.Submitted("/v1/checkout/sessions")
+		require.Len(t, sent, 1)
+		form := sent[0].Form
+		require.Equal(t, "usd", form.Get("line_items[0][price_data][currency]"))
+		require.Equal(t, "999", form.Get("line_items[0][price_data][unit_amount]"), "$9.99 in cents")
+		require.Equal(t, "1", form.Get("line_items[0][quantity]"))
+		require.False(t, form.Has("line_items[1][quantity]"), "one line, the bill's total")
+		require.Equal(t, "false", form.Get("adaptive_pricing[enabled]"), "Stripe may not price it in the customer's currency: the ledger takes no FX")
+	})
 	t.Run("OR-J08-S100/a-stripe-page-paid-another-amount-or-currency-is-recorded-unpaid-and-refunded-on-approval", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		passlessFleet(t, a.world)

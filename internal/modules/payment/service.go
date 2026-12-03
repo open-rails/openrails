@@ -334,6 +334,10 @@ func (s *PurchaseService) createStripeCheckoutSession(ctx context.Context, param
 	values.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(int64(params.InlinePrice.AmountMinor), 10))
 	values.Set("line_items[0][price_data][product_data][name]", params.InlinePrice.Name)
 	values.Set("line_items[0][quantity]", "1")
+	// Stripe takes exactly the invoice's currency and amount: Adaptive
+	// Pricing would let the customer pay in another, and the ledger takes no
+	// FX. Off whatever the account's dashboard says.
+	values.Set("adaptive_pricing[enabled]", "false")
 	values.Set("metadata[user_id]", params.UserID)
 	if strings.TrimSpace(params.OperationID) != "" {
 		values.Set("metadata[order_attempt_id]", strings.TrimSpace(params.OperationID))
