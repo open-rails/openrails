@@ -6926,6 +6926,11 @@
       "id": "OR-J20-S202",
       "journey": "J20",
       "name": "A chargeback of a charge with a held, unsent refund books and releases that refund, which is superseded and never sent"
+    },
+    {
+      "id": "OR-J29-S202",
+      "journey": "J29",
+      "name": "A lapsed in_flight claim is never claimed again straight into execution by a wake, an explicit retry or its producer: it is recovered to unknown_needs_verify and read back first"
     }
   ]
 }

@@ -4437,6 +4437,9 @@
     ],
     "OR-J20-S202": [
       "TestConcurrency/OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent"
+    ],
+    "OR-J29-S202": [
+      "TestConcurrency/OR-J29-S202/a-lapsed-claim-is-read-back-before-any-new-claim-executes-it"
     ]
   }
 }

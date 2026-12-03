@@ -72,6 +72,7 @@ func stripeRefundPosts(r *http.Request) bool {
 
 func TestConcurrency(t *testing.T) {
 	t.Run("OR-J29-S201/a-lapsed-claim-writes-no-outcome-over-the-live-claim-and-its-answer-is-kept", staleClaimFenced)
+	t.Run("OR-J29-S202/a-lapsed-claim-is-read-back-before-any-new-claim-executes-it", lapsedClaimReadBack)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -182,6 +183,38 @@ func staleClaimFenced(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, open.Items, 1)
 	require.Equal(t, id2.String(), open.Items[0].SubjectKey)
+}
+
+// A claim lapses mid-call. No wake or explicit retry claims the in_flight row
+// straight into Execute: it is recovered to unknown_needs_verify, and only
+// the provider read reopens it.
+func lapsedClaimReadBack(t *testing.T) {
+	s := newSales(t)
+	w := s.a.world
+	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	store := runner.Store
+	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
+	paid := s.buy(t, "s202-sale")
+	_, id := heldStripeRefund(t, s, paid.ID, "s202-refund")
+	now := w.clock.Now()
+	_, ok, err := store.ClaimNowByID(ctx, id, now, now.Add(intents.DefaultLease))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	w.clock.Advance(3 * time.Minute)
+	now = w.clock.Now()
+	for name, claim := range map[string]func(context.Context, uuid.UUID, time.Time, time.Time) (gen.BillingProviderIntent, bool, error){
+		"due": store.ClaimDueByID, "now": store.ClaimNowByID, "first": store.ClaimFirstByID,
+	} {
+		_, ok, err := claim(ctx, id, now, now.Add(intents.DefaultLease))
+		require.NoError(t, err)
+		require.False(t, ok, "a %s claim of a lapsed in_flight row", name)
+	}
+	recovered, err := store.PrepareDispatch(ctx, id, now)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusUnknownNeedsVerify, recovered.Status)
+	require.EqualValues(t, 1, recovered.Attempts, "nothing executed it again")
+	require.Empty(t, s.p.core.Submitted("/v1/refunds"))
 }
 
 // A's staff refund is held at Stripe before it acts, holding the key. A's

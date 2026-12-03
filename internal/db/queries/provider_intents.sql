@@ -111,10 +111,11 @@ RETURNING *;
 -- just enqueued it and takes only its first attempt; 'due' is its scheduled
 -- wake, once the next attempt and any producer hold are due, so a second wake
 -- never retries early; 'now' is an explicit retry by the operation's owner or
--- an operator, whatever its backoff. All honor the relevance window and live
--- leases; anything not claimable is left to the scheduled executor. A wake
--- never claims an operation blocked on a cause: its release does; an
--- explicit retry clears the block and the gates decide again.
+-- an operator, whatever its backoff. All honor the relevance window; anything
+-- not claimable is left to the scheduled executor. An in_flight row is never
+-- claimed again: a lapsed claim is recovered to unknown_needs_verify and read
+-- back first. A wake never claims an operation blocked on a cause: its
+-- release does; an explicit retry clears the block and the gates decide again.
 -- name: ClaimProviderIntentByID :one
 UPDATE billing.provider_intents pi
 SET status = 'in_flight',
@@ -124,16 +125,12 @@ SET status = 'in_flight',
     blocked_by = NULL,
     updated_at = now()
 WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
-  AND (
-        pi.status IN ('pending', 'failed_retryable')
-        OR (pi.status = 'in_flight' AND pi.lease_expires_at IS NOT NULL AND pi.lease_expires_at <= now())
-      )
-  AND (pi.intent_type = 'subscription_collection' OR pi.status = 'in_flight' OR (pi.status = 'pending' AND pi.attempts > 0) OR pi.expires_at IS NULL OR pi.expires_at > sqlc.arg(now)::timestamptz)
+  AND pi.status IN ('pending', 'failed_retryable')
+  AND (pi.intent_type = 'subscription_collection' OR (pi.status = 'pending' AND pi.attempts > 0) OR pi.expires_at IS NULL OR pi.expires_at > sqlc.arg(now)::timestamptz)
   AND CASE sqlc.arg(claim)::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
-        WHEN 'due' THEN pi.status = 'in_flight'
-             OR (pi.next_attempt_at <= sqlc.arg(now)::timestamptz AND pi.blocked_by IS NULL
-                 AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= now()))
+        WHEN 'due' THEN pi.next_attempt_at <= sqlc.arg(now)::timestamptz AND pi.blocked_by IS NULL
+             AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= now())
         WHEN 'now' THEN true
         ELSE false
       END
