@@ -276,6 +276,12 @@ Each message is `message.Message`: category `openrails.<event type>`, a title, p
 **The `messages` document** turns types on or off. It sits beside the merchant document (`MerchantDocument.Messages`; in Vault, `<scope_prefix>/merchants/<merchant-id>/messages`):
 
 ```yaml guide:messages
+messages:
+  events:
+    premium_renewed:
+      enabled: true # on: renewals send their message
+    one_off_purchase_completed:
+      enabled: false # off: you send receipts yourself
 ```
 
 A document naming an event type no message is about is not served (the previous one keeps serving), and a `consistency.merchant_config.not_served` finding names it.

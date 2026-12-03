@@ -150,9 +150,9 @@ and closes none.
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
 | `ProviderEndpoints` | Test seam: loopback fakes the provider clients reach instead of NMI, Stripe, Solana RPC and CCBill DataLink, and extra CCBill webhook source CIDRs for accounts that move no money. Each URL's host is a loopback IP literal; refused beside a live PSP. |
 
-A direct email sender: one built-in layout headed by `AppName`; a message's `From` (the merchant profile's `from_email`) replaces the transport's.
+A direct email sender: helpers' one built-in layout, headed by your app's name; a message's `From` (the merchant profile's `from_email`) replaces the transport's.
 
-```go
+```go guide:embedded-email
 transport, err := smtp.New(smtp.Config{Host: "smtp.example.com", Port: 587, Username: user, Password: pass, From: "Shop <billing@shop.example>"})
 if err != nil {
 	return err

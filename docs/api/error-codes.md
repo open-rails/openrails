@@ -6,7 +6,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 
 | Code | Status | Type | Meaning |
 |---|---|---|---|
-| `alert_email_required` | 409 | `invalid_request_error` | The merchant has no alert_email to send a test message to. |
 | `already_owned` | 409 | `invalid_request_error` | The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume. |
 | `application_required` | 403 | `authorization_error` | The route is your backend's: it takes an application's credential, never a person's. |
 | `as_of_required` | 400 | `invalid_request_error` | The import needs as_of, its RFC 3339 evidence horizon. |
@@ -87,8 +86,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `merchant_mismatch` | 412 | `invalid_request_error` | The credential is bound to a different merchant than OpenRails-Expected-Merchant; the operation was not executed. |
 | `merchant_unit_unsupported` | 400 | `invalid_request_error` | The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry. |
 | `merchant_unresolved` | 403 | `authorization_error` | The credential is bound to no merchant here. |
-| `message_send_failed` | 502 | `api_error` | The email sender did not accept the message. |
-| `message_template_invalid` | 400 | `invalid_request_error` | The message template does not render against its event type's sample data; the message says why. |
 | `meter_in_use` | 409 | `invalid_request_error` | The meter is referenced and cannot change this way. |
 | `meter_price_conflict` | 409 | `invalid_request_error` | The meter and its metered price disagree. |
 | `meter_priced` | 409 | `invalid_request_error` | A metered price prices the meter: report its usage through a Gate. |

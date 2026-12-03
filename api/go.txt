@@ -132,11 +132,10 @@ pkg openrails, type Deps struct, BasisTheoryTransport http.RoundTripper
 pkg openrails, type Deps struct, CheckoutAssets fs.FS
 pkg openrails, type Deps struct, ClickHouse driver.Conn
 pkg openrails, type Deps struct, Clock clockwork.Clock
-pkg openrails, type Deps struct, Email EmailSender
+pkg openrails, type Deps struct, Email message.Sender
 pkg openrails, type Deps struct, FXTransport http.RoundTripper
 pkg openrails, type Deps struct, Logger *slog.Logger
 pkg openrails, type Deps struct, MerchantGroups billing.MerchantGroupReader
-pkg openrails, type Deps struct, MessageRenderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
 pkg openrails, type Deps struct, NMITransport http.RoundTripper
 pkg openrails, type Deps struct, Notifications NotificationChannels
 pkg openrails, type Deps struct, Postgres *pgxpool.Pool
@@ -146,18 +145,6 @@ pkg openrails, type Deps struct, Redis redis.UniversalClient
 pkg openrails, type Deps struct, StripeTransport http.RoundTripper
 pkg openrails, type Deps struct, UserInfo userinfo.Lookup
 pkg openrails, type Deps struct, Vault *api.Client
-pkg openrails, type Email struct
-pkg openrails, type Email struct, From EmailAddress
-pkg openrails, type Email struct, HTML string
-pkg openrails, type Email struct, Subject string
-pkg openrails, type Email struct, Text string
-pkg openrails, type Email struct, To string
-pkg openrails, type EmailAddress struct
-pkg openrails, type EmailAddress struct, Address string
-pkg openrails, type EmailAddress struct, Name string
-pkg openrails, type EmailSender interface
-pkg openrails, type EmailSender interface, CheckHealth(context.Context) error
-pkg openrails, type EmailSender interface, Send(context.Context, Email) error
 pkg openrails, type Engine struct
 pkg openrails, type EntitlementCheckCacheOptions struct
 pkg openrails, type EntitlementCheckCacheOptions struct, Disabled bool
@@ -257,7 +244,6 @@ pkg openrails/adapters/gin, func MountRoutes(*gin.Engine, []openrails.Route) err
 pkg openrails/adapters/gin, func PaymentRequest(*gin.Context) bool
 pkg openrails/adapters/gin, func RedactLog(gin.LogFormatter) gin.LogFormatter
 pkg openrails/adapters/http, func Mount(any, *openrails.Engine, openrails.Routes) error
-pkg openrails/adapters/smtpmail, func EmailSender(*smtp.Sender) openrails.EmailSender
 pkg openrails/billing, const AccessNone AccessLevel = "none"
 pkg openrails/billing, const AccessRead AccessLevel = "read"
 pkg openrails/billing, const AccessUpdate AccessLevel = "update"
@@ -334,7 +320,6 @@ pkg openrails/billing, const CheckoutSessionExpired CheckoutSessionStatus = "exp
 pkg openrails/billing, const CheckoutSessionOpen CheckoutSessionStatus = "open"
 pkg openrails/billing, const CheckoutSessionOriginCustomer CheckoutSessionOrigin = "customer"
 pkg openrails/billing, const CheckoutSessionOriginMerchant CheckoutSessionOrigin = "merchant"
-pkg openrails/billing, const CodeAlertEmailRequired ErrorCode = "alert_email_required"
 pkg openrails/billing, const CodeAlreadyOwned ErrorCode = "already_owned"
 pkg openrails/billing, const CodeApplicationRequired ErrorCode = "application_required"
 pkg openrails/billing, const CodeAsOfRequired ErrorCode = "as_of_required"
@@ -415,8 +400,6 @@ pkg openrails/billing, const CodeMerchantConfigReadOnly ErrorCode = "merchant_co
 pkg openrails/billing, const CodeMerchantMismatch ErrorCode = "merchant_mismatch"
 pkg openrails/billing, const CodeMerchantUnitUnsupported ErrorCode = "merchant_unit_unsupported"
 pkg openrails/billing, const CodeMerchantUnresolved ErrorCode = "merchant_unresolved"
-pkg openrails/billing, const CodeMessageSendFailed ErrorCode = "message_send_failed"
-pkg openrails/billing, const CodeMessageTemplateInvalid ErrorCode = "message_template_invalid"
 pkg openrails/billing, const CodeMeterInUse ErrorCode = "meter_in_use"
 pkg openrails/billing, const CodeMeterPriceConflict ErrorCode = "meter_price_conflict"
 pkg openrails/billing, const CodeMeterPriced ErrorCode = "meter_priced"
@@ -813,27 +796,6 @@ pkg openrails/billing, const MerchantPendingActionsManage Permission = "merchant
 pkg openrails/billing, const MerchantPendingActionsRead Permission = "merchant:pending-actions:read"
 pkg openrails/billing, const MerchantUsageManage Permission = "merchant:usage:manage"
 pkg openrails/billing, const MerchantUsageRead Permission = "merchant:usage:read"
-pkg openrails/billing, const MessageDataVersion untyped int = 2
-pkg openrails/billing, const MessageDisabled MessageStatus = "disabled"
-pkg openrails/billing, const MessageEmail MessageChannel = "email"
-pkg openrails/billing, const MessageEventMissing MessageError = "event_missing"
-pkg openrails/billing, const MessageEventUnreadable MessageError = "event_unreadable"
-pkg openrails/billing, const MessageFailed MessageStatus = "failed"
-pkg openrails/billing, const MessageInvalidRecipient MessageError = "invalid_recipient"
-pkg openrails/billing, const MessageNoContact MessageStatus = "no_contact"
-pkg openrails/billing, const MessageNoFromAddress MessageError = "no_from_address"
-pkg openrails/billing, const MessageNoSender MessageError = "no_sender"
-pkg openrails/billing, const MessageQueued MessageStatus = "queued"
-pkg openrails/billing, const MessageRateLimited MessageStatus = "rate_limited"
-pkg openrails/billing, const MessageReadOnly MessageStatus = "readonly"
-pkg openrails/billing, const MessageRefused MessageError = "refused"
-pkg openrails/billing, const MessageRenderFailed MessageError = "render_failed"
-pkg openrails/billing, const MessageSendFailed MessageError = "send_failed"
-pkg openrails/billing, const MessageSenderRefused MessageError = "sender_refused"
-pkg openrails/billing, const MessageSending MessageStatus = "sending"
-pkg openrails/billing, const MessageSent MessageStatus = "sent"
-pkg openrails/billing, const MessageTestEnvironment MessageStatus = "test_environment"
-pkg openrails/billing, const MessageUnavailable MessageError = "unavailable"
 pkg openrails/billing, const NetworkAmex CardNetwork = "amex"
 pkg openrails/billing, const NetworkDiners CardNetwork = "diners"
 pkg openrails/billing, const NetworkDiscover CardNetwork = "discover"
@@ -1077,7 +1039,6 @@ pkg openrails/billing, func ParseCheckoutSessionID(string) (CheckoutSessionID, e
 pkg openrails/billing, func ParseConsumptionID(string) (ConsumptionID, error)
 pkg openrails/billing, func ParseCreditGrantID(string) (CreditGrantID, error)
 pkg openrails/billing, func ParseCustomerID(string) (CustomerID, error)
-pkg openrails/billing, func ParseCustomerMessageID(string) (CustomerMessageID, error)
 pkg openrails/billing, func ParseDestructiveHoldID(string) (DestructiveHoldID, error)
 pkg openrails/billing, func ParseDisputeID(string) (DisputeID, error)
 pkg openrails/billing, func ParseFindingID(string) (FindingID, error)
@@ -1128,7 +1089,6 @@ pkg openrails/billing, method (*ConsumptionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CreateProductParams) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*CreditGrantID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CustomerID) UnmarshalText([]byte) error
-pkg openrails/billing, method (*CustomerMessageID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DestructiveHoldID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DisputeID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*FindingID) UnmarshalText([]byte) error
@@ -1194,10 +1154,6 @@ pkg openrails/billing, method (CustomerID) IsZero() bool
 pkg openrails/billing, method (CustomerID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (CustomerID) String() string
 pkg openrails/billing, method (CustomerID) UUID() uuid.UUID
-pkg openrails/billing, method (CustomerMessageID) IsZero() bool
-pkg openrails/billing, method (CustomerMessageID) MarshalText() ([]byte, error)
-pkg openrails/billing, method (CustomerMessageID) String() string
-pkg openrails/billing, method (CustomerMessageID) UUID() uuid.UUID
 pkg openrails/billing, method (DeclineCause) Outcome() AttemptOutcome
 pkg openrails/billing, method (DeclineReason) Failure() PaymentFailure
 pkg openrails/billing, method (DeclineReason) FraudSignal() bool
@@ -1845,10 +1801,6 @@ pkg openrails/billing, type CreateProviderReadParams struct, From *time.Time `js
 pkg openrails/billing, type CreateProviderReadParams struct, PSP PSPID `json:"psp"`
 pkg openrails/billing, type CreateProviderReadParams struct, Subscriptions []SubscriptionID `json:"subscriptions,omitempty"`
 pkg openrails/billing, type CreateProviderReadParams struct, To *time.Time `json:"to,omitempty"`
-pkg openrails/billing, type CreateTestMessageParams struct
-pkg openrails/billing, type CreateTestMessageParams struct, EventType string `json:"event_type"`
-pkg openrails/billing, type CreateTestMessageParams struct, Language string `json:"language"`
-pkg openrails/billing, type CreateTestMessageParams struct, Template *MessageTemplate `json:"template"`
 pkg openrails/billing, type CreditFundingSource string
 pkg openrails/billing, type CreditGrant struct
 pkg openrails/billing, type CreditGrant struct, Amount int64 `json:"amount,string"`
@@ -1949,22 +1901,6 @@ pkg openrails/billing, type CustomerListParams struct, IDs []CustomerID `form:"i
 pkg openrails/billing, type CustomerListParams struct, Members bool `form:"members"`
 pkg openrails/billing, type CustomerListParams struct, Search string `form:"search"`
 pkg openrails/billing, type CustomerListParams struct, embedded PageRequest
-pkg openrails/billing, type CustomerMessage struct
-pkg openrails/billing, type CustomerMessage struct, Attempts int `json:"attempts"`
-pkg openrails/billing, type CustomerMessage struct, Channel MessageChannel `json:"channel"`
-pkg openrails/billing, type CustomerMessage struct, CreatedAt time.Time `json:"created_at"`
-pkg openrails/billing, type CustomerMessage struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type CustomerMessage struct, EventID NotificationID `json:"event_id"`
-pkg openrails/billing, type CustomerMessage struct, EventType string `json:"event_type"`
-pkg openrails/billing, type CustomerMessage struct, ID CustomerMessageID `json:"id"`
-pkg openrails/billing, type CustomerMessage struct, LastError *MessageError `json:"last_error"`
-pkg openrails/billing, type CustomerMessage struct, Recipient *string `json:"recipient"`
-pkg openrails/billing, type CustomerMessage struct, SentAt *time.Time `json:"sent_at"`
-pkg openrails/billing, type CustomerMessage struct, Status MessageStatus `json:"status"`
-pkg openrails/billing, type CustomerMessage struct, UpdatedAt time.Time `json:"updated_at"`
-pkg openrails/billing, type CustomerMessageID [16]byte
-pkg openrails/billing, type CustomerMessageListParams struct
-pkg openrails/billing, type CustomerMessageListParams struct, embedded PageRequest
 pkg openrails/billing, type CustomerSettings struct
 pkg openrails/billing, type CustomerSettings struct, BillingPolicy *string `json:"billing_policy"`
 pkg openrails/billing, type CustomerSettings struct, CreditLimits []CreditLimit `json:"credit_limits"`
@@ -2827,92 +2763,10 @@ pkg openrails/billing, type MerchantSettings struct, ResumedAttemptsPerDay *int 
 pkg openrails/billing, type MerchantSettings struct, TrustTiers []TrustTier `json:"trust_tiers,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, UsageBilling *UsageBillingSettings `json:"usage_billing,omitempty"`
 pkg openrails/billing, type MerchantStatus string
-pkg openrails/billing, type MessageChannel string
-pkg openrails/billing, type MessageContent struct
-pkg openrails/billing, type MessageContent struct, HTML string
-pkg openrails/billing, type MessageContent struct, Subject string
-pkg openrails/billing, type MessageContent struct, Text string
-pkg openrails/billing, type MessageCustomer struct
-pkg openrails/billing, type MessageCustomer struct, ID string
-pkg openrails/billing, type MessageCustomer struct, Name string
-pkg openrails/billing, type MessageData struct
-pkg openrails/billing, type MessageData struct, Customer MessageCustomer
-pkg openrails/billing, type MessageData struct, Event MessageEvent
-pkg openrails/billing, type MessageData struct, EventType string
-pkg openrails/billing, type MessageData struct, Language string
-pkg openrails/billing, type MessageData struct, Links MessageLinks
-pkg openrails/billing, type MessageData struct, Merchant MessageMerchant
-pkg openrails/billing, type MessageData struct, Version int
-pkg openrails/billing, type MessageError string
-pkg openrails/billing, type MessageEvent struct
-pkg openrails/billing, type MessageEvent struct, AccessEnded bool
-pkg openrails/billing, type MessageEvent struct, Amount string
-pkg openrails/billing, type MessageEvent struct, AmountDue string
-pkg openrails/billing, type MessageEvent struct, AvailableAmount string
-pkg openrails/billing, type MessageEvent struct, CollectionMethod InvoiceCollectionMethod
-pkg openrails/billing, type MessageEvent struct, DowngradeApplied bool
-pkg openrails/billing, type MessageEvent struct, DueAt string
-pkg openrails/billing, type MessageEvent struct, EffectiveAt string
-pkg openrails/billing, type MessageEvent struct, EndedAt string
-pkg openrails/billing, type MessageEvent struct, FromProductName string
-pkg openrails/billing, type MessageEvent struct, InvoiceID string
-pkg openrails/billing, type MessageEvent struct, InvoiceNumber string
-pkg openrails/billing, type MessageEvent struct, LowBalanceAmount string
-pkg openrails/billing, type MessageEvent struct, NewAmount string
-pkg openrails/billing, type MessageEvent struct, NextAttemptAt string
-pkg openrails/billing, type MessageEvent struct, OccurredAt string
-pkg openrails/billing, type MessageEvent struct, OldAmount string
-pkg openrails/billing, type MessageEvent struct, OverdueAmount string
-pkg openrails/billing, type MessageEvent struct, OverdueInvoices string
-pkg openrails/billing, type MessageEvent struct, OverdueStartedAt string
-pkg openrails/billing, type MessageEvent struct, OwedAmount string
-pkg openrails/billing, type MessageEvent struct, PaymentID string
-pkg openrails/billing, type MessageEvent struct, PeriodEndsAt string
-pkg openrails/billing, type MessageEvent struct, PeriodStartsAt string
-pkg openrails/billing, type MessageEvent struct, ProductName string
-pkg openrails/billing, type MessageEvent struct, Quantity string
-pkg openrails/billing, type MessageEvent struct, Reason string
-pkg openrails/billing, type MessageEvent struct, RecoveryAction NotificationRecoveryAction
-pkg openrails/billing, type MessageEvent struct, RefundedPaymentID string
-pkg openrails/billing, type MessageEvent struct, RetryStatus NotificationRetryStatus
-pkg openrails/billing, type MessageEvent struct, SubscriptionID string
-pkg openrails/billing, type MessageEvent struct, ToProductName string
-pkg openrails/billing, type MessageEvent struct, Voided bool
 pkg openrails/billing, type MessageEventSettings struct
 pkg openrails/billing, type MessageEventSettings struct, Enabled *bool `json:"enabled,omitempty"`
-pkg openrails/billing, type MessageEventSettings struct, Templates map[string]MessageTemplate `json:"templates,omitempty"`
-pkg openrails/billing, type MessageLayout struct
-pkg openrails/billing, type MessageLayout struct, HTML string `json:"html,omitempty"`
-pkg openrails/billing, type MessageLayout struct, Text string `json:"text,omitempty"`
-pkg openrails/billing, type MessageLinks struct
-pkg openrails/billing, type MessageLinks struct, ManageBilling string
-pkg openrails/billing, type MessageLinks struct, Pay string
-pkg openrails/billing, type MessageLinks struct, Resubscribe string
-pkg openrails/billing, type MessageLinks struct, UpdatePaymentMethod string
-pkg openrails/billing, type MessageMerchant struct
-pkg openrails/billing, type MessageMerchant struct, BillingURL string
-pkg openrails/billing, type MessageMerchant struct, LogoURL string
-pkg openrails/billing, type MessageMerchant struct, Name string
-pkg openrails/billing, type MessageMerchant struct, PrivacyURL string
-pkg openrails/billing, type MessageMerchant struct, StatementDescriptor string
-pkg openrails/billing, type MessageMerchant struct, SubscribeURL string
-pkg openrails/billing, type MessageMerchant struct, SupportURL string
-pkg openrails/billing, type MessageMerchant struct, TermsURL string
-pkg openrails/billing, type MessagePreview struct
-pkg openrails/billing, type MessagePreview struct, EventType string `json:"event_type"`
-pkg openrails/billing, type MessagePreview struct, HTML *string `json:"html"`
-pkg openrails/billing, type MessagePreview struct, Language string `json:"language"`
-pkg openrails/billing, type MessagePreview struct, Subject string `json:"subject"`
-pkg openrails/billing, type MessagePreview struct, Text *string `json:"text"`
 pkg openrails/billing, type MessageSettings struct
-pkg openrails/billing, type MessageSettings struct, DefaultLanguage string `json:"default_language,omitempty"`
 pkg openrails/billing, type MessageSettings struct, Events map[string]MessageEventSettings `json:"events,omitempty"`
-pkg openrails/billing, type MessageSettings struct, Layouts map[string]MessageLayout `json:"layouts,omitempty"`
-pkg openrails/billing, type MessageStatus string
-pkg openrails/billing, type MessageTemplate struct
-pkg openrails/billing, type MessageTemplate struct, HTML string `json:"html,omitempty"`
-pkg openrails/billing, type MessageTemplate struct, Subject string `json:"subject"`
-pkg openrails/billing, type MessageTemplate struct, Text string `json:"text,omitempty"`
 pkg openrails/billing, type Meter struct
 pkg openrails/billing, type Meter struct, Aggregation catalog.Aggregation `json:"aggregation"`
 pkg openrails/billing, type Meter struct, BillingSupported bool `json:"billing_supported"`
@@ -3547,10 +3401,6 @@ pkg openrails/billing, type PreviewLine struct, ProductID ProductID `json:"produ
 pkg openrails/billing, type PreviewLine struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type PreviewLine struct, Refusal *LineRefusal `json:"refusal"`
 pkg openrails/billing, type PreviewLine struct, UnitAmount int64 `json:"unit_amount,string"`
-pkg openrails/billing, type PreviewMessageParams struct
-pkg openrails/billing, type PreviewMessageParams struct, EventType string `json:"event_type"`
-pkg openrails/billing, type PreviewMessageParams struct, Language string `json:"language"`
-pkg openrails/billing, type PreviewMessageParams struct, Template *MessageTemplate `json:"template"`
 pkg openrails/billing, type PreviewMyCheckoutSessionParams struct
 pkg openrails/billing, type PreviewMyCheckoutSessionParams struct, Cart bool `json:"cart,omitempty"`
 pkg openrails/billing, type PreviewMyCheckoutSessionParams struct, Lines []LineParams `json:"lines,omitempty"`
@@ -4269,9 +4119,6 @@ pkg openrails/billing, type TeamRole struct, Name string
 pkg openrails/billing, type TeamRole struct, Permissions []Permission
 pkg openrails/billing, type TeamRole struct, Team []string
 pkg openrails/billing, type TeamRole struct, Title string
-pkg openrails/billing, type TestMessage struct
-pkg openrails/billing, type TestMessage struct, Message MessagePreview `json:"message"`
-pkg openrails/billing, type TestMessage struct, Recipient string `json:"recipient"`
 pkg openrails/billing, type TrustLevel struct
 pkg openrails/billing, type TrustLevel struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type TrustLevel struct, TrustLevel string `json:"trust_level"`
