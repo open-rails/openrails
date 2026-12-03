@@ -51,14 +51,14 @@ export type OpenRailsErrorCode =
   | "event_cursor_expired"
   | "event_store_required"
   | "expected_count_mismatch"
-  | "finding_action_failed"
-  | "finding_not_actionable"
-  | "finding_requires_merchant_config"
   | "host_event_not_found"
   | "host_principal_invalid"
   | "idempotency_key_in_use"
   | "idempotency_key_required"
   | "idempotency_key_reused"
+  | "incident_action_failed"
+  | "incident_is_proposal"
+  | "incident_not_actionable"
   | "insufficient_credits"
   | "insufficient_funds"
   | "internal_error"
@@ -250,14 +250,14 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   event_cursor_expired: { status: 410, type: "invalid_request_error", meaning: "The event cursor is no longer retained; resynchronize current state." },
   event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off." },
   expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again." },
-  finding_action_failed: { status: 502, type: "api_error", meaning: "Running the finding's recommendation failed; the finding stays open with the error in its notes." },
-  finding_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The finding carries no recommendation to approve; ignore it or fix it out of band." },
-  finding_requires_merchant_config: { status: 409, type: "invalid_request_error", meaning: "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config." },
   host_event_not_found: { status: 404, type: "invalid_request_error", meaning: "The host event does not exist." },
   host_principal_invalid: { status: 401, type: "authentication_error", meaning: "The in-process host principal is bound to no merchant, or names an invalid invoker." },
   idempotency_key_in_use: { status: 409, type: "invalid_request_error", meaning: "The request first sent with this Idempotency-Key is still running; retry once it finishes." },
   idempotency_key_required: { status: 400, type: "invalid_request_error", meaning: "The operation needs an Idempotency-Key header." },
   idempotency_key_reused: { status: 422, type: "invalid_request_error", meaning: "The idempotency key already committed with different terms." },
+  incident_action_failed: { status: 502, type: "api_error", meaning: "Running the incident's recommendation failed; the incident stays open with the error as its reason." },
+  incident_is_proposal: { status: 409, type: "invalid_request_error", meaning: "The incident is a pull.* proposal: it is approved or dismissed as a proposal." },
+  incident_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The incident carries no recommendation to approve, or holds kept provider facts that only fixing their cause places; dismiss one with why." },
   insufficient_credits: { status: 402, type: "card_error", meaning: "The customer's credit balance does not cover the operation." },
   insufficient_funds: { status: 402, type: "card_error", meaning: "The payment instrument lacks funds." },
   internal_error: { status: 500, type: "api_error", meaning: "OpenRails failed; request_id identifies the failure in its logs." },

@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (206), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (202), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -193,10 +193,6 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/merchant/controls` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `MerchantControls` |  |
 | PATCH | `/v1/merchant/controls` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateMerchantControlsParams` | 200 `MerchantControls` | person |
 | GET | `/v1/merchant/changes` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<LogEntry>` |  |
-| GET | `/v1/merchant/alert-webhooks` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<AlertWebhook>` |  |
-| POST | `/v1/merchant/alert-webhooks` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateAlertWebhookParams` | 201 `AlertWebhook` | when `merchant_config_edits` |
-| DELETE | `/v1/merchant/alert-webhooks/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 204 — | when `merchant_config_edits` |
-| PATCH | `/v1/merchant/alert-webhooks/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateAlertWebhookParams` | 200 `AlertWebhook` | when `merchant_config_edits` |
 | GET | `/v1/merchant/billing-archive` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 200 `application/x-ndjson` |  |
 | POST | `/v1/merchant/billing-archive` | merchant | `merchant:config:manage`<br>`root:config:manage` | `application/x-ndjson` | 200 `BillingArchiveImport` |  |
 | POST | `/v1/merchant/billing-import` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DeclaredBilling` | 200 `BillingImportResult` |  |
@@ -215,19 +211,19 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/merchant/destructive-holds/{id}/clear` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` |  |
 | POST | `/v1/merchant/erasure-holds/{id}/clear` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
 | PUT | `/v1/merchant/dashboard` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetDashboardParams` | 200 `Dashboard` |  |
-| GET | `/v1/merchant/findings` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Finding>` |  |
-| GET | `/v1/merchant/findings/summary` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `FindingSummary` |  |
-| POST | `/v1/merchant/findings/acknowledge` | merchant | `merchant:config:manage`<br>`root:config:manage` | `AcknowledgeFindingsParams` | 200 `FindingResults` |  |
-| POST | `/v1/merchant/findings/snooze` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SnoozeFindingsParams` | 200 `FindingResults` |  |
-| GET | `/v1/merchant/findings/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `Finding` |  |
-| GET | `/v1/merchant/findings/{id}/subjects` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<FindingSubject>` |  |
+| GET | `/v1/merchant/incidents` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Incident>` |  |
+| GET | `/v1/merchant/incidents/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `Incident` |  |
+| GET | `/v1/merchant/incidents/{id}/items` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<IncidentItem>` |  |
+| POST | `/v1/merchant/incidents/{id}/acknowledge` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 200 `Incident` |  |
+| POST | `/v1/merchant/incidents/{id}/snooze` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SnoozeIncidentParams` | 200 `Incident` |  |
+| POST | `/v1/merchant/incidents/{id}/dismiss` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DismissIncidentParams` | 200 `Incident` |  |
+| POST | `/v1/merchant/incidents/{id}/resolve` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ResolveIncidentParams` | 200 `IncidentResolution` |  |
 | POST | `/v1/merchant/provider-intents/cancel` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CancelProviderIntentsParams` | 200 `ProviderIntentCancelResult` | person |
-| POST | `/v1/merchant/findings/{id}/resolve` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ResolveFindingParams` | 200 `FindingResolution` |  |
 | GET | `/v1/merchant/forecast` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `Forecast` |  |
 | GET | `/v1/merchant/pending-actions` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<PendingAction>` |  |
 | POST | `/v1/merchant/pending-actions/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `PendingActionDecisionParams` | 200 `PendingActionDecision` | person |
 | POST | `/v1/merchant/pending-actions/deny` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `PendingActionDecisionParams` | 200 `PendingActionDecision` | person |
-| GET | `/v1/merchant/pending-actions/proposals` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<Finding>` |  |
+| GET | `/v1/merchant/pending-actions/proposals` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<Incident>` |  |
 | POST | `/v1/merchant/pending-actions/proposals/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `ApproveProposalsParams` | 200 `ProposalResults` | person; `Idempotency-Key` |
 | POST | `/v1/merchant/pending-actions/proposals/dismiss` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `DismissProposalsParams` | 200 `ProposalResults` | person |
 

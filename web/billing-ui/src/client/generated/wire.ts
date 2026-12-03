@@ -16,10 +16,6 @@ export type AccountingSettings = {
   basis?: "accrual" | "cash"
 }
 
-export type AcknowledgeFindingsParams = {
-  ids?: string[]
-}
-
 export type AdminAccess = {
   admin: "none" | "read" | "update"
   catalog: "none" | "read" | "update"
@@ -69,16 +65,6 @@ export type AgreementSubscription = {
   billing_interval_hours: number | null
   billing_interval_months: number | null
   next_charge_at: string | null
-}
-
-export type AlertWebhook = {
-  id: string
-  name: string | null
-  destination_host: string
-  format: "discord" | "generic" | "slack"
-  enabled: boolean
-  created_at: string
-  updated_at: string
 }
 
 export type Application = {
@@ -522,13 +508,6 @@ export type Consumption = {
   reversed_at: string | null
 }
 
-export type CreateAlertWebhookParams = {
-  name?: string
-  url?: string
-  format?: "discord" | "generic" | "slack"
-  enabled?: boolean | null
-}
-
 export type CreateCheckoutSessionParams = {
   customer_id?: string
   lines?: LineParams[]
@@ -964,6 +943,11 @@ export type DestructiveHold = {
   ends_at: string | null
 }
 
+export type DismissIncidentParams = {
+  reason?: string
+  item?: string
+}
+
 export type DismissProposalsParams = {
   ids?: string[]
   notes?: string
@@ -1095,7 +1079,7 @@ export type EntitlementReplacement = {
 
 export type ErrorDetails = {
   type: "api_error" | "authentication_error" | "authorization_error" | "card_error" | "invalid_request_error" | "rate_limit_error"
-  code: "already_owned" | "application_required" | "as_of_required" | "authentication_required" | "authentication_unavailable" | "authorization_unavailable" | "billing_archive_integrity" | "billing_archive_invalid_artifact" | "billing_archive_merchant_mismatch" | "billing_archive_not_empty" | "billing_archive_platform_cards" | "billing_archive_unavailable" | "billing_archive_unsupported_state" | "billing_details_required" | "billing_policy_not_found" | "cancel_unsupported_on_rail" | "captcha_invalid" | "captcha_required" | "card_attempts_blocked" | "card_declined" | "card_not_saved" | "card_requires_https" | "catalog_benefit_overlap" | "catalog_revision_conflict" | "checkout_session_not_expirable" | "checkout_session_not_payable" | "consumption_not_found" | "credential_expired" | "credential_revoked" | "credit_grant_not_found" | "csrf_origin_denied" | "currency_unsupported" | "custodian_capture_unavailable" | "customer_action_required" | "customer_email_required" | "customer_issuer_mismatch" | "customer_not_found" | "customer_payment_unsupported" | "customer_session_required" | "customer_tenant_mismatch" | "dashboard_invalid" | "database_busy" | "default_payment_method_invalid" | "default_payment_method_required" | "destructive_actions_held" | "embed_origins_required" | "entitlement_required" | "event_cursor_expired" | "event_store_required" | "expected_count_mismatch" | "finding_action_failed" | "finding_not_actionable" | "finding_requires_merchant_config" | "host_event_not_found" | "host_principal_invalid" | "idempotency_key_in_use" | "idempotency_key_required" | "idempotency_key_reused" | "insufficient_credits" | "insufficient_funds" | "internal_error" | "invalid_cursor" | "invalid_customer_id" | "invalid_param" | "invalid_payment_method" | "invalid_psp_reference" | "invalid_query" | "invalid_request_body" | "invalid_settlement_status_request" | "invoice_action_not_allowed" | "invoice_has_recurring_line" | "invoice_not_payable" | "invoice_not_voidable" | "invoker_scoped_principal" | "limit_not_found" | "line_unavailable" | "merchant_config_read_only" | "merchant_mismatch" | "merchant_unit_unsupported" | "merchant_unresolved" | "meter_in_use" | "meter_price_conflict" | "meter_priced" | "method_not_allowed" | "metrics_query_invalid" | "pay_url_attempts_exhausted" | "pay_url_expired" | "pay_url_not_found" | "pay_url_unavailable" | "payment_duplicate_refused" | "payment_exceeds_due" | "payment_failed" | "payment_idempotency_conflict" | "payment_in_progress" | "payment_method_delete_failed" | "payment_method_delete_unsupported" | "payment_method_not_psp_vaulted" | "payment_method_not_usable" | "payment_method_psp_mismatch" | "payment_method_required" | "payment_method_same_vault" | "payment_method_stale" | "payment_method_update_failed" | "payment_method_update_unsupported" | "payment_not_found" | "payment_not_refundable" | "payment_not_retryable" | "payment_option_unavailable" | "payment_provider_rejected" | "permission_required" | "person_required" | "platform_vault_mixed_class" | "platform_vault_unavailable" | "price_change_currency_mismatch" | "price_change_target_archived" | "price_key_cadence_conflict" | "price_key_not_found" | "price_migration_in_progress" | "price_migration_not_found" | "price_not_found" | "price_not_sellable" | "product_in_use" | "product_not_found" | "product_tier_group_conflict" | "product_tier_group_in_use" | "provider_outcome_unknown" | "provider_price_unreadable" | "provider_writes_disabled" | "provider_writes_held" | "psp_claim_requires_proof" | "psp_credentials_rejected" | "psp_environment_refused" | "psp_exists" | "psp_import_in_progress" | "psp_key_taken" | "psp_last_active" | "psp_not_found" | "psp_probe_limited" | "purchase_review_resolved" | "quantity_not_allowed" | "rate_limit_exceeded" | "rebill_terms_committed" | "refund_failed" | "refund_rail_unavailable" | "refund_unsupported" | "request_body_too_large" | "resource_access_denied" | "resource_conflict" | "resource_not_found" | "revision_mismatch" | "route_not_found" | "running_charge_not_found" | "scheduled_change_exists" | "service_credential_customer_scope_denied" | "service_unavailable" | "solana_rpc_unavailable" | "solana_transaction_refused" | "step_up_required" | "step_up_unavailable" | "stored_credential_required" | "subscription_change_already_scheduled" | "subscription_change_cadence_unsupported" | "subscription_change_credit_exceeds_price" | "subscription_change_cycle_unknown" | "subscription_change_idempotency_conflict" | "subscription_change_idempotency_key_required" | "subscription_change_in_flight" | "subscription_change_period_unknown" | "subscription_change_provider_conflict" | "subscription_change_refused" | "subscription_change_renewal_due" | "subscription_change_requires_linked_plan" | "subscription_change_target_inactive" | "subscription_change_unsupported_on_rail" | "subscription_not_active" | "subscription_not_found" | "subscription_paid_through" | "subscription_resumable" | "too_many_buckets" | "total_changed" | "trust_tier_pending" | "unknown_field" | "unsupported_media_type" | "usage_events_expired" | "usage_meter_invalid" | "usage_meter_not_found" | "usage_not_priced" | "usage_out_of_order" | "usage_stream_not_found" | "webhook_account_mismatch" | "webhook_invalid"
+  code: "already_owned" | "application_required" | "as_of_required" | "authentication_required" | "authentication_unavailable" | "authorization_unavailable" | "billing_archive_integrity" | "billing_archive_invalid_artifact" | "billing_archive_merchant_mismatch" | "billing_archive_not_empty" | "billing_archive_platform_cards" | "billing_archive_unavailable" | "billing_archive_unsupported_state" | "billing_details_required" | "billing_policy_not_found" | "cancel_unsupported_on_rail" | "captcha_invalid" | "captcha_required" | "card_attempts_blocked" | "card_declined" | "card_not_saved" | "card_requires_https" | "catalog_benefit_overlap" | "catalog_revision_conflict" | "checkout_session_not_expirable" | "checkout_session_not_payable" | "consumption_not_found" | "credential_expired" | "credential_revoked" | "credit_grant_not_found" | "csrf_origin_denied" | "currency_unsupported" | "custodian_capture_unavailable" | "customer_action_required" | "customer_email_required" | "customer_issuer_mismatch" | "customer_not_found" | "customer_payment_unsupported" | "customer_session_required" | "customer_tenant_mismatch" | "dashboard_invalid" | "database_busy" | "default_payment_method_invalid" | "default_payment_method_required" | "destructive_actions_held" | "embed_origins_required" | "entitlement_required" | "event_cursor_expired" | "event_store_required" | "expected_count_mismatch" | "host_event_not_found" | "host_principal_invalid" | "idempotency_key_in_use" | "idempotency_key_required" | "idempotency_key_reused" | "incident_action_failed" | "incident_is_proposal" | "incident_not_actionable" | "insufficient_credits" | "insufficient_funds" | "internal_error" | "invalid_cursor" | "invalid_customer_id" | "invalid_param" | "invalid_payment_method" | "invalid_psp_reference" | "invalid_query" | "invalid_request_body" | "invalid_settlement_status_request" | "invoice_action_not_allowed" | "invoice_has_recurring_line" | "invoice_not_payable" | "invoice_not_voidable" | "invoker_scoped_principal" | "limit_not_found" | "line_unavailable" | "merchant_config_read_only" | "merchant_mismatch" | "merchant_unit_unsupported" | "merchant_unresolved" | "meter_in_use" | "meter_price_conflict" | "meter_priced" | "method_not_allowed" | "metrics_query_invalid" | "pay_url_attempts_exhausted" | "pay_url_expired" | "pay_url_not_found" | "pay_url_unavailable" | "payment_duplicate_refused" | "payment_exceeds_due" | "payment_failed" | "payment_idempotency_conflict" | "payment_in_progress" | "payment_method_delete_failed" | "payment_method_delete_unsupported" | "payment_method_not_psp_vaulted" | "payment_method_not_usable" | "payment_method_psp_mismatch" | "payment_method_required" | "payment_method_same_vault" | "payment_method_stale" | "payment_method_update_failed" | "payment_method_update_unsupported" | "payment_not_found" | "payment_not_refundable" | "payment_not_retryable" | "payment_option_unavailable" | "payment_provider_rejected" | "permission_required" | "person_required" | "platform_vault_mixed_class" | "platform_vault_unavailable" | "price_change_currency_mismatch" | "price_change_target_archived" | "price_key_cadence_conflict" | "price_key_not_found" | "price_migration_in_progress" | "price_migration_not_found" | "price_not_found" | "price_not_sellable" | "product_in_use" | "product_not_found" | "product_tier_group_conflict" | "product_tier_group_in_use" | "provider_outcome_unknown" | "provider_price_unreadable" | "provider_writes_disabled" | "provider_writes_held" | "psp_claim_requires_proof" | "psp_credentials_rejected" | "psp_environment_refused" | "psp_exists" | "psp_import_in_progress" | "psp_key_taken" | "psp_last_active" | "psp_not_found" | "psp_probe_limited" | "purchase_review_resolved" | "quantity_not_allowed" | "rate_limit_exceeded" | "rebill_terms_committed" | "refund_failed" | "refund_rail_unavailable" | "refund_unsupported" | "request_body_too_large" | "resource_access_denied" | "resource_conflict" | "resource_not_found" | "revision_mismatch" | "route_not_found" | "running_charge_not_found" | "scheduled_change_exists" | "service_credential_customer_scope_denied" | "service_unavailable" | "solana_rpc_unavailable" | "solana_transaction_refused" | "step_up_required" | "step_up_unavailable" | "stored_credential_required" | "subscription_change_already_scheduled" | "subscription_change_cadence_unsupported" | "subscription_change_credit_exceeds_price" | "subscription_change_cycle_unknown" | "subscription_change_idempotency_conflict" | "subscription_change_idempotency_key_required" | "subscription_change_in_flight" | "subscription_change_period_unknown" | "subscription_change_provider_conflict" | "subscription_change_refused" | "subscription_change_renewal_due" | "subscription_change_requires_linked_plan" | "subscription_change_target_inactive" | "subscription_change_unsupported_on_rail" | "subscription_not_active" | "subscription_not_found" | "subscription_paid_through" | "subscription_resumable" | "too_many_buckets" | "total_changed" | "trust_tier_pending" | "unknown_field" | "unsupported_media_type" | "usage_events_expired" | "usage_meter_invalid" | "usage_meter_not_found" | "usage_not_priced" | "usage_out_of_order" | "usage_stream_not_found" | "webhook_account_mismatch" | "webhook_invalid"
   message: string
   request_id?: string
   param?: string
@@ -1126,82 +1110,6 @@ export type EventPage = {
 export type EventSubject = {
   type: string
   id: string
-}
-
-export type Finding = {
-  id: string
-  finding_type: string
-  label: string
-  class: "info" | "issue" | "proposal"
-  provider: string | null
-  psp_id: string | null
-  cause_key: string
-  subject_key: string
-  severity: string
-  status: string
-  subject_count: number
-  episode: number
-  opened_at: string
-  notified_at: string | null
-  acknowledged_at: string | null
-  acknowledged_by: string | null
-  snoozed_until: string | null
-  recommended_action: string | null
-  evidence: Record<string, unknown> | null
-  recommendation: FindingRecommendation | null
-  last_seen_at: string
-  resolved_at: string | null
-  resolution: string | null
-  resolved_by: string | null
-  operator_notes: string | null
-  source: "pull" | "verification" | null
-  import_id: string | null
-  change: FindingChange | null
-  approval_run_id: string | null
-  created_at: string
-  updated_at: string
-}
-
-export type FindingChange = {
-  kind: "adopt_subscription" | "cancel_provider_schedule" | "cancel_subscription" | "collect_skipped_renewal" | "correct_subscription" | "create_subscription" | "record_charge" | "record_refund" | "refund_charge_after_cancel" | "revoke_access" | "update_card"
-  subject: ChangeSubject
-  customer_id: string | null
-  from: Record<string, unknown> | null
-  to: Record<string, unknown> | null
-  effects: ChangeEffects
-  basis: ChangeBasis
-  observed_at: string
-  evidence: ChangeEvidence
-}
-
-export type FindingRecommendation = {
-  action: string
-  params: Record<string, unknown> | null
-  alternatives: FindingRecommendation[]
-}
-
-export type FindingResolution = {
-  finding: Finding
-  execution: Record<string, unknown> | null
-}
-
-export type FindingResults = {
-  findings: Finding[]
-}
-
-export type FindingSubject = {
-  subject_key: string
-  evidence: Record<string, unknown> | null
-  first_seen_at: string
-  last_seen_at: string
-  cleared_at: string | null
-  dismissed_at: string | null
-  dismissed_by: string | null
-}
-
-export type FindingSummary = {
-  needs_attention: number
-  urgent: number
 }
 
 export type FixedPriceTerms = {
@@ -1266,6 +1174,62 @@ export type Health = {
 export type HeldEntitlements = {
   keys: string[]
   truncated: boolean
+}
+
+export type Incident = {
+  id: string
+  deployment: boolean
+  type: string
+  label: string
+  fix: string
+  provider: string | null
+  psp_id: string | null
+  subject: string
+  severity: string
+  state: "dismissed" | "open" | "resolved"
+  needs_person: boolean
+  item_key: string
+  open_items: number
+  items_dropped: number
+  episode: number
+  opened_at: string
+  last_seen_at: string
+  acknowledged_at: string | null
+  acknowledged_by: string | null
+  snoozed_until: string | null
+  action: string | null
+  evidence: Record<string, unknown> | null
+  recommendation: IncidentRecommendation | null
+  resolved_at: string | null
+  resolved_by: string | null
+  reason: string | null
+  source: "pull" | "verification" | null
+  import_id: string | null
+  change: ProposalChange | null
+  approval_run_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type IncidentItem = {
+  key: string
+  body: Record<string, unknown> | null
+  first_seen_at: string
+  last_seen_at: string
+  cleared_at: string | null
+  dismissed_at: string | null
+  dismissed_by: string | null
+}
+
+export type IncidentRecommendation = {
+  action: string
+  params: Record<string, unknown> | null
+  alternatives: IncidentRecommendation[]
+}
+
+export type IncidentResolution = {
+  incident: Incident
+  execution: Record<string, unknown> | null
 }
 
 export type Invoice = {
@@ -1491,7 +1455,6 @@ export type MerchantConfigurationState = {
   usage_billing?: UsageBillingSettings
   profile?: MerchantProfile
   billing_period_boundary?: string
-  alert_email?: string
   reprice_notice_window_days?: number
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"
   fraud_warning_refund?: "record" | "refund"
@@ -2288,15 +2251,27 @@ export type ProductSummary = {
   archived: boolean
 }
 
+export type ProposalChange = {
+  kind: "adopt_subscription" | "cancel_provider_schedule" | "cancel_subscription" | "collect_skipped_renewal" | "correct_subscription" | "create_subscription" | "record_charge" | "record_refund" | "refund_charge_after_cancel" | "revoke_access" | "update_card"
+  subject: ChangeSubject
+  customer_id: string | null
+  from: Record<string, unknown> | null
+  to: Record<string, unknown> | null
+  effects: ChangeEffects
+  basis: ChangeBasis
+  observed_at: string
+  evidence: ChangeEvidence
+}
+
 export type ProposalError = {
-  code: "already_owned" | "application_required" | "as_of_required" | "authentication_required" | "authentication_unavailable" | "authorization_unavailable" | "billing_archive_integrity" | "billing_archive_invalid_artifact" | "billing_archive_merchant_mismatch" | "billing_archive_not_empty" | "billing_archive_platform_cards" | "billing_archive_unavailable" | "billing_archive_unsupported_state" | "billing_details_required" | "billing_policy_not_found" | "cancel_unsupported_on_rail" | "captcha_invalid" | "captcha_required" | "card_attempts_blocked" | "card_declined" | "card_not_saved" | "card_requires_https" | "catalog_benefit_overlap" | "catalog_revision_conflict" | "checkout_session_not_expirable" | "checkout_session_not_payable" | "consumption_not_found" | "credential_expired" | "credential_revoked" | "credit_grant_not_found" | "csrf_origin_denied" | "currency_unsupported" | "custodian_capture_unavailable" | "customer_action_required" | "customer_email_required" | "customer_issuer_mismatch" | "customer_not_found" | "customer_payment_unsupported" | "customer_session_required" | "customer_tenant_mismatch" | "dashboard_invalid" | "database_busy" | "default_payment_method_invalid" | "default_payment_method_required" | "destructive_actions_held" | "embed_origins_required" | "entitlement_required" | "event_cursor_expired" | "event_store_required" | "expected_count_mismatch" | "finding_action_failed" | "finding_not_actionable" | "finding_requires_merchant_config" | "host_event_not_found" | "host_principal_invalid" | "idempotency_key_in_use" | "idempotency_key_required" | "idempotency_key_reused" | "insufficient_credits" | "insufficient_funds" | "internal_error" | "invalid_cursor" | "invalid_customer_id" | "invalid_param" | "invalid_payment_method" | "invalid_psp_reference" | "invalid_query" | "invalid_request_body" | "invalid_settlement_status_request" | "invoice_action_not_allowed" | "invoice_has_recurring_line" | "invoice_not_payable" | "invoice_not_voidable" | "invoker_scoped_principal" | "limit_not_found" | "line_unavailable" | "merchant_config_read_only" | "merchant_mismatch" | "merchant_unit_unsupported" | "merchant_unresolved" | "meter_in_use" | "meter_price_conflict" | "meter_priced" | "method_not_allowed" | "metrics_query_invalid" | "pay_url_attempts_exhausted" | "pay_url_expired" | "pay_url_not_found" | "pay_url_unavailable" | "payment_duplicate_refused" | "payment_exceeds_due" | "payment_failed" | "payment_idempotency_conflict" | "payment_in_progress" | "payment_method_delete_failed" | "payment_method_delete_unsupported" | "payment_method_not_psp_vaulted" | "payment_method_not_usable" | "payment_method_psp_mismatch" | "payment_method_required" | "payment_method_same_vault" | "payment_method_stale" | "payment_method_update_failed" | "payment_method_update_unsupported" | "payment_not_found" | "payment_not_refundable" | "payment_not_retryable" | "payment_option_unavailable" | "payment_provider_rejected" | "permission_required" | "person_required" | "platform_vault_mixed_class" | "platform_vault_unavailable" | "price_change_currency_mismatch" | "price_change_target_archived" | "price_key_cadence_conflict" | "price_key_not_found" | "price_migration_in_progress" | "price_migration_not_found" | "price_not_found" | "price_not_sellable" | "product_in_use" | "product_not_found" | "product_tier_group_conflict" | "product_tier_group_in_use" | "provider_outcome_unknown" | "provider_price_unreadable" | "provider_writes_disabled" | "provider_writes_held" | "psp_claim_requires_proof" | "psp_credentials_rejected" | "psp_environment_refused" | "psp_exists" | "psp_import_in_progress" | "psp_key_taken" | "psp_last_active" | "psp_not_found" | "psp_probe_limited" | "purchase_review_resolved" | "quantity_not_allowed" | "rate_limit_exceeded" | "rebill_terms_committed" | "refund_failed" | "refund_rail_unavailable" | "refund_unsupported" | "request_body_too_large" | "resource_access_denied" | "resource_conflict" | "resource_not_found" | "revision_mismatch" | "route_not_found" | "running_charge_not_found" | "scheduled_change_exists" | "service_credential_customer_scope_denied" | "service_unavailable" | "solana_rpc_unavailable" | "solana_transaction_refused" | "step_up_required" | "step_up_unavailable" | "stored_credential_required" | "subscription_change_already_scheduled" | "subscription_change_cadence_unsupported" | "subscription_change_credit_exceeds_price" | "subscription_change_cycle_unknown" | "subscription_change_idempotency_conflict" | "subscription_change_idempotency_key_required" | "subscription_change_in_flight" | "subscription_change_period_unknown" | "subscription_change_provider_conflict" | "subscription_change_refused" | "subscription_change_renewal_due" | "subscription_change_requires_linked_plan" | "subscription_change_target_inactive" | "subscription_change_unsupported_on_rail" | "subscription_not_active" | "subscription_not_found" | "subscription_paid_through" | "subscription_resumable" | "too_many_buckets" | "total_changed" | "trust_tier_pending" | "unknown_field" | "unsupported_media_type" | "usage_events_expired" | "usage_meter_invalid" | "usage_meter_not_found" | "usage_not_priced" | "usage_out_of_order" | "usage_stream_not_found" | "webhook_account_mismatch" | "webhook_invalid"
+  code: "already_owned" | "application_required" | "as_of_required" | "authentication_required" | "authentication_unavailable" | "authorization_unavailable" | "billing_archive_integrity" | "billing_archive_invalid_artifact" | "billing_archive_merchant_mismatch" | "billing_archive_not_empty" | "billing_archive_platform_cards" | "billing_archive_unavailable" | "billing_archive_unsupported_state" | "billing_details_required" | "billing_policy_not_found" | "cancel_unsupported_on_rail" | "captcha_invalid" | "captcha_required" | "card_attempts_blocked" | "card_declined" | "card_not_saved" | "card_requires_https" | "catalog_benefit_overlap" | "catalog_revision_conflict" | "checkout_session_not_expirable" | "checkout_session_not_payable" | "consumption_not_found" | "credential_expired" | "credential_revoked" | "credit_grant_not_found" | "csrf_origin_denied" | "currency_unsupported" | "custodian_capture_unavailable" | "customer_action_required" | "customer_email_required" | "customer_issuer_mismatch" | "customer_not_found" | "customer_payment_unsupported" | "customer_session_required" | "customer_tenant_mismatch" | "dashboard_invalid" | "database_busy" | "default_payment_method_invalid" | "default_payment_method_required" | "destructive_actions_held" | "embed_origins_required" | "entitlement_required" | "event_cursor_expired" | "event_store_required" | "expected_count_mismatch" | "host_event_not_found" | "host_principal_invalid" | "idempotency_key_in_use" | "idempotency_key_required" | "idempotency_key_reused" | "incident_action_failed" | "incident_is_proposal" | "incident_not_actionable" | "insufficient_credits" | "insufficient_funds" | "internal_error" | "invalid_cursor" | "invalid_customer_id" | "invalid_param" | "invalid_payment_method" | "invalid_psp_reference" | "invalid_query" | "invalid_request_body" | "invalid_settlement_status_request" | "invoice_action_not_allowed" | "invoice_has_recurring_line" | "invoice_not_payable" | "invoice_not_voidable" | "invoker_scoped_principal" | "limit_not_found" | "line_unavailable" | "merchant_config_read_only" | "merchant_mismatch" | "merchant_unit_unsupported" | "merchant_unresolved" | "meter_in_use" | "meter_price_conflict" | "meter_priced" | "method_not_allowed" | "metrics_query_invalid" | "pay_url_attempts_exhausted" | "pay_url_expired" | "pay_url_not_found" | "pay_url_unavailable" | "payment_duplicate_refused" | "payment_exceeds_due" | "payment_failed" | "payment_idempotency_conflict" | "payment_in_progress" | "payment_method_delete_failed" | "payment_method_delete_unsupported" | "payment_method_not_psp_vaulted" | "payment_method_not_usable" | "payment_method_psp_mismatch" | "payment_method_required" | "payment_method_same_vault" | "payment_method_stale" | "payment_method_update_failed" | "payment_method_update_unsupported" | "payment_not_found" | "payment_not_refundable" | "payment_not_retryable" | "payment_option_unavailable" | "payment_provider_rejected" | "permission_required" | "person_required" | "platform_vault_mixed_class" | "platform_vault_unavailable" | "price_change_currency_mismatch" | "price_change_target_archived" | "price_key_cadence_conflict" | "price_key_not_found" | "price_migration_in_progress" | "price_migration_not_found" | "price_not_found" | "price_not_sellable" | "product_in_use" | "product_not_found" | "product_tier_group_conflict" | "product_tier_group_in_use" | "provider_outcome_unknown" | "provider_price_unreadable" | "provider_writes_disabled" | "provider_writes_held" | "psp_claim_requires_proof" | "psp_credentials_rejected" | "psp_environment_refused" | "psp_exists" | "psp_import_in_progress" | "psp_key_taken" | "psp_last_active" | "psp_not_found" | "psp_probe_limited" | "purchase_review_resolved" | "quantity_not_allowed" | "rate_limit_exceeded" | "rebill_terms_committed" | "refund_failed" | "refund_rail_unavailable" | "refund_unsupported" | "request_body_too_large" | "resource_access_denied" | "resource_conflict" | "resource_not_found" | "revision_mismatch" | "route_not_found" | "running_charge_not_found" | "scheduled_change_exists" | "service_credential_customer_scope_denied" | "service_unavailable" | "solana_rpc_unavailable" | "solana_transaction_refused" | "step_up_required" | "step_up_unavailable" | "stored_credential_required" | "subscription_change_already_scheduled" | "subscription_change_cadence_unsupported" | "subscription_change_credit_exceeds_price" | "subscription_change_cycle_unknown" | "subscription_change_idempotency_conflict" | "subscription_change_idempotency_key_required" | "subscription_change_in_flight" | "subscription_change_period_unknown" | "subscription_change_provider_conflict" | "subscription_change_refused" | "subscription_change_renewal_due" | "subscription_change_requires_linked_plan" | "subscription_change_target_inactive" | "subscription_change_unsupported_on_rail" | "subscription_not_active" | "subscription_not_found" | "subscription_paid_through" | "subscription_resumable" | "too_many_buckets" | "total_changed" | "trust_tier_pending" | "unknown_field" | "unsupported_media_type" | "usage_events_expired" | "usage_meter_invalid" | "usage_meter_not_found" | "usage_not_priced" | "usage_out_of_order" | "usage_stream_not_found" | "webhook_account_mismatch" | "webhook_invalid"
   message: string
 }
 
 export type ProposalResult = {
   id: string
   outcome: "already_resolved" | "approved" | "dismissed" | "failed" | "foreign" | "held" | "superseded"
-  finding: Finding | null
+  incident: Incident | null
   execution: Record<string, unknown> | null
   error: ProposalError | null
 }
@@ -2313,7 +2288,7 @@ export type ProviderCatalogPrice = {
   retired: boolean
   terms: ProviderCatalogTerms | null
   price: string | null
-  finding: string | null
+  incident: string | null
   waiting: number
 }
 
@@ -2480,10 +2455,10 @@ export type ResetCustomerLimitParams = {
   reason?: string
 }
 
-export type ResolveFindingParams = {
-  outcome?: "approve" | "dismiss" | "resolve"
-  subject_key?: string
-  notes?: string
+export type ResolveIncidentParams = {
+  reason?: string
+  item?: string
+  approve?: boolean
   override_params?: unknown
 }
 
@@ -2631,8 +2606,7 @@ export type SharedCardSubscription = {
   started_at: string | null
 }
 
-export type SnoozeFindingsParams = {
-  ids?: string[]
+export type SnoozeIncidentParams = {
   until?: string | null
 }
 
@@ -2929,13 +2903,6 @@ export type TrustTierRequirement = {
   days_since_first_payment?: number
 }
 
-export type UpdateAlertWebhookParams = {
-  name?: string | null
-  url?: string | null
-  format?: "discord" | "generic" | "slack" | null
-  enabled?: boolean | null
-}
-
 export type UpdateCustomerParams = {
   usage_billing?: UsageBillingAccountUpdate[]
   credit_limits?: CreditLimit[]
@@ -2951,7 +2918,6 @@ export type UpdateMerchantConfigurationParams = {
   usage_billing?: UsageBillingSettings
   profile?: MerchantProfile
   billing_period_boundary?: string
-  alert_email?: string
   reprice_notice_window_days?: number
   provider_refund_access?: "keep" | "revoke_on_any" | "revoke_on_full"
   fraud_warning_refund?: "record" | "refund"

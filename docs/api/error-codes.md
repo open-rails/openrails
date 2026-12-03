@@ -56,14 +56,14 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `event_cursor_expired` | 410 | `invalid_request_error` | The event cursor is no longer retained; resynchronize current state. |
 | `event_store_required` | 409 | `invalid_request_error` | The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off. |
 | `expected_count_mismatch` | 409 | `invalid_request_error` | A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again. |
-| `finding_action_failed` | 502 | `api_error` | Running the finding's recommendation failed; the finding stays open with the error in its notes. |
-| `finding_not_actionable` | 422 | `invalid_request_error` | The finding carries no recommendation to approve; ignore it or fix it out of band. |
-| `finding_requires_merchant_config` | 409 | `invalid_request_error` | The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config. |
 | `host_event_not_found` | 404 | `invalid_request_error` | The host event does not exist. |
 | `host_principal_invalid` | 401 | `authentication_error` | The in-process host principal is bound to no merchant, or names an invalid invoker. |
 | `idempotency_key_in_use` | 409 | `invalid_request_error` | The request first sent with this Idempotency-Key is still running; retry once it finishes. |
 | `idempotency_key_required` | 400 | `invalid_request_error` | The operation needs an Idempotency-Key header. |
 | `idempotency_key_reused` | 422 | `invalid_request_error` | The idempotency key already committed with different terms. |
+| `incident_action_failed` | 502 | `api_error` | Running the incident's recommendation failed; the incident stays open with the error as its reason. |
+| `incident_is_proposal` | 409 | `invalid_request_error` | The incident is a pull.* proposal: it is approved or dismissed as a proposal. |
+| `incident_not_actionable` | 422 | `invalid_request_error` | The incident carries no recommendation to approve, or holds kept provider facts that only fixing their cause places; dismiss one with why. |
 | `insufficient_credits` | 402 | `card_error` | The customer's credit balance does not cover the operation. |
 | `insufficient_funds` | 402 | `card_error` | The payment instrument lacks funds. |
 | `internal_error` | 500 | `api_error` | OpenRails failed; request_id identifies the failure in its logs. |
