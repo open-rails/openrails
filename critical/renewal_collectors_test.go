@@ -32,7 +32,7 @@ func dunnedOnce(t *testing.T, a *authorityWorld, id billing.SubscriptionID) *bil
 
 func TestRenewalCollectors(t *testing.T) {
 	t.Run("OR-J16-S215/a-renewal-invoice-paid-while-its-retry-is-with-stripe-or-retried-while-paid-is-charged-once", func(t *testing.T) {
-		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.clock.Advance(-15 * 24 * time.Hour) })
+		a, p, sub := purchasedMembershipWith(t, 7*24)
 		enableLifecycleMaintenance(t, a)
 		fleet := startFleet(t, a.world)
 		const week = 7 * 24 * time.Hour
@@ -50,7 +50,7 @@ func TestRenewalCollectors(t *testing.T) {
 		declined := func(due time.Time) (billing.Invoice, time.Time) {
 			t.Helper()
 			p.core.SetDecline("4242", "insufficient_funds")
-			a.clock.Advance(due.Sub(a.clock.Now()))
+			a.clock.advanceTo(due)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			current := dunnedOnce(t, a, sub.ID)
 			p.core.SetDecline("4242", "")
@@ -95,7 +95,7 @@ func TestRenewalCollectors(t *testing.T) {
 		require.Equal(t, "canceled", p.core.PaymentIntent(rebills.Items[0].TransactionID)["status"], "a declined renewal's PaymentIntent is canceled before its decline counts: nothing can succeed on it later")
 		before := paymentIntentCreates(p)
 		first, release := parked()
-		a.clock.Advance(retry.Sub(a.clock.Now()))
+		a.clock.advanceTo(retry)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		arrive(first, "the retry")
 		status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "pay-during-retry")
@@ -125,7 +125,7 @@ func TestRenewalCollectors(t *testing.T) {
 			answered <- status
 		}()
 		arrive(first, "the customer's payment")
-		a.clock.Advance(retry.Sub(a.clock.Now()))
+		a.clock.advanceTo(retry)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, before+1, paymentIntentCreates(p), "the retry sends nothing while the customer's payment is unresolved")
 		release()
@@ -150,7 +150,7 @@ func TestRenewalCollectors(t *testing.T) {
 		const week = 7 * 24 * time.Hour
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "202")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := passlessFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		dunned := dunnedOnce(t, a, sub.ID)
@@ -162,7 +162,7 @@ func TestRenewalCollectors(t *testing.T) {
 			OrderDescription: declined.OrderDescription, Amount: declined.Amount, Currency: declined.Currency})
 		p.core.SetDecline("4242", "")
 		sent := len(p.core.Attempts())
-		a.clock.Advance(dunned.Dunning.NextRetryAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*dunned.Dunning.NextRetryAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		renewed := subscriptionState(t, a, sub.ID, "active")
 		require.Nil(t, renewed.Dunning, "the case is closed")
