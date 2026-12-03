@@ -67,7 +67,6 @@ var exceptions = []exception{
 	{"untyped-const", "catalog.BalanceLimit", "the built-in limit key; limit keys are strings"},
 	{"untyped-const", "server.ConsoleClientID", "an OAuth client_id, an identifier like the host-chosen keys"},
 	{"untyped-const", "billing.PlatformCustodian", "a value of a PSP's custodian, whose other values are custodian keys"},
-	{"untyped-const", "adapters/fiber.RouteNamePrefix", "a prefix of Fiber's string route names"},
 	{"untyped-const", "openrailstest/nmimock.InsufficientFunds", "NMI's response code, a string on NMI's wire"},
 	{"enum-field", "billing.ChangeEvidence.Read", "how a provider record was read, not a billing.Read"},
 	{"enum-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects and vocabulary"},

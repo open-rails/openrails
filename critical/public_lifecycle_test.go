@@ -13,10 +13,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
-	openrailsfiber "github.com/open-rails/openrails/adapters/fiber"
 	openrailsgin "github.com/open-rails/openrails/adapters/gin"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
@@ -169,7 +167,7 @@ func TestPublicLifecycle(t *testing.T) {
 		missing.Auth = nil
 		bad := selection
 		bad.Prefix = "/billing/../escape"
-		for _, name := range []string{"http", "gin", "fiber"} {
+		for _, name := range []string{"http", "gin"} {
 			t.Run(name, func(t *testing.T) {
 				var request func(*http.Request) (*http.Response, error)
 				switch name {
@@ -196,15 +194,6 @@ func TestPublicLifecycle(t *testing.T) {
 						r.URL.Scheme = "http"
 						r.URL.Host = strings.TrimPrefix(server.URL, "http://")
 						return server.Client().Do(r)
-					}
-				case "fiber":
-					require.Error(t, openrailsfiber.Mount(fiber.New(), a.engine, missing))
-					require.Error(t, openrailsfiber.Mount(fiber.New(), a.engine, bad))
-					app := fiber.New(fiber.Config{CaseSensitive: true, StrictRouting: true})
-					require.NoError(t, openrailsfiber.Mount(app, a.engine, selection))
-					t.Cleanup(func() { require.NoError(t, app.Shutdown()) })
-					request = func(r *http.Request) (*http.Response, error) {
-						return app.Test(r, fiber.TestConfig{Timeout: 10 * time.Second})
 					}
 				}
 				for _, sample := range []struct {

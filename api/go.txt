@@ -251,8 +251,6 @@ pkg openrails, type UsageOutbox interface, Put(context.Context, []billing.Outbox
 pkg openrails, var ErrUnavailable error
 pkg openrails/adapters/authkit, func BindMerchant(context.Context, *pgxpool.Pool, billing.DatabaseConfig, *authkit.Client, billing.MerchantBinding) error
 pkg openrails/adapters/authkit, func MerchantGroups(*authkit.Client) billing.MerchantGroupReader
-pkg openrails/adapters/fiber, const RouteNamePrefix untyped string = "openrails."
-pkg openrails/adapters/fiber, func Mount(*fiber.App, *openrails.Engine, openrails.Routes) error
 pkg openrails/adapters/gin, func CheckoutOrigin(string, http.Handler) (gin.HandlerFunc, error)
 pkg openrails/adapters/gin, func Mount(*gin.Engine, *openrails.Engine, openrails.Routes) error
 pkg openrails/adapters/gin, func MountRoutes(*gin.Engine, []openrails.Route) error

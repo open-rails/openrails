@@ -212,10 +212,10 @@ type Route struct {
 }
 
 // Routes returns the HTTP surface selection selects, with paths for the
-// host's root router (adapters/http, adapters/gin and adapters/fiber mount
-// them): the API under selection.Prefix and the admin console at its own path.
-// It fails when the engine lacks what a selected group needs, before anything
-// mounts. A standalone server's engine refuses: mount server.Routes.
+// host's root router (adapters/http and adapters/gin mount them): the API
+// under selection.Prefix and the admin console at its own path. It fails
+// when the engine lacks what a selected group needs, before anything mounts.
+// A standalone server's engine refuses: mount server.Routes.
 func (e *Engine) Routes(selection Routes) ([]Route, error) {
 	routes, err := e.engine.Routes(engineRoutes(selection))
 	if err != nil {

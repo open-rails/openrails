@@ -281,7 +281,7 @@ if err != nil {
 ```
 
 Mount on the root router so the adapter applies `Prefix` once: `adapters/http`
-(`net/http`, Chi), `adapters/gin` and `adapters/fiber` each have `Mount`.
+(`net/http`, Chi) and `adapters/gin` each have `Mount`.
 `Engine.Routes(selection)` returns the same routes as `[]Route` (method, path,
 handler) for any other router; `openrailsgin.MountRoutes` mounts such a list.
 
