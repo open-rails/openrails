@@ -62,6 +62,7 @@ func (s *MoneyService) ListUsageMeters(ctx context.Context, page billing.PageReq
 	if err != nil {
 		return out, err
 	}
+	var meters []billing.Meter
 	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		rows, err := gen.New(s.db.Qx(ctx)).ListUsageMetersWithCatalog(ctx, gen.ListUsageMetersWithCatalogParams{
 			MerchantID: tenant.UUID(), AfterKey: after, FetchLimit: pagination.Fetch(limit),
@@ -69,7 +70,7 @@ func (s *MoneyService) ListUsageMeters(ctx context.Context, page billing.PageReq
 		if err != nil {
 			return fmt.Errorf("list usage meters: %w", err)
 		}
-		meters := make([]billing.Meter, 0, len(rows))
+		meters = make([]billing.Meter, 0, len(rows))
 		for _, row := range rows {
 			meter, err := usageMeterFromListRow(row)
 			if err != nil {
@@ -77,13 +78,16 @@ func (s *MoneyService) ListUsageMeters(ctx context.Context, page billing.PageReq
 			}
 			meters = append(meters, meter)
 		}
-		if err := s.meterActivity(ctx, meters); err != nil {
-			return err
-		}
-		out = pagination.Cut(meters, limit, func(m billing.Meter) any { return meterKeyPosition{Key: m.Key} })
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	out = pagination.Cut(meters, limit, func(m billing.Meter) any { return meterKeyPosition{Key: m.Key} })
+	if err := s.meterActivity(ctx, out.Items); err != nil {
+		return billing.ListPage[billing.Meter]{}, err
+	}
+	return out, nil
 }
 
 // GetUsageMeter returns one meter and its optional default rate card.
@@ -111,17 +115,17 @@ func (s *MoneyService) GetUsageMeter(ctx context.Context, meterKey string) (*bil
 			}
 			return queryErr
 		}
-		if meter, queryErr = usageMeterFromGetRow(row); queryErr != nil {
-			return queryErr
-		}
-		one := []billing.Meter{meter}
-		queryErr = s.meterActivity(ctx, one)
-		meter = one[0]
+		meter, queryErr = usageMeterFromGetRow(row)
 		return queryErr
 	})
 	if err != nil {
 		return nil, err
 	}
+	one := []billing.Meter{meter}
+	if err := s.meterActivity(ctx, one); err != nil {
+		return nil, err
+	}
+	meter = one[0]
 	return &meter, nil
 }
 
