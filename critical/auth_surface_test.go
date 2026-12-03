@@ -250,11 +250,16 @@ func TestStandaloneAuthSurface(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, status, "%v: %s", private, raw)
 			require.Contains(t, string(raw), "invalid_remote_application")
 		}
-		repeated := `{"issuer": "https://app.critical.invalid", "jwks_uri": "https://app.critical.invalid/jwks.json", "Jwks_Uri": "https://10.0.0.5/jwks.json"}`
-		status, _, raw := w.exchange(t, http.MethodPost, path, w.AliceToken, []byte(repeated), map[string]string{"Content-Type": "application/json"})
-		require.Equal(t, http.StatusBadRequest, status, string(raw))
-		require.Contains(t, string(raw), "invalid_remote_application")
-		status, raw = w.request(t, http.MethodPost, path, w.AliceToken, map[string]any{"issuer": "https://app.critical.invalid", "jwks_uri": "https://app.critical.invalid/jwks.json"})
+		for _, repeated := range []string{
+			`{"issuer": "https://app.critical.invalid", "jwks_uri": "https://app.critical.invalid/jwks.json", "Jwks_Uri": "https://10.0.0.5/jwks.json"}`,
+			// A repeated null leaves AuthKit's string as it was.
+			`{"issuer": "https://app.critical.invalid", "jwks_uri": "https://10.0.0.5/jwks.json", "jwks_uri": null}`,
+		} {
+			status, _, raw := w.exchange(t, http.MethodPost, path, w.AliceToken, []byte(repeated), map[string]string{"Content-Type": "application/json"})
+			require.Equal(t, http.StatusBadRequest, status, "%s: %s", repeated, raw)
+			require.Contains(t, string(raw), "invalid_remote_application")
+		}
+		status, raw := w.request(t, http.MethodPost, path, w.AliceToken, map[string]any{"issuer": "https://app.critical.invalid", "jwks_uri": "https://app.critical.invalid/jwks.json"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var app struct{ ID string }
 		require.NoError(t, json.Unmarshal(raw, &app))
