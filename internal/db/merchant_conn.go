@@ -39,8 +39,9 @@ type merchantScope struct {
 // WithMerchantConn scopes Qx and Gen to the context's merchant: each
 // statement, and each transaction begun on the pool, sets the merchant GUC
 // locally. Queries still carry their merchant predicate. Slow work between
-// queries holds no connection or transaction open. release is a no-op kept
-// for callers that scope work around it.
+// queries holds no connection or transaction open. A new scope loads the
+// merchant's configuration first. release is a no-op kept for callers that
+// scope work around it.
 func (d *DB) WithMerchantConn(ctx context.Context) (context.Context, func(), error) {
 	if d == nil || (d.pool == nil && d.pgtx == nil) {
 		return ctx, func() {}, fmt.Errorf("db: WithMerchantConn on nil DB")
@@ -60,6 +61,7 @@ func (d *DB) WithMerchantConn(ctx context.Context) (context.Context, func(), err
 	if id.IsZero() {
 		return ctx, func() {}, fmt.Errorf("db: WithMerchantConn requires a merchant in context")
 	}
+	d.river.loadMerchantConfig(ctx, id)
 	scope := &merchantScope{pool: d.pool, tenantID: id.String(), schema: d.rw.schema()}
 	return context.WithValue(ctx, merchantScopeKey{}, scope), func() {}, nil
 }
