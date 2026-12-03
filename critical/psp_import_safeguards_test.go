@@ -101,10 +101,16 @@ func TestPSPImportSafeguards(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status)
 		require.Equal(t, billing.CodeInvalidParam, code)
 
-		// A provider record twenty years old starts the history ten years back.
-		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
+		// A start just inside ten calendar years is read as asked, never moved.
+		asked := iw.clock.Now().AddDate(-10, 0, 0).Add(time.Hour).Truncate(time.Second)
+		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &asked})
 		require.NotNil(t, imp.HistorySince)
-		floor := iw.clock.Now().Add(-10 * 365 * 24 * time.Hour)
+		require.True(t, asked.Equal(*imp.HistorySince), "history starts where asked: %s, not %s", asked, *imp.HistorySince)
+
+		// A provider record twenty years old starts the history ten years back.
+		imp = iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
+		require.NotNil(t, imp.HistorySince)
+		floor := iw.clock.Now().AddDate(-10, 0, 0)
 		require.WithinDuration(t, floor, *imp.HistorySince, time.Hour, "history starts at the ten-year limit, not at %s", started)
 	})
 

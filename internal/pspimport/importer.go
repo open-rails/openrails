@@ -161,8 +161,8 @@ func (im *Importer) Create(ctx context.Context, p billing.CreatePSPImportParams)
 	var since *time.Time
 	if p.HistorySince != nil {
 		t := p.HistorySince.UTC()
-		if t.Before(im.now().Add(-maxHistory)) {
-			return nil, apperr.Invalidf("history_since is at most %d years before now", maxHistory/(365*24*time.Hour)).WithParam("history_since")
+		if t.Before(historyFloor(im.now())) {
+			return nil, apperr.Invalidf("history_since is at most %d years before now", maxHistoryYears).WithParam("history_since")
 		}
 		since = &t
 	}
