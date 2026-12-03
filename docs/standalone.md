@@ -721,7 +721,8 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 On SIGTERM the server fails readiness at once, keeps serving for 5 seconds,
 then stops within 20 seconds; give it a grace period of at least 25 seconds
 (Kubernetes' default is 30). `run-server --no-workers` serves but never becomes ready;
-`run-worker` has no listener.
+`run-worker` has no listener. The image's health check is for `run-server`: disable it
+for a `run-worker` container (`docker run --no-healthcheck`, or Compose `healthcheck: {disable: true}`).
 
 Healthy is a near-empty `openrails intents`, no open incidents and no overrunning
 or discarded jobs. [River jobs](river-jobs.md) lists every job kind, what queues
@@ -1110,7 +1111,7 @@ ingress:
 
 | Value | Meaning |
 |---|---|
-| `replicaCount` | 1. More need Redis (`config.redis`) and `secrets.authKeys`: an ephemeral signing key is per pod |
+| `replicaCount` | 1. More need Redis (`config.redis`) and `secrets.authKeys`: an ephemeral signing key is per pod. The chart refuses more than one unless Redis is configured: `config.redis` (`redis: {}` is enough when `REDIS_URL` comes from `secrets.files`), `secrets.env.REDIS_URL` or a `REDIS_URL` in `env` |
 | `image` | `repository`, `tag` (default the chart's `vX.Y.Z`; required to render a checkout, whose appVersion is `latest`), `digest` (pins over the tag), `pullPolicy` |
 | `imagePullSecrets` | for a private registry |
 | `args` | the command, `[run-server]`; the chart appends `--config=/etc/openrails/config.yaml` |
