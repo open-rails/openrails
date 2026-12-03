@@ -22,7 +22,7 @@ import (
 
 func TestUsageContracts(t *testing.T) {
 	t.Run("OR-J24-S01/replay-retains-one-immutable-rated-event", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		stream := newStream()
@@ -51,8 +51,7 @@ func TestUsageContracts(t *testing.T) {
 		}
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
-		// The month's usage posts once, after the month ends, with what it was
-		// for.
+		// The month's usage posts once, at the month's end, on its invoice.
 		fleet := startFleet(t, w)
 		used := w.clock.Now()
 		nextMonth(w)
@@ -64,7 +63,7 @@ func TestUsageContracts(t *testing.T) {
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -200, deductions[0].Amount)
-		require.Equal(t, []billing.UsageReceiptLine{{MeterKey: "compute", Requests: 1, Quantity: 2, Amount: 200}}, periodless(t, used, deductions[0].Usage.Lines))
+		require.Equal(t, []meteredLine{{meter: "compute", quantity: 2, amount: 200}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted month posts nothing again")
 	})

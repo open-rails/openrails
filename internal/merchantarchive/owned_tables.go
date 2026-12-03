@@ -59,8 +59,6 @@ var ownedTables = []string{
 	"subscription_changes",
 	"stored_card_checks",
 	"subscriptions",
-	"usage_card_prints",
-	"usage_receipts",
 	"usage_totals",
 	"webhook_events",
 	"webhook_health_daily",

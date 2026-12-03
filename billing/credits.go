@@ -195,11 +195,11 @@ type BalanceTransaction struct {
 	Resource      *string                `json:"resource"`
 	Source        string                 `json:"source"`
 	SourceID      string                 `json:"source_id"`
-	// Usage is the usage receipt a posting's movement took: its usage per
-	// period and meter, and its running charges. Every leg of one posting
-	// carries it; null on other movements.
-	Usage     *UsageReceipt `json:"usage"`
-	CreatedAt time.Time     `json:"created_at"`
+	// InvoiceID is the invoice the movement pays or bills: every leg of a
+	// usage posting names its usage invoice, whose lines list the usage and
+	// running charges it took. Null on other movements.
+	InvoiceID *InvoiceID `json:"invoice_id"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // BalanceTransactionListParams selects a customer's movements in one currency,

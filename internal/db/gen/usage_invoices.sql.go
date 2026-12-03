@@ -12,6 +12,214 @@ import (
 	"github.com/google/uuid"
 )
 
+const addUsageChargeLine = `-- name: AddUsageChargeLine :exec
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
+    running_charge_id, period_starts_at, period_ends_at, created_at)
+VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
+    $5::text, $6::bigint, $6::bigint, 'running_charge',
+    $7::uuid, $8::timestamptz, $9::timestamptz, $10::timestamptz)
+ON CONFLICT (merchant_id, invoice_id, running_charge_id) WHERE running_charge_id IS NOT NULL DO UPDATE SET
+    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
+    period_ends_at = GREATEST(l.period_ends_at, EXCLUDED.period_ends_at)
+`
+
+type AddUsageChargeLineParams struct {
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	InvoiceID       uuid.UUID
+	CustomerID      uuid.UUID
+	Description     string
+	Amount          int64
+	RunningChargeID uuid.UUID
+	StartsAt        time.Time
+	EndsAt          time.Time
+	Now             time.Time
+}
+
+// What a posting took of one running charge, added to the draft's line for it
+// (described by the charge's reference), which then runs through ends_at.
+func (q *Queries) AddUsageChargeLine(ctx context.Context, arg AddUsageChargeLineParams) error {
+	_, err := q.db.Exec(ctx, addUsageChargeLine,
+		arg.MerchantID,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.Description,
+		arg.Amount,
+		arg.RunningChargeID,
+		arg.StartsAt,
+		arg.EndsAt,
+		arg.Now,
+	)
+	return err
+}
+
+const addUsageChargebackLine = `-- name: AddUsageChargebackLine :exec
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
+    'chargeback', $5::bigint, $5::bigint, 'chargeback', $6::timestamptz)
+ON CONFLICT (merchant_id, invoice_id) WHERE source = 'chargeback' DO UPDATE SET
+    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount
+`
+
+type AddUsageChargebackLineParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	InvoiceID  uuid.UUID
+	CustomerID uuid.UUID
+	Amount     int64
+	Now        time.Time
+}
+
+// Owed a chargeback reopened, added to the draft's chargeback line.
+func (q *Queries) AddUsageChargebackLine(ctx context.Context, arg AddUsageChargebackLineParams) error {
+	_, err := q.db.Exec(ctx, addUsageChargebackLine,
+		arg.MerchantID,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.Amount,
+		arg.Now,
+	)
+	return err
+}
+
+const addUsageDraftAmounts = `-- name: AddUsageDraftAmounts :one
+UPDATE billing.invoices
+SET total = total + $1::bigint,
+    amount_paid = amount_paid + $1::bigint - $2::bigint,
+    updated_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND id = $5::uuid AND origin = 'usage' AND status = 'draft'
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key
+`
+
+type AddUsageDraftAmountsParams struct {
+	Total      int64
+	Due        int64
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A posting's change to the draft: its total moves by what the posting took
+// net, and what it still has due by the owed the posting accrued less what
+// a fall took back.
+func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmountsParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, addUsageDraftAmounts,
+		arg.Total,
+		arg.Due,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.OperationID,
+		&i.PaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+	)
+	return i, err
+}
+
+const addUsageMeteredLine = `-- name: AddUsageMeteredLine :exec
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
+    price_id, cell, period_starts_at, period_ends_at, metered_quantity, forgiven, created_at)
+VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
+    $5::text, $6::bigint, $6::bigint, $5::text,
+    $7::uuid, $8::text, $9::timestamptz, $10::timestamptz,
+    $11::bigint, $12::bigint, $13::timestamptz)
+ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
+    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
+    metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, forgiven = l.forgiven + EXCLUDED.forgiven
+`
+
+type AddUsageMeteredLineParams struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	InvoiceID      uuid.UUID
+	CustomerID     uuid.UUID
+	Source         string
+	Amount         int64
+	PriceID        uuid.UUID
+	Cell           *string
+	PeriodStartsAt time.Time
+	PeriodEndsAt   time.Time
+	Quantity       int64
+	Forgiven       int64
+	Now            time.Time
+}
+
+// What a posting took of one meter cell under one price version in a pricing
+// period, added to the draft's line for it.
+func (q *Queries) AddUsageMeteredLine(ctx context.Context, arg AddUsageMeteredLineParams) error {
+	_, err := q.db.Exec(ctx, addUsageMeteredLine,
+		arg.MerchantID,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.Source,
+		arg.Amount,
+		arg.PriceID,
+		arg.Cell,
+		arg.PeriodStartsAt,
+		arg.PeriodEndsAt,
+		arg.Quantity,
+		arg.Forgiven,
+		arg.Now,
+	)
+	return err
+}
+
 const completeUsageInvoice = `-- name: CompleteUsageInvoice :execrows
 UPDATE billing.invoices
 SET status = 'paid', payment_status = 'succeeded', number = $1::bigint,
@@ -63,125 +271,44 @@ func (q *Queries) CountInvoiceCollections(ctx context.Context, arg CountInvoiceC
 	return column_1, err
 }
 
-const createUsageInvoice = `-- name: CreateUsageInvoice :exec
+const createUsageDraft = `-- name: CreateUsageDraft :exec
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid, number,
-    period_starts_at, period_ends_at, due_at, completed_at, collection_method, po_number, memo, tax, billing_contacts,
-    dunning_declines, dunning_transient_declines, next_collection_attempt_at, owed_through_at, created_at, updated_at
+    merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid,
+    period_starts_at, period_ends_at, due_at, collection_method, tax, billing_contacts,
+    dunning_declines, dunning_transient_declines, created_at, updated_at
 ) VALUES (
-    $1::uuid, $2::uuid, $3::uuid, 'usage',
-    CASE WHEN $4::bigint IS NULL THEN 'open' ELSE 'paid' END,
-    CASE WHEN $4::bigint IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END,
-    $5::text, $6::bigint, $7::bigint, $4::bigint,
-    $8::timestamptz, $9::timestamptz, $10::timestamptz,
-    CASE WHEN $4::bigint IS NULL THEN NULL ELSE $11::timestamptz END,
-    $12::text, $13::text, $14::text, $15::jsonb, $16::jsonb,
-    0, 0, CASE WHEN $4::bigint IS NULL AND $12::text = 'charge_automatically' THEN $10::timestamptz END,
-    $17::timestamptz, $11::timestamptz, $11::timestamptz
+    $1::uuid, $2::uuid, $3::uuid, 'usage', 'draft', 'requires_payment_method',
+    $4::text, 0, 0, $5::timestamptz, $6::timestamptz,
+    $6::timestamptz, $7::text, '{}'::jsonb, '[]'::jsonb,
+    0, 0, $8::timestamptz, $8::timestamptz
 )
 `
 
-type CreateUsageInvoiceParams struct {
+type CreateUsageDraftParams struct {
 	MerchantID       uuid.UUID
 	ID               uuid.UUID
 	CustomerID       uuid.UUID
-	Number           *int64
 	Currency         string
-	Total            int64
-	AmountPaid       int64
 	PeriodStartsAt   time.Time
 	PeriodEndsAt     time.Time
-	DueAt            time.Time
-	Now              time.Time
 	CollectionMethod string
-	PoNumber         *string
-	Memo             *string
-	Tax              []byte
-	BillingContacts  []byte
-	OwedThroughAt    time.Time
+	Now              time.Time
 }
 
-// An open usage invoice, first charged at its due date when it is collected
-// automatically; one a funded balance already paid in full is created
-// complete, numbered. owed_through_at is its cutoff.
-func (q *Queries) CreateUsageInvoice(ctx context.Context, arg CreateUsageInvoiceParams) error {
-	_, err := q.db.Exec(ctx, createUsageInvoice,
+// A period's usage invoice, a draft until it is issued: nothing due, nothing
+// collected. due_at is its period's end until then.
+func (q *Queries) CreateUsageDraft(ctx context.Context, arg CreateUsageDraftParams) error {
+	_, err := q.db.Exec(ctx, createUsageDraft,
 		arg.MerchantID,
 		arg.ID,
 		arg.CustomerID,
-		arg.Number,
 		arg.Currency,
-		arg.Total,
-		arg.AmountPaid,
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
-		arg.DueAt,
-		arg.Now,
 		arg.CollectionMethod,
-		arg.PoNumber,
-		arg.Memo,
-		arg.Tax,
-		arg.BillingContacts,
-		arg.OwedThroughAt,
-	)
-	return err
-}
-
-const createUsageInvoiceLine = `-- name: CreateUsageInvoiceLine :exec
-INSERT INTO billing.invoice_lines (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
-VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::int,
-        $6::text, $7::bigint, $7::bigint, $6::text, $8::timestamptz)
-`
-
-type CreateUsageInvoiceLineParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	InvoiceID  uuid.UUID
-	CustomerID uuid.UUID
-	Position   int32
-	Source     string
-	Amount     int64
-	Now        time.Time
-}
-
-func (q *Queries) CreateUsageInvoiceLine(ctx context.Context, arg CreateUsageInvoiceLineParams) error {
-	_, err := q.db.Exec(ctx, createUsageInvoiceLine,
-		arg.MerchantID,
-		arg.ID,
-		arg.InvoiceID,
-		arg.CustomerID,
-		arg.Position,
-		arg.Source,
-		arg.Amount,
 		arg.Now,
 	)
 	return err
-}
-
-const earliestPendingOwed = `-- name: EarliestPendingOwed :one
-SELECT x.occurred_at FROM billing.balance_transactions x
-WHERE x.merchant_id = $1::uuid AND x.customer_id = $2::uuid AND x.currency = $3::text
-  AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
-  AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-      WHERE i.merchant_id = $1::uuid AND i.customer_id = $2::uuid AND i.currency = $3::text
-        AND i.origin = 'usage')
-ORDER BY x.occurred_at
-LIMIT 1
-`
-
-type EarliestPendingOwedParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// When the customer's owed in the currency that no usage invoice bills yet
-// first occurred; none for none.
-func (q *Queries) EarliestPendingOwed(ctx context.Context, arg EarliestPendingOwedParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, earliestPendingOwed, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var occurred_at time.Time
-	err := row.Scan(&occurred_at)
-	return occurred_at, err
 }
 
 const endUsageCollection = `-- name: EndUsageCollection :execrows
@@ -217,6 +344,31 @@ func (q *Queries) EndUsageCollection(ctx context.Context, arg EndUsageCollection
 	return result.RowsAffected(), nil
 }
 
+const extendUsageDraft = `-- name: ExtendUsageDraft :exec
+UPDATE billing.invoices
+SET period_ends_at = $1::timestamptz, due_at = $1::timestamptz, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage' AND status = 'draft'
+`
+
+type ExtendUsageDraftParams struct {
+	PeriodEndsAt time.Time
+	Now          time.Time
+	MerchantID   uuid.UUID
+	ID           uuid.UUID
+}
+
+// A draft whose due is below the minimum invoice carries into the next
+// period.
+func (q *Queries) ExtendUsageDraft(ctx context.Context, arg ExtendUsageDraftParams) error {
+	_, err := q.db.Exec(ctx, extendUsageDraft,
+		arg.PeriodEndsAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	return err
+}
+
 const followUsageCollectionMethod = `-- name: FollowUsageCollectionMethod :execrows
 UPDATE billing.invoices
 SET collection_method = $1::text,
@@ -227,6 +379,7 @@ SET collection_method = $1::text,
 WHERE merchant_id = $3::uuid AND customer_id = $4::uuid
   AND origin = 'usage' AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
   AND amount_paid < total AND collection_method <> $1::text
+  AND currency = ANY($5::text[])
 `
 
 type FollowUsageCollectionMethodParams struct {
@@ -234,6 +387,7 @@ type FollowUsageCollectionMethodParams struct {
 	Now              time.Time
 	MerchantID       uuid.UUID
 	CustomerID       uuid.UUID
+	Currencies       []string
 }
 
 // The customer's invoice profile changed how its usage invoices are
@@ -241,13 +395,15 @@ type FollowUsageCollectionMethodParams struct {
 // issued. Charged automatically, one is due at its due date, now or what
 // network advice allows, whichever is latest; sent, nothing is charged and its
 // schedule stops, the counts kept as evidence. Uncollectible ones need the
-// merchant, and live collections belong to their verifier.
+// merchant, and live collections belong to their verifier; one in a currency
+// the merchant's usage terms do not cover is never charged, so stays sent.
 func (q *Queries) FollowUsageCollectionMethod(ctx context.Context, arg FollowUsageCollectionMethodParams) (int64, error) {
 	result, err := q.db.Exec(ctx, followUsageCollectionMethod,
 		arg.CollectionMethod,
 		arg.Now,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.Currencies,
 	)
 	if err != nil {
 		return 0, err
@@ -306,7 +462,7 @@ func (q *Queries) GetInvoicePayment(ctx context.Context, arg GetInvoicePaymentPa
 }
 
 const getPaymentOwedPayment = `-- name: GetPaymentOwedPayment :one
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid AND type = 'owed_payment'
 ORDER BY created_at, id
 LIMIT 1
@@ -337,7 +493,6 @@ func (q *Queries) GetPaymentOwedPayment(ctx context.Context, arg GetPaymentOwedP
 		&i.SourceID,
 		&i.Invoker,
 		&i.Resource,
-		&i.PeriodStartsAt,
 		&i.OccurredAt,
 		&i.CreatedAt,
 	)
@@ -346,9 +501,9 @@ func (q *Queries) GetPaymentOwedPayment(ctx context.Context, arg GetPaymentOwedP
 
 const getUsageInvoiceOfWindow = `-- name: GetUsageInvoiceOfWindow :one
 
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND origin = 'usage'
-  AND currency = $3::text
+  AND currency = $3::text AND status <> 'draft'
   AND period_ends_at = $4::timestamptz AND period_starts_at <= $5::timestamptz
 ORDER BY period_starts_at DESC
 LIMIT 1
@@ -362,11 +517,13 @@ type GetUsageInvoiceOfWindowParams struct {
 	WindowStartsAt time.Time
 }
 
-// Usage invoices (invoices.origin = 'usage'): owed charges billed in arrears for
-// a period. An invoice bills the customer's owed transactions in its currency
-// stored after the previous one's cutoff (owed_through_at), through its own.
+// Usage invoices (invoices.origin = 'usage'): a period's usage and running
+// charges, one invoice per customer, currency and period. A draft fills as
+// postings take usage and is issued at its period's end (or early: a
+// threshold, a chargeback, an agreement's end, a close); the balance
+// movements of each posting name it.
 // The usage invoice a close of the window [window_starts_at, period_ends_at)
-// made: it ends with the window and starts no later, where its charges began.
+// issued: it ends with the window and starts no later.
 func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoiceOfWindowParams) (BillingInvoice, error) {
 	row := q.db.QueryRow(ctx, getUsageInvoiceOfWindow,
 		arg.MerchantID,
@@ -425,7 +582,6 @@ func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoi
 		&i.SubscriptionBillKind,
 		&i.Embedded,
 		&i.CheckoutSessionID,
-		&i.OwedThroughAt,
 		&i.SourceKind,
 		&i.SourceKey,
 	)
@@ -491,31 +647,6 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 	return items, nil
 }
 
-const hasPendingReopenedOwed = `-- name: HasPendingReopenedOwed :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.balance_transactions x
-    WHERE x.merchant_id = $1::uuid AND x.customer_id = $2::uuid AND x.currency = $3::text
-      AND x.type = 'owed_reopened' AND x.owed > 0
-      AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-          WHERE i.merchant_id = $1::uuid AND i.customer_id = $2::uuid AND i.currency = $3::text
-            AND i.origin = 'usage')
-)::boolean AS reopened
-`
-
-type HasPendingReopenedOwedParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// Whether owed a chargeback reopened waits for a usage invoice.
-func (q *Queries) HasPendingReopenedOwed(ctx context.Context, arg HasPendingReopenedOwedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasPendingReopenedOwed, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var reopened bool
-	err := row.Scan(&reopened)
-	return reopened, err
-}
-
 const insertInvoicePayment = `-- name: InsertInvoicePayment :exec
 INSERT INTO billing.payments (
     id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
@@ -562,6 +693,130 @@ func (q *Queries) InsertInvoicePayment(ctx context.Context, arg InsertInvoicePay
 		arg.TokenType,
 	)
 	return err
+}
+
+const issueUsageInvoice = `-- name: IssueUsageInvoice :one
+UPDATE billing.invoices
+SET status = CASE WHEN $1::bigint IS NULL THEN 'open' ELSE 'paid' END,
+    payment_status = CASE WHEN $1::bigint IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END,
+    number = $1::bigint,
+    completed_at = CASE WHEN $1::bigint IS NULL THEN NULL ELSE $2::timestamptz END,
+    period_ends_at = $3::timestamptz, due_at = $4::timestamptz,
+    collection_method = $5::text, po_number = $6::text, memo = $7::text,
+    tax = $8::jsonb, billing_contacts = $9::jsonb,
+    next_collection_attempt_at = CASE WHEN $1::bigint IS NULL AND $5::text = 'charge_automatically'
+        THEN $4::timestamptz END,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $10::uuid AND id = $11::uuid AND origin = 'usage' AND status = 'draft'
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key
+`
+
+type IssueUsageInvoiceParams struct {
+	Number           *int64
+	Now              time.Time
+	PeriodEndsAt     time.Time
+	DueAt            time.Time
+	CollectionMethod string
+	PoNumber         *string
+	Memo             *string
+	Tax              []byte
+	BillingContacts  []byte
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
+}
+
+// Issues a draft at the end of its period (period_ends_at): open with what it
+// has due, first charged at its due date when collected automatically; or
+// paid, numbered, when the balance paid it all.
+func (q *Queries) IssueUsageInvoice(ctx context.Context, arg IssueUsageInvoiceParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, issueUsageInvoice,
+		arg.Number,
+		arg.Now,
+		arg.PeriodEndsAt,
+		arg.DueAt,
+		arg.CollectionMethod,
+		arg.PoNumber,
+		arg.Memo,
+		arg.Tax,
+		arg.BillingContacts,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.OperationID,
+		&i.PaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+	)
+	return i, err
+}
+
+const latestIssuedUsageInvoiceEnd = `-- name: LatestIssuedUsageInvoiceEnd :one
+SELECT COALESCE(max(period_ends_at), '-infinity'::timestamptz)::timestamptz AS period_end FROM billing.invoices
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
+  AND origin = 'usage' AND status <> 'draft'
+`
+
+type LatestIssuedUsageInvoiceEndParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// Where the customer's issued usage invoices in the currency end: the next
+// draft starts no earlier, and owed is never dated before it.
+func (q *Queries) LatestIssuedUsageInvoiceEnd(ctx context.Context, arg LatestIssuedUsageInvoiceEndParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, latestIssuedUsageInvoiceEnd, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var period_end time.Time
+	err := row.Scan(&period_end)
+	return period_end, err
 }
 
 const listDueUsageCollections = `-- name: ListDueUsageCollections :many
@@ -620,6 +875,66 @@ func (q *Queries) ListDueUsageCollections(ctx context.Context, arg ListDueUsageC
 			&i.CustomerID,
 			&i.Origin,
 			&i.NextCollectionAttemptAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listForgivenUsageLines = `-- name: ListForgivenUsageLines :many
+SELECT l.customer_id, i.currency, i.period_ends_at::timestamptz AS period_ends_at,
+       p.meter_key::text AS meter_key, COALESCE(NULLIF(m.event_type, ''), m.key)::text AS event_type, l.cell, l.forgiven::bigint AS forgiven
+FROM billing.invoices i
+JOIN billing.invoice_lines l ON l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+JOIN billing.prices p ON p.merchant_id = l.merchant_id AND p.id = l.price_id
+JOIN billing.catalog_meters m ON m.merchant_id = p.merchant_id AND m.key = p.meter_key
+WHERE i.merchant_id = $1::uuid AND i.origin = 'usage' AND i.status <> 'draft'
+  AND i.period_ends_at > $2::timestamptz AND i.period_ends_at <= $3::timestamptz
+  AND l.forgiven <> 0
+ORDER BY i.period_ends_at, i.id, l."position"
+`
+
+type ListForgivenUsageLinesParams struct {
+	MerchantID uuid.UUID
+	After      time.Time
+	Through    time.Time
+}
+
+type ListForgivenUsageLinesRow struct {
+	CustomerID   uuid.UUID
+	Currency     string
+	PeriodEndsAt time.Time
+	MeterKey     string
+	EventType    string
+	Cell         *string
+	Forgiven     int64
+}
+
+// The lines of the merchant's issued usage invoices ending after one instant
+// and through another that forgave usage or took forgiveness back, with the
+// event type their meter counts.
+func (q *Queries) ListForgivenUsageLines(ctx context.Context, arg ListForgivenUsageLinesParams) ([]ListForgivenUsageLinesRow, error) {
+	rows, err := q.db.Query(ctx, listForgivenUsageLines, arg.MerchantID, arg.After, arg.Through)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListForgivenUsageLinesRow
+	for rows.Next() {
+		var i ListForgivenUsageLinesRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.PeriodEndsAt,
+			&i.MeterKey,
+			&i.EventType,
+			&i.Cell,
+			&i.Forgiven,
 		); err != nil {
 			return nil, err
 		}
@@ -751,7 +1066,7 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 }
 
 const listOpenUsageInvoices = `-- name: ListOpenUsageInvoices :many
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
 ORDER BY currency, created_at, id
@@ -824,7 +1139,6 @@ func (q *Queries) ListOpenUsageInvoices(ctx context.Context, arg ListOpenUsageIn
 			&i.SubscriptionBillKind,
 			&i.Embedded,
 			&i.CheckoutSessionID,
-			&i.OwedThroughAt,
 			&i.SourceKind,
 			&i.SourceKey,
 		); err != nil {
@@ -842,7 +1156,7 @@ const listOwedInvoiceClaims = `-- name: ListOwedInvoiceClaims :many
 SELECT id, total - amount_paid AS amount_due, payment_status
 FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-  AND origin = 'usage' AND status IN ('open', 'uncollectible') AND amount_paid < total
+  AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible') AND amount_paid < total
 ORDER BY due_at, created_at, id
 FOR UPDATE
 `
@@ -859,9 +1173,9 @@ type ListOwedInvoiceClaimsRow struct {
 	PaymentStatus string
 }
 
-// Usage invoices that still claim a customer's owed money, oldest first, locked
-// so a collection cannot start on one while funding repays it. A processing
-// one has a collection in flight.
+// Usage invoices that still claim a customer's owed money, oldest first (the
+// draft last), locked so a collection cannot start on one while funding
+// repays it. A processing one has a collection in flight.
 func (q *Queries) ListOwedInvoiceClaims(ctx context.Context, arg ListOwedInvoiceClaimsParams) ([]ListOwedInvoiceClaimsRow, error) {
 	rows, err := q.db.Query(ctx, listOwedInvoiceClaims, arg.MerchantID, arg.CustomerID, arg.Currency)
 	if err != nil {
@@ -872,67 +1186,6 @@ func (q *Queries) ListOwedInvoiceClaims(ctx context.Context, arg ListOwedInvoice
 	for rows.Next() {
 		var i ListOwedInvoiceClaimsRow
 		if err := rows.Scan(&i.ID, &i.AmountDue, &i.PaymentStatus); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPendingOwed = `-- name: ListPendingOwed :many
-SELECT COALESCE(x.resource, x.source)::text AS line, sum(x.owed)::bigint AS amount,
-       min(LEAST(x.occurred_at, x.period_starts_at))::timestamptz AS starts_at,
-       min(x.occurred_at)::timestamptz AS first_at, max(x.created_at)::timestamptz AS through_at,
-       bool_or(x.type = 'owed_reopened')::boolean AS reopened
-FROM billing.balance_transactions x
-WHERE x.merchant_id = $1::uuid AND x.customer_id = $2::uuid AND x.currency = $3::text
-  AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
-  AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-      WHERE i.merchant_id = $1::uuid AND i.customer_id = $2::uuid AND i.currency = $3::text
-        AND i.origin = 'usage')
-GROUP BY 1
-ORDER BY 1
-`
-
-type ListPendingOwedParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-type ListPendingOwedRow struct {
-	Line      string
-	Amount    int64
-	StartsAt  time.Time
-	FirstAt   time.Time
-	ThroughAt time.Time
-	Reopened  bool
-}
-
-// What the customer owes in the currency that no usage invoice bills yet, by
-// the line that bills it: owed accrued or reopened and stored after the last
-// usage invoice's cutoff. starts_at is where its charges began, first_at
-// when the first occurred, through_at when the last was stored.
-func (q *Queries) ListPendingOwed(ctx context.Context, arg ListPendingOwedParams) ([]ListPendingOwedRow, error) {
-	rows, err := q.db.Query(ctx, listPendingOwed, arg.MerchantID, arg.CustomerID, arg.Currency)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPendingOwedRow
-	for rows.Next() {
-		var i ListPendingOwedRow
-		if err := rows.Scan(
-			&i.Line,
-			&i.Amount,
-			&i.StartsAt,
-			&i.FirstAt,
-			&i.ThroughAt,
-			&i.Reopened,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1004,7 +1257,7 @@ func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePa
 }
 
 const lockCollectedInvoice = `-- name: LockCollectedInvoice :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND id = $3::uuid AND origin IN ('usage', 'merchant')
 FOR UPDATE
 `
@@ -1068,7 +1321,78 @@ func (q *Queries) LockCollectedInvoice(ctx context.Context, arg LockCollectedInv
 		&i.SubscriptionBillKind,
 		&i.Embedded,
 		&i.CheckoutSessionID,
-		&i.OwedThroughAt,
+		&i.SourceKind,
+		&i.SourceKey,
+	)
+	return i, err
+}
+
+const lockUsageDraft = `-- name: LockUsageDraft :one
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key FROM billing.invoices
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
+  AND origin = 'usage' AND status = 'draft'
+FOR UPDATE
+`
+
+type LockUsageDraftParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// The customer's draft usage invoice in the currency, locked.
+func (q *Queries) LockUsageDraft(ctx context.Context, arg LockUsageDraftParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, lockUsageDraft, arg.MerchantID, arg.CustomerID, arg.Currency)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.OperationID,
+		&i.PaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
 		&i.SourceKind,
 		&i.SourceKey,
 	)
@@ -1076,7 +1400,7 @@ func (q *Queries) LockCollectedInvoice(ctx context.Context, arg LockCollectedInv
 }
 
 const lockUsageInvoice = `-- name: LockUsageInvoice :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND id = $3::uuid AND origin = 'usage'
 FOR UPDATE
 `
@@ -1139,7 +1463,6 @@ func (q *Queries) LockUsageInvoice(ctx context.Context, arg LockUsageInvoicePara
 		&i.SubscriptionBillKind,
 		&i.Embedded,
 		&i.CheckoutSessionID,
-		&i.OwedThroughAt,
 		&i.SourceKind,
 		&i.SourceKey,
 	)
@@ -1197,10 +1520,10 @@ SET amount_paid = amount_paid + $1::bigint,
     last_payment_error = CASE WHEN amount_paid + $1::bigint = total THEN NULL ELSE last_payment_error END,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage'
-  AND status IN ('open', 'uncollectible')
+  AND status IN ('draft', 'open', 'uncollectible')
   AND (payment_status <> 'processing' OR operation_id = $5::uuid)
   AND amount_paid + $1::bigint <= total
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key
 `
 
 type PayUsageInvoiceParams struct {
@@ -1211,8 +1534,9 @@ type PayUsageInvoiceParams struct {
 	OperationID *uuid.UUID
 }
 
-// Applies a payment, remittance or balance repayment to a usage invoice. A live
-// collection keeps its claim: only its own settlement pays the invoice then.
+// Applies a payment, remittance or balance repayment to a usage invoice (a
+// draft's owed only by repayment). A live collection keeps its claim: only
+// its own settlement pays the invoice then.
 func (q *Queries) PayUsageInvoice(ctx context.Context, arg PayUsageInvoiceParams) (BillingInvoice, error) {
 	row := q.db.QueryRow(ctx, payUsageInvoice,
 		arg.Amount,
@@ -1271,7 +1595,6 @@ func (q *Queries) PayUsageInvoice(ctx context.Context, arg PayUsageInvoiceParams
 		&i.SubscriptionBillKind,
 		&i.Embedded,
 		&i.CheckoutSessionID,
-		&i.OwedThroughAt,
 		&i.SourceKind,
 		&i.SourceKey,
 	)
@@ -1432,24 +1755,53 @@ func (q *Queries) StopUsageCollection(ctx context.Context, arg StopUsageCollecti
 	return result.RowsAffected(), nil
 }
 
-const sumOwedInvoiceClaims = `-- name: SumOwedInvoiceClaims :one
-SELECT COALESCE(SUM(total - amount_paid), 0)::bigint AS amount
-FROM billing.invoices
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-  AND origin = 'usage' AND status IN ('open', 'uncollectible') AND amount_paid < total
+const sumUsagePeriodForgiveness = `-- name: SumUsagePeriodForgiveness :many
+SELECT l.period_starts_at::timestamptz AS period_starts_at, sum(l.forgiven)::bigint AS forgiven
+FROM billing.invoice_lines l
+JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
+WHERE l.merchant_id = $1::uuid AND l.customer_id = $2::uuid
+  AND l.forgiven <> 0 AND l.period_starts_at = ANY($3::timestamptz[])
+  AND i.origin = 'usage' AND i.currency = $4::text
+GROUP BY 1
 `
 
-type SumOwedInvoiceClaimsParams struct {
+type SumUsagePeriodForgivenessParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
+	Periods    []time.Time
 	Currency   string
 }
 
-func (q *Queries) SumOwedInvoiceClaims(ctx context.Context, arg SumOwedInvoiceClaimsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, sumOwedInvoiceClaims, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var amount int64
-	err := row.Scan(&amount)
-	return amount, err
+type SumUsagePeriodForgivenessRow struct {
+	PeriodStartsAt time.Time
+	Forgiven       int64
+}
+
+// What a customer's usage invoices in a currency forgave, net, of each of
+// some pricing periods.
+func (q *Queries) SumUsagePeriodForgiveness(ctx context.Context, arg SumUsagePeriodForgivenessParams) ([]SumUsagePeriodForgivenessRow, error) {
+	rows, err := q.db.Query(ctx, sumUsagePeriodForgiveness,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Periods,
+		arg.Currency,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SumUsagePeriodForgivenessRow
+	for rows.Next() {
+		var i SumUsagePeriodForgivenessRow
+		if err := rows.Scan(&i.PeriodStartsAt, &i.Forgiven); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const usageRecoveryAccounts = `-- name: UsageRecoveryAccounts :many
@@ -1498,7 +1850,7 @@ SELECT COALESCE(sum(-l.owed), 0)::bigint AS amount,
     AND l.currency = p.currency AND l.currency = $1::text
     AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
     AND l.owed < 0 AND p.amount >= -l.owed), true)::boolean AS consistent
-FROM billing.payments p LEFT JOIN LATERAL (SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions x
+FROM billing.payments p LEFT JOIN LATERAL (SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions x
     WHERE x.merchant_id = p.merchant_id AND x.payment_id = p.id AND x.type = 'owed_payment' ORDER BY x.created_at, x.id LIMIT 1) l ON true
 WHERE p.merchant_id = $2::uuid AND p.invoice_id = $3::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
 `

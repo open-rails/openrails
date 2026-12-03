@@ -11,20 +11,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// runningChargeWorld prices by calendar month, at noon on 1 September 2026 or
+// at.
 func runningChargeWorld(t *testing.T, at ...time.Time) *world {
 	t.Helper()
 	start := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
 	if len(at) > 0 {
 		start = at[0]
 	}
-	return newWorld(t, func(w *world) { w.clock.Advance(start.Sub(w.clock.Now())) })
+	return newWorld(t, calendarMonths, func(w *world) { w.clock.Advance(start.Sub(w.clock.Now())) })
 }
 
 func TestRunningChargeContracts(t *testing.T) {
 	t.Run("OR-J25-S03", func(t *testing.T) {
 		for _, profile := range []string{"before-stop", "after-commit"} {
 			t.Run(profile, func(t *testing.T) {
-				w := runningChargeWorld(t, time.Date(2026, time.September, 1, 23, 50, 0, 0, time.UTC))
+				w := runningChargeWorld(t, time.Date(2026, time.September, 30, 23, 50, 0, 0, time.UTC))
 				customer, _ := fundedCustomer(t, w)
 				provider := newProviderLedger(t, w)
 				input := billing.StartRunningChargeParams{Reference: "crashed-stop", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
@@ -58,14 +60,14 @@ func TestRunningChargeContracts(t *testing.T) {
 				require.WithinDuration(t, stopAt, *final.StoppedAt, time.Microsecond)
 				balance(t, w.alpha, customer, 100, 0, 1000)
 				restarted.kill(t)
-				// Each day's posting takes the charge through its midnight:
-				// 23:50-00:05 is ten minutes on the first day's receipt and
-				// five on the next, each once.
+				// Each period's end posts the charge through it: 23:50-00:05
+				// is ten minutes on September's invoice and five on October's,
+				// each once.
 				fleet := startFleet(t, w)
 				postDays(t, fleet)
 				require.Equal(t, []int64{-600, 1000}, ledgerAmounts(t, w.alpha, customer))
 				balance(t, w.alpha, customer, 100, 0, 400)
-				nextDay(w)
+				nextMonth(w)
 				postDays(t, fleet)
 				postDays(t, fleet)
 				require.Equal(t, []int64{-300, -600, 1000}, ledgerAmounts(t, w.alpha, customer))
@@ -73,6 +75,17 @@ func TestRunningChargeContracts(t *testing.T) {
 				final, err = w.alpha.Charges().Get(t.Context(), input.Reference)
 				require.NoError(t, err)
 				require.EqualValues(t, 900, final.PostedAmount)
+				midnight := time.Date(2026, time.October, 1, 0, 0, 0, 0, time.UTC)
+				invoices := periodUsageInvoices(t, w.alpha, customer)
+				require.Len(t, invoices, 2)
+				for i, want := range [][3]any{{int64(600), started.StartedAt, midnight}, {int64(300), midnight, stopAt}} {
+					lines := chargeLines(invoices[i])
+					require.Len(t, lines, 1)
+					require.Equal(t, started.ID, *lines[0].Usage.RunningChargeID)
+					require.Equal(t, want[0], lines[0].Amount)
+					require.True(t, lines[0].Usage.PeriodStartsAt.Equal(want[1].(time.Time)) && lines[0].Usage.PeriodEndsAt.Equal(want[2].(time.Time)),
+						"invoice %d's line: %s to %s", i, lines[0].Usage.PeriodStartsAt, lines[0].Usage.PeriodEndsAt)
+				}
 			})
 		}
 	})
@@ -106,10 +119,13 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 900, final.ChargedAmount)
 		require.Equal(t, stopped.StoppedAt, final.StoppedAt)
-		// The day's posting takes the exact segment once, as a charge line of
-		// its receipt naming the charge and its resource.
+		// The period's end posts the exact segment once, as a charge line of
+		// the period's invoice naming the charge.
 		fleet := startFleet(t, w)
 		nextDay(w)
+		postDays(t, fleet)
+		require.Empty(t, usageDeductions(t, w.alpha, customer), "a day's end posts nothing")
+		nextMonth(w)
 		postDays(t, fleet)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 100, 0, 100)
@@ -117,14 +133,18 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2)
 		require.ElementsMatch(t, []int64{1000, -900}, []int64{ledger.Items[0].Amount, ledger.Items[1].Amount})
-		receipt := ledger.Items[0].Usage
-		require.NotNil(t, receipt)
-		require.Empty(t, receipt.Lines)
-		require.Equal(t, []billing.UsageReceiptCharge{{RunningChargeID: started.ID, Reference: input.Reference, Resource: ptr("gpu"),
-			StartsAt: startedAt, EndsAt: *stopped.StoppedAt, Amount: 900}}, receipt.Charges)
+		deductions := usageDeductions(t, w.alpha, customer)
+		require.Len(t, deductions, 1)
+		invoice := postedOn(t, w.alpha, deductions[0])
+		require.Empty(t, meteredLines(t, *invoice))
+		lines := chargeLines(*invoice)
+		require.Len(t, lines, 1)
+		require.Equal(t, [2]any{started.ID, int64(900)}, [2]any{*lines[0].Usage.RunningChargeID, lines[0].Amount})
+		require.True(t, lines[0].Usage.PeriodStartsAt.Equal(startedAt) && lines[0].Usage.PeriodEndsAt.Equal(*stopped.StoppedAt), "%+v", lines[0].Usage)
 		final, err = w.alpha.Charges().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.EqualValues(t, 900, final.PostedAmount)
+		require.Equal(t, ptr("gpu"), final.Resource, "the charge the line names keeps its resource")
 		_, err = w.beta.Charges().Get(t.Context(), input.Reference)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 	})
@@ -182,7 +202,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
 		balance(t, w.alpha, customer, 700, 0, 1000)
 		fleet := startFleet(t, w)
-		nextDay(w)
+		nextMonth(w)
 		postDays(t, fleet)
 		postDays(t, fleet)
 		require.Equal(t, []int64{-300, 1000}, ledgerAmounts(t, w.alpha, customer), "one segment, posted once")
@@ -224,7 +244,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.RunningChargeStopped, final.State)
 		require.EqualValues(t, 1000, final.ChargedAmount)
-		// Its accrual is pending until the day's posting takes it.
+		// Its accrual is pending until its period's end posts it.
 		balance(t, w.alpha, customer, 0, 0, 1000)
 		events, err = invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.depleted"}, Limit: 100})
 		require.NoError(t, err)

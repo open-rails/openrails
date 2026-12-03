@@ -130,11 +130,13 @@ func TestConcurrentRepairs(t *testing.T) {
 		_, err := w.alpha.Charges().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(600 * time.Second)
-		// Replica one's clock runs two seconds ahead: its posting takes the
-		// charge through its own now.
+		// Replica one's clock runs two seconds ahead: its billing (an
+		// agreement's end) takes the charge through its own now.
 		money := embedded.Graph(w.engine).Runtime.MoneyService
-		_, err = money.PostUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), "USD", w.clock.Now().Add(2*time.Second))
+		invoice, err := money.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), "USD", w.clock.Now().Add(2*time.Second))
 		require.NoError(t, err)
+		require.NotNil(t, invoice)
+		require.EqualValues(t, 602, invoice.Total)
 		posted, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.EqualValues(t, 602, posted.PostedAmount)

@@ -2,7 +2,6 @@ package money
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,8 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -27,10 +24,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// Owed usage is billed as a usage invoice: the period sweep closes each customer's
-// previous period, the threshold pass the period so far once it reaches the
-// customer's trigger, and an explicit close any window. Each bills the owed
-// stored since the last one's cutoff, once.
+// A customer's usage is billed on one invoice per currency and period
+// (usage_posting.go): issued at the period's end, earlier once what it owes
+// reaches its threshold or a chargeback reopens debt, at an agreement's end,
+// or on an explicit close.
 
 var (
 	ErrUsageActionNotAllowed = errors.New("usage invoice action is not allowed in its current state")
@@ -38,10 +35,10 @@ var (
 )
 
 // FinalizeUsage closes [from, to) for one customer and currency at now, the
-// caller's clock: usage through its end posts, and the owed no usage invoice
-// bills yet, whenever it occurred, is billed as one usage invoice, due after
-// the customer's net terms. A second close of the same window answers the
-// first invoice. Nil when nothing was owed.
+// caller's clock: its usage and running charges post through its end, and
+// the period's draft is issued with its period ending at to, due after the
+// customer's net terms. A second close of the same window answers the first
+// invoice. Nil when nothing was billed.
 func (s *MoneyService) FinalizeUsage(ctx context.Context, customer billing.CustomerID, currency string, from, to, now time.Time) (*gen.BillingInvoice, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
@@ -67,37 +64,13 @@ func (s *MoneyService) FinalizeUsage(ctx context.Context, customer billing.Custo
 	}
 	var out *gen.BillingInvoice
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		out, err = s.finalizeUsageTx(ctx, s.db.NewWithPgxTx(tx), customer, cur, from, to, instant(now))
-		return err
-	})
-	return out, err
-}
-
-// finalizeUsageTx bills the window [from, to) at now, the caller's clock.
-// Under the customer's lock no owed transaction is in flight: every one
-// stored after the last usage invoice's cutoff is read, and every one
-// stored later is stored after this invoice's.
-func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer billing.CustomerID, cur string, from, to, now time.Time) (*gen.BillingInvoice, error) {
-	q := d.Gen(ctx)
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out *gen.BillingInvoice
-	err = func() error {
-		merchantID, customerID, pfrom, pto := mid.UUID(), customer.UUID(), from.UTC(), to.UTC()
+		q := gen.New(tx)
 		// Concurrent closes and money writes serialize on the customer.
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customerID}); err != nil {
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer.UUID()}); err != nil {
 			return fmt.Errorf("lock usage customer: %w", err)
 		}
-		// Usage is owed as it accrued, and running charges through the
-		// window's end as far as it has come, before the window is billed.
-		if _, err := s.WithDatabase(d).at(now).postEverything(ctx, q, merchantID, customerID, cur, earlier(pto, now), usagePostingBilling); err != nil {
-			return err
-		}
-		existing, err := q.GetUsageInvoiceOfWindow(ctx, gen.GetUsageInvoiceOfWindowParams{MerchantID: merchantID, CustomerID: customerID, Currency: cur,
-			PeriodEndsAt: pto, WindowStartsAt: pfrom})
+		existing, err := q.GetUsageInvoiceOfWindow(ctx, gen.GetUsageInvoiceOfWindowParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: cur,
+			PeriodEndsAt: to.UTC(), WindowStartsAt: from.UTC()})
 		if err == nil {
 			out = &existing
 			return nil
@@ -105,74 +78,9 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer b
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		// The invoice bills the owed stored since the last one's cutoff, a line
-		// each; its period runs from where their charges began (a pricing
-		// period's start) to the window's end.
-		pending, err := q.ListPendingOwed(ctx, gen.ListPendingOwedParams{MerchantID: merchantID, CustomerID: customerID, Currency: cur})
-		if err != nil {
-			return err
-		}
-		lines := make([]usage.Line, 0, len(pending))
-		var receivable int64
-		start, through := pfrom, time.Time{}
-		for _, r := range pending {
-			lines = append(lines, usage.Line{Source: r.Line, Amount: r.Amount})
-			receivable += r.Amount
-			start, through = earlier(start, r.StartsAt), later(through, r.ThroughAt)
-		}
-		if receivable == 0 {
-			return nil
-		}
-		// Owed a funded balance already repaid is not billed again: an invoice
-		// claims at most the owed no other invoice claims.
-		owed, err := s.balances(q, merchantID).Owed(ctx, customerID, cur)
-		if err != nil {
-			return err
-		}
-		claimed, err := q.SumOwedInvoiceClaims(ctx, gen.SumOwedInvoiceClaimsParams{MerchantID: merchantID, CustomerID: customerID, Currency: cur})
-		if err != nil {
-			return err
-		}
-		due := min(receivable, max(owed-claimed, 0))
-		// The customer's invoice profile: net-N terms, collection method and the
-		// document fields the invoice carries.
-		profiles, err := InvoiceProfilesTx(ctx, q, merchantID, []uuid.UUID{customerID})
-		if err != nil {
-			return err
-		}
-		profile := profiles[customerID]
-		u := usage.Invoice{CustomerID: customerID, Currency: cur, PeriodStart: start.UTC(), PeriodEnd: pto, OwedThrough: through, DueAt: now, Paid: receivable - due,
-			Lines: lines, CollectionMethod: CollectionChargeAutomatically}
-		if profile != nil {
-			if profile.NetTermsDays > 0 {
-				u.DueAt = now.Add(time.Duration(profile.NetTermsDays) * 24 * time.Hour)
-			}
-			if m, err := normalizeCollectionMethod(profile.CollectionMethod); err == nil {
-				u.CollectionMethod = m
-			}
-			u.PONumber, u.Memo, u.Tax, u.BillingContacts = nilIfEmpty(profile.PONumber), nilIfEmpty(profile.Memo), profile.Tax, profile.BillingContacts
-		}
-		invoice, err := usage.Create(ctx, d, merchantID, u, now)
-		if err != nil {
-			return err
-		}
-		if due > 0 {
-			data, err := json.Marshal(billing.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), AmountDue: &due, Currency: catalog.Currency(cur), DueAt: &u.DueAt,
-				CollectionMethod: billing.InvoiceCollectionMethod(u.CollectionMethod)})
-			if err != nil {
-				return err
-			}
-			if _, err := billingfact.Record(ctx, q, billingfact.Fact{
-				ID:         uuidutil.DerivedV7(uuidutil.TimeOf(invoice.ID), uuidutil.DeterministicNamespace, uuidutil.Name("order_due", merchantID.String(), invoice.ID.String())),
-				MerchantID: merchantID, CustomerID: customerID,
-				EventType: string(models.NotificationInvoiceDue), Data: data, CreatedAt: now,
-			}); err != nil {
-				return fmt.Errorf("invoice due notification: %w", err)
-			}
-		}
-		out = &invoice
-		return nil
-	}()
+		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now).billUsageTx(ctx, q, mid.UUID(), customer.UUID(), cur, to.UTC(), billForced, nil)
+		return err
+	})
 	return out, err
 }
 

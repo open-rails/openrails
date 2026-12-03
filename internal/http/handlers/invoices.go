@@ -437,7 +437,7 @@ func invoiceListQuery(r *httprequest.Request, merchant bool) (billing.InvoiceLis
 			Status: query.Status, Origin: query.Origin, Overdue: query.Overdue}
 	}
 	switch params.Status {
-	case "", billing.InvoiceOpen, billing.InvoicePaid, billing.InvoiceVoid, billing.InvoiceUncollectible:
+	case "", billing.InvoiceDraft, billing.InvoiceOpen, billing.InvoicePaid, billing.InvoiceVoid, billing.InvoiceUncollectible:
 	default:
 		r.APIError(api.Coded(billing.CodeInvalidQuery, "status is invalid").WithParam("status"))
 		return params, false

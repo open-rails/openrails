@@ -16,8 +16,8 @@ import (
 )
 
 func TestCredits(t *testing.T) {
-	t.Run("OR-J22-S01/usage-is-pending-at-once-and-posts-at-the-days-end", func(t *testing.T) {
-		w := newWorld(t)
+	t.Run("OR-J22-S01/usage-is-pending-at-once-and-posts-at-its-periods-end", func(t *testing.T) {
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer := billing.CustomerID(uuid.New())
 		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funding"}})
 		require.NoError(t, err)
@@ -49,7 +49,8 @@ func TestCredits(t *testing.T) {
 		out = settleUsage(t, w.alpha, stream, item...)
 		require.EqualValues(t, 1, out.Usage.ThroughN)
 		balance(t, w.alpha, customer, 550, 450, 1000)
-		// A billing pass within the day posts nothing; the next day's posts it.
+		// A billing pass within the period posts nothing; the one past its
+		// end posts it.
 		fleet := startFleet(t, w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 550, 450, 1000)
@@ -61,8 +62,10 @@ func TestCredits(t *testing.T) {
 		require.Len(t, transactions.Items, 2)
 		amounts := []int64{transactions.Items[0].Amount, transactions.Items[1].Amount}
 		require.ElementsMatch(t, []int64{1000, -450}, amounts)
-		require.NotNil(t, transactions.Items[0].Usage, "the deduction names the day's usage")
-		require.EqualValues(t, 450, transactions.Items[0].Usage.Amount)
+		deductions := usageDeductions(t, w.alpha, customer)
+		require.Len(t, deductions, 1, "the deduction names the period's usage invoice")
+		invoice := postedOn(t, w.alpha, deductions[0])
+		require.Equal(t, [2]any{int64(450), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
 		foreign, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.beta, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Empty(t, foreign.Items)

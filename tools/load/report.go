@@ -188,8 +188,8 @@ func summarize(r *Results) string {
 		p("- Ingest as a batch reporter (one stream): events in time order across %d customers %.0f events/s; grouped by customer %.0f events/s; sync p50 %s ms, p99 %s ms.", pr.Customers, pr.IngestRate, pr.GroupedRate, ms(pr.Syncs.Q(0.5)), ms(pr.Syncs.Q(0.99)))
 		p("- Heavy customer: %d events in its month (copied in ClickHouse in %.1f s).", pr.HeavyRows, pr.CloneSeconds)
 		p("- Posting before a top-up: light customers p50 %s ms, max %s ms; heavy customer %.0f ms.", ms(pr.TopUpLight.Q(0.5)), ms(pr.TopUpLight.Max), pr.TopUpHeavyMS)
-		if pr.DailyPosting != nil {
-			p("- Daily posting at the month's end of %d customers including the heavy one: %s in %.1f s, %d postings. %s", pr.Customers+2, pr.DailyPosting.State, pr.DailyPosting.Seconds, pr.DailyPostings, pr.DailyPosting.Error)
+		if pr.PeriodPosting != nil {
+			p("- Period-end posting at the month's end of %d customers including the heavy one: %s in %.1f s, %d usage invoices. %s", pr.Customers+2, pr.PeriodPosting.State, pr.PeriodPosting.Seconds, pr.PeriodInvoices, pr.PeriodPosting.Error)
 		}
 		p("")
 		queryTable(p, pr.Queries)
@@ -434,8 +434,8 @@ func rowsAndDisk(p func(string, ...any), rows *RowStats, storage []TableStorage)
 		for _, k := range sortedKeys(rows.ByType) {
 			types = append(types, fmt.Sprintf("%s %d", k, rows.ByType[k]))
 		}
-		p("Rows: %d usage events; %d balance transactions over %d customers (%.2f a customer, at most %d); by type: %s. %d usage receipts, %d running totals, %d customers with pending usage.",
-			rows.UsageEvents, rows.Transactions, rows.Customers, rows.TransfersPerCustomer, rows.PerCustomerMax, strings.Join(types, ", "), rows.UsageReceipts, rows.UsageTotals, rows.Pending)
+		p("Rows: %d usage events; %d balance transactions over %d customers (%.2f a customer, at most %d); by type: %s. %d usage invoices, %d running totals, %d customers with pending usage.",
+			rows.UsageEvents, rows.Transactions, rows.Customers, rows.TransfersPerCustomer, rows.PerCustomerMax, strings.Join(types, ", "), rows.UsageInvoices, rows.UsageTotals, rows.Pending)
 		p("")
 	}
 	if len(storage) == 0 {

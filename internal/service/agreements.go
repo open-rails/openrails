@@ -265,20 +265,8 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 		if money.IsMerchantUnit(currency) {
 			continue
 		}
-		// What the customer's usage cost is owed before the agreement ends.
-		if _, err := s.rt.MoneyService.PostUsageNow(ctx, customer.UUID(), currency, now); err != nil {
-			return nil, err
-		}
-		from, err := s.rt.DB.Gen(ctx).EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
-		switch {
-		case db.IsNotFound(err):
-			continue
-		case err != nil:
-			return nil, err
-		}
-		// The window closes just past now: usage accrued this instant is in it
-		// (timestamps are microseconds).
-		invoice, err := s.rt.MoneyService.FinalizeUsage(ctx, billing.CustomerID(customer), currency, from, now.Add(time.Microsecond), now)
+		// What the customer's usage cost is billed before the agreement ends.
+		invoice, err := s.rt.MoneyService.BillUsageNow(ctx, customer.UUID(), currency, now)
 		if err != nil {
 			return nil, err
 		}

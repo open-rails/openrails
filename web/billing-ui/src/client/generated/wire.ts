@@ -218,7 +218,7 @@ export type BalanceTransaction = {
   resource: string | null
   source: string
   source_id: string
-  usage: UsageReceipt | null
+  invoice_id: string | null
   created_at: string
 }
 
@@ -1303,7 +1303,7 @@ export type Invoice = {
   customer_contact?: CustomerContact
   checkout_session_id: string | null
   origin: "checkout" | "merchant" | "subscription" | "usage"
-  status: "open" | "paid" | "uncollectible" | "void"
+  status: "draft" | "open" | "paid" | "uncollectible" | "void"
   collection_owner: "engine" | "nmi_schedule" | "provider"
   collection_method: "charge_automatically" | "send_invoice"
   collection_psp_id: string | null
@@ -1348,6 +1348,17 @@ export type InvoiceLine = {
   access_duration_hours: number | null
   subscription_id: string | null
   product_access_id: string | null
+  usage: InvoiceLineUsage | null
+}
+
+export type InvoiceLineUsage = {
+  meter_key: string | null
+  cell: string | null
+  quantity: number | null
+  forgiven: string
+  running_charge_id: string | null
+  period_starts_at: string
+  period_ends_at: string
 }
 
 export type InvoicePayURLParams = {
@@ -3146,32 +3157,6 @@ export type UsageItemRefusal = {
 export type UsageItemsResult = {
   through_n: number
   refused: UsageItemRefusal[]
-}
-
-export type UsageReceipt = {
-  through: string
-  amount: string
-  lines: UsageReceiptLine[]
-  charges: UsageReceiptCharge[]
-}
-
-export type UsageReceiptCharge = {
-  running_charge_id: string
-  reference: string
-  resource: string | null
-  starts_at: string
-  ends_at: string
-  amount: string
-}
-
-export type UsageReceiptLine = {
-  period_starts_at: string
-  period_ends_at: string
-  meter_key: string
-  cell: string | null
-  requests: number
-  quantity: number
-  amount: string
 }
 
 export type UsageRow = {

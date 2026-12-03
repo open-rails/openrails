@@ -370,7 +370,7 @@ func TestMRRRisk(t *testing.T) {
 	t.Run("OR-J42-S15/usage-delinquency-puts-the-customers-mrr-at-risk-now-from-state-and-paying-clears-it", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, true)
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-work", 3))
-		// The membership starts once the usage month ends: its NMI renewal
+		// The membership starts once the usage period ends: its NMI renewal
 		// falls after the scenario, so no unanswered renewal puts it at risk.
 		nextMonth(a.world)
 		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
@@ -663,14 +663,14 @@ func TestMRRRisk(t *testing.T) {
 	})
 }
 
-// usageInvoiceOf is the customer's one usage invoice.
+// usageInvoiceOf is the customer's one issued usage invoice.
 func usageInvoiceOf(t *testing.T, a *authorityWorld, customer billing.CustomerID) billing.Invoice {
 	t.Helper()
 	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	var usage []billing.Invoice
 	for _, invoice := range rows.Items {
-		if invoice.Usage != nil {
+		if invoice.Usage != nil && invoice.Status != billing.InvoiceDraft {
 			usage = append(usage, invoice)
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -226,6 +227,11 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 			id := billing.ProductAccessID(*l.ProductAccessID)
 			line.ProductAccessID = &id
 		}
+		line.Usage = usageLine(l)
+		if line.Usage != nil && l.PriceID != nil {
+			price := o.PriceReferences[*l.PriceID]
+			line.PriceID = &price
+		}
 		out.Lines = append(out.Lines, line)
 	}
 	return out
@@ -246,6 +252,27 @@ func usageView(o gen.BillingInvoice) *billing.InvoiceUsage {
 	}
 	if len(o.BillingContacts) > 0 {
 		_ = json.Unmarshal(o.BillingContacts, &out.BillingContacts)
+	}
+	return out
+}
+
+// usageLine is what a usage line bills; nil on any other.
+func usageLine(l gen.BillingInvoiceLine) *billing.InvoiceLineUsage {
+	if l.PeriodStartsAt == nil || l.PeriodEndsAt == nil {
+		return nil
+	}
+	out := &billing.InvoiceLineUsage{Cell: l.Cell, Quantity: l.MeteredQuantity, PeriodStartsAt: l.PeriodStartsAt.UTC(), PeriodEndsAt: l.PeriodEndsAt.UTC()}
+	if l.Source != nil {
+		if meter, ok := strings.CutPrefix(*l.Source, "metered:"); ok {
+			out.MeterKey = &meter
+		}
+	}
+	if l.Forgiven != nil {
+		out.Forgiven = *l.Forgiven
+	}
+	if l.RunningChargeID != nil {
+		id := billing.RunningChargeID(*l.RunningChargeID)
+		out.RunningChargeID = &id
 	}
 	return out
 }

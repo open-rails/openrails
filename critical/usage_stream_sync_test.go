@@ -137,7 +137,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, customer, 400, 600, 1000)
 	})
 	t.Run("OR-J24-S08/a-batch-job-that-loses-its-first-reply-posts-once", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		stream := newStream()
@@ -199,8 +199,8 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, periods, 1000-16, 16, 1000)
 	})
 
-	t.Run("OR-J24-S11/a-day-posts-once-and-a-top-up-posts-nothing", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+	t.Run("OR-J24-S11/a-period-posts-once-at-its-end-and-a-top-up-posts-nothing", func(t *testing.T) {
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		stream := newStream()
@@ -218,27 +218,28 @@ func TestUsageStreamSyncs(t *testing.T) {
 		settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "b", 1))...)
 		balance(t, w.alpha, customer, 1200, 300, 1500)
 
-		// The day's usage posts once, after the day ends.
+		// The period's usage posts once, at its end.
 		fleet := startFleet(t, w)
 		postDays(t, fleet)
-		require.Empty(t, usageDeductions(t, w.alpha, customer), "the day has not ended")
+		require.Empty(t, usageDeductions(t, w.alpha, customer), "the period has not ended")
 		now := w.clock.Now().UTC()
-		day := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
+		_, end := monthOf(now)
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 1200, 0, 1200)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -300, deductions[0].Amount)
-		require.True(t, deductions[0].Usage.Through.After(day), "a posting takes everything the event store holds")
-		require.EqualValues(t, 300, deductions[0].Usage.Amount)
-		require.Equal(t, []billing.UsageReceiptLine{{MeterKey: "compute", Requests: 2, Quantity: 3, Amount: 300}}, periodless(t, now, deductions[0].Usage.Lines))
+		invoice := postedOn(t, w.alpha, deductions[0])
+		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's invoice: %s", invoice.Usage.PeriodEndsAt)
+		require.Equal(t, [2]any{int64(300), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
+		require.Equal(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, now, invoice))
 		postDays(t, fleet)
-		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted day posts nothing again")
+		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted period posts nothing again")
 	})
 
 	t.Run("OR-J24-S71/usage-past-the-balance-is-pending-and-posts-as-owed", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		// Gates decide on views that lag settled usage by a few syncs: usage
@@ -247,15 +248,19 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, customer, -500, 1500, 1000)
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
-		// The posting takes the balance and leaves the rest owed.
+		// The period's end posting takes the balance and leaves the rest owed,
+		// due on the period's invoice.
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 0, 0, 0)
 		require.EqualValues(t, 500, owed(t, w.alpha, customer))
 		deductions := usageDeductions(t, w.alpha, customer)
-		require.NotEmpty(t, deductions)
-		require.EqualValues(t, 1500, deductions[0].Usage.Amount, "one posting took it all")
+		require.Len(t, deductions, 2, "the lot's spend and the owed accrual")
+		require.Equal(t, deductions[0].SourceID, deductions[1].SourceID, "one posting took it all")
+		require.ElementsMatch(t, []int64{-1000, 500}, []int64{deductions[0].Amount, deductions[1].Amount})
+		invoice := postedOn(t, w.alpha, deductions[0])
+		require.Equal(t, [3]any{int64(1500), billing.InvoiceOpen, int64(500)}, [3]any{invoice.Total, invoice.Status, invoice.Usage.AmountDue})
 	})
 
 	t.Run("OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled", func(t *testing.T) {

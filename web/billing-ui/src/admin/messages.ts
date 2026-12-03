@@ -403,6 +403,7 @@ export const billingAdminMessages = {
   "Display name": "Display name",
   "Displays the mobile sidebar.": "Displays the mobile sidebar.",
   Divisor: "Divisor",
+  Draft: "Draft",
   Down: "Down",
   "Download CSV": "Download CSV",
   Due: "Due",

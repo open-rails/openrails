@@ -531,7 +531,7 @@
       "TestExternalPayments/OR-J21-S03/receipt-cannot-be-relinked-to-another-customer-or-merchant"
     ],
     "OR-J22-S01": [
-      "TestCredits/OR-J22-S01/usage-is-pending-at-once-and-posts-at-the-days-end"
+      "TestCredits/OR-J22-S01/usage-is-pending-at-once-and-posts-at-its-periods-end"
     ],
     "OR-J22-S62": [
       "TestCreditLifecycleSurface/OR-J22-S62/manual-lot-actions-are-absent-and-grants-stay-readable"
@@ -652,7 +652,7 @@
       "TestUsageStreamSyncs/OR-J24-S10/periods-and-rate-card-revisions-are-priced-apart"
     ],
     "OR-J24-S11": [
-      "TestUsageStreamSyncs/OR-J24-S11/a-day-posts-once-and-a-top-up-posts-nothing"
+      "TestUsageStreamSyncs/OR-J24-S11/a-period-posts-once-at-its-end-and-a-top-up-posts-nothing"
     ],
     "OR-J24-S14": [
       "TestUsageStreamSyncs/OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled"
@@ -670,7 +670,7 @@
       "TestUsageStreamVersions/OR-J24-S20/views-price-with-the-cards-in-force-and-gate-usage-settles-at-them"
     ],
     "OR-J24-S21": [
-      "TestUsageStreamVersions/OR-J24-S21/what-a-days-usage-leaves-owed-is-dated-on-its-day"
+      "TestUsageStreamVersions/OR-J24-S21/what-usage-leaves-owed-is-dated-before-its-periods-end"
     ],
     "OR-J24-S22": [
       "TestUsageStreamVersions/OR-J24-S22/usage-after-a-credit-lot-lapses-never-draws-it"
@@ -729,7 +729,7 @@
       "TestUsageBillingContracts/OR-J26-S01"
     ],
     "OR-J26-S02": [
-      "TestUsageBillingContracts/OR-J26-S02/a-merchant-without-usage-terms-bills-no-usage"
+      "TestUsageBillingContracts/OR-J26-S02/a-merchant-without-usage-terms-bills-usage-from-the-balance-and-never-charges-the-rest"
     ],
     "OR-J26-S03": [
       "TestUsageBillingContracts/OR-J26-S03/paid",
@@ -1333,7 +1333,7 @@
       "TestMixedInvoiceCreditRefunds/OR-J22-S57/units-a-settled-refund-gives-back-to-an-arrears-customers-lot-still-expire-at-its-lapse"
     ],
     "OR-J26-S54": [
-      "TestUsageBillingContracts/OR-J26-S54/a-running-charge-is-billed-through-the-bill-date-before-its-daily-posting"
+      "TestUsageBillingContracts/OR-J26-S54/a-running-charge-is-billed-through-its-periods-end-at-the-bill-date"
     ],
     "OR-J26-S55": [
       "TestNMICollectionRefusal/OR-J26-S55/a-never-sent-collection-retains-its-proof"
@@ -2523,7 +2523,7 @@
       "TestUsageStore/OR-J24-S49/a-period-posts-the-price-of-its-total/a-card-revision-mid-period-is-priced-card-by-card"
     ],
     "OR-J24-S50": [
-      "TestUsageStore/OR-J24-S50/late-usage-after-its-day-posted-posts-the-difference"
+      "TestUsageStore/OR-J24-S50/late-usage-after-its-period-posted-posts-the-difference-on-the-next-invoice"
     ],
     "OR-J24-S51": [
       "TestUsageStore/OR-J24-S51/every-limit-kind-reads-its-use-from-the-event-store"
@@ -2541,7 +2541,7 @@
       "TestUsageStore/OR-J24-S55/equal-stream-ids-and-numbers-under-two-merchants-stay-apart"
     ],
     "OR-J24-S56": [
-      "TestUsageStore/OR-J24-S56/a-day-posts-once-it-ends-in-the-merchants-accounting-zone"
+      "TestUsageStore/OR-J24-S56/usage-is-billed-in-the-utc-period-it-falls-in-whatever-the-accounting-zone"
     ],
     "OR-J24-S57": [
       "TestUsageStore/OR-J24-S57/usage-history-folds-into-the-merchants-days-and-regroups-when-its-zone-changes"
@@ -3053,7 +3053,7 @@
       "TestUsageReceivable/OR-J40-S67/a-usage-invoices-lines-are-the-owed-log-by-source"
     ],
     "OR-J40-S68": [
-      "TestUsageReceivable/OR-J40-S68/owed-stored-after-its-windows-invoice-is-billed-by-the-next-once"
+      "TestUsageReceivable/OR-J40-S68/usage-settled-after-its-periods-invoice-is-billed-by-the-next-once"
     ],
     "OR-J47-S01": [
       "TestCheckoutFunnel/OR-J47-S01/steps-are-recorded-where-the-customer-takes-them"
@@ -3341,24 +3341,24 @@
       "TestDestructiveSafeguards/OR-J34-S44/a-provider-owned-subscription-of-a-held-product-lands-beside-it"
     ],
     "OR-J25-S45": [
-      "TestDailyPosting/OR-J25-S45/a-running-charge-posts-at-the-accounting-zones-midnight-on-the-days-receipt"
+      "TestPeriodPosting/OR-J25-S45/usage-and-a-running-charge-post-at-the-periods-end-through-it-and-nothing-at-a-days-end"
     ],
     "OR-J25-S46": [
-      "TestDailyPosting/OR-J25-S46/a-stop-posts-nothing-until-the-daily-posting"
+      "TestPeriodPosting/OR-J25-S46/a-stop-posts-nothing-until-its-periods-end"
     ],
     "OR-J24-S88": [
-      "TestDailyPosting/OR-J24-S88/a-receipt-holds-a-volume-fall-beside-new-usage"
+      "TestPeriodPosting/OR-J24-S88/an-invoice-nets-a-periods-volume-fall-against-new-usage"
     ],
     "OR-J48-S20": [
-      "TestDailyPosting/OR-J48-S20/a-posting-in-a-unit-forgives-with-the-event-store-down"
+      "TestPeriodPosting/OR-J48-S20/a-posting-in-a-unit-forgives-with-the-event-store-down"
     ],
     "OR-J24-S89": [
-      "TestDailyPosting/OR-J24-S89/a-posting-past-a-periods-end-dates-each-periods-owed-in-its-period"
+      "TestPeriodPosting/OR-J24-S89/a-periods-end-posts-its-own-usage-and-dates-its-owed-before-its-end"
     ],
     "OR-J24-S90": [
-      "TestDailyPosting/OR-J24-S90",
-      "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-usd",
-      "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-a-unit"
+      "TestPeriodPosting/OR-J24-S90",
+      "TestPeriodPosting/OR-J24-S90/a-fall-pays-a-later-rise-in-usd",
+      "TestPeriodPosting/OR-J24-S90/a-fall-pays-a-later-rise-in-a-unit"
     ],
     "OR-J24-S91": [
       "TestUsageStreamVersions/OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored"
@@ -3386,6 +3386,22 @@
     ],
     "OR-J24-S99": [
       "TestEventStore/OR-J24-S99/raw-usage-events-are-kept-the-deployments-days-from-ingestion"
+    ],
+    "OR-J24-S100": [
+      "TestUsageInvoices/OR-J24-S100/usage-in-a-period-is-billed-once-on-one-invoice-at-its-end-paid-from-the-balance"
+    ],
+    "OR-J24-S101": [
+      "TestUsageInvoices/OR-J24-S101/a-price-version-change-mid-period-bills-two-lines-at-the-two-prices"
+    ],
+    "OR-J24-S102": [
+      "TestUsageInvoices/OR-J24-S102/a-lot-lapsing-mid-period-pays-the-usage-before-it-on-the-periods-invoice"
+    ],
+    "OR-J24-S103": [
+      "TestUsageInvoices/OR-J24-S103/a-running-charge-is-a-line-of-the-periods-invoice",
+      "TestUsageInvoices/OR-J24-S103/what-a-unit-forgives-is-on-the-line-it-forgave"
+    ],
+    "OR-J24-S104": [
+      "TestUsageInvoices/OR-J24-S104/a-volume-tier-crossed-late-is-a-negative-line-on-the-next-invoice"
     ],
     "OR-J25-S47": [
       "TestLowBalanceAmounts/OR-J25-S47/usage-that-leaves-the-amount-is-low"
@@ -4647,6 +4663,10 @@
     ],
     "OR-J26-S80": [
       "TestInvoiceDunning/OR-J26-S80/a-usage-invoice-and-a-renewal-are-dunned-by-one-engine-and-collected-by-one-pass"
+    ],
+    "OR-J26-S82": [
+      "TestUsageInvoices/OR-J26-S82/charge-automatically",
+      "TestUsageInvoices/OR-J26-S82/send-invoice"
     ],
     "OR-J16-S204": [
       "TestInvoiceDunning/OR-J16-S204/an-nmi-schedules-case-is-its-cycle-invoice-and-the-paid-retry-pays-it"

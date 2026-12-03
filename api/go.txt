@@ -711,6 +711,7 @@ pkg openrails/billing, const ImportReasonUsernameTaken ImportReason = "username_
 pkg openrails/billing, const InvoiceCollectionEngine InvoiceCollectionOwner = "engine"
 pkg openrails/billing, const InvoiceCollectionNMISchedule InvoiceCollectionOwner = "nmi_schedule"
 pkg openrails/billing, const InvoiceCollectionProvider InvoiceCollectionOwner = "provider"
+pkg openrails/billing, const InvoiceDraft InvoiceStatus = "draft"
 pkg openrails/billing, const InvoiceOpen InvoiceStatus = "open"
 pkg openrails/billing, const InvoiceOriginCheckout InvoiceOrigin = "checkout"
 pkg openrails/billing, const InvoiceOriginMerchant InvoiceOrigin = "merchant"
@@ -1432,12 +1433,12 @@ pkg openrails/billing, type BalanceTransaction struct, CreditGrantID *CreditGran
 pkg openrails/billing, type BalanceTransaction struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type BalanceTransaction struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type BalanceTransaction struct, ID BalanceTransactionID `json:"id"`
+pkg openrails/billing, type BalanceTransaction struct, InvoiceID *InvoiceID `json:"invoice_id"`
 pkg openrails/billing, type BalanceTransaction struct, Invoker *string `json:"invoker"`
 pkg openrails/billing, type BalanceTransaction struct, Resource *string `json:"resource"`
 pkg openrails/billing, type BalanceTransaction struct, Source string `json:"source"`
 pkg openrails/billing, type BalanceTransaction struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type BalanceTransaction struct, Type BalanceTransactionType `json:"type"`
-pkg openrails/billing, type BalanceTransaction struct, Usage *UsageReceipt `json:"usage"`
 pkg openrails/billing, type BalanceTransactionID [16]byte
 pkg openrails/billing, type BalanceTransactionListParams struct
 pkg openrails/billing, type BalanceTransactionListParams struct, Currency catalog.Currency `form:"currency"`
@@ -2562,7 +2563,16 @@ pkg openrails/billing, type InvoiceLine struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type InvoiceLine struct, Source *string `json:"source"`
 pkg openrails/billing, type InvoiceLine struct, SubscriptionID *SubscriptionID `json:"subscription_id"`
 pkg openrails/billing, type InvoiceLine struct, UnitAmount int64 `json:"unit_amount,string"`
+pkg openrails/billing, type InvoiceLine struct, Usage *InvoiceLineUsage `json:"usage"`
 pkg openrails/billing, type InvoiceLineID [16]byte
+pkg openrails/billing, type InvoiceLineUsage struct
+pkg openrails/billing, type InvoiceLineUsage struct, Cell *string `json:"cell"`
+pkg openrails/billing, type InvoiceLineUsage struct, Forgiven int64 `json:"forgiven,string"`
+pkg openrails/billing, type InvoiceLineUsage struct, MeterKey *string `json:"meter_key"`
+pkg openrails/billing, type InvoiceLineUsage struct, PeriodEndsAt time.Time `json:"period_ends_at"`
+pkg openrails/billing, type InvoiceLineUsage struct, PeriodStartsAt time.Time `json:"period_starts_at"`
+pkg openrails/billing, type InvoiceLineUsage struct, Quantity *int64 `json:"quantity"`
+pkg openrails/billing, type InvoiceLineUsage struct, RunningChargeID *RunningChargeID `json:"running_charge_id"`
 pkg openrails/billing, type InvoiceListParams struct
 pkg openrails/billing, type InvoiceListParams struct, CustomerID CustomerID `form:"customer_id"`
 pkg openrails/billing, type InvoiceListParams struct, IDs []InvoiceID `form:"ids,comma"`
@@ -4439,26 +4449,6 @@ pkg openrails/billing, type UsageParams struct, OccurredAt *time.Time `json:"occ
 pkg openrails/billing, type UsageParams struct, Outcome UsageOutcome `json:"outcome,omitempty"`
 pkg openrails/billing, type UsageParams struct, Source string `json:"source"`
 pkg openrails/billing, type UsageParams struct, SourceID string `json:"source_id"`
-pkg openrails/billing, type UsageReceipt struct
-pkg openrails/billing, type UsageReceipt struct, Amount int64 `json:"amount,string"`
-pkg openrails/billing, type UsageReceipt struct, Charges []UsageReceiptCharge `json:"charges"`
-pkg openrails/billing, type UsageReceipt struct, Lines []UsageReceiptLine `json:"lines"`
-pkg openrails/billing, type UsageReceipt struct, Through time.Time `json:"through"`
-pkg openrails/billing, type UsageReceiptCharge struct
-pkg openrails/billing, type UsageReceiptCharge struct, Amount int64 `json:"amount,string"`
-pkg openrails/billing, type UsageReceiptCharge struct, EndsAt time.Time `json:"ends_at"`
-pkg openrails/billing, type UsageReceiptCharge struct, Reference string `json:"reference"`
-pkg openrails/billing, type UsageReceiptCharge struct, Resource *string `json:"resource"`
-pkg openrails/billing, type UsageReceiptCharge struct, RunningChargeID RunningChargeID `json:"running_charge_id"`
-pkg openrails/billing, type UsageReceiptCharge struct, StartsAt time.Time `json:"starts_at"`
-pkg openrails/billing, type UsageReceiptLine struct
-pkg openrails/billing, type UsageReceiptLine struct, Amount int64 `json:"amount,string"`
-pkg openrails/billing, type UsageReceiptLine struct, Cell *string `json:"cell"`
-pkg openrails/billing, type UsageReceiptLine struct, MeterKey string `json:"meter_key"`
-pkg openrails/billing, type UsageReceiptLine struct, PeriodEndsAt time.Time `json:"period_ends_at"`
-pkg openrails/billing, type UsageReceiptLine struct, PeriodStartsAt time.Time `json:"period_starts_at"`
-pkg openrails/billing, type UsageReceiptLine struct, Quantity int64 `json:"quantity"`
-pkg openrails/billing, type UsageReceiptLine struct, Requests int64 `json:"requests"`
 pkg openrails/billing, type UsageRow struct
 pkg openrails/billing, type UsageRow struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type UsageRow struct, Cell *string `json:"cell"`
