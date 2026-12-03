@@ -1511,6 +1511,28 @@ func (q *Queries) HasUnattributedPaymentAfterRebillBoundary(ctx context.Context,
 	return column_1, err
 }
 
+const latestSubscriptionIntent = `-- name: LatestSubscriptionIntent :one
+SELECT id FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+  AND intent_type = $3::text
+ORDER BY id DESC
+LIMIT 1
+`
+
+type LatestSubscriptionIntentParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	IntentType     string
+}
+
+// The subscription's newest operation of a type.
+func (q *Queries) LatestSubscriptionIntent(ctx context.Context, arg LatestSubscriptionIntentParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, latestSubscriptionIntent, arg.MerchantID, arg.SubscriptionID, arg.IntentType)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const listCompletedManualRebillPaymentCoverage = `-- name: ListCompletedManualRebillPaymentCoverage :many
 SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.customer_id, i.invoice_id, i.checkout_session_id, i.amount, i.currency, i.reference, i.transaction_id, i.rail_state, i.bound_at, i.claim_token, p.id AS covered_payment_id, p.customer_id AS paid_customer_id,
        p.psp_id AS paid_psp_id, p.subscription_id AS paid_subscription_id,

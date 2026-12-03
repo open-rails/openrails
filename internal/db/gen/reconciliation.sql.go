@@ -374,7 +374,7 @@ func (q *Queries) ListActiveSubsMissingAccessProjection(ctx context.Context, arg
 }
 
 const listClearedItems = `-- name: ListClearedItems :many
-SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_id, i.created_at, i.updated_at FROM billing.incident_items i
+SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_ids, i.created_at, i.updated_at FROM billing.incident_items i
 JOIN billing.incidents n ON n.id = i.incident_id
  WHERE i.merchant_id = $1::uuid
    AND (i.type || chr(31) || n.subject) LIKE ANY($2::text[])
@@ -426,7 +426,7 @@ func (q *Queries) ListClearedItems(ctx context.Context, arg ListClearedItemsPara
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -866,7 +866,7 @@ func (q *Queries) ListRecordedSubscriptionCharges(ctx context.Context, arg ListR
 }
 
 const listRecoveredAbandonedIntentItems = `-- name: ListRecoveredAbandonedIntentItems :many
-SELECT s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_id, s.created_at, s.updated_at FROM billing.incident_items s
+SELECT s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_ids, s.created_at, s.updated_at FROM billing.incident_items s
 JOIN billing.incidents n ON n.id = s.incident_id
 WHERE s.merchant_id = $1::uuid
   AND s.type = 'operation.unsettled' AND n.subject = 'abandoned'
@@ -910,7 +910,7 @@ func (q *Queries) ListRecoveredAbandonedIntentItems(ctx context.Context, arg Lis
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -925,7 +925,7 @@ func (q *Queries) ListRecoveredAbandonedIntentItems(ctx context.Context, arg Lis
 }
 
 const listRecoveredStuckIntentItems = `-- name: ListRecoveredStuckIntentItems :many
-SELECT s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_id, s.created_at, s.updated_at FROM billing.incident_items s
+SELECT s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_ids, s.created_at, s.updated_at FROM billing.incident_items s
 JOIN billing.incidents n ON n.id = s.incident_id
 WHERE s.merchant_id = $1::uuid
   AND s.type = 'operation.unsettled' AND n.subject = 'stuck'
@@ -972,7 +972,7 @@ func (q *Queries) ListRecoveredStuckIntentItems(ctx context.Context, arg ListRec
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {

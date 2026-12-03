@@ -440,12 +440,11 @@ function IncidentDetail({
 }
 
 // IncidentActions is what a person does with an incident. Each open one is
-// acknowledged or snoozed. A pull's proposal is approved or dismissed in the
-// inbox, never here; kept provider facts are reviewed, and an unmapped
-// provider price mapped in the catalog: fixing their cause places them, and
-// only an item is dismissed; a duplicate subscription is decided item by
-// item; a breaker's trip clears with its hold. Any other is dismissed with
-// why or resolved.
+// acknowledged or snoozed, or acted on through its type's actions; kept
+// provider facts are reviewed, and an unmapped provider price mapped in the
+// catalog: fixing their cause places them, and only an item is dismissed; a
+// duplicate subscription is decided item by item; a breaker's trip clears
+// with its hold. Any other is dismissed with why or resolved.
 function IncidentActions({
   incident: f,
   canUpdate,
@@ -747,14 +746,18 @@ function ResolveIncidentDialog({
     }
   }
 
-  // An action acts on the incident's one open item (or, for a hold, every
-  // operation it holds) and says why.
+  // An action acts on the incident's one open item (or, for a hold's
+  // release, every operation it holds, as many as it counted) and says why.
   const act = async (action: string) => {
     try {
       await acting.mutateAsync({
         id: incident.id,
         action,
         reason: reason.trim() || action,
+        expect:
+          action === "release_held"
+            ? Number(incident.evidence?.operations ?? 0)
+            : undefined,
       })
       toast.success(text("Action approved"))
       onClose()

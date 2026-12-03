@@ -88,14 +88,15 @@ var opsRoutes = []Route{
 	{Method: POST, Path: "/v1/merchant/incidents/{id}/actions/{action}", Group: MerchantConfig, Auth: AuthMerchant, Name: "ActOnIncident", Level: LevelUpdate, Person: true,
 		Doc: "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, " +
 			"cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one " +
-			"open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held (every one " +
-			"it holds unless params.Operations names some) and discard_held on the operations a hold holds, and need " +
+			"open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held (those " +
+			"params.Operations names, else every one it holds, which must number params.Expect: expected_count_mismatch, releasing " +
+			"nothing, when they do not) and discard_held on the operations a hold holds, and need " +
 			"merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a " +
 			"schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs " +
 			"through provider_intents, admitted as the person's destructive action; each item records who approved it and clears " +
 			"once its work completes. Only a person signed in, or the in-process host, approves.",
 		Request: billing.IncidentActionParams{}, Responses: []Reply{{200, billing.IncidentActionResult{}}},
-		Errors: codes("authorization_unavailable", "idempotency_key_reused", "incident_action_failed", "incident_facts_moved", "incident_not_actionable", "invalid_param", "payment_not_found", "payment_not_refundable", "permission_required", "person_required", "rate_limit_exceeded", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Errors: codes("authorization_unavailable", "expected_count_mismatch", "idempotency_key_reused", "incident_action_failed", "incident_facts_moved", "incident_not_actionable", "invalid_param", "payment_not_found", "payment_not_refundable", "permission_required", "person_required", "rate_limit_exceeded", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
 		Bind:   func(e *Env) router.Handler { return h(handlers.ActOnIncident(e.rootCan, e.permCan, e.staffCan)) }},
 	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +

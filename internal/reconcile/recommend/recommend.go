@@ -20,7 +20,8 @@ const (
 	// ActionRefundCharge refunds one payment.
 	// Params: refund_payment_id (pay_<uuid>); amount (decimal string in the
 	// payment currency's native unit, optional, default the whole charge);
-	// refund_reason (billing.RefundReason, optional).
+	// refund_reason (billing.RefundReason, optional); kept_access_id (uuid,
+	// optional: a duplicate purchase's kept one, which must still stand).
 	ActionRefundCharge = "refund_charge"
 	// ActionCancelAndRefund cancels a subscription (its provider stop goes
 	// through the intents ledger) and refunds. With kept_subscription_id it
@@ -29,7 +30,8 @@ const (
 	// refund_payment_id when named. CCBill refunds are refused before either
 	// leg.
 	// Params: subscription_id (sub_<uuid>); kept_subscription_id
-	// (sub_<uuid>, optional); refund_payment_id (pay_<uuid>, optional).
+	// (sub_<uuid>, optional); refund_payment_id (pay_<uuid>, optional);
+	// kept_access_id (uuid, optional: as refund_charge's).
 	ActionCancelAndRefund = "cancel_and_refund"
 	// ActionRevokeAccess revokes one product-access window as of a time, or
 	// what a subscription grants.
@@ -52,6 +54,19 @@ const EvidenceKey = "recommendation"
 type Recommendation struct {
 	Action string         `json:"action"`
 	Params map[string]any `json:"params,omitempty"`
+}
+
+// Keeping is the recommendation for a duplicate purchase that keeps access,
+// the earlier purchase: its action is refused once that one has ended or
+// was refunded.
+func (r Recommendation) Keeping(access string) Recommendation {
+	params := make(map[string]any, len(r.Params)+1)
+	for k, v := range r.Params {
+		params[k] = v
+	}
+	params["kept_access_id"] = access
+	r.Params = params
+	return r
 }
 
 // Map renders the recommendation as a plain map for an evidence map.

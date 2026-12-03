@@ -77,28 +77,28 @@ func (q *Queries) AcknowledgeIncidents(ctx context.Context, arg AcknowledgeIncid
 const actOnIncidentItem = `-- name: ActOnIncidentItem :one
 UPDATE billing.incident_items
 SET action = $1::text, acted_by = $2::text, acted_at = now(),
-    intent_id = $3::uuid, updated_at = now()
+    intent_ids = $3::uuid[], updated_at = now()
 WHERE incident_id = $4::uuid AND key = $5::text AND cleared_at IS NULL
   AND merchant_id = $6::uuid
-RETURNING incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at
+RETURNING incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at
 `
 
 type ActOnIncidentItemParams struct {
 	Action     string
 	Actor      string
-	IntentID   *uuid.UUID
+	IntentIds  []uuid.UUID
 	IncidentID uuid.UUID
 	Key        string
 	MerchantID uuid.UUID
 }
 
 // A person approved an action on an open item of a locked incident: who,
-// when, and the provider operation it queued (none when it completed).
+// when, and the provider operations it queued (none when it completed).
 func (q *Queries) ActOnIncidentItem(ctx context.Context, arg ActOnIncidentItemParams) (BillingIncidentItem, error) {
 	row := q.db.QueryRow(ctx, actOnIncidentItem,
 		arg.Action,
 		arg.Actor,
-		arg.IntentID,
+		arg.IntentIds,
 		arg.IncidentID,
 		arg.Key,
 		arg.MerchantID,
@@ -117,7 +117,7 @@ func (q *Queries) ActOnIncidentItem(ctx context.Context, arg ActOnIncidentItemPa
 		&i.Action,
 		&i.ActedBy,
 		&i.ActedAt,
-		&i.IntentID,
+		&i.IntentIds,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -146,7 +146,7 @@ func (q *Queries) AttributeIncidentClose(ctx context.Context, arg AttributeIncid
 const clearIncidentItems = `-- name: ClearIncidentItems :many
 UPDATE billing.incident_items SET cleared_at = now(), updated_at = now()
 WHERE incident_id = ANY($1::uuid[]) AND cleared_at IS NULL
-RETURNING incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at
+RETURNING incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at
 `
 
 // The open items of incidents that closed clear with them.
@@ -172,7 +172,7 @@ func (q *Queries) ClearIncidentItems(ctx context.Context, ids []uuid.UUID) ([]Bi
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -190,7 +190,7 @@ const clearItemsElsewhere = `-- name: ClearItemsElsewhere :many
 UPDATE billing.incident_items SET cleared_at = now(), updated_at = now()
 WHERE type = $1::text AND key = ANY($2::text[]) AND incident_id <> $3::uuid
   AND cleared_at IS NULL AND merchant_id IS NOT DISTINCT FROM $4::uuid
-RETURNING incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at
+RETURNING incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at
 `
 
 type ClearItemsElsewhereParams struct {
@@ -228,7 +228,7 @@ func (q *Queries) ClearItemsElsewhere(ctx context.Context, arg ClearItemsElsewhe
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -248,7 +248,7 @@ SET cleared_at = now(), updated_at = now()
 FROM jsonb_to_recordset($1::jsonb) AS selected (incident_id uuid, key text, last_seen_at timestamptz)
 WHERE s.incident_id = selected.incident_id AND s.key = selected.key AND s.last_seen_at = selected.last_seen_at
   AND s.cleared_at IS NULL
-RETURNING s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_id, s.created_at, s.updated_at
+RETURNING s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_ids, s.created_at, s.updated_at
 `
 
 // Clears only items still open and unchanged after their incidents were
@@ -275,7 +275,7 @@ func (q *Queries) ClearSelectedItems(ctx context.Context, selected []byte) ([]Bi
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -389,7 +389,7 @@ SET cleared_at = now(), dismissed_at = now(), dismissed_by = $1::text, updated_a
     body = COALESCE(body, '{}'::jsonb) || jsonb_build_object('dismissed_reason', $2::text)
 WHERE incident_id = $3::uuid AND key = $4::text AND cleared_at IS NULL
   AND merchant_id IS NOT DISTINCT FROM $5::uuid
-RETURNING incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at
+RETURNING incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at
 `
 
 type DismissIncidentItemParams struct {
@@ -430,7 +430,7 @@ func (q *Queries) DismissIncidentItem(ctx context.Context, arg DismissIncidentIt
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -543,7 +543,7 @@ func (q *Queries) GetIncidentByIdentity(ctx context.Context, arg GetIncidentById
 }
 
 const getIncidentItemOfType = `-- name: GetIncidentItemOfType :one
-SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at FROM billing.incident_items
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at FROM billing.incident_items
 WHERE merchant_id = $1::uuid AND type = $2::text AND key = $3::text
 ORDER BY cleared_at IS NULL DESC, last_seen_at DESC
 LIMIT 1
@@ -573,7 +573,7 @@ func (q *Queries) GetIncidentItemOfType(ctx context.Context, arg GetIncidentItem
 		&i.Action,
 		&i.ActedBy,
 		&i.ActedAt,
-		&i.IntentID,
+		&i.IntentIds,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -581,7 +581,7 @@ func (q *Queries) GetIncidentItemOfType(ctx context.Context, arg GetIncidentItem
 }
 
 const getOpenIncidentItem = `-- name: GetOpenIncidentItem :one
-SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at FROM billing.incident_items
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at FROM billing.incident_items
 WHERE incident_id = $1::uuid AND key = $2::text AND cleared_at IS NULL
 `
 
@@ -606,7 +606,7 @@ func (q *Queries) GetOpenIncidentItem(ctx context.Context, arg GetOpenIncidentIt
 		&i.Action,
 		&i.ActedBy,
 		&i.ActedAt,
-		&i.IntentID,
+		&i.IntentIds,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -735,6 +735,42 @@ func (q *Queries) InsertIncident(ctx context.Context, arg InsertIncidentParams) 
 	return i, err
 }
 
+const intentStatuses = `-- name: IntentStatuses :many
+SELECT id, status FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+`
+
+type IntentStatusesParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+type IntentStatusesRow struct {
+	ID     uuid.UUID
+	Status string
+}
+
+// The statuses of the merchant's operations ids names.
+func (q *Queries) IntentStatuses(ctx context.Context, arg IntentStatusesParams) ([]IntentStatusesRow, error) {
+	rows, err := q.db.Query(ctx, intentStatuses, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IntentStatusesRow
+	for rows.Next() {
+		var i IntentStatusesRow
+		if err := rows.Scan(&i.ID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeploymentIncidents = `-- name: ListDeploymentIncidents :many
 SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents n
 WHERE n.merchant_id IS NULL
@@ -857,7 +893,7 @@ func (q *Queries) ListIncidentItemKeys(ctx context.Context, arg ListIncidentItem
 }
 
 const listIncidentItems = `-- name: ListIncidentItems :many
-SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at FROM billing.incident_items
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at FROM billing.incident_items
 WHERE incident_id = $1::uuid
   AND ($2::boolean OR cleared_at IS NULL)
   AND key > $3::text
@@ -901,7 +937,7 @@ func (q *Queries) ListIncidentItems(ctx context.Context, arg ListIncidentItemsPa
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1067,8 +1103,8 @@ func (q *Queries) ListIncidentsByIDs(ctx context.Context, arg ListIncidentsByIDs
 }
 
 const listItemsOfIntent = `-- name: ListItemsOfIntent :many
-SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at FROM billing.incident_items
-WHERE merchant_id = $1::uuid AND intent_id = $2::uuid AND cleared_at IS NULL
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at FROM billing.incident_items
+WHERE merchant_id = $1::uuid AND intent_ids @> ARRAY[$2::uuid] AND cleared_at IS NULL
 `
 
 type ListItemsOfIntentParams struct {
@@ -1099,7 +1135,7 @@ func (q *Queries) ListItemsOfIntent(ctx context.Context, arg ListItemsOfIntentPa
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1213,7 +1249,7 @@ func (q *Queries) ListOpenIncidentsOfType(ctx context.Context, arg ListOpenIncid
 }
 
 const listOpenItemsOnPSP = `-- name: ListOpenItemsOnPSP :many
-SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_id, i.created_at, i.updated_at, n.subject FROM billing.incident_items i
+SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_ids, i.created_at, i.updated_at, n.subject FROM billing.incident_items i
 JOIN billing.incidents n ON n.id = i.incident_id
 WHERE n.merchant_id = $1::uuid AND n.type = $2::text AND n.psp_id = $3::uuid
   AND left(n.subject, length($4::text)) = $4::text
@@ -1262,7 +1298,7 @@ func (q *Queries) ListOpenItemsOnPSP(ctx context.Context, arg ListOpenItemsOnPSP
 			&i.BillingIncidentItem.Action,
 			&i.BillingIncidentItem.ActedBy,
 			&i.BillingIncidentItem.ActedAt,
-			&i.BillingIncidentItem.IntentID,
+			&i.BillingIncidentItem.IntentIds,
 			&i.BillingIncidentItem.CreatedAt,
 			&i.BillingIncidentItem.UpdatedAt,
 			&i.Subject,
@@ -1278,7 +1314,7 @@ func (q *Queries) ListOpenItemsOnPSP(ctx context.Context, arg ListOpenItemsOnPSP
 }
 
 const listOpenItemsToClear = `-- name: ListOpenItemsToClear :many
-SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_id, i.created_at, i.updated_at FROM billing.incident_items i
+SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_ids, i.created_at, i.updated_at FROM billing.incident_items i
 JOIN billing.incidents n ON n.id = i.incident_id
 WHERE i.type = $1::text AND i.key = ANY($2::text[]) AND i.cleared_at IS NULL
   AND i.merchant_id IS NOT DISTINCT FROM $3::uuid
@@ -1325,7 +1361,7 @@ func (q *Queries) ListOpenItemsToClear(ctx context.Context, arg ListOpenItemsToC
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1340,7 +1376,7 @@ func (q *Queries) ListOpenItemsToClear(ctx context.Context, arg ListOpenItemsToC
 }
 
 const listSettledImportItems = `-- name: ListSettledImportItems :many
-SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_id, i.created_at, i.updated_at FROM billing.incident_items i
+SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_ids, i.created_at, i.updated_at FROM billing.incident_items i
 JOIN billing.incidents n ON n.id = i.incident_id
 WHERE i.merchant_id = $1::uuid AND i.type = 'import.review' AND i.cleared_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.import_records r
@@ -1374,7 +1410,7 @@ func (q *Queries) ListSettledImportItems(ctx context.Context, merchantID uuid.UU
 			&i.Action,
 			&i.ActedBy,
 			&i.ActedAt,
-			&i.IntentID,
+			&i.IntentIds,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1712,6 +1748,45 @@ func (q *Queries) SettleIncidents(ctx context.Context, ids []uuid.UUID) ([]Settl
 			&i.BillingIncident.UpdatedAt,
 			&i.PreviousState,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const shareIntentStatuses = `-- name: ShareIntentStatuses :many
+SELECT id, status FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+ORDER BY id
+FOR SHARE
+`
+
+type ShareIntentStatusesParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+type ShareIntentStatusesRow struct {
+	ID     uuid.UUID
+	Status string
+}
+
+// IntentStatuses, each row locked against its outcome until the transaction
+// ends: an outcome recorded before is seen, one recorded after waits.
+func (q *Queries) ShareIntentStatuses(ctx context.Context, arg ShareIntentStatusesParams) ([]ShareIntentStatusesRow, error) {
+	rows, err := q.db.Query(ctx, shareIntentStatuses, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ShareIntentStatusesRow
+	for rows.Next() {
+		var i ShareIntentStatusesRow
+		if err := rows.Scan(&i.ID, &i.Status); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

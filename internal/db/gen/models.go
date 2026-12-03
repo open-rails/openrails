@@ -528,8 +528,8 @@ type BillingIncidentItem struct {
 	Action  *string
 	ActedBy *string
 	ActedAt *time.Time
-	// The provider operation the approved action queued: the item clears when it succeeds.
-	IntentID  *uuid.UUID
+	// The provider operations the approved action queued: the item clears once every one succeeded.
+	IntentIds []uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

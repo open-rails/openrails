@@ -146,7 +146,6 @@ export const billingAdminMessages = {
   All: "All",
   "All PSPs": "All PSPs",
   "All kinds": "All kinds",
-  "All open proposals": "All open proposals",
   "All origins": "All origins",
   "All owners": "All owners",
   "All rails": "All rails",
@@ -211,14 +210,8 @@ export const billingAdminMessages = {
   "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first.":
     "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first.",
   "Daily subscribers": "Daily subscribers",
-  "Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it.":
-    "Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it.",
   Dismiss: "Dismiss",
   "Dismiss ": "Dismiss ",
-  "Dismissed proposals close without changing anything.":
-    "Dismissed proposals close without changing anything.",
-  "Each approved change applies on its own, if what it was based on has not moved.":
-    "Each approved change applies on its own, if what it was based on has not moved.",
   "Each import pulls one PSP read-only and stages what it read. Link and map what it staged, then apply it.":
     "Each import pulls one PSP read-only and stages what it read. Link and map what it staged, then apply it.",
   Effects: "Effects",
@@ -277,7 +270,6 @@ export const billingAdminMessages = {
   "No PSP has been pulled yet.": "No PSP has been pulled yet.",
   "No PSP here has a catalog OpenRails reads.":
     "No PSP here has a catalog OpenRails reads.",
-  "No proposals are open.": "No proposals are open.",
   "No provider prices match.": "No provider prices match.",
   "No records in this state.": "No records in this state.",
   "No rule or link names its customer.": "No rule or link names its customer.",
@@ -296,7 +288,6 @@ export const billingAdminMessages = {
   "Price mapped": "Price mapped",
   "Price saved: re-linking": "Price saved: re-linking",
   Progress: "Progress",
-  Proposals: "Proposals",
   "Provider price": "Provider price",
   "Provider prices": "Provider prices",
   "Provider ref": "Provider ref",
@@ -1165,8 +1156,6 @@ export const billingAdminMessages = {
   "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.":
     "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.",
   "Proposed changes": "Proposed changes",
-  "What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access.":
-    "What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access.",
   "Controls now": "Controls now",
   Rebills: "Rebills",
   "Destructive actions": "Destructive actions",
@@ -1510,8 +1499,6 @@ export const billingAdminMessages = {
   Select: "Select",
   "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and is told again.":
     "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and is told again.",
-  "Approve recommendation": "Approve recommendation",
-  "Recommendation executed": "Recommendation executed",
   "Incident resolved": "Incident resolved",
   "Dismiss incident": "Dismiss incident",
   "Dismiss record": "Dismiss record",
@@ -1521,6 +1508,8 @@ export const billingAdminMessages = {
   "it clears and is never raised again.":
     "it clears and is never raised again.",
   "Duplicate subscriptions": "Duplicate subscriptions",
+  "approved: each clears once its refunds and provider cancel have run.":
+    "approved: each clears once its refunds and provider cancel have run.",
   "Cancel the duplicate and refund it?": "Cancel the duplicate and refund it?",
   "Cancels ": "Cancels ",
   " now, at its provider and in OpenRails, and refunds ":

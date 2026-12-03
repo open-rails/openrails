@@ -357,6 +357,7 @@ pkg openrails/billing, const CodeEmbedOriginsRequired ErrorCode = "embed_origins
 pkg openrails/billing, const CodeEntitlementRequired ErrorCode = "entitlement_required"
 pkg openrails/billing, const CodeEventCursorExpired ErrorCode = "event_cursor_expired"
 pkg openrails/billing, const CodeEventStoreRequired ErrorCode = "event_store_required"
+pkg openrails/billing, const CodeExpectedCountMismatch ErrorCode = "expected_count_mismatch"
 pkg openrails/billing, const CodeHostEventNotFound ErrorCode = "host_event_not_found"
 pkg openrails/billing, const CodeHostPrincipalInvalid ErrorCode = "host_principal_invalid"
 pkg openrails/billing, const CodeIdempotencyKeyInUse ErrorCode = "idempotency_key_in_use"
@@ -2289,10 +2290,11 @@ pkg openrails/billing, type IncidentActionDone struct
 pkg openrails/billing, type IncidentActionDone struct, Detail *string `json:"detail"`
 pkg openrails/billing, type IncidentActionDone struct, Execution map[string]any `json:"execution"`
 pkg openrails/billing, type IncidentActionDone struct, Key string `json:"key"`
-pkg openrails/billing, type IncidentActionDone struct, Operation *ProviderIntentID `json:"operation_id"`
+pkg openrails/billing, type IncidentActionDone struct, Operations []ProviderIntentID `json:"operation_ids"`
 pkg openrails/billing, type IncidentActionDone struct, Outcome IncidentActionOutcome `json:"outcome"`
 pkg openrails/billing, type IncidentActionOutcome string
 pkg openrails/billing, type IncidentActionParams struct
+pkg openrails/billing, type IncidentActionParams struct, Expect *int `json:"expect,omitzero"`
 pkg openrails/billing, type IncidentActionParams struct, Items []string `json:"items,omitzero"`
 pkg openrails/billing, type IncidentActionParams struct, Operations []ProviderIntentID `json:"operations,omitzero"`
 pkg openrails/billing, type IncidentActionParams struct, Reason string `json:"reason"`
@@ -2319,7 +2321,7 @@ pkg openrails/billing, type IncidentItem struct, DismissedBy *string `json:"dism
 pkg openrails/billing, type IncidentItem struct, FirstSeenAt time.Time `json:"first_seen_at"`
 pkg openrails/billing, type IncidentItem struct, Key string `json:"key"`
 pkg openrails/billing, type IncidentItem struct, LastSeenAt time.Time `json:"last_seen_at"`
-pkg openrails/billing, type IncidentItem struct, Operation *ProviderIntentID `json:"operation_id"`
+pkg openrails/billing, type IncidentItem struct, Operations []ProviderIntentID `json:"operation_ids"`
 pkg openrails/billing, type IncidentItemListParams struct
 pkg openrails/billing, type IncidentItemListParams struct, IncludeCleared bool `form:"include_cleared"`
 pkg openrails/billing, type IncidentItemListParams struct, embedded PageRequest

@@ -108,7 +108,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 		paymentID, err := billing.ParsePaymentID(record["payment_id"].(string))
 		require.NoError(t, err)
 		require.Equal(t, paymentID.UUID().String(), found[0].Key)
-		require.Equal(t, map[string]any{"action": "cancel_and_refund", "params": map[string]any{"refund_payment_id": paymentID.String()}}, record["recommendation"])
+		require.Equal(t, map[string]any{"action": "refund_charge", "params": map[string]any{"refund_payment_id": paymentID.String(), "refund_reason": "other"}}, record["recommendation"], "a refund: nothing to cancel")
 		charge, err := a.alpha.Payments().Get(t.Context(), paymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 7_990_000, charge.Amount)

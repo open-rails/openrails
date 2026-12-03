@@ -762,11 +762,13 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 		"customer_id": d.CustomerID.String(), "product_id": productID, "product_key": d.ProductKey,
 		"grant_count": d.Count, "purchases": json.RawMessage(purchasesJSON),
 	}
+	// Its action stands only while the earliest purchase, the one kept, does.
+	kept := purchases[0].AccessID
 	switch {
 	case !subID.IsZero():
-		ev[recommend.EvidenceKey] = recommend.CancelAndRefundRec(subID, refundPay).Map()
+		ev[recommend.EvidenceKey] = recommend.CancelAndRefundRec(subID, refundPay).Keeping(kept).Map()
 	case !refundPay.IsZero():
-		ev[recommend.EvidenceKey] = recommend.RefundChargeRec(refundPay, 0, billing.RefundDuplicate).Map()
+		ev[recommend.EvidenceKey] = recommend.RefundChargeRec(refundPay, 0, billing.RefundDuplicate).Keeping(kept).Map()
 	}
 	return ConvergeFinding{
 		Kind:              KindDuplicateOwner,

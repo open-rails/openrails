@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -427,6 +428,42 @@ func TestPendingActions(t *testing.T) {
 		require.Equal(t, "superseded", discarded.Status, "with writes full the discarded recovery is still never sent")
 	})
 
+	t.Run("OR-J06-S165/releasing-every-held-operation-takes-the-count-the-person-read-and-releases-none-on-another", func(t *testing.T) {
+		w := newPendingWorld(t)
+		waiting := w.held(t, w.a.aliceToken)
+		require.Len(t, waiting, 3, "the two renewals and the schedule's recovery wait")
+		hold := incidentsOf(t, w.a.alpha, incidents.HoldControls, incidents.ControlLimited, "")
+		require.Len(t, hold, 1)
+		require.Equal(t, "3", fmt.Sprint(hold[0].Evidence["operations"]), "the hold counts what it holds")
+		unreleased := func() {
+			t.Helper()
+			for id, item := range w.held(t, w.a.aliceToken) {
+				require.Equal(t, []billing.PendingActionBlocker{billing.BlockerLimited}, item.Blockers, "%s is not released", id)
+			}
+		}
+
+		// Naming none, a release says how many it releases.
+		status, _, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "release them all"})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"param":"expect"`)
+		unreleased()
+		// Read when two waited, it releases none of the three.
+		status, _, raw = w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "release them all", Expect: ptr(2)})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"expected_count_mismatch"`)
+		unreleased()
+		// The count it holds releases every one.
+		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "release them all", Expect: ptr(3)})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Len(t, out.Done, 3)
+		for _, d := range out.Done {
+			require.Equal(t, billing.IncidentActionCompleted, d.Outcome, "%s: %v", d.Key, d.Detail)
+		}
+		for id, item := range w.held(t, w.a.aliceToken) {
+			require.Empty(t, item.Blockers, "%s is released", id)
+		}
+	})
+
 	t.Run("OR-J06-S95/releasing-or-discarding-what-a-hold-holds-needs-the-permission-and-a-person", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		hold := openControlsHold(t, a)
@@ -458,14 +495,15 @@ func TestPendingActions(t *testing.T) {
 	t.Run("OR-J06-S96/under-readonly-nothing-executes-a-released-operation-waits-for-writes-above-readonly", func(t *testing.T) {
 		w := newPendingWorld(t)
 		setPosture(t, w.a, "readonly")
-		// Limited no longer holds them: readonly does, once they meet the gate again.
+		// Readonly holds every write; the renewals stay parked on the limited
+		// hold, which readonly writes keep in force.
 		runRegistered(t, w.fleet, "openrails.hold_recheck", 1)
 		wakeOperations(t, w.fleet)
 		settleOperations(t, w.fleet)
 		alice := w.held(t, w.a.aliceToken)[w.alice.ID]
 		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, alice.Blockers)
 		writes := providerWrites(w.p, *w.schedule.RailSubscriptionID)
-		status, out, raw := w.act(t, incidents.ControlReadonly, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "release before lifting readonly"})
+		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "release before lifting readonly"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.IncidentActionCompleted, out.Done[0].Outcome)
 		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, w.held(t, w.a.aliceToken)[w.alice.ID].Blockers, "released, readonly still holds it")

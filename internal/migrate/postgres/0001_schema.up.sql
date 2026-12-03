@@ -3167,30 +3167,29 @@ CREATE TABLE billing.incident_items (
     action text CHECK (action ~ '^[a-z][a-z_]*$'),
     acted_by text CHECK (acted_by <> ''),
     acted_at timestamptz,
-    intent_id uuid,
+    intent_ids uuid[] CHECK (cardinality(intent_ids) > 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (incident_id, key),
     CONSTRAINT incident_items_incident_fkey FOREIGN KEY (incident_id, type) REFERENCES billing.incidents (id, type) ON DELETE CASCADE,
     CONSTRAINT incident_items_merchant_fkey FOREIGN KEY (merchant_id, incident_id) REFERENCES billing.incidents (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT incident_items_intent_fkey FOREIGN KEY (merchant_id, intent_id) REFERENCES billing.provider_intents (merchant_id, id) ON DELETE SET NULL (intent_id),
     CONSTRAINT incident_items_dismissed_check CHECK ((dismissed_at IS NULL) = (dismissed_by IS NULL) AND (dismissed_at IS NULL OR cleared_at IS NOT NULL)),
-    CONSTRAINT incident_items_acted_check CHECK ((action IS NULL) = (acted_by IS NULL) AND (action IS NULL) = (acted_at IS NULL) AND (intent_id IS NULL OR action IS NOT NULL))
+    CONSTRAINT incident_items_acted_check CHECK ((action IS NULL) = (acted_by IS NULL) AND (action IS NULL) = (acted_at IS NULL) AND (intent_ids IS NULL OR action IS NOT NULL))
 );
 COMMENT ON TABLE billing.incident_items IS 'The records (subscriptions, payments, operations, provider facts...) an incident is about, each open until it clears; the incident resolves when its last item clears. A body is redacted: provider ids, codes and amounts, never a person''s details or card data. An orphan''s item keeps the provider fact its cause holds (blocks.Keep). Retention: deleted with their incident; a kept body is dropped when its item is placed, and 540 days after it was last seen, its open item then clearing.';
 COMMENT ON COLUMN billing.incident_items.type IS 'The incident''s type, for lookups of an item by type.';
 COMMENT ON COLUMN billing.incident_items.key IS 'The record, in the raiser''s words: a subscription, payment, operation or provider object.';
 COMMENT ON COLUMN billing.incident_items.dismissed_at IS 'When a person dismissed the item: it stays cleared, and its key seen again raises nothing.';
 COMMENT ON COLUMN billing.incident_items.action IS 'The incident action a person approved on the item (refund_charge, cancel_provider_schedule...), with who and when.';
-COMMENT ON COLUMN billing.incident_items.intent_id IS 'The provider operation the approved action queued: the item clears when it succeeds.';
+COMMENT ON COLUMN billing.incident_items.intent_ids IS 'The provider operations the approved action queued: the item clears once every one succeeded.';
 CREATE INDEX incident_items_open_idx ON billing.incident_items (type, key)
     WHERE cleared_at IS NULL;
 CREATE INDEX incident_items_open_incident_idx ON billing.incident_items (incident_id)
     WHERE cleared_at IS NULL;
 CREATE INDEX incident_items_dismissed_idx ON billing.incident_items (type, key)
     WHERE dismissed_at IS NOT NULL;
-CREATE INDEX incident_items_intent_idx ON billing.incident_items (merchant_id, intent_id)
-    WHERE intent_id IS NOT NULL AND cleared_at IS NULL;
+CREATE INDEX incident_items_intents_idx ON billing.incident_items USING gin (intent_ids)
+    WHERE intent_ids IS NOT NULL AND cleared_at IS NULL;
 -- The kept bodies of orphan items, by age, for their retention.
 CREATE INDEX incident_items_kept_idx ON billing.incident_items (merchant_id, last_seen_at)
     WHERE body ? 'event' OR body ? 'transaction';

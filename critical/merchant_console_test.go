@@ -603,7 +603,7 @@ products:
 			require.NotNil(t, item.Action)
 			require.Equal(t, string(incidents.ActionCancelAndRefund), *item.Action)
 			require.NotNil(t, item.ActedBy)
-			require.NotNil(t, item.Operation, "it clears once its refund runs")
+			require.NotEmpty(t, item.Operations, "it clears once its refunds run")
 			require.Nil(t, item.ClearedAt, "read-only: its refund waits")
 		}
 	})
