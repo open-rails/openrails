@@ -60,7 +60,7 @@ var Tables = map[string]Table{
 	"usage_streams":          {Rows, "rows are deleted 61 days after last_sync_at."},
 	"usage_holds":            {Rows, "rows; each sync replaces its stream's rows, close clears them, and they go with the stream."},
 	"webhook_health_daily":   {Rows, "rows are deleted 13 months (397 days) after day_at."},
-	"usage_totals":           {Rows, "rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted."},
+	"usage_totals":           {Rows, "rows are deleted a day after their period's late usage window closes (36 days after period_ends_at)."},
 
 	"merchants":              {Class: State},
 	"book_identity":          {Class: State},
