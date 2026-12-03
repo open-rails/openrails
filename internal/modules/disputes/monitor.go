@@ -58,7 +58,7 @@ func (s *Service) Evaluate(ctx context.Context, psp uuid.UUID) error {
 		for _, st := range standings {
 			subject := thresholdSubject(psp, st.Program, st.Month)
 			if st.Level == billing.DisputeLevelNone {
-				if _, err := incidents.Resolve(ctx, s.DB.Gen(ctx), mid.UUID(), incidents.Disputes, &psp, Threshold+subject); err != nil {
+				if _, err := incidents.Resolve(ctx, s.DB.Gen(ctx), mid.UUID(), incidents.DisputesReview, &psp, Threshold+subject); err != nil {
 					return fmt.Errorf("resolve dispute threshold %s: %w", subject, err)
 				}
 				continue
@@ -99,7 +99,7 @@ func thresholdIncident(subject string, st billing.DisputeStanding) incidents.Inc
 		"min_count": reached.MinCount, "min_amount": reached.MinAmount, "min_prior_sales": reached.MinPriorSales,
 		"source": reached.Source, "fraud_reports_visible": st.FraudReportsVisible,
 	})
-	return incidents.Incident{Type: incidents.Disputes, Subject: Threshold + subject, PSP: &psp, Severity: severity, Action: action, Evidence: evidence}
+	return incidents.Incident{Type: incidents.DisputesReview, Subject: Threshold + subject, PSP: &psp, Severity: severity, Action: action, Evidence: evidence}
 }
 
 // ListPrograms is every card PSP's standing in each program for the month

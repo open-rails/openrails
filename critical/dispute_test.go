@@ -1067,7 +1067,7 @@ func disputeMetrics(t *testing.T) {
 func thresopenIncidentAbout(t *testing.T, a *authorityWorld, psp billing.PSPID, program billing.DisputeProgram) *billing.Incident {
 	t.Helper()
 	subject := "threshold:" + psp.String() + ":" + string(program) + ":" + a.clock.Now().UTC().Format("2006-01")
-	for _, f := range incidentsOf(t, a.alpha, incidents.Disputes, subject, "") {
+	for _, f := range incidentsOf(t, a.alpha, incidents.DisputesReview, subject, "") {
 		if f.Subject == subject {
 			return &f
 		}
@@ -1079,7 +1079,7 @@ func thresopenIncidentAbout(t *testing.T, a *authorityWorld, psp billing.PSPID, 
 // customers a chargeback was filed against, an item each.
 func customerReviews(t *testing.T, client *openrails.Client) []billing.Incident {
 	t.Helper()
-	return incidentsOf(t, client, incidents.Disputes, "customer_review", "")
+	return incidentsOf(t, client, incidents.DisputesReview, "customer_review", "")
 }
 
 // Chargebacks that bring a PSP's ratio to its acquirer limit's warning raise
@@ -1574,7 +1574,7 @@ func disputeStandingsRestore(t *testing.T) {
 // waiting is the open incident that a dispute response waits, if any.
 func waiting(t *testing.T, a *authorityWorld) *billing.Incident {
 	t.Helper()
-	for _, f := range incidentsOf(t, a.alpha, incidents.Disputes, "responses", "") {
+	for _, f := range incidentsOf(t, a.alpha, incidents.DisputesReview, "responses", "") {
 		if f.Subject == "responses" {
 			return &f
 		}

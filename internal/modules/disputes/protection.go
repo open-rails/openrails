@@ -311,7 +311,7 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 // raiseWaiting records the merchant's held protection steps and alerts once.
 func (s *Service) raiseWaiting(ctx context.Context, reason string) error {
 	evidence, _ := json.Marshal(map[string]any{"reason": reason})
-	err := incidents.RaiseOn(ctx, s.DB, incidents.Incident{Type: incidents.Disputes, Subject: ProtectionWaiting, Evidence: evidence,
+	err := incidents.RaiseOn(ctx, s.DB, incidents.Incident{Type: incidents.DisputesReview, Subject: ProtectionWaiting, Evidence: evidence,
 		Action: "Payment protection is waiting: " + reason + ". Pending steps run when this condition changes."})
 	if err != nil {
 		return fmt.Errorf("record waiting payment protection: %w", err)
@@ -329,6 +329,6 @@ func (s *Service) resolveWaiting(ctx context.Context) error {
 	if err != nil || waiting {
 		return err
 	}
-	_, err = incidents.Resolve(ctx, s.DB.Gen(ctx), mid.UUID(), incidents.Disputes, nil, ProtectionWaiting)
+	_, err = incidents.Resolve(ctx, s.DB.Gen(ctx), mid.UUID(), incidents.DisputesReview, nil, ProtectionWaiting)
 	return err
 }

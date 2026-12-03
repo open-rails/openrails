@@ -818,7 +818,7 @@ func (q *Queries) ListNetworkActivity(ctx context.Context, arg ListNetworkActivi
 
 const listOpenThresholdIncidents = `-- name: ListOpenThresholdIncidents :many
 SELECT substr(subject, 11)::text AS subject FROM billing.incidents
-WHERE merchant_id = $1::uuid AND type = 'disputes' AND psp_id = $2::uuid
+WHERE merchant_id = $1::uuid AND type = 'disputes.review' AND psp_id = $2::uuid
   AND left(subject, 10) = 'threshold:' AND state = 'open'
 ORDER BY subject
 `
@@ -1047,7 +1047,7 @@ func (q *Queries) NoteFraudWarningActionable(ctx context.Context, arg NoteFraudW
 const pSPHasOpenThresholdIncident = `-- name: PSPHasOpenThresholdIncident :one
 SELECT EXISTS (
     SELECT 1 FROM billing.incidents
-    WHERE merchant_id = $1::uuid AND type = 'disputes' AND psp_id = $2::uuid
+    WHERE merchant_id = $1::uuid AND type = 'disputes.review' AND psp_id = $2::uuid
       AND left(subject, 10) = 'threshold:' AND state = 'open' AND subject LIKE '%:' || $3::text
 )::boolean
 `

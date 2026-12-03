@@ -63,7 +63,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(paymen
 -- settled in: its sales re-evaluate it. An ended month's is settled already.
 SELECT EXISTS (
     SELECT 1 FROM billing.incidents
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'disputes' AND psp_id = sqlc.arg(psp_id)::uuid
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'disputes.review' AND psp_id = sqlc.arg(psp_id)::uuid
       AND left(subject, 10) = 'threshold:' AND state = 'open' AND subject LIKE '%:' || sqlc.arg(month)::text
 )::boolean;
 
@@ -108,7 +108,7 @@ SELECT EXISTS (
 -- The PSP's open dispute threshold incidents' subjects, past "threshold:": a
 -- past month's is finalized.
 SELECT substr(subject, 11)::text AS subject FROM billing.incidents
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'disputes' AND psp_id = sqlc.arg(psp_id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'disputes.review' AND psp_id = sqlc.arg(psp_id)::uuid
   AND left(subject, 10) = 'threshold:' AND state = 'open'
 ORDER BY subject;
 

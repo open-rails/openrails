@@ -84,9 +84,9 @@ const (
 	AccessUnjustified = "access.unjustified"
 	// AccessRefunded: a refunded payment's access was not revoked.
 	AccessRefunded = "access.refunded"
-	// Disputes: a customer with disputes, payment protection waiting, or a
+	// DisputesReview: a customer with disputes, payment protection waiting, or a
 	// PSP's dispute rate past its program's threshold.
-	Disputes = "disputes"
+	DisputesReview = "disputes.review"
 	// PaymentsFailing: new-card declines, rebill failures or provider errors
 	// spiked.
 	PaymentsFailing = "payments.failing"
@@ -193,7 +193,7 @@ var registry = []Type{
 	{Name: AccessRefunded, Label: "Refunded payment's access not revoked", Severity: Medium, Resolver: ByPerson,
 		Fix:     operator + "revoke the access the refund paid for, or keep it, then resolve it.",
 		Actions: []Action{ActionRevokeAccess}},
-	{Name: Disputes, Label: "Disputes need attention", Severity: High, Resolver: ByCondition,
+	{Name: DisputesReview, Label: "Disputes need attention", Severity: High, Resolver: ByCondition,
 		Fix: operator + "review the customer's disputes, answer the waiting protections, or act on the PSP's dispute rate."},
 	{Name: PaymentsFailing, Label: "Payments failing", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
