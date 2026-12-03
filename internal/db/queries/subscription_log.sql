@@ -95,8 +95,9 @@ INSERT INTO billing.subscription_changes
 SELECT s.merchant_id, s.id, 'card_version', sqlc.arg(kind)::text, sqlc.arg(payment_method_id)::uuid, sqlc.arg(payment_method_id)::uuid,
        sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid
 FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = sqlc.arg(payment_method_id)::uuid
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = sqlc.arg(payment_method_id)::uuid
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified');
 
 -- name: RecordDefaultCardChanges :exec

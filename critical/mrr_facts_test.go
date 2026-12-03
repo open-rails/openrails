@@ -250,9 +250,9 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 			startedAt = nil
 		}
 		var id uuid.UUID
-		require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+		require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
 			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, $4, $5, 'stripe', 'provider', $6, $7, $8, $9, $10, $11, $12, $13, $14, $14) RETURNING id",
+			" VALUES ($1, $2, $3, $4, $5, 'stripe', 'provider', false, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14) RETURNING id",
 			mid, customer, product, price, status, ref, psp, startedAt, sp.start, sp.periodEnd, canceledAt, endedAt, cancelType, at).Scan(&id))
 		return id
 	}
@@ -444,9 +444,9 @@ func (r rawMRR) insert(t *testing.T, customer uuid.UUID, start *time.Time, at ti
 	t.Helper()
 	var id uuid.UUID
 	require.NoError(t, r.database.MerchantTx(r.ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, psp_id,"+
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, psp_id,"+
 			" started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, $4, 'active', 'stripe', 'engine', $5, $6, $7, $8, $9, $9) RETURNING id",
+			" VALUES ($1, $2, $3, $4, 'active', 'stripe', 'engine', true, $5, $6, $7, $8, $9, $9) RETURNING id",
 			r.mid, customer, r.product, r.price, r.psp, start, at, at.AddDate(0, 1, 0), at).Scan(&id); err != nil {
 			return err
 		}

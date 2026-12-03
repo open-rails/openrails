@@ -301,6 +301,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 				Rails:              localRailNames(a.Provider),
 				PspID:              a.PspID,
 				CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
+				CardSubscription:   models.CardSubscription(models.Rail(a.Rail), models.ProviderCollectionPolicy(a.Rail)),
 			})
 		})
 		if err != nil || len(rows) == 0 {

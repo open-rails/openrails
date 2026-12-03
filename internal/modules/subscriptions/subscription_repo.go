@@ -94,6 +94,7 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		Rail:                  string(s.Rail),
 		RailSubscriptionID:    s.RailSubscriptionID,
 		CollectionPolicy:      string(s.CollectionPolicy),
+		CardSubscription:      CardSubscription(s),
 		PaymentMethodID:       s.PaymentMethodID,
 		CancelType:            cancelType,
 		CanceledAt:            s.CanceledAt,

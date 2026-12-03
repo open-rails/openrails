@@ -253,8 +253,9 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
                  AND ri.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS tier_change_pending
 FROM billing.subscriptions subscriptions
 LEFT JOIN billing.prices price ON price.merchant_id = subscriptions.merchant_id AND price.id = subscriptions.price_id
+LEFT JOIN billing.customers cu ON cu.merchant_id = subscriptions.merchant_id AND cu.id = subscriptions.customer_id AND subscriptions.payment_method_id IS NULL AND subscriptions.price_id IS NOT NULL AND subscriptions.card_subscription
 LEFT JOIN billing.payment_methods charged ON charged.merchant_id = subscriptions.merchant_id
-  AND charged.id = billing.subscription_payment_method_id(subscriptions.merchant_id, subscriptions.customer_id, subscriptions.payment_method_id, subscriptions.price_id, subscriptions.rail, subscriptions.collection_policy)
+  AND charged.id = COALESCE(subscriptions.payment_method_id, cu.default_payment_method_id)
 WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND subscriptions.rail = ANY (sqlc.arg(rails)::text[])
   AND subscriptions.deleted_at IS NULL
   AND subscriptions.psp_id = sqlc.arg(psp_id)::uuid
@@ -355,7 +356,7 @@ WHERE prices.merchant_id = sqlc.arg(merchant_id)::uuid AND EXISTS (SELECT 1 FROM
 INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
-    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy,
+    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
     unverified_reason, tier_group
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
@@ -363,7 +364,7 @@ SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text
        sqlc.narg(period_starts_at)::timestamptz,
        sqlc.narg(period_ends_at)::timestamptz,
        sqlc.arg(started_at)::timestamptz,
-       pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'),
+       pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'), sqlc.arg(card_subscription)::boolean,
        CASE WHEN sqlc.arg(status)::text = 'unverified' THEN 'awaiting_provider' END,
        (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = sqlc.arg(merchant_id)::uuid AND tp.id = pr.product_id FOR SHARE)
 FROM billing.prices pr
@@ -698,7 +699,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- name: ListSubscriptionVaultRefs :many
 SELECT s.id, pm.rail_customer_ref
 FROM billing.subscriptions s
-JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
+JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.deleted_at IS NULL;
 
 -- The PSP's live provider schedules with no accepted terms: each landed

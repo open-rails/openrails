@@ -47,9 +47,9 @@ func TestConcurrentRepairs(t *testing.T) {
 			if _, err := tx.Exec(ctx, "INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)", a.alpha.MerchantID().UUID(), customer.UUID()); err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+			return tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
 				" started_at, current_period_starts_at, current_period_ends_at, access_duration_hours_snapshot, provider_access_default_snapshot, created_at, updated_at)"+
-				" SELECT merchant_id, $3, product_id, price_id, 'active', rail, collection_policy, 'grant-drift', psp_id, $4, $4, $5, access_duration_hours_snapshot, provider_access_default_snapshot, $4, $4"+
+				" SELECT merchant_id, $3, product_id, price_id, 'active', rail, collection_policy, card_subscription, 'grant-drift', psp_id, $4, $4, $5, access_duration_hours_snapshot, provider_access_default_snapshot, $4, $4"+
 				" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id",
 				a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&drift)
 		}))

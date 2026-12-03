@@ -395,7 +395,8 @@ func derive(p contract.Profile, values []*string) ([]any, error) {
 		if deref(p.Value(values, "status")) == string(models.StatusUnverified) {
 			reason = string(billing.UnverifiedAwaitingProvider)
 		}
-		return []any{reason}, nil
+		card := models.CardSubscription(models.Rail(deref(p.Value(values, "rail"))), models.CollectionPolicy(deref(p.Value(values, "collection_policy"))))
+		return []any{reason, card}, nil
 	}
 	return nil, nil
 }

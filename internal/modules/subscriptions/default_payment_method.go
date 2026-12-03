@@ -36,12 +36,9 @@ func FollowsDefault(sub *models.Subscription) bool {
 	return sub.PaymentMethodID == nil && CardSubscription(sub)
 }
 
-// CardSubscription reports whether sub is paid by a saved card OpenRails
-// chooses: an NMI subscription (OpenRails or an NMI schedule collects it), or
-// a Stripe one OpenRails collects.
+// CardSubscription is models.CardSubscription of sub.
 func CardSubscription(sub *models.Subscription) bool {
-	return (sub.Rail == models.RailNMI || sub.Rail == models.RailStripe) &&
-		(sub.CollectionPolicy == models.CollectionPolicyEngine || sub.CollectionPolicy == models.CollectionPolicyNMISchedule)
+	return models.CardSubscription(sub.Rail, sub.CollectionPolicy)
 }
 
 // PaymentMethodOf is the card sub charges: its own, else the default it
@@ -56,7 +53,7 @@ func PaymentMethodOf(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 	}
 	return q.ResolveSubscriptionPaymentMethodID(ctx, gen.ResolveSubscriptionPaymentMethodIDParams{
 		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PriceID: price,
-		Rail: string(sub.Rail), CollectionPolicy: string(sub.CollectionPolicy),
+		CardSubscription: CardSubscription(sub),
 	})
 }
 

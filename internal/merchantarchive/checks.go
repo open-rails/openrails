@@ -95,8 +95,9 @@ var omittedColumns = map[string]string{
 	// live is generated from environment.
 	"psps": "credentials_validated_at webhook_endpoint_id webhook_digest credential_fingerprint credential_duplicate_at live",
 	// unverified_reason is our read evidence: the restored row awaits its
-	// provider until the destination reads it.
-	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason",
+	// provider until the destination reads it. card_subscription follows from
+	// rail and collection_policy.
+	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason card_subscription",
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval or cancel is the source operator's (a
 	// canceled row's reason still names it): the destination's decides anew.
@@ -116,7 +117,7 @@ var omittedColumns = map[string]string{
 // derivedColumns are omitted columns a restored row still states, set as
 // their writers set them (derive).
 var derivedColumns = map[string]string{
-	"subscriptions": "unverified_reason",
+	"subscriptions": "unverified_reason card_subscription",
 }
 
 func checkSchema(ctx context.Context, tx pgx.Tx) error {

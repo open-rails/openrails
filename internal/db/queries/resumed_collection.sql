@@ -8,6 +8,7 @@ SELECT sub.* FROM billing.subscriptions sub
 JOIN billing.invoices i ON i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
   AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'nmi_schedule'
   AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open' AND i.dunning_resumed_at IS NOT NULL
+LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL
   AND sub.status = 'past_due' AND i.next_collection_attempt_at <= sqlc.arg(now)::timestamptz
   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
@@ -17,7 +18,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL
 ORDER BY i.dunning_declines + i.dunning_transient_declines = 0,
          NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm
                         WHERE pm.merchant_id = sub.merchant_id
-                          AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)), false),
+                          AND pm.id = COALESCE(sub.payment_method_id, cu.default_payment_method_id)), false),
          sub.current_period_starts_at DESC NULLS LAST, sub.id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -36,11 +37,12 @@ SELECT sub.* FROM billing.subscriptions sub
 JOIN billing.invoices i ON i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
   AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'nmi_schedule'
   AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open' AND i.dunning_resumed_at IS NOT NULL
+LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL
   AND sub.status = 'past_due' AND i.dunning_declines + i.dunning_transient_declines = 0
 ORDER BY NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm
                         WHERE pm.merchant_id = sub.merchant_id
-                          AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)), false),
+                          AND pm.id = COALESCE(sub.payment_method_id, cu.default_payment_method_id)), false),
          sub.current_period_starts_at DESC NULLS LAST, sub.id
 LIMIT sqlc.arg(row_limit)::int;
 

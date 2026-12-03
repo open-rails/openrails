@@ -7,18 +7,18 @@ INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status,
     ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
-    psp_id, collection_policy, unverified_reason, tier_group, created_at, updated_at
+    psp_id, collection_policy, card_subscription, unverified_reason, tier_group, created_at, updated_at
 ) SELECT
     r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status,
     r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
-    r.psp_id, r.collection_policy, CASE WHEN r.status = 'unverified' THEN 'awaiting_provider' END,
+    r.psp_id, r.collection_policy, r.card_subscription, CASE WHEN r.status = 'unverified' THEN 'awaiting_provider' END,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = r.product_id FOR SHARE),
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
     access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_type text, canceled_at timestamptz,
-    psp_id uuid, collection_policy text)
+    psp_id uuid, collection_policy text, card_subscription boolean)
 ORDER BY r.ord
 ON CONFLICT DO NOTHING
 RETURNING *;
