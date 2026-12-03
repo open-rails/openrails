@@ -560,19 +560,17 @@ const steadyFunding = 10_000_000_000 // $10,000: never runs out
 // seed gives a merchant its meter (UnitPrice per unit) and funds its
 // customers: steady ones generously, draining ones with DrainFunding.
 func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, customers, drains int) error {
-	product, err := c.CreateProduct(ctx, billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
-	if err != nil {
-		return fmt.Errorf("product: %w", err)
+	doc := &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+		Meters: map[string]catalog.ApplyMeter{"compute": {EventType: catalog.Value("compute"), ValueProperty: catalog.Value("units"), Aggregation: catalog.Value(catalog.AggregationSum)}},
+		Products: map[string]catalog.ApplyProduct{"usage-compute": {DisplayName: catalog.Value("Usage compute"), Prices: map[string]catalog.ApplyPrice{"compute": {
+			Kind: catalog.PriceMetered, Currency: catalog.Value(catalog.Currency("USD")),
+			Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{
+				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: plan.UnitPrice, DivideBy: 1}},
+			}},
+		}}}},
 	}
-	if _, err := c.SetMeter(ctx, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}); err != nil {
-		return fmt.Errorf("meter: %w", err)
-	}
-	if _, err := c.CreatePrice(ctx, billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
-		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{
-			Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: plan.UnitPrice, DivideBy: 1}},
-		}},
-	}); err != nil {
-		return fmt.Errorf("price: %w", err)
+	if _, err := c.Catalog().Apply(ctx, doc); err != nil {
+		return fmt.Errorf("catalog: %w", err)
 	}
 	var grants []billing.CreateCreditGrantParams
 	for i := range customers + drains {
@@ -605,7 +603,7 @@ func grantAll(ctx context.Context, c *openrails.Client, grants []billing.CreateC
 		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			if _, err := c.CreateCreditGrants(ctx, batch); err != nil {
+			if _, err := c.Customers().Credit(ctx, batch); err != nil {
 				cancel(fmt.Errorf("grants: %w", err))
 			}
 		})

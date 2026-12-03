@@ -258,7 +258,7 @@ func (e *env) grantExpiring(ctx context.Context, w *WorldResult, admin map[strin
 	for _, c := range s.customers[:min(e.plan.Expiring, len(s.customers))] {
 		grants = append(grants, billing.CreateCreditGrantParams{CustomerID: c, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "expiring-" + c.String(), ExpiresAt: &at})
 	}
-	out, err := admin[s.slug].CreateCreditGrants(ctx, grants)
+	out, err := admin[s.slug].Customers().Credit(ctx, grants)
 	if err != nil {
 		w.fail("expiring lots: %v", err)
 		return nil
@@ -277,7 +277,7 @@ func (e *env) topUps(ctx context.Context, w *WorldResult, admin map[string]*open
 	s := seeds[e.plan.Normal[1].Slug]
 	for i, c := range s.customers[:min(e.plan.TopUps, len(s.customers))] {
 		start := time.Now()
-		_, err := admin[s.slug].CreateCreditGrants(ctx, []billing.CreateCreditGrantParams{{CustomerID: c, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}})
+		_, err := admin[s.slug].Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: c, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}})
 		if err != nil {
 			w.fail("top-up %s: %v", c, err)
 			continue
@@ -298,7 +298,7 @@ func (e *env) lapseLots(ctx context.Context, w *WorldResult, schema string, admi
 		if len(lots) == 0 || len(e.plan.Normal) == 0 {
 			return out
 		}
-		got, err := admin[e.plan.Normal[0].Slug].GetCreditGrant(ctx, lots[0].ID)
+		got, err := creditGrant(ctx, admin[e.plan.Normal[0].Slug], lots[0].ID)
 		if err == nil && (got.ExpiredAmount > 0 || got.RemainingAmount == 0) {
 			return out
 		}

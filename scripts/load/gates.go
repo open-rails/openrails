@@ -581,7 +581,7 @@ func (w *worker) request(m *mrun, customer billing.CustomerID, drain bool) {
 		_ = t.Release(w.ctx)
 		return
 	}
-	if err := t.Capture(w.ctx, billing.CaptureUsage{Dimensions: map[string]int64{"units": units}}); err != nil {
+	if err := t.Capture(w.ctx, &billing.CaptureUsage{Dimensions: map[string]int64{"units": units}}); err != nil {
 		w.count("capture_errors|"+phase+"|"+class, 1)
 		w.noteErr(fmt.Errorf("capture: %w", err))
 		return

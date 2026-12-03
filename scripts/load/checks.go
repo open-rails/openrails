@@ -212,7 +212,7 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 	for _, slug := range sortedKeys(seeds) {
 		s := seeds[slug]
 		for _, c := range s.drains {
-			b, err := admin[slug].GetBalance(ctx, c, billing.GetBalanceParams{Currency: "USD"})
+			b, err := usdBalance(ctx, admin[slug], c)
 			if err != nil {
 				w.fail("balance of %s: %v", c, err)
 				continue
@@ -525,7 +525,7 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 	var ok, lapsed, mismatched int
 	var worst int64
 	for _, g := range grants {
-		got, err := admin[slug].GetCreditGrant(ctx, g.ID)
+		got, err := creditGrant(ctx, admin[slug], g.ID)
 		if err != nil {
 			w.fail("lot %s: %v", g.ID, err)
 			continue

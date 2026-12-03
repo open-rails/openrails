@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -90,7 +91,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 	lapseAt := clock.Now().Add(time.Hour)
-	lots, err := c.CreateCreditGrants(ctx, []billing.CreateCreditGrantParams{{CustomerID: lapsing, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "lapsing", ExpiresAt: &lapseAt}})
+	lots, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: lapsing, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "lapsing", ExpiresAt: &lapseAt}})
 	if err != nil {
 		r.fail("lapsing lot: %v", err)
 		return r
@@ -151,14 +152,14 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	clock.Advance(time.Minute)
 	for i, cu := range light[:min(5, len(light))] {
 		start := time.Now()
-		if _, err := c.CreateCreditGrants(ctx, []billing.CreateCreditGrantParams{{CustomerID: cu, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}}); err != nil {
+		if _, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: cu, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}}); err != nil {
 			r.fail("top-up: %v", err)
 			continue
 		}
 		r.TopUpLight.Add(time.Since(start))
 	}
 	start = time.Now()
-	if _, err := c.CreateCreditGrants(ctx, []billing.CreateCreditGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: "top-up-heavy"}}); err != nil {
+	if _, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: "top-up-heavy"}}); err != nil {
 		r.fail("heavy top-up: %v", err)
 	}
 	r.TopUpHeavyMS = float64(time.Since(start).Microseconds()) / 1000
@@ -191,7 +192,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		r.fail("usage after lapse: %v", err)
 	}
 	r.LotExpiry = runPass(ctx, fleet)
-	if lot, err := c.GetCreditGrant(ctx, lots[0].ID); err != nil {
+	if lot, err := creditGrant(ctx, c, lots[0].ID); err != nil {
 		r.fail("lapsed lot: %v", err)
 	} else {
 		want := min(3*1000*plan.UnitPrice, lot.Amount)
@@ -226,13 +227,40 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	return r
 }
 
+// usdBalance is the customer's USD balance; absent is zero.
+func usdBalance(ctx context.Context, c *openrails.Client, customer billing.CustomerID) (billing.Balance, error) {
+	got, err := c.Customers().Get(ctx, customer)
+	if errors.Is(err, billing.ErrNotFound) {
+		return billing.Balance{CustomerID: customer, Currency: "USD"}, nil
+	}
+	if err != nil {
+		return billing.Balance{}, err
+	}
+	for _, b := range got.Balances {
+		if b.Currency == "USD" {
+			return b, nil
+		}
+	}
+	return billing.Balance{CustomerID: customer, Currency: "USD"}, nil
+}
+
+// creditGrant reads a lot over its route: the client has no operation for it.
+func creditGrant(ctx context.Context, c *openrails.Client, id billing.CreditGrantID) (*billing.CreditGrant, error) {
+	var out billing.CreditGrant
+	if err := engine.Send(ctx, c, "GET /v1/admin/credit-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // syncAll sends items on stream in syncs of the most a sync takes, resending
 // what a sync left for the next.
 func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.UsageStreamID, items []billing.UsageItem, h *Hist) error {
 	for len(items) > 0 {
 		batch := items[:min(len(items), billing.MaxSyncUsageItems)]
 		start := time.Now()
-		res, err := c.SyncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Usage: batch})
+		var res billing.SyncLeasesResult
+		err := engine.Send(ctx, c, "POST /v1/app/leases/sync", nil, "", billing.SyncLeasesParams{LeaseID: lease, Usage: batch}, &res)
 		if err != nil {
 			return err
 		}

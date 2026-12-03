@@ -97,7 +97,7 @@ func newBillingExportCmd() *cobra.Command {
 				}
 				defer close()
 				counter := &archiveCountingWriter{Writer: w}
-				if err := client.ExportBillingArchive(ctx, counter); err != nil {
+				if err := engine.ExportArchive(ctx, client, counter); err != nil {
 					return err
 				}
 				bytes = counter.n
@@ -149,7 +149,7 @@ func newBillingImportCmd() *cobra.Command {
 				return err
 			}
 			defer close()
-			result, err := client.ImportBillingArchive(ctx, f)
+			result, err := engine.ImportArchive(ctx, client, f)
 			if err != nil {
 				return fmt.Errorf("import billing: %w", err)
 			}
