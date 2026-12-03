@@ -80,6 +80,8 @@ const (
 	ActionCancelAndRefund        Action = "cancel_and_refund"
 	ActionGrantAccess            Action = "grant_access"
 	ActionRevokeAccess           Action = "revoke_access"
+	ActionDeliverEnvelope        Action = "deliver_envelope"
+	ActionDiscardEnvelope        Action = "discard_envelope"
 )
 
 // Type is what an incident type is.

@@ -86,6 +86,11 @@ const (
 	// nothing more is posted or credited for it until the store catches up.
 	// Subject: <customer>:<currency>:<period>.
 	UsageStoreBehind = "usage.store_behind_postings"
+	// UsageDeliveryParked: a usage delivery envelope retried past the age
+	// the event store's dedup window covers is parked, not inserted, so it
+	// cannot count twice; its usage is not billed until a person delivers or
+	// discards it. Subject: <stream>:<batch range>.
+	UsageDeliveryParked = "usage.delivery_parked"
 )
 
 // The proposals: a PSP read's or a verification's change, approved or
@@ -179,6 +184,9 @@ var registry = []Type{
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
+	{Name: UsageDeliveryParked, Label: "Usage delivery parked", Severity: High, Resolver: ByPerson,
+		Fix:     operator + "check whether the event store already holds the envelope's usage, then deliver or discard the envelope; its usage is billed once delivered.",
+		Actions: []Action{ActionDeliverEnvelope, ActionDiscardEnvelope}},
 
 	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Resolver: ByCondition, Proposal: true,
 		Fix: approver + "approve recording it, or dismiss it."},
