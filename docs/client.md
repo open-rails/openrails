@@ -584,7 +584,7 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 | Method | Use it to |
 |---|---|
 | `Start` | start billing by the hour; on a `Client.WithTx` handle, in your transaction |
-| `Stop` | stop it and post the rest; on a `Client.WithTx` handle, in your transaction |
+| `Stop` | record its stop instant; the accrual posts with the day's usage; on a `Client.WithTx` handle, in your transaction |
 | `Get` | what one has charged so far |
 | `List` | charges, newest first; `Depleted` finds those to stop |
 
