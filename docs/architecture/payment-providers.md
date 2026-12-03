@@ -311,7 +311,7 @@ In `internal/retention` (`tables.go`; `OutboxIntentTypes` in `retention.go`), in
 
 Checks:
 - Each table comment's `Retention:` sentence matches its `tables.go` rule (`State` tables carry none).
-- `provider_intents_updated_at_idx`, `DeleteFinishedOutboxIntentsBefore` and `OutboxIntentTypes` list the same types; nothing checks it.
+- `DeleteFinishedOutboxIntentsBefore` and `ListRetentionWorkMerchants` name exactly `OutboxIntentTypes`, and `provider_intents_updated_at_idx` covers it (`TestOutboxIntentTypesAreOneList`); a handler runs each type (`TestOutboxIntentTypesHaveHandlers`).
 - OR-J29-S06: retention and export refuse to discard unresolved money.
 - OR-J43-S08: an operation's `in_flight` claim commits before its provider call and outlives a crash; OR-J43-S11: the breaker counts an in-flight attempt only once `sent_attempt` names it.
 
