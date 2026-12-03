@@ -1506,8 +1506,10 @@ CREATE TABLE billing.subscription_changes (
     CONSTRAINT subscription_changes_price_check CHECK ((kind = 'price') = (to_price_id IS NOT NULL) AND (price_migration_id IS NULL OR kind = 'price')),
     CONSTRAINT subscription_changes_renewal_missed_check CHECK (kind <> 'renewal_missed' OR (from_current_period_ends_at IS NOT NULL
         AND decision IN ('provider_skipped', 'provider_stalled', 'provider_reversed', 'provider_unrecorded', 'schedule_gone'))),
-    CONSTRAINT subscription_changes_terms_check CHECK ((kind = 'terms') = (to_due_at IS NOT NULL)
-        AND (kind <> 'terms' OR num_nulls(from_source, from_price_id, from_amount, from_currency, from_cadence_hours, from_cadence_months, from_anchor_at, from_due_at) = 0)),
+    CONSTRAINT subscription_changes_terms_check CHECK ((kind = 'terms') = (to_due_at IS NOT NULL) AND (kind <> 'terms' OR num_nulls(from_source, from_price_id, from_amount,
+        from_currency, from_cadence_hours, from_cadence_months, from_anchor_at, from_due_at) = 0 AND octet_length(from_source) BETWEEN 1 AND 512 AND from_amount > 0
+        AND from_currency ~ '^[A-Z0-9]{3,12}$' AND from_cadence_hours >= 0 AND from_cadence_hours % 24 = 0 AND from_cadence_months BETWEEN 0 AND 1200
+        AND (from_cadence_hours > 0) <> (from_cadence_months > 0) AND from_anchor_at <= from_due_at AND (from_cadence_months > 0 OR from_anchor_at = from_due_at))),
     CONSTRAINT subscription_changes_real_transition_check CHECK (
         kind <> 'status'
         OR from_status IS DISTINCT FROM to_status
@@ -1521,7 +1523,8 @@ COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription chang
 COMMENT ON COLUMN billing.subscription_changes.cancel_type IS 'The subscription''s cancel_type at transition time (meaningful for to_status=canceled).';
 COMMENT ON COLUMN billing.subscription_changes.occurred_at IS 'When the change was made: a subscription write''s by its writer''s clock (the subscription''s updated_at), an import''s at the instant it records; a default-card or card-version change when recorded.';
 
-CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes (merchant_id, occurred_at);
+-- The cleanup's: every change but the permanent terms changes.
+CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes (merchant_id, occurred_at) WHERE kind <> 'terms';
 CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes (merchant_id, subscription_id, occurred_at, id);
 -- A price migration's applied moves.
 CREATE INDEX subscription_changes_price_migration_id_idx ON billing.subscription_changes (merchant_id, price_migration_id, subscription_id)

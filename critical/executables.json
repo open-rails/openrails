@@ -3774,6 +3774,9 @@
     "OR-J60-S47": [
       "TestProviderTermVersions/OR-J60-S47/the-cleanup-keeps-a-terms-change-past-the-change-logs-25-months-and-its-period-keeps-those-terms"
     ],
+    "OR-J60-S48": [
+      "TestProviderRenewals/OR-J60-S48/a-read-older-than-newer-terms-changes-nothing-and-their-first-charge-is-placed-on-them"
+    ],
     "OR-J59-S12": [
       "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
     ],

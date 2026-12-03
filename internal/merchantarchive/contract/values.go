@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
@@ -39,6 +40,11 @@ func ValidateValues(p Profile, values []*string) error {
 		expected, idErr := billing.NewPriceID(productKey, *key, n+1)
 		if err != nil || idErr != nil || expected != id {
 			return fmt.Errorf("price identifier disagrees with its key or version")
+		}
+	}
+	if prefix := map[string]string{"subscriptions": "terms_", "subscription_changes": "from_"}[p.Name]; prefix != "" {
+		if err := validateTermsTimebase(p, values, prefix); err != nil {
+			return err
 		}
 	}
 	if p.Name == "prices" {
@@ -380,6 +386,24 @@ func value(p Profile, values []*string, name string) *string {
 		if c.Name == name {
 			return values[i]
 		}
+	}
+	return nil
+}
+
+// validateTermsTimebase refuses terms whose anchor does not count their
+// cadence to their first due: a subscription's (terms_) or those a terms
+// change replaced (from_). The schema's CHECKs hold the rest.
+func validateTermsTimebase(p Profile, values []*string, prefix string) error {
+	due, anchor, hours, months := value(p, values, prefix+"due_at"), value(p, values, prefix+"anchor_at"), value(p, values, prefix+"cadence_hours"), value(p, values, prefix+"cadence_months")
+	if due == nil || anchor == nil || hours == nil || months == nil {
+		return nil
+	}
+	d, errDue := time.Parse("2006-01-02 15:04:05.999999-07", *due)
+	a, errAnchor := time.Parse("2006-01-02 15:04:05.999999-07", *anchor)
+	h, errHours := strconv.Atoi(*hours)
+	m, errMonths := strconv.Atoi(*months)
+	if errDue != nil || errAnchor != nil || errHours != nil || errMonths != nil || observed.ValidTimebase(a, d, h, m) != nil {
+		return fmt.Errorf("terms anchor contradicts their first due")
 	}
 	return nil
 }

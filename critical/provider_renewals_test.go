@@ -301,6 +301,73 @@ func TestProviderRenewals(t *testing.T) {
 		require.Equal(t, "NMI membership", bill.Lines[0].Description, "the name the member accepted, not the rename")
 	})
 
+	t.Run("OR-J60-S48/a-read-older-than-newer-terms-changes-nothing-and-their-first-charge-is-placed-on-them", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		schedule, due := *sub.RailSubscriptionID, sub.CurrentPeriodEndsAt.UTC()
+		upgraded := due.Add(7 * 24 * time.Hour)
+		mid, psp := a.alpha.MerchantID(), sub.PSPID.UUID()
+		verifier := worldVerifier(a.world)
+		read := func(edit func(*nmimock.Schedule)) {
+			t.Helper()
+			p.core.EditSchedule(schedule, edit)
+			require.NoError(t, p.persist(t.Context()))
+			_, err := a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: sub.PSPID, Subscriptions: []billing.SubscriptionID{sub.ID}})
+			require.NoError(t, err)
+			drainReads(t, verifier, mid, psp)
+		}
+		count := func(table, where string, args ...any) int {
+			t.Helper()
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1 AND "+where,
+				append([]any{mid.UUID()}, args...)...).Scan(&n))
+			return n
+		}
+		history := func(why string) {
+			t.Helper()
+			require.Equal(t, 1, count("subscription_changes", "subscription_id = $2 AND kind = 'terms'", sub.ID.UUID()), why)
+			require.Equal(t, 1, count("subscription_changes", "subscription_id = $2 AND kind = 'terms' AND from_amount = 10000000 AND from_due_at = $3 AND to_due_at = $4",
+				sub.ID.UUID(), due, upgraded), "its first terms govern until the new ones")
+			require.Equal(t, 1, count("subscriptions", "id = $2 AND terms_amount = 12000000 AND terms_due_at = $3", sub.ID.UUID(), upgraded), why)
+		}
+
+		// NMI renews the member at $10.00; then its terms move to $12.00 a
+		// week from the next cycle, as a tier change makes them.
+		p.core.AddScheduleSale(schedule, due)
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = upgraded })
+		require.NoError(t, p.persist(t.Context()))
+		advanceTo(a.world, due.Add(2*time.Hour))
+		readHistory(t, verifier, mid, psp)
+		read(func(s *nmimock.Schedule) { s.Amount = "12.00" })
+		history("the new terms are accepted from the next cycle")
+
+		// A read that fetched NMI's record before all that ($10.00, next
+		// charge the renewal it has since made) accepts nothing.
+		read(func(s *nmimock.Schedule) { s.Amount, s.NextBilling = "10.00", due })
+		history("a record older than the terms changes none of them")
+
+		// NMI charges $12.00 at the new terms' first due: that cycle's renewal.
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.Amount = "12.00" })
+		renewal := p.core.AddScheduleSale(schedule, upgraded)
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = upgraded.Add(7 * 24 * time.Hour) })
+		require.NoError(t, p.persist(t.Context()))
+		advanceTo(a.world, upgraded.Add(2*time.Hour))
+		readHistory(t, verifier, mid, psp)
+		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		require.NoError(t, err)
+		var invoice *billing.InvoiceID
+		for _, payment := range payments.Items {
+			if payment.TransactionID == renewal.TransactionID {
+				invoice = payment.InvoiceID
+			}
+		}
+		require.NotNil(t, invoice, "the read records the $12.00 charge")
+		bill, err := a.alpha.GetInvoice(t.Context(), *invoice)
+		require.NoError(t, err)
+		require.NotNil(t, bill.Renewal)
+		require.True(t, bill.Renewal.PeriodStartsAt.Equal(upgraded), "it renews the cycle the new terms begin")
+		require.EqualValues(t, 12_000_000, bill.Total)
+	})
+
 	t.Run("OR-J38-S127/a-rebill-a-read-lists-before-its-callback-raises-nothing", func(t *testing.T) {
 		c := startCallbackEvidence(t, "945280", false, func(now time.Time) time.Time { return now.Add(-3 * time.Hour) })
 		const genuine = "0912233445566778801"

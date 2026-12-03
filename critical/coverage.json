@@ -5948,6 +5948,11 @@
       "name": "A provider-run subscription's terms change is permanent: the cleanup deletes every other subscription change past 25 months and keeps a terms change recorded 800 days ago, and a later read's restated MRR history still values the period before its current terms at the replaced ones ($12.00 a week from its start, not today's $10.00)"
     },
     {
+      "id": "OR-J60-S48",
+      "journey": "J60",
+      "name": "Terms accept in order of their first due: after NMI's terms move to $12.00 a week from the next cycle (as a tier change makes them), a read that fetched the older record ($10.00, next charge the renewal NMI has since made) changes nothing, so the first terms still govern until the new ones and NMI's $12.00 charge at their first due renews that cycle"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"

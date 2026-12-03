@@ -35,8 +35,9 @@ type Terms struct {
 
 // AcceptTerms makes the terms the subscription's, under source; those they
 // replace become a terms change taking effect at their first due. A second
-// confirmed change for the same future cycle supersedes the first, and a
-// replay of a source keeps its terms and must state them.
+// confirmed change for the same future cycle supersedes the first; terms due
+// on an earlier day than the subscription's (a read older than them) change
+// nothing. A replay of a source keeps its terms and must state them.
 func AcceptTerms(ctx context.Context, d *db.DB, source string, t Terms, now time.Time) error {
 	t.FromDue = t.FromDue.UTC().Truncate(time.Microsecond)
 	anchor := t.FromDue
@@ -67,7 +68,8 @@ func AcceptTerms(ctx context.Context, d *db.DB, source string, t Terms, now time
 		return err
 	}
 	q := d.Gen(ctx)
-	if _, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid.UUID(), ID: t.SubscriptionID}); err != nil {
+	row, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid.UUID(), ID: t.SubscriptionID})
+	if err != nil {
 		return err
 	}
 	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: mid.UUID(), SubscriptionIds: []uuid.UUID{t.SubscriptionID}})
@@ -81,6 +83,12 @@ func AcceptTerms(ctx context.Context, d *db.DB, source string, t Terms, now time
 		if stored.PriceID != t.PriceID || stored.Amount != t.Amount || stored.Currency != currency || !stored.FromDueAt.Equal(t.FromDue) || !stored.AnchorAt.Equal(anchor) ||
 			stored.CadenceHours != hours || stored.CadenceMonths != months {
 			return ErrConflict
+		}
+		return nil
+	}
+	if row.TermsDueAt != nil && t.FromDue.Truncate(24*time.Hour).Before(row.TermsDueAt.UTC().Truncate(24*time.Hour)) {
+		if d.Log != nil {
+			d.Log.DebugContext(ctx, "provider terms due before the subscription's: not accepted", "subscription_id", t.SubscriptionID, "source", source, "first_due", t.FromDue, "due", *row.TermsDueAt)
 		}
 		return nil
 	}
