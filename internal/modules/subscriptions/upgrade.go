@@ -140,7 +140,7 @@ func (s *SubscriptionLifecycleService) ChangeTierInPlaceTx(ctx context.Context, 
 	if err := repo.UpdateAt(ctx, sub, c.At); err != nil {
 		return err
 	}
-	if err := s.switchTierAccess(ctx, txDB, sub, c.At); err != nil {
+	if err := s.SwitchTierAccess(ctx, txDB, sub, c.At); err != nil {
 		return err
 	}
 	if c.Payment != nil {
@@ -149,16 +149,21 @@ func (s *SubscriptionLifecycleService) ChangeTierInPlaceTx(ctx context.Context, 
 	return nil
 }
 
-// switchTierAccess ends the subscription's access sources at `at` and opens
+// SwitchTierAccess ends the subscription's access sources at `at` and opens
 // the current product from at, never past the paid period's end, with its
-// renewal grace.
-func (s *SubscriptionLifecycleService) switchTierAccess(ctx context.Context, txDB *db.DB, sub *models.Subscription, at time.Time) error {
+// renewal grace. A paid period already over opens nothing.
+func (s *SubscriptionLifecycleService) SwitchTierAccess(ctx context.Context, txDB *db.DB, sub *models.Subscription, at time.Time) error {
+	if sub.CurrentPeriodEndsAt == nil {
+		return errors.New("a tier change needs its paid period's end")
+	}
 	ent := s.newLifecycleEntitlementService(txDB)
 	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
 		return err
 	}
-	if _, err := ent.PushAccess(ctx, paidPeriodAccess(sub, at, *sub.CurrentPeriodEndsAt)); err != nil {
-		return err
+	if grant := paidPeriodAccess(sub, at, *sub.CurrentPeriodEndsAt); grant.EndsAt == nil || grant.EndsAt.After(at) {
+		if _, err := ent.PushAccess(ctx, grant); err != nil {
+			return err
+		}
 	}
 	return s.EnsureRenewalGrace(ctx, txDB, sub)
 }

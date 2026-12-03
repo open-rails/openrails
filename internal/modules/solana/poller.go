@@ -357,23 +357,32 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderInte
 	if w, err = WatchOf(current); err != nil {
 		return 0, false, errors.Join(readErr, err)
 	}
-	// The watch's end never waits on the chain read: settlement judges a
-	// transfer by when it landed, so a read past the deadline still credits
-	// an on-time one.
 	now := p.clock.Now()
-	if !now.Before(w.EndsAt) || (w.Kind == ReferenceSubscribe && w.Paid()) {
-		return 0, true, errors.Join(readErr, EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, now))
+	next, end := watchStep(w, now, readErr)
+	if end {
+		return 0, true, EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, now)
 	}
-	if readErr != nil {
-		return 0, false, readErr
+	return next, false, readErr
+}
+
+// watchStep is when a watch is read next, or that it ends: a paid subscribe
+// at once, any other only once a read past its end succeeded and paged
+// through every signature. Settlement judges a transfer by when it landed,
+// so that last read still credits an on-time one.
+func watchStep(w Watch, now time.Time, readErr error) (time.Duration, bool) {
+	switch {
+	case w.Kind == ReferenceSubscribe && w.Paid():
+		return 0, true
+	case readErr != nil:
+		return 0, false
+	case len(w.ScanStack) > 0:
+		return pendingRecheck, false
+	case !now.Before(w.EndsAt):
+		return 0, true
+	case w.Pending(now) || w.Kind == ReferenceSubscribe:
+		return pendingInterval(now.Sub(w.CreatedAt)), false
 	}
-	if len(w.ScanStack) > 0 {
-		return pendingRecheck, false, nil
-	}
-	if w.Pending(now) {
-		return pendingInterval(now.Sub(w.CreatedAt)), false, nil
-	}
-	return watchInterval(now.Sub(w.CreatedAt)), false, nil
+	return watchInterval(now.Sub(w.CreatedAt)), false
 }
 
 // errAwaitingFinality: a subscribe's first payment landed and is not final.

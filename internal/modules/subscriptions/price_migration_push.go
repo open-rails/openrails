@@ -238,13 +238,15 @@ func (s *PriceMigrationService) pushStripe(ctx context.Context, migration uuid.U
 	if s.stripe == nil {
 		return fmt.Errorf("stripe pusher not configured")
 	}
-	targetStripeID, _ := target.GetStripeConfig()
-	sourceStripeID, _ := source.GetStripeConfig()
+	// The subscription's own PSP names its Stripe prices: a price may link
+	// several Stripe accounts.
+	targetStripeID, _ := target.ForPSP(sub.PspID).GetStripeConfig()
+	sourceStripeID, _ := source.ForPSP(sub.PspID).GetStripeConfig()
 	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
 		return refusePush(migrationBlockedRailPushFailed, "subscription's current period start is unknown")
 	}
 	key := migration.String() + ":" + sub.ID.String()
-	return s.stripe.ScheduleSubscriptionPriceChange(ctx, key, sub.RailSubscriptionID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
+	return s.stripe.ScheduleSubscriptionPriceChange(ctx, key, sub.RailSubscriptionID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays(), target.BillingIntervalMonths)
 }
 
 // applyNow moves the subscription to the target now, as the migration's

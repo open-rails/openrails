@@ -351,6 +351,41 @@ func TestCCBillIdentity(t *testing.T) {
 		})
 	})
 
+	t.Run("OR-J38-S144/an-upgrade-moves-every-access-of-its-subscription-and-a-move-back-reopens-the-first-product", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		bob := customerOf(a.bob)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		paid := now.Add(5 * 24 * time.Hour)
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", paid))
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
+		upper, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
+		require.NoError(t, err)
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
+			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
+		require.NoError(t, err)
+
+		next := a.clock.Now().UTC().Add(720 * time.Hour)
+		status, body := ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
+			"transactionId": "0812233445566778810", "flexId": "critical-plus-flex", "billedInitialPrice": "20.00", "billedRecurringPrice": "20.00", "recurringPeriod": "30",
+			"billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
+		require.False(t, entitledTo(t, a.alpha, bob, "ccbill:member"), "the upgrade ends the first product now")
+		// Past the first product's paid period, where its renewal grace would
+		// have run.
+		a.clock.advanceTo(ccbillPaidThrough(paid).Add(time.Hour))
+		require.False(t, entitledTo(t, a.alpha, bob, "ccbill:member"), "the upgrade ended the first product's grace with it")
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
+
+		back := a.clock.Now().UTC().Add(720 * time.Hour)
+		status, body = ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0667788990011223344", "subscriptionId": "0778899001122334455",
+			"transactionId": "0812233445566778811", "flexId": "critical-flex", "billedInitialPrice": "10.00", "billedRecurringPrice": "10.00", "recurringPeriod": "30",
+			"billedCurrencyCode": "840", "nextRenewalDate": back.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"), "a move back opens the first product again")
+		require.False(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
+	})
 	t.Run("OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		name := "member" + uuid.NewString()[:8]

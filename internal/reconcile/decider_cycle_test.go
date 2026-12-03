@@ -38,3 +38,73 @@ func TestPaidPeriodUsesThePricesCycle(t *testing.T) {
 		t.Fatalf("an unknown cycle renews nothing: %+v", d)
 	}
 }
+
+func TestBillingCycleAddClampsMonthEnd(t *testing.T) {
+	monthly := billingCycle{months: 1}
+
+	jan31 := time.Date(2026, time.January, 31, 12, 0, 0, 0, time.UTC)
+	wantFeb28 := time.Date(2026, time.February, 28, 12, 0, 0, 0, time.UTC)
+	if got := monthly.add(jan31, 1); !got.Equal(wantFeb28) {
+		t.Fatalf("Jan 31 + 1 month = %v, want %v", got, wantFeb28)
+	}
+
+	mar31 := time.Date(2026, time.March, 31, 12, 0, 0, 0, time.UTC)
+	if got := monthly.add(mar31, -1); !got.Equal(wantFeb28) {
+		t.Fatalf("Mar 31 - 1 month = %v, want %v", got, wantFeb28)
+	}
+
+	// Leap year: Jan 31 2028 + 1 month -> Feb 29 2028; Mar 31 2028 - 1 month -> Feb 29 2028.
+	jan31Leap := time.Date(2028, time.January, 31, 12, 0, 0, 0, time.UTC)
+	wantFeb29 := time.Date(2028, time.February, 29, 12, 0, 0, 0, time.UTC)
+	if got := monthly.add(jan31Leap, 1); !got.Equal(wantFeb29) {
+		t.Fatalf("Jan 31 leap + 1 month = %v, want %v", got, wantFeb29)
+	}
+	mar31Leap := time.Date(2028, time.March, 31, 12, 0, 0, 0, time.UTC)
+	if got := monthly.add(mar31Leap, -1); !got.Equal(wantFeb29) {
+		t.Fatalf("Mar 31 leap - 1 month = %v, want %v", got, wantFeb29)
+	}
+}
+
+func TestDecideApplyPopulatesCycleFields(t *testing.T) {
+	end := time.Date(2026, time.January, 31, 0, 0, 0, 0, time.UTC)
+	paidAt := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+	declinedAt := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2026, time.March, 2, 0, 0, 0, 0, time.UTC)
+
+	local := &LocalSubscription{
+		Status:              "active",
+		Rail:                "nmi",
+		RailSubscriptionID:  "sub_1",
+		CurrentPeriodEndsAt: &end, // nil PeriodStart: Decide must use CycleMonths
+		CycleMonths:         1,
+	}
+	snap := &RemoteSnapshot{
+		Provider:  ProviderNMI,
+		FetchedAt: now,
+		Capabilities: Capabilities{
+			Subscriptions: true,
+			Transactions:  true,
+		},
+		Subscriptions: []RemoteSubscription{{
+			RailSubscriptionID: "sub_1",
+			Status:             SubscriptionStatusActive,
+		}},
+		Transactions: []RemoteTransaction{
+			{TransactionID: "tx_paid", SubscriptionID: "sub_1", Type: TransactionTypeSale, Success: true, OccurredAt: paidAt},
+			{TransactionID: "tx_declined", SubscriptionID: "sub_1", Type: TransactionTypeSale, Success: false, OccurredAt: declinedAt},
+		},
+	}
+
+	act := decideApply(local, snap, now, diffOptions{})
+	if act == nil || act.Decide == nil {
+		t.Fatalf("expected decideApply action, got nil")
+	}
+	d := act.Decide.Decision
+	if d.Kind != TransitionRenew {
+		t.Fatalf("expected TransitionRenew using CycleMonths, got %+v", d)
+	}
+	wantEnd := time.Date(2026, time.February, 28, 0, 0, 0, 0, time.UTC)
+	if d.NewPeriodEnd == nil || !d.NewPeriodEnd.Equal(wantEnd) {
+		t.Fatalf("NewPeriodEnd = %v, want %v", d.NewPeriodEnd, wantEnd)
+	}
+}

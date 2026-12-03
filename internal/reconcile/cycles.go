@@ -48,14 +48,14 @@ func cycleHours(ctx context.Context, database *db.DB, sub *models.Subscription) 
 	if sub.StartedAt != nil {
 		start = *sub.StartedAt
 	}
-	end := start.UTC().AddDate(0, months, 0)
+	end := calendarutil.AddMonths(start, months)
 	switch {
 	case sub.CurrentPeriodEndsAt != nil:
 		end = sub.CurrentPeriodEndsAt.UTC()
 	case sub.EndedAt != nil:
 		end = sub.EndedAt.UTC()
 	}
-	return collection.CycleHoursBetween(end.AddDate(0, -months, 0), end), nil
+	return collection.CycleHoursBetween(calendarutil.AddMonths(end, -months), end), nil
 }
 
 // historyFloor is where a read of a schedule's whole record starts: the

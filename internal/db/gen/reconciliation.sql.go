@@ -1578,6 +1578,8 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
        subscriptions.pending_price_id AS scheduled_price_id,
        price.currency AS price_currency,
+       price.billing_interval_hours AS price_billing_interval_hours,
+       price.billing_interval_months AS price_billing_interval_months,
        COALESCE(subscriptions.terms_source, '')::text AS accepted_schedule_source,
        EXISTS (SELECT 1 FROM billing.provider_intents ri
                WHERE ri.merchant_id = subscriptions.merchant_id AND ri.subscription_id = subscriptions.id
@@ -1625,6 +1627,8 @@ type ReconcileListSubscriptionsByRailsRow struct {
 	ProviderAccessDefaultSnapshot bool
 	ScheduledPriceID              *uuid.UUID
 	PriceCurrency                 *string
+	PriceBillingIntervalHours     *int32
+	PriceBillingIntervalMonths    *int32
 	AcceptedScheduleSource        string
 	TierChangePending             bool
 }
@@ -1667,6 +1671,8 @@ func (q *Queries) ReconcileListSubscriptionsByRails(ctx context.Context, arg Rec
 			&i.ProviderAccessDefaultSnapshot,
 			&i.ScheduledPriceID,
 			&i.PriceCurrency,
+			&i.PriceBillingIntervalHours,
+			&i.PriceBillingIntervalMonths,
 			&i.AcceptedScheduleSource,
 			&i.TierChangePending,
 		); err != nil {

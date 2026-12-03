@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -119,7 +120,7 @@ func chargePaysThrough(sub *models.Subscription, start time.Time) *time.Time {
 		months, hours := p.ProviderBillingMonths(), p.ProviderBillingInterval()
 		switch {
 		case months != nil && *months > 0:
-			at := start.AddDate(0, *months, 0)
+			at := calendarutil.AddMonths(start, *months)
 			end = &at
 		case hours != nil && *hours > 0:
 			at := start.Add(time.Duration(*hours) * time.Hour)
