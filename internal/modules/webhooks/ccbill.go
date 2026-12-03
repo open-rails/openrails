@@ -1190,7 +1190,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
 		repo := subscriptions.NewSubscriptionRepo(txdb)
-		paymentService := payments.NewPaymentService(txdb)
+		paymentService := payments.NewPaymentService(txdb, s.Clock)
 
 		sub, err := repo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), pSubscriptionID)
 		if err != nil {

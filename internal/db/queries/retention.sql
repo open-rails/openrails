@@ -121,7 +121,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
     SELECT sc.id FROM billing.subscription_changes sc
     WHERE sc.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND sc.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int) AND sc.kind NOT IN ('terms', 'pending_change')
+      AND sc.occurred_at < ((now() AT TIME ZONE 'UTC') - make_interval(days => sqlc.arg(retention_days)::int)) AT TIME ZONE 'UTC' AND sc.kind NOT IN ('terms', 'pending_change')
     ORDER BY sc.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );

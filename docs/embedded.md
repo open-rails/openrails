@@ -136,7 +136,7 @@ and closes none.
 
 | Field | Meaning |
 |---|---|
-| `Postgres` | Required: your `*pgxpool.Pool`, its sessions in UTC (`New` refuses another zone; set `timezone=UTC` in its connection string or as the database's default). Its role owns every object OpenRails creates; another owner is your `SET ROLE`. |
+| `Postgres` | Required: your `*pgxpool.Pool`, its sessions in UTC (`New` warns about another zone; set `timezone=UTC` in its connection string or as the database's default). Its role owns every object OpenRails creates; another owner is your `SET ROLE`. |
 | `PostgresSession` | A direct-connection `*pgxpool.Config` when `Postgres` goes through a transaction pooler ([PgBouncer](#pgbouncer)). |
 | `Redis` | Abuse state (rate limits, lockouts, captcha, card-testing declines, spent DPoP proofs) and each NMI account's request pace, shared across instances. Without it each process counts alone: right for one instance. No money path needs Redis. |
 | `Vault` | A logged-in `*vaultapi.Client` (`helpers/vault`'s session); you keep it logged in, and `Config.Vault` names its mounts. Until your session's first login sets its token, OpenRails' Vault calls (and so its probes) wait for it, up to 30 seconds after `New`. |

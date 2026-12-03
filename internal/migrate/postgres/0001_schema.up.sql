@@ -41,12 +41,13 @@ $$;
 -- Retention is the one path that deletes an append-only fact. The cleanup job
 -- names the table in openrails.retention_table for its transaction, and the row must
 -- be older than the period the trigger declares: TG_ARGV[0] is the timestamp
--- column the period counts from, TG_ARGV[1] the period.
+-- column the period counts from, TG_ARGV[1] the period, in UTC days whatever the
+-- session's time zone.
 CREATE FUNCTION billing.guard_retention_delete() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
     IF current_setting('openrails.retention_table', true) IS NOT DISTINCT FROM TG_TABLE_NAME::text
-       AND (to_jsonb(OLD)->>TG_ARGV[0])::timestamptz < now() - TG_ARGV[1]::interval THEN
+       AND (to_jsonb(OLD)->>TG_ARGV[0])::timestamptz < ((now() AT TIME ZONE 'UTC') - TG_ARGV[1]::interval) AT TIME ZONE 'UTC' THEN
         RETURN OLD;
     END IF;
     RAISE EXCEPTION '% rows are deleted only by retention, % after %', TG_TABLE_NAME, TG_ARGV[1], TG_ARGV[0] USING ERRCODE='23514';

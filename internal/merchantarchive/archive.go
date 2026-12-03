@@ -280,6 +280,9 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
+		if err := refuseFuturePayments(ctx, tx, id, db.BusinessTimeOf(q, restoreNow)); err != nil {
+			return err
+		}
 		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())
 		if err != nil {
 			return err

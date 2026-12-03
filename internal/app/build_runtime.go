@@ -178,9 +178,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if database == nil {
 		return nil, fmt.Errorf("the database is required")
 	}
-	if err := database.RequireUTC(ctx); err != nil {
-		return nil, err
-	}
+	database.WarnUnlessUTC(ctx, logger)
 	database.SetBusinessClock(clock.Now)
 	// OpenRails' and River's tables, before anything else touches the database.
 	migrationPool, releaseMigrationPool, err := database.MigrationPool(ctx)

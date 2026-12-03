@@ -5,6 +5,7 @@ package pgsession
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,10 +35,16 @@ func Dial(ctx context.Context, cfg *pgxpool.Config) (*pgx.Conn, error) {
 }
 
 // InUTC pins cfg's sessions to UTC, the zone OpenRails' SQL reads days, weeks
-// and rendered instants in. It returns cfg.
+// and rendered instants in, replacing a zone the DSN set under any spelling
+// (TimeZone=). It returns cfg.
 func InUTC(cfg *pgxpool.Config) *pgxpool.Config {
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	for key := range cfg.ConnConfig.RuntimeParams {
+		if strings.EqualFold(key, "timezone") {
+			delete(cfg.ConnConfig.RuntimeParams, key)
+		}
 	}
 	cfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
 	return cfg

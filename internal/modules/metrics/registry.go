@@ -753,7 +753,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      networkFacts("nap"),
 		TimeExpr:  `(((nap.at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`,
-		BaseWhere: `nap.at >= @from - interval '32 days' AND nap.at < @to`,
+		BaseWhere: `nap.at >= @from - interval '768 hours' AND nap.at < @to`,
 		Calendar:  true,
 		DimExprs: map[string]string{
 			"rail": `nap.rail`,
@@ -1054,7 +1054,7 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.subscription_id, c.psp_id, c.ra
 		CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
 			WHEN f.outcome IS NULL THEN 'pending'
 			ELSE f.outcome END AS first_outcome,
-		LEAST(w.attempted_at, CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') AS closed_at,
+		LEAST(w.attempted_at, CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '360 hours') AS closed_at,
 		CASE WHEN w.id IS NULL OR NOT (c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) THEN ''
 			WHEN w.source = 'provider_schedule' THEN 'late_provider_charge'
 			WHEN EXISTS (SELECT 1 FROM billing.payment_methods u
@@ -1181,8 +1181,8 @@ var renewalsFrom = `billing.subscriptions s
 			WHEN cy.months > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.months * 2419200))::integer
 			WHEN cy.hours > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.hours * 3600))::integer
 			ELSE 0 END) AS g(k)
-		CROSS JOIN LATERAL (SELECT g.k, s.current_period_ends_at + CASE WHEN cy.months > 0 THEN make_interval(months => cy.months * g.k)
-			ELSE make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
+		CROSS JOIN LATERAL (SELECT g.k, CASE WHEN cy.months > 0 THEN ((s.current_period_ends_at AT TIME ZONE 'UTC') + make_interval(months => cy.months * g.k)) AT TIME ZONE 'UTC'
+			ELSE s.current_period_ends_at + make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
 		LEFT JOIN LATERAL (SELECT s.pending_price_id AS price_id, s.pending_quantity AS quantity WHERE s.pending_effective_at <= d.due_at) sc ON true
 		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON mv.effective_at <= d.due_at
 		LEFT JOIN billing.prices np ON np.merchant_id = s.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`

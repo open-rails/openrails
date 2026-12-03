@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 	"github.com/open-rails/openrails/internal/modules/limits"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -243,6 +244,19 @@ func checkColumns(ctx context.Context, tx pgx.Tx) error {
 		if err := CheckColumns(table, columns); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// refuseFuturePayments refuses a restored payment dated more than
+// payments.FutureSkew after now, as a payment's write does.
+func refuseFuturePayments(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.Time) error {
+	var count int64
+	if err := tx.QueryRow(ctx, refuseQuery("payments", "occurred_at > $2::timestamptz"), id.UUID(), now.Add(payments.FutureSkew)).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return &Error{Code: "integrity", Table: "payments", Count: count}
 	}
 	return nil
 }

@@ -243,7 +243,7 @@ WHERE merchant_id = $1::uuid
   AND id IN (
     SELECT sc.id FROM billing.subscription_changes sc
     WHERE sc.merchant_id = $1::uuid
-      AND sc.occurred_at < now() - make_interval(days => $2::int) AND sc.kind NOT IN ('terms', 'pending_change')
+      AND sc.occurred_at < ((now() AT TIME ZONE 'UTC') - make_interval(days => $2::int)) AT TIME ZONE 'UTC' AND sc.kind NOT IN ('terms', 'pending_change')
     ORDER BY sc.occurred_at
     LIMIT $3::int
 )

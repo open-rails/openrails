@@ -22,9 +22,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// futureSkew is how far a payment's time may lead the business clock: a
+// FutureSkew is how far a payment's time may lead the business clock: a
 // provider's clock a little ahead is no error, one further is a misread.
-const futureSkew = 5 * time.Minute
+const FutureSkew = 5 * time.Minute
 
 // OccurredAt is when a payment's money moved: at, in UTC at the stored
 // precision, or now when at is zero. A time more than five minutes after now
@@ -34,7 +34,7 @@ func OccurredAt(at, now time.Time) (time.Time, error) {
 		return now, nil
 	}
 	at = at.UTC().Truncate(time.Microsecond)
-	if at.After(now.Add(futureSkew)) {
+	if at.After(now.Add(FutureSkew)) {
 		return time.Time{}, fmt.Errorf("a payment dated %s is after now, %s: no money moved in the future", at.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	}
 	return at, nil
