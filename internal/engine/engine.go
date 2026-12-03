@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/routebundle"
+	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/service"
@@ -62,6 +63,10 @@ type Engine struct {
 
 	handlerOnce sync.Once
 	handler     http.Handler
+
+	// gate admits the host's in-process operations (Do).
+	gateOnce sync.Once
+	gate     *httproutes.HostGate
 
 	// checkoutOrigin and checkout are the payment page Config and Deps
 	// declare; "" and nil without one.

@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 )
 
 // EntitlementCheckCacheOptions configures the remote Go client's entitlement
@@ -49,7 +49,6 @@ type EntitlementCheckCacheOptions struct {
 const DefaultEntitlementCheckMaxAge = 2 * time.Minute
 
 const (
-	entitlementCheckPath          = "/v1/app/entitlements/check"
 	entitlementCacheKeyPrefix     = "openrails:entitlement-check:v2:"
 	entitlementCacheMaxBytes      = 8 << 20
 	entitlementCacheEntryOverhead = 256
@@ -137,11 +136,44 @@ func newEntitlementCheckCache(opts EntitlementCheckCacheOptions) (*entitlementCh
 	return cache, nil
 }
 
+// checkEntitlements is a remote handle's Access().Check: from the
+// entitlement cache when it has one and useCache, else live.
+func (c *Client) checkEntitlements(ctx context.Context, params billing.CheckEntitlementsParams, useCache bool) (*billing.EntitlementCheck, error) {
+	if params.Entitlements == nil {
+		params.Entitlements = []string{}
+	}
+	// The cache answers only a check the server would answer; it refuses the
+	// rest itself.
+	if c.entitlementChecks != nil && entitlements.ValidateCheck(params) == nil {
+		if keys := cacheableEntitlementKeys(params); keys != nil {
+			return c.checkEntitlementsCached(ctx, params, keys, !useCache)
+		}
+	}
+	var out billing.EntitlementCheck
+	if err := c.remote(ctx, routeCheck, nil, "", params, &out); err != nil {
+		return nil, err
+	}
+	return normalizeEntitlementCheck(&out), nil
+}
+
+func normalizeEntitlementCheck(out *billing.EntitlementCheck) *billing.EntitlementCheck {
+	if out.Entitlements == nil {
+		out.Entitlements = map[string]bool{}
+	}
+	if out.Quantities == nil {
+		out.Quantities = map[string]*int{}
+	}
+	if out.Held == nil {
+		out.Held = map[string]billing.HeldEntitlements{}
+	}
+	return out
+}
+
 // cacheableEntitlementKeys mirrors the exact-key query's set semantics. Other
 // requests go live, including invalid keys and prefix settings, so the cache
 // cannot suppress a server validation error.
 func cacheableEntitlementKeys(params billing.CheckEntitlementsParams) []string {
-	if !params.At.IsZero() || len(params.Prefixes) != 0 || params.PrefixLimit != 0 {
+	if !params.At.IsZero() || len(params.Prefixes) != 0 || params.PrefixLimit != 0 || params.Tenure {
 		return nil
 	}
 	for _, key := range params.Entitlements {
@@ -199,12 +231,8 @@ func (c *Client) checkEntitlementsCached(ctx context.Context, params billing.Che
 	// relative lifetime before sending it avoids assuming synchronized clocks.
 	started := time.Now()
 	params.IncludeValidity = true
-	response, err := c.doResponse(ctx, http.MethodPost, entitlementCheckPath, params, nil)
-	if err != nil {
-		return nil, err
-	}
 	var out billing.EntitlementCheck
-	if err := decodeJSON(response.body, &out); err != nil {
+	if err := c.remote(ctx, routeCheck, nil, "", params, &out); err != nil {
 		return nil, err
 	}
 	deadline := entitlementCheckDeadline(started, cache.maxAge, out)

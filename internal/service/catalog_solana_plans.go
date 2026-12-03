@@ -53,16 +53,14 @@ func solanaPlanID(priceID uuid.UUID, mint string, treasury solanago.PublicKey) u
 }
 
 // solanaPlanRefusal is why a price of ours cannot sell on a Solana plan, ""
-// when it can: a recurring, USD, trial-free, positive price. SOL prices sell
-// one-time only.
+// when it can: a recurring, USD, positive price. SOL prices sell one-time
+// only.
 func solanaPlanRefusal(req billing.CreatePriceParams) string {
 	switch {
 	case req.BillingIntervalHours == nil:
 		return ""
 	case !strings.EqualFold(string(req.Currency), "USD"):
 		return "a recurring Solana price bills in USD (USDC); SOL and other currencies sell one-time only"
-	case req.TrialUnitAmount != nil || req.TrialDurationHours != nil:
-		return "a Solana plan bills one amount every period, so it runs no trial"
 	case req.UnitAmount <= 0:
 		return "a Solana plan needs a positive amount"
 	case req.CustomerAmount != nil || req.Quantity != nil:

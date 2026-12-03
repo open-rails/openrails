@@ -137,7 +137,7 @@ func admitOne(t *testing.T, client *openrails.Client, p billing.AdmitParams) dec
 // capture captures the request's usage and returns once it settled.
 func (d decided) capture(t *testing.T, u billing.CaptureUsage) {
 	t.Helper()
-	require.NoError(t, d.Capture(t.Context(), u))
+	require.NoError(t, d.Capture(t.Context(), new(u)))
 	gateFlush(t, d.g)
 }
 
@@ -175,7 +175,7 @@ func requireDenied(t *testing.T, d decided, code billing.DenyCode) *billing.Refu
 
 func setTierSpendLimit(t *testing.T, client *openrails.Client, key, tier, unit string, capacity int64, reset catalog.LimitReset) {
 	t.Helper()
-	_, err := client.SetLimit(t.Context(), key, billing.SetLimitParams{
+	_, err := invoke[*billing.Limit](t.Context(), client, "SetLimit", key, billing.SetLimitParams{
 		Meter: catalog.RatedSpendMeter, Unit: unit, Capacity: capacity, Reset: reset,
 	})
 	require.NoError(t, err)
@@ -186,11 +186,11 @@ func setTierSpendLimit(t *testing.T, client *openrails.Client, key, tier, unit s
 // tier holds already.
 func grantTierKeys(t *testing.T, client *openrails.Client, tier string, keys ...string) {
 	t.Helper()
-	doc, err := client.GetCatalogDocument(t.Context())
+	doc, err := invoke[*catalog.Application](t.Context(), client, "GetCatalogDocument")
 	require.NoError(t, err)
 	granted := append(slices.Clone(doc.TierEntitlements[tier]), keys...)
 	slices.Sort(granted)
-	receipt, err := client.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+	receipt, err := client.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
 		ExpectedCatalogRevision: doc.ExpectedCatalogRevision, TierEntitlements: map[string][]string{tier: slices.Compact(granted)}})
 	require.NoError(t, err)
 	require.Empty(t, receipt.Conflicts)
@@ -200,11 +200,11 @@ func grantTierKeys(t *testing.T, client *openrails.Client, tier string, keys ...
 // customer holds already.
 func grantDefaultKeys(t *testing.T, client *openrails.Client, keys ...string) {
 	t.Helper()
-	doc, err := client.GetCatalogDocument(t.Context())
+	doc, err := invoke[*catalog.Application](t.Context(), client, "GetCatalogDocument")
 	require.NoError(t, err)
 	granted := append(slices.Clone(doc.DefaultEntitlements.Value), keys...)
 	slices.Sort(granted)
-	receipt, err := client.ApplyCatalog(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+	receipt, err := client.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
 		ExpectedCatalogRevision: doc.ExpectedCatalogRevision, DefaultEntitlements: catalog.Value(slices.Compact(granted))})
 	require.NoError(t, err)
 	require.Empty(t, receipt.Conflicts)
@@ -212,7 +212,7 @@ func grantDefaultKeys(t *testing.T, client *openrails.Client, keys ...string) {
 
 func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) {
 	t.Helper()
-	_, err := client.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
+	_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
 	require.NoError(t, err)
 }
 
@@ -310,7 +310,7 @@ func TestLimitDecisions(t *testing.T) {
 	t.Run("OR-J23-S35/a-product-limit-counts-only-its-selected-meter", func(t *testing.T) {
 		w := newAuthorityWorld(t).world
 		applyLimits(t, w.alpha, sharedTokenPlan)
-		declared, err := w.alpha.GetLimit(t.Context(), "tokens")
+		declared, err := invoke[*billing.Limit](t.Context(), w.alpha, "GetLimit", "tokens")
 		require.NoError(t, err)
 		require.Equal(t, "input-tokens", declared.Meter)
 		customer := billing.CustomerID(uuid.New())
@@ -322,7 +322,7 @@ func TestLimitDecisions(t *testing.T) {
 			return p
 		}
 		first := gateAdmit(t, g, request("first", 60, 1000))
-		require.NoError(t, first.Capture(t.Context(), billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": 60, "output_tokens": 1000}}))
+		require.NoError(t, first.Capture(t.Context(), new(billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": 60, "output_tokens": 1000}})))
 		gateFlush(t, g)
 		line := customerLimit(t, w.alpha, customer, "tokens")
 		require.EqualValues(t, 60, line.Used)
@@ -332,7 +332,7 @@ func TestLimitDecisions(t *testing.T) {
 		require.False(t, refused.Allowed())
 		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
 		second := gateAdmit(t, g, request("exact", 40, 500))
-		require.NoError(t, second.Capture(t.Context(), billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": 40, "output_tokens": 500}}))
+		require.NoError(t, second.Capture(t.Context(), new(billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": 40, "output_tokens": 500}})))
 		gateFlush(t, g)
 		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "tokens").Used)
 	})
@@ -351,7 +351,7 @@ func TestLimitDecisions(t *testing.T) {
 		balance(t, w.alpha, customer, 8000, 0, 8000)
 		line := customerLimit(t, w.alpha, customer, "balance")
 		require.Equal(t, "USD", line.Unit)
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 4000, Remaining: 4000}, line,
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 4000, Remaining: 4000}, line,
 			"balance is a limit: the prepaid balance, what is spent, what gates hold and what remains")
 
 		refusal := requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "b", 2000)), "monthly")
@@ -416,7 +416,7 @@ func TestLimitDecisions(t *testing.T) {
 		requireLimitReached(t, admitOne(t, w.alpha, work("refused-again", 1)), "quota")
 
 		// Reaching capacity is recorded nowhere: no measure counts it.
-		schema, err := w.alpha.GetMetricsSchema(t.Context())
+		schema, err := invoke[*billing.MetricsSchema](t.Context(), w.alpha, "GetMetricsSchema")
 		require.NoError(t, err)
 		for _, m := range schema.Measures {
 			require.NotEqual(t, "limits_reached", m.Name)
@@ -424,7 +424,7 @@ func TestLimitDecisions(t *testing.T) {
 		for _, d := range schema.Dimensions {
 			require.NotEqual(t, "limit", d.Name)
 		}
-		_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"limits_reached"}, Range: &billing.MetricsRange{Last: "30d"}})
+		_, err = invoke[*billing.MetricsResult](t.Context(), w.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"limits_reached"}, Range: &billing.MetricsRange{Last: "30d"}})
 		require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"])
 	})
 
@@ -483,13 +483,13 @@ func TestLimitDecisions(t *testing.T) {
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 300_000_000)
-		_, err = w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
 			CustomerID: customer, Currency: "EUR", Amount: 300_000_000, Source: "critical", SourceID: "funded-eur",
 		}})
 		require.NoError(t, err)
 		setCustomerTier(t, w, customer, "EUR", "gold")
 		for tier, capacity := range map[string]int64{"free": 10, "gold": 20} {
-			_, err := w.alpha.SetLimit(t.Context(), "requests-"+tier, billing.SetLimitParams{
+			_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "requests-"+tier, billing.SetLimitParams{
 				Meter: "euro-compute", Unit: "requests", Capacity: capacity,
 				Reset: catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600},
 			})
@@ -546,7 +546,7 @@ func TestLimitDecisions(t *testing.T) {
 		require.Equal(t, billing.DenyOutstandingCapReached, set.BalanceDenyCode)
 
 		// The customer's own $40 overrides the cap.
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 40_000_000}}})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 40_000_000}}})
 		require.NoError(t, err)
 		set, window = view()
 		require.EqualValues(t, 20_000_000, set.CreditLine, "$40 less the $20 owed")

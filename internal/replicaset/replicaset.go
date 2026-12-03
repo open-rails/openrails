@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"runtime/debug"
 	"sort"
@@ -57,15 +58,18 @@ type Member struct {
 	ID                    uuid.UUID
 	Version               string
 	EventStore            string
-	MerchantConfigs       map[string]string
 	MerchantConfigDefault string
 	PublicURL             string
 
-	rdb redis.UniversalClient
-	log *slog.Logger
+	vault string
+	rdb   redis.UniversalClient
+	log   *slog.Logger
 
 	mu    sync.Mutex
 	redis *string // the last id read; nil before one is
+	// configs are the declared merchants' configuration by slug: a document's
+	// fingerprint, or the Vault source.
+	configs map[string]string
 }
 
 // Config is what a member reports. VaultSource is vault:<mount>/<scope
@@ -82,27 +86,41 @@ type Config struct {
 
 // NewMember is this process's member.
 func NewMember(c Config) *Member {
-	m := &Member{ID: uuidutil.NewV7(), Version: Version(), EventStore: c.EventStore, MerchantConfigs: map[string]string{},
-		MerchantConfigDefault: "undeclared", PublicURL: strings.TrimSpace(c.PublicURL), rdb: c.Redis, log: logx.Or(c.Log)}
+	m := &Member{ID: uuidutil.NewV7(), Version: Version(), EventStore: c.EventStore, configs: map[string]string{},
+		MerchantConfigDefault: "undeclared", PublicURL: strings.TrimSpace(c.PublicURL), vault: c.VaultSource, rdb: c.Redis, log: logx.Or(c.Log)}
 	if m.EventStore == "" {
 		m.EventStore = none
 	}
 	if c.VaultSource != "" {
 		m.MerchantConfigDefault = c.VaultSource
 	}
+	docs := make(map[string]billing.MerchantDocument, len(c.Declarations))
 	for _, d := range c.Declarations {
-		slug := billing.NormalizeMerchantSlug(d.Slug)
-		if c.VaultSource != "" {
-			m.MerchantConfigs[slug] = c.VaultSource
-			continue
-		}
-		m.MerchantConfigs[slug] = Fingerprint(d.MerchantDocument)
+		docs[d.Slug] = d.MerchantDocument
 	}
+	m.Declare(docs)
 	if c.Redis == nil {
 		r := none
 		m.redis = &r
 	}
 	return m
+}
+
+// Declare reports the merchants this process serves from docs, by slug: each
+// its document's fingerprint, or with Vault serving merchant configuration,
+// the Vault source. A standalone server declares its boot manifest's once it
+// read them.
+func (m *Member) Declare(docs map[string]billing.MerchantDocument) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for slug, doc := range docs {
+		slug = billing.NormalizeMerchantSlug(slug)
+		if m.vault != "" {
+			m.configs[slug] = m.vault
+			continue
+		}
+		m.configs[slug] = Fingerprint(doc)
+	}
 }
 
 // Version is the OpenRails module version this binary runs.
@@ -199,7 +217,9 @@ func declaredOnly(v any) any {
 // that does not answer keeps the id last read.
 func (m *Member) Beat(ctx context.Context, q *gen.Queries) error {
 	redisID := m.readRedis(ctx)
-	configs, err := json.Marshal(m.MerchantConfigs)
+	m.mu.Lock()
+	configs, err := json.Marshal(m.configs)
+	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -279,7 +299,7 @@ func (m *Member) Differences(live []gen.BillingReplica) []string {
 		}
 	}
 	m.mu.Lock()
-	mine := m.redis
+	mine, declared := m.redis, maps.Clone(m.configs)
 	m.mu.Unlock()
 	for _, r := range live {
 		if r.ID == m.ID {
@@ -296,8 +316,8 @@ func (m *Member) Differences(live []gen.BillingReplica) []string {
 		}
 		var theirs map[string]string
 		_ = json.Unmarshal(r.MerchantConfigs, &theirs)
-		for _, slug := range slugs(m.MerchantConfigs, theirs) {
-			if configOf(m.MerchantConfigs, m.MerchantConfigDefault, slug) != configOf(theirs, r.MerchantConfigDefault, slug) {
+		for _, slug := range slugs(declared, theirs) {
+			if configOf(declared, m.MerchantConfigDefault, slug) != configOf(theirs, r.MerchantConfigDefault, slug) {
 				add("merchant " + slug + "'s configuration")
 			}
 		}

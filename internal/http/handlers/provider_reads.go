@@ -21,20 +21,21 @@ import (
 // ListProviderReads handles GET /v1/merchant/provider-reads: each PSP still
 // carrying work and how far it is read at its provider.
 func ListProviderReads(r *httprequest.Request) {
-	svc, id, ok := pspContext(r)
+	_, id, ok := pspContext(r)
+	if !ok {
+		return
+	}
+	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
 	ctx := r.Request.Context()
-	psps, err := svc.ListPSPs(ctx, id, billing.PSPListParams{PageRequest: billing.PageRequest{Limit: 500}})
-	if err == nil {
-		err = markArmed(r, svc, id, psps.Items)
-	}
+	psps, err := svc.ListPSPs(ctx, billing.PSPListParams{PageRequest: billing.PageRequest{Limit: 500}})
 	if err != nil {
-		writePSPError(r, err)
+		writeRefusal(r, err, "PSP operation failed")
 		return
 	}
-	now := r.Clock.Now().UTC()
+	now := r.Clock.Now()
 	var ids []uuid.UUID
 	for _, p := range psps.Items {
 		if p.Status != billing.PSPStatusArchived {
@@ -120,7 +121,7 @@ func CreateProviderRead(r *httprequest.Request) {
 	}
 	scope, found, err := svc.PSPScopeByID(ctx, id, req.PSP.UUID())
 	if err != nil {
-		writePSPError(r, err)
+		writeRefusal(r, err, "PSP operation failed")
 		return
 	}
 	if !found || !scope.Declared {
@@ -133,7 +134,7 @@ func CreateProviderRead(r *httprequest.Request) {
 	}
 	named := len(req.Subscriptions) + len(req.Customers)
 	window := req.From != nil || req.To != nil
-	now := r.Clock.Now().UTC()
+	now := r.Clock.Now()
 	switch {
 	case named == 0 && !window:
 		r.APIError(api.Coded(billing.CodeInvalidParam, "name subscriptions, customers or a window of transactions; a new import reads the whole account").WithParam("subscriptions"))

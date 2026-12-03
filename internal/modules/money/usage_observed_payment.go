@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
@@ -115,6 +114,13 @@ func (s *MoneyService) findObservedUsagePayment(ctx context.Context, q *gen.Quer
 // this operation before the observed receipt is recorded.
 func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
 	if p.Rail != string(models.RailNMI) {
+		return intents.Outcome{}, false
+	}
+	// A usage invoice's NMI history names it; a merchant invoice's sales are
+	// its own collections'.
+	if invoice, err := h.DB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID}); err != nil {
+		return intents.Parked("read invoice: " + err.Error()), true
+	} else if invoice.Origin != string(billing.InvoiceOriginUsage) {
 		return intents.Outcome{}, false
 	}
 	if h.Verifier == nil {
@@ -280,7 +286,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			return fmt.Errorf("%w: recovered balance identity conflicts", ErrUsageRecoveryHeld)
 		}
 		if surplus := charged - due; surplus > 0 {
-			customer := identity.CustomerID(invoice.CustomerID)
+			customer := billing.CustomerID(invoice.CustomerID)
 			roundingKey := "invoice-observed-rounding:" + key
 			description := "Rounding credit from recovered invoice " + billing.InvoiceID(invoiceID).String()
 			if _, err = s.depositTx(ctx, s.db.NewWithPgxTx(tx), DepositParams{CustomerID: &customer, Invoker: customer.String(), Currency: invoice.Currency, Amount: surplus,

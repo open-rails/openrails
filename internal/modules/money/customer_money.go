@@ -8,7 +8,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -68,7 +67,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 		for _, row := range settings {
 			settingsByKey[key{row.CustomerID, row.Currency}] = row
 		}
-		now := instant(s.now())
+		now := s.now()
 		for _, c := range currencies {
 			k := key{c.CustomerID, c.Currency}
 			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], AsOf: now}
@@ -136,7 +135,7 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		if err != nil {
 			return nil, err
 		}
-		capacity, err := s.usageAdmissionCapacity(ctx, q, identity.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, accrued[customer]))
+		capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, accrued[customer]))
 		if err != nil {
 			return nil, err
 		}

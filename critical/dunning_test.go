@@ -6,14 +6,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/db/gen"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -31,9 +40,9 @@ func enableLifecycleMaintenance(t *testing.T, a *authorityWorld) {
 func subscriptionState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, status string) *billing.Subscription {
 	t.Helper()
 	var result *billing.Subscription
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var err error
-		result, err = a.alpha.GetSubscription(t.Context(), id)
+		result, err = a.alpha.Subscriptions().Get(t.Context(), id)
 		return err == nil && string(result.Status) == status
 	}, 20*time.Second, 20*time.Millisecond, "subscription must reach %s", status)
 	return result
@@ -44,33 +53,33 @@ func TestDunning(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		declined := subscriptionState(t, a, sub.ID, "past_due")
 		require.NotNil(t, declined.Dunning)
 		require.Equal(t, 1, declined.Dunning.Attempts)
 		require.Equal(t, 2, *declined.Dunning.RetriesLeft)
-		require.Equal(t, due.Add(24*time.Hour), *declined.Dunning.NextRetryAt)
-		require.Equal(t, due.Add(48*time.Hour), *declined.Dunning.FinalRetryAt)
+		sameInstant(t, due.Add(24*time.Hour), *declined.Dunning.NextRetryAt)
+		sameInstant(t, due.Add(48*time.Hour), *declined.Dunning.FinalRetryAt)
 		require.Equal(t, billing.DeclineInsufficientFunds, *declined.Dunning.LastFailureReason)
 		require.Len(t, p.effects(t), 1, "a declined renewal is not a debit")
-		attempts, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
+		attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		attemptCount := len(attempts.Items)
 		a.clock.Advance(24*time.Hour - time.Microsecond)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		before, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
+		before, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, before.Items, attemptCount, "retry may not run before its accepted schedule")
 		p.core.SetDecline("4242", "")
 		a.clock.Advance(time.Microsecond)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
-		recovered, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		recovered, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, recovered.Dunning)
-		cycles, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+		cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Equal(t, "declined", cycles.Items[0].FirstOutcome)
 		require.Equal(t, "dunning_retry", cycles.Items[0].RecoveredBy)
@@ -80,20 +89,20 @@ func TestDunning(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "stolen_card")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		ended := subscriptionState(t, a, sub.ID, "canceled")
 		require.False(t, ended.Resumable)
 		require.NotNil(t, ended.CanceledAt)
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
 		p.core.SetDecline("4242", "")
 		a.clock.Advance(8 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Len(t, p.effects(t), 1, "a later healthy card cannot revive a canceled mandate")
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, ended.Status, current.Status)
 	})
@@ -102,7 +111,7 @@ func TestDunning(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
@@ -111,14 +120,14 @@ func TestDunning(t *testing.T) {
 		require.Nil(t, waiting.Dunning.NextRetryAt)
 		require.NotNil(t, waiting.Dunning.FinalRetryAt)
 		deadline := *waiting.Dunning.FinalRetryAt
-		require.Equal(t, due.Add(3*24*time.Hour), deadline, "weekly two-day retry window plus one-day allowance")
-		a.clock.Advance(deadline.Sub(a.clock.Now()) - time.Microsecond)
+		sameInstant(t, due.Add(3*24*time.Hour), deadline, "weekly two-day retry window plus one-day allowance")
+		a.clock.advanceTo(deadline.Add(-time.Microsecond))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.Advance(time.Microsecond)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "canceled")
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
 		require.Len(t, p.effects(t), 1)
@@ -132,10 +141,10 @@ func TestDunning(t *testing.T) {
 		p.responseGate = gate
 		p.mu.Unlock()
 		p.interruptPaymentResponses()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool { return len(p.effects(t)) == 2 }, 15*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return len(p.effects(t)) == 2 }, 15*time.Second, 20*time.Millisecond)
 		// The adapter first checks authoritative history before submitting a
 		// renewal. Cut evidence only AFTER acceptance, so the fixture actually
 		// creates ambiguous money rather than refusing the original charge.
@@ -158,11 +167,11 @@ func TestDunning(t *testing.T) {
 		}
 		gate.unblock()
 		awaitPause()
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 		require.Nil(t, current.Dunning, "no authoritative decline exists")
-		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "accepted remote debit is not yet local payment proof")
 		a.clock.Advance(24 * time.Hour)
@@ -197,7 +206,7 @@ func TestDunning(t *testing.T) {
 		// every pass that reaches it fails.
 		storageFault(t, a.world, a.schema, "provider_intents", fmt.Sprintf("NEW.subscription_id = '%s'", stuck.ID.UUID()))
 		storageFault(t, a.world, a.schema, "operator_finding_records", fmt.Sprintf("NEW.subject_key = '%s'", stuck.ID.UUID()))
-		a.clock.Advance(stuckDue.Sub(a.clock.Now()))
+		a.clock.advanceTo(stuckDue)
 		// The fleet's own periodic schedule queues the billing pass on start;
 		// the next hour's is its retry.
 		fleet := hostFleet(t, a.world)
@@ -262,22 +271,22 @@ func TestDunning(t *testing.T) {
 		stuckRun := await(30*time.Second, "alpha's due run did not finish", dueOf(a.alpha.MerchantID()))
 		require.Equal(t, river.EventKindJobFailed, stuckRun.Kind, "alpha's due run reports the member it could not finish")
 		require.Empty(t, retrying())
-		a.clock.Advance(memberDue.Sub(a.clock.Now()))
+		a.clock.advanceTo(memberDue)
 		_, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
 		second := await(90*time.Second, "no billing pass finished", global)
 		require.NotEqual(t, first.Job.ID, second.Job.ID, "the next hour's pass is queued, not absorbed")
-		require.Eventually(t, func() bool {
-			current, err := a.beta.GetSubscription(t.Context(), member.ID)
+		eventually(t, func() bool {
+			current, err := a.beta.Subscriptions().Get(t.Context(), member.ID)
 			return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(memberDue)
 		}, 30*time.Second, 50*time.Millisecond, "the other merchant's member renews on its own due run")
-		renewals, err := a.beta.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: member.ID})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.beta, "ListRenewals", billing.RenewalListParams{SubscriptionID: member.ID})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)
 		require.Equal(t, "collected", renewals.Items[0].Outcome)
-		current, err := a.alpha.GetSubscription(t.Context(), stuck.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), stuck.ID)
 		require.NoError(t, err)
-		require.Equal(t, stuckDue, *current.CurrentPeriodEndsAt, "the stuck member stays as it was")
+		sameInstant(t, stuckDue, *current.CurrentPeriodEndsAt, "the stuck member stays as it was")
 		require.Empty(t, retrying())
 	})
 	t.Run("OR-J16-S30/a-seen-nmi-decline-opens-dunning-in-one-transaction", func(t *testing.T) {
@@ -285,7 +294,7 @@ func TestDunning(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -310,7 +319,7 @@ func TestDunning(t *testing.T) {
 		job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "nmi", SubscriptionReference: *sub.RailSubscriptionID}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		require.Equal(t, river.EventKindJobFailed, finished(job.Job.ID))
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a failed dunning write leaves the row as it was")
 		restore()
@@ -325,7 +334,7 @@ func TestDunning(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -340,14 +349,14 @@ func TestDunning(t *testing.T) {
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		expires := *waiting.Dunning.FinalRetryAt
 		held := func() billing.Finding {
-			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
+			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
 			require.NoError(t, err)
 			require.Len(t, findings.Items, 1)
 			return findings.Items[0]
 		}
 		// The kill switch is off: the expiry waits on the arming, and every
 		// pass takes it again, however soon after the last.
-		a.clock.Advance(expires.Add(2 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(expires.Add(2 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		seen := held().LastSeenAt
 		a.clock.Advance(30 * time.Minute)
@@ -355,7 +364,7 @@ func TestDunning(t *testing.T) {
 		require.True(t, held().LastSeenAt.After(seen), "the next pass takes the held expiry again")
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		// Held a day past its due day, it is the pass's overdue work.
-		a.clock.Advance(expires.Truncate(24 * time.Hour).Add(49 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(expires.Truncate(24 * time.Hour).Add(49 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		err := progress(t.Context())
 		require.Error(t, err)
@@ -365,13 +374,17 @@ func TestDunning(t *testing.T) {
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "canceled")
-		require.NotContains(t, fmt.Sprint(progress(t.Context())), "openrails.dunning", "the clean pass clears it")
+		// A pass reports what is due as it queues each merchant's due run, so
+		// the pass after the one that ended it clears it.
+		a.clock.Advance(time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		require.NotContains(t, fmt.Sprint(progress(t.Context())), "openrails.dunning", "the next pass clears it")
 	})
 	t.Run("OR-J16-S32/due-pass-queues-an-nmi-retry-without-waiting-on-the-gateway", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -390,6 +403,169 @@ func TestDunning(t *testing.T) {
 		hold.Release()
 		nmiRenewalReadback(t, a, p, sub)
 	})
+	t.Run("OR-J16-S211/a-retry-whose-window-passes-while-it-is-prepared-is-not-charged", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		fleet := skippedNMIRenewal(t, a, p, sub)
+		charges := len(p.charges())
+		// The retry reads its schedule before it charges; hold that read.
+		hold := p.core.Hold(scheduleRecordRead(sub), nmimock.HoldRequest)
+		defer hold.Release()
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		select {
+		case <-hold.Arrived():
+		case <-time.After(20 * time.Second):
+			t.Fatal("the queued retry never read its schedule")
+		}
+		retry := recoveryRetry(t, a, sub.ID)
+		require.Equal(t, intents.StatusInFlight, retry.Status, "the held read is the retry's own")
+		require.NotNil(t, retry.ExpiresAt)
+		// Its window, the case's, ends while the read is held.
+		a.clock.advanceTo(retry.ExpiresAt.Add(time.Second))
+		hold.Release()
+		eventually(t, func() bool {
+			status := retryStatus(a, retry.ID)
+			return status != "" && status != intents.StatusInFlight
+		}, 20*time.Second, 20*time.Millisecond, "the retry settles")
+		retry = recoveryRetry(t, a, sub.ID)
+		require.Equal(t, intents.StatusFailedTerminal, retry.Status, "the retry is not charged")
+		var evidence map[string]any
+		require.NoError(t, json.Unmarshal(retry.ResultEvidence, &evidence))
+		require.Equal(t, true, evidence["not_executed"], "settled as not charged")
+		require.NotContains(t, evidence, "submitted_at", "nothing was marked as sent")
+		require.NotNil(t, retry.LastFailureReason)
+		require.Contains(t, *retry.LastFailureReason, "relevance window passed")
+		require.Len(t, p.charges(), charges, "the card is not charged after the window")
+	})
+	t.Run("OR-J16-S214/a-held-retry-released-after-its-window-expires-and-its-case-ends", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		fleet := skippedNMIRenewal(t, a, p, sub)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+		// The retry's first run stalls on its schedule read, which then fails.
+		var stalled atomic.Bool
+		arrived, release := make(chan struct{}), make(chan struct{})
+		p.core.Intercept(scheduleRecordRead(sub), func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if !stalled.CompareAndSwap(false, true) {
+				return serve(), nil
+			}
+			close(arrived)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}, Request: r}, nil
+		})
+		var unstall sync.Once
+		defer unstall.Do(func() { close(release) })
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		select {
+		case <-arrived:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the queued retry never read its schedule")
+		}
+		retry := recoveryRetry(t, a, sub.ID)
+		require.Equal(t, intents.StatusInFlight, retry.Status, "the stalled read is the retry's own")
+		// Its executor is silent past its lease: the retry is read back, and
+		// as nothing was submitted it may run again.
+		lapseLease(t, a.world, retry.ID)
+		retry, err := runner.Store.PrepareDispatch(ctx, retry.ID, a.clock.Now())
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, retry.Status)
+		retry, err = runner.VerifyByID(ctx, retry.ID)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusFailedRetryable, retry.Status, "an unsubmitted retry may run again")
+		// The merchant holds its rebills. The stalled run's failed read lands
+		// after its claim lapsed: it is kept beside the retry, not applied.
+		setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+		unstall.Do(func() { close(release) })
+		eventually(t, func() bool {
+			row, err := runner.Store.Get(ctx, retry.ID)
+			return err == nil && strings.Contains(string(row.ResultEvidence), "fenced_outcomes")
+		}, 20*time.Second, 20*time.Millisecond, "the stalled run finishes")
+		// Its next run meets the hold: it waits on it, tried once, unsent.
+		a.clock.advanceTo(retry.NextAttemptAt)
+		eventually(t, func() bool {
+			driveOperations(t, fleet)
+			row, err := runner.Store.Get(ctx, retry.ID)
+			return err == nil && row.BlockedBy != nil
+		}, 20*time.Second, 50*time.Millisecond, "the held rebills block the retry")
+		retry, err = runner.Store.Get(ctx, retry.ID)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusPending, retry.Status)
+		require.Equal(t, string(blocks.MerchantRebills), *retry.BlockedBy)
+		require.EqualValues(t, 1, retry.Attempts, "tried once before the hold")
+		require.NotEmpty(t, fencedOutcomes(t, retry))
+		require.True(t, retry.ExpiresAt.After(a.clock.Now()), "inside its window")
+		// The merchant lifts the hold after the window ends: the retry
+		// expires, never claimed again, and nothing reaches NMI.
+		eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
+		mutations, charges := len(p.core.Calls()), len(p.charges())
+		a.clock.advanceTo(retry.ExpiresAt.Add(time.Hour))
+		setControl(t, a.world, "rebills_held", false, a.alpha.MerchantID())
+		eventually(t, func() bool {
+			driveOperations(t, fleet)
+			return intents.OperationTerminal(retryStatus(a, retry.ID))
+		}, 20*time.Second, 50*time.Millisecond, "the released retry ends")
+		retry, err = runner.Store.Get(ctx, retry.ID)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusExpired, retry.Status, "past its window the retry is not claimed")
+		require.EqualValues(t, 1, retry.Attempts, "nor tried again")
+		require.Len(t, p.core.Calls(), mutations, "nothing is sent to NMI; its reads change nothing")
+		// Its case ends: the due pass no longer waits on the retry, and
+		// queues no other.
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, a, sub.ID, "unverified")
+		require.Len(t, p.charges(), charges, "the card is never charged after the window")
+		var retries int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE subscription_id = $1 AND intent_type = 'manual_rebill'", sub.ID.UUID()).Scan(&retries))
+		require.Equal(t, 1, retries)
+	})
+}
+
+// skippedNMIRenewal is sub's renewal NMI's schedule skipped, a day overdue:
+// the fleet's first pass hands it to dunning, past_due, and its next queues
+// the case's recovery retry.
+func skippedNMIRenewal(t *testing.T, a *authorityWorld, p *nmiJournal, sub *billing.Subscription) *river.Client[pgx.Tx] {
+	t.Helper()
+	due := *sub.CurrentPeriodEndsAt
+	p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+	a.clock.advanceTo(due.Add(25 * time.Hour))
+	fleet := hostFleet(t, a.world)
+	fleet.PeriodicJobs().Clear()
+	require.NoError(t, a.engine.Start(t.Context()))
+	require.NoError(t, fleet.Start(t.Context()))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	subscriptionState(t, a, sub.ID, "past_due")
+	return fleet
+}
+
+// scheduleRecordRead matches a read of sub's NMI schedule record, which a
+// recovery retry makes before it charges.
+func scheduleRecordRead(sub *billing.Subscription) func(*http.Request) bool {
+	path := "/subscriptions/" + *sub.RailSubscriptionID
+	return func(r *http.Request) bool { return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, path) }
+}
+
+// recoveryRetry is sub's one recovery retry, as stored.
+func recoveryRetry(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) gen.BillingProviderIntent {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE subscription_id = $1 AND intent_type = 'manual_rebill'", sub.UUID()).Scan(&id))
+	row, err := intents.NewStore(embedded.Graph(a.engine).Runtime.DB).Get(merchant.WithID(t.Context(), a.alpha.MerchantID()), id)
+	require.NoError(t, err)
+	return row
+}
+
+// retryStatus is operation id's stored status, "" when it cannot be read.
+func retryStatus(a *authorityWorld, id uuid.UUID) string {
+	var status string
+	if err := a.pool.QueryRow(context.Background(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE id = $1", id).Scan(&status); err != nil {
+		return ""
+	}
+	return status
 }
 
 // subscriptionConvergeJob is the convergence a subscription's provider

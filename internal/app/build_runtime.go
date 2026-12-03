@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/helpers/message"
+
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -34,6 +36,7 @@ import (
 	redis "github.com/redis/go-redis/v9"
 
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/captcha"
@@ -70,6 +73,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
@@ -98,8 +102,7 @@ type runtimeOverrides struct {
 	DB                   *db.DB
 	Redis                redis.UniversalClient
 	Clock                clockwork.Clock
-	EmailSender          config.EmailSender
-	MessageRenderer      func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
+	Email                message.Sender
 	UserInfo             userinfo.Lookup
 	Notifications        config.NotificationChannels
 	Migrations           fs.FS
@@ -177,6 +180,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if database == nil {
 		return nil, fmt.Errorf("the database is required")
 	}
+	database.WarnUnlessUTC(ctx, logger)
 	database.SetBusinessClock(clock.Now)
 	// OpenRails' and River's tables, before anything else touches the database.
 	migrationPool, releaseMigrationPool, err := database.MigrationPool(ctx)
@@ -298,13 +302,11 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	}
 	database.SetUsageLedger(serviceInstances.MoneyService)
 
-	// One sender for all of OpenRails' email: the host's.
-	var sender config.EmailSender
-	var renderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
+	// One sender for all of OpenRails' messages: the host's.
+	var sender message.Sender
 	if overrides != nil {
-		sender, renderer = overrides.EmailSender, overrides.MessageRenderer
+		sender = overrides.Email
 	}
-	// Operator alerts and AuthKit still use the deployment's sender.
 	alertEmailSender := alerting.NewMailSender(sender, merchantconfig.NewStore(database))
 	alertService := alerting.NewService(alerting.Deps{
 		DB:    database,
@@ -340,6 +342,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		RedisClient:    redisClient,
 		Config:         cfg,
 		Clock:          clock,
+		riverTime:      riverTime(overrides.Clock),
 
 		ProviderEndpoints: endpoints,
 		// One proxy-aware client-IP resolver, built once from config
@@ -347,11 +350,10 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		TrustedProxies: iputil.ParseTrustedProxies(cfg.TrustedProxies),
 		RailConfigs:    railConfigs,
 
-		SubscriptionService:      serviceInstances.SubscriptionService,
+		SubscriptionRepo:         serviceInstances.SubscriptionRepo,
 		ProductService:           serviceInstances.ProductService,
 		PriceService:             serviceInstances.PriceService,
 		NotificationService:      serviceInstances.NotificationService,
-		PaymentMethodService:     serviceInstances.PaymentMethodService,
 		PaymentService:           serviceInstances.PaymentService,
 		EntitlementService:       serviceInstances.EntitlementService,
 		ProductAccessService:     serviceInstances.ProductAccessService,
@@ -366,7 +368,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		CustomerSubscriptionService:  serviceInstances.CustomerSubscriptionService,
 		AdminSubscriptionService:     serviceInstances.AdminSubscriptionService,
 		PriceMigrationService:        serviceInstances.PriceMigrationService,
-		EmailSender:                  sender,
 		SubscriptionLifecycleService: serviceInstances.SubscriptionLifecycleService,
 		WebhookDispatcher:            serviceInstances.WebhookDispatcher,
 		DeduplicationService:         serviceInstances.DeduplicationService,
@@ -538,7 +539,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
 	runtime.Contacts = directory
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
-		Profiles: merchantconfig.NewStore(database), Renderer: renderer, Abuse: abuseState, Clock: clock, Log: logger}
+		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
 
 	// Every instance paces each NMI account on one schedule, in Redis.
 	if abuseState.UsesRedis() {
@@ -548,11 +549,10 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	return runtime, nil
 }
 
+// runtimeClock is the business clock every service reads: the host's test
+// clock when it passed one, else the real clock.
 func runtimeClock(overrides *runtimeOverrides) clockwork.Clock {
-	if overrides != nil && overrides.Clock != nil {
-		return overrides.Clock
-	}
-	return clockwork.NewRealClock()
+	return timeutil.FirstClock(overrides.Clock)
 }
 
 // nilRedis reports a missing client, including a nil pointer a host passed
@@ -567,15 +567,14 @@ func nilRedis(c redis.UniversalClient) bool {
 
 type servicesInstances struct {
 	// HyperSwitchErr is why the HyperSwitch deployment is not served.
-	HyperSwitchErr      error
-	SubscriptionService *subscriptions.SubscriptionService
+	HyperSwitchErr   error
+	SubscriptionRepo *subscriptions.SubscriptionRepo
 	// Idempotency claims request keys.
 	Idempotency *idempotency.Store
 
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	NotificationService      *subscriptions.NotificationService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
 	PaymentService           *payments.PaymentService
 	EntitlementService       *entitlements.EntitlementService
 	ProductAccessService     *productaccess.Service
@@ -611,7 +610,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	priceService := catalog.NewPriceService(database)
 	// Domain services record immutable notification facts; customer messages and applications read them.
 	notificationService := subscriptions.NewNotificationService(database)
-	paymentMethodService := paymentmethods.NewPaymentMethodService(database)
 	paymentService := payments.NewPaymentService(database, clock)
 	entitlementService := entitlements.NewEntitlementService(database, clock)
 	productAccessService := productaccess.NewService(database, clock)
@@ -646,21 +644,14 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	)
 	subscriptionLifecycleService.SetConfig(cfg)
 
-	subscriptionService := subscriptions.NewSubscriptionService(
-		database,
-		priceService,
-		productService,
-		paymentMethodService,
-		clock,
-	)
+	subscriptionRepo := subscriptions.NewSubscriptionRepo(database, clock)
 
 	// Price migrations push to Stripe and to NMI gateway schedules through
 	// the per-merchant client resolver.
-	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionService, merchantconfig.NewStore(database),
+	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionRepo, merchantconfig.NewStore(database),
 		&subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
 
-	railPMService := paymentmethods.NewRailPaymentMethodService(paymentMethodService, subscriptionService, database, cfg, clock)
-	subscriptionService.RailPaymentMethodService = railPMService
+	railPMService := paymentmethods.NewRailPaymentMethodService(subscriptionRepo, database, cfg, clock)
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, payment.IdempotencyTTL, payment.IdempotencyLease)
 	if err != nil {
 		return nil, err
@@ -672,7 +663,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 
 	postures := controls.View{DB: database}
 	userSubscriptionService := subscriptions.NewCustomerSubscriptionService(database.Log,
-		subscriptionService,
+		subscriptionRepo,
 		productService,
 		priceService,
 		paymentService,
@@ -684,7 +675,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	)
 
 	adminSubscriptionService := subscriptions.NewAdminSubscriptionService(
-		subscriptionService,
+		subscriptionRepo,
 		productService,
 		priceService,
 		entitlementService,
@@ -708,7 +699,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		PriceService:                 priceService,
 		ProductService:               productService,
 		NotificationService:          notificationService,
-		SubscriptionService:          subscriptionService,
+		SubscriptionRepo:             subscriptionRepo,
 		PaymentService:               paymentService,
 		SubscriptionLifecycleService: subscriptionLifecycleService,
 		ProfileRepo:                  usernameResolver,
@@ -722,12 +713,11 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 
 	// Create purchase service for unified purchase endpoint
 	purchaseService := payment.NewPurchaseService(database.Log,
-		subscriptionService,
+		subscriptionRepo,
 		productService,
 		priceService,
 		paymentService,
 		entitlementService,
-		paymentMethodService,
 		railPMService,
 		railCustomerService,
 		cfg,
@@ -741,7 +731,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		database,
 		priceService,
 		productService,
-		paymentMethodService,
 		purchaseService,
 		solanaPayService,
 		solanaTransactionService,
@@ -752,6 +741,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		clock,
 	)
 	webhookDispatcher.CollectionService = collectionService
+	subscriptionLifecycleService.SetPreferredPSPs(collectionService.RenewalPSPs)
 
 	// The poller settles through the collection service, the one
 	// crediting path for Solana Pay purchases.
@@ -759,11 +749,10 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 
 	return &servicesInstances{
 		HyperSwitchErr:               hyperSwitchErr,
-		SubscriptionService:          subscriptionService,
+		SubscriptionRepo:             subscriptionRepo,
 		ProductService:               productService,
 		PriceService:                 priceService,
 		NotificationService:          notificationService,
-		PaymentMethodService:         paymentMethodService,
 		PaymentService:               paymentService,
 		EntitlementService:           entitlementService,
 		ProductAccessService:         productAccessService,

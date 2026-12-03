@@ -137,7 +137,7 @@ func mrrTotals(t *testing.T, w *world, client *openrails.Client, currency string
 // mrrOf is the subscription's MRR as the merchant routes serve it.
 func mrrOf(t *testing.T, client *openrails.Client, id billing.SubscriptionID) billing.SubscriptionMRR {
 	t.Helper()
-	sub, err := client.GetSubscription(t.Context(), id)
+	sub, err := client.Subscriptions().Get(t.Context(), id)
 	require.NoError(t, err)
 	require.NotNil(t, sub.MRR, "a subscription with a price has MRR state")
 	return *sub.MRR
@@ -146,10 +146,10 @@ func mrrOf(t *testing.T, client *openrails.Client, id billing.SubscriptionID) bi
 // mrrPlan is a product of its own, sold at price.
 func mrrPlan(t *testing.T, client *openrails.Client, key string, price billing.CreatePriceParams) billing.PriceID {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":paid"}})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":paid"}})
 	require.NoError(t, err)
 	price.ProductID, price.Key = product.ID, key
-	created, err := client.CreatePrice(t.Context(), price)
+	created, err := invoke[*billing.Price](t.Context(), client, "CreatePrice", price)
 	require.NoError(t, err)
 	return created.ID
 }
@@ -165,7 +165,7 @@ func buyMRRPlan(t *testing.T, a *authorityWorld, provider *providerLedger, price
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	return sub
 }
@@ -243,7 +243,7 @@ const (
 
 func TestMRR(t *testing.T) {
 	t.Run("OR-J42-S01/new-expansion-contraction-churn-reactivation-once-normalised-per-currency", func(t *testing.T) {
-		a, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, provider := newPaymentWorld(t)
 		alice := customerOf(a.alice)
 		daily := mrrPlan(t, a.alpha, "mrr-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		annual := mrrPlan(t, a.alpha, "mrr-annual", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
@@ -252,26 +252,26 @@ func TestMRR(t *testing.T) {
 
 		// A day's price counts 730.485 hours a month.
 		first := buyMRRPlan(t, a, provider, daily, 10_000_000, "mrr-daily")
-		require.Equal(t, billing.SubscriptionMRR{Amount: dailyTenMRR, Currency: "USD"}, mrrOf(t, a.alpha, first.ID))
+		same(t, billing.SubscriptionMRR{Amount: dailyTenMRR, Currency: "USD"}, mrrOf(t, a.alpha, first.ID))
 		// A yearly price, 8760 hours, counts a twelfth.
 		yearly := buyMRRPlan(t, a, provider, annual, 120_000_000, "mrr-annual")
-		require.Equal(t, billing.SubscriptionMRR{Amount: 10_000_000, Currency: "USD"}, mrrOf(t, a.alpha, yearly.ID))
+		same(t, billing.SubscriptionMRR{Amount: 10_000_000, Currency: "USD"}, mrrOf(t, a.alpha, yearly.ID))
 		// The merchant ends the year now: the customer keeps MRR, less.
-		_, err := a.alpha.CancelSubscription(t.Context(), yearly.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends the yearly plan", RevokeAccess: true})
+		_, err := a.alpha.Subscriptions().Cancel(t.Context(), yearly.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends the yearly plan", RevokeAccess: true})
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, yearly.ID))
+		same(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, yearly.ID))
 		// And then the day plan: none left.
-		_, err = a.alpha.CancelSubscription(t.Context(), first.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends the day plan", RevokeAccess: true})
+		_, err = a.alpha.Subscriptions().Cancel(t.Context(), first.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends the day plan", RevokeAccess: true})
 		require.NoError(t, err)
 		// Buying again is coming back.
 		again := buyMRRPlan(t, a, provider, daily, 10_000_000, "mrr-daily-again")
 		require.NotEqual(t, first.ID, again.ID)
 		// A quarter of calendar months counts a third, in its own currency.
 		euro := buyMRRPlan(t, a, provider, quarterly, 30_000_000, "mrr-quarterly")
-		require.Equal(t, billing.SubscriptionMRR{Amount: 10_000_000, Currency: "EUR"}, mrrOf(t, a.alpha, euro.ID))
+		same(t, billing.SubscriptionMRR{Amount: 10_000_000, Currency: "EUR"}, mrrOf(t, a.alpha, euro.ID))
 		// A week counts 52 of them over 12 months.
 		week := buyMRRPlan(t, a, provider, weekly, 7_000_000, "mrr-weekly")
-		require.Equal(t, billing.SubscriptionMRR{Amount: weeklyMRR, Currency: "USD"}, mrrOf(t, a.alpha, week.ID))
+		same(t, billing.SubscriptionMRR{Amount: weeklyMRR, Currency: "USD"}, mrrOf(t, a.alpha, week.ID))
 
 		moves := mrrMoves(t, a.world, a.alpha, alice)
 		require.Equal(t, []string{
@@ -321,21 +321,21 @@ func TestMRR(t *testing.T) {
 		require.EqualValues(t, -dailyTenMRR, mrr.Scheduled.Amount)
 		require.True(t, mrr.Scheduled.EffectiveAt.Equal(end), "effective at %s", mrr.Scheduled.EffectiveAt)
 		// The scheduled-churn list is the subscriptions scheduled by a date.
-		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{ScheduledChangeBefore: end})
+		listed, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{ScheduledChangeBefore: end})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1)
 		require.Equal(t, sub.ID, listed.Items[0].ID)
 		require.NotNil(t, listed.Items[0].MRR)
 		require.NotNil(t, listed.Items[0].MRR.Scheduled)
-		earlier, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{ScheduledChangeBefore: end.Add(-time.Microsecond)})
+		earlier, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{ScheduledChangeBefore: end.Add(-time.Microsecond)})
 		require.NoError(t, err)
 		require.Empty(t, earlier.Items)
 
-		resumed, err := a.alpha.ResumeSubscription(t.Context(), sub.ID)
+		resumed, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 		require.NoError(t, err)
 		require.NotNil(t, resumed.MRR)
-		require.Equal(t, billing.SubscriptionMRR{Amount: dailyTenMRR, Currency: "USD"}, *resumed.MRR, "a resume clears the scheduled churn")
-		cleared, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{ScheduledChangeBefore: end})
+		same(t, billing.SubscriptionMRR{Amount: dailyTenMRR, Currency: "USD"}, *resumed.MRR, "a resume clears the scheduled churn")
+		cleared, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{ScheduledChangeBefore: end})
 		require.NoError(t, err)
 		require.Empty(t, cleared.Items)
 	})
@@ -343,15 +343,15 @@ func TestMRR(t *testing.T) {
 	t.Run("OR-J42-S03/scheduled-downgrade-is-scheduled-contraction-applied-at-renewal-a-canceled-change-reverses-it", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
 		alice := customerOf(a.alice)
-		_, err := a.alpha.UpdateProduct(t.Context(), sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(2)})
+		_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(2)})
 		require.NoError(t, err)
-		lower, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "lower-membership", DisplayName: "Lower membership", TierGroup: ptr("membership-level"), TierRank: 1, Entitlements: []string{"membership:lower"}})
+		lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "lower-membership", DisplayName: "Lower membership", TierGroup: ptr("membership-level"), TierRank: 1, Entitlements: []string{"membership:lower"}})
 		require.NoError(t, err)
-		smaller, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: lower.ID, Key: "lower-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		smaller, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "lower-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
 		downgrade := billing.ChangeSubscriptionParams{PriceID: &smaller.ID, Reason: "Customer asked for the smaller plan"}
-		changed, err := a.alpha.ChangeSubscription(t.Context(), "mrr-downgrade", sub.ID, downgrade)
+		changed, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "mrr-downgrade", sub.ID, downgrade)
 		require.NoError(t, err)
 		require.Equal(t, "period_end", changed.Effective)
 		mrr := mrrOf(t, a.alpha, sub.ID)
@@ -362,25 +362,25 @@ func TestMRR(t *testing.T) {
 		require.True(t, mrr.Scheduled.EffectiveAt.Equal(due), "the renewal it applies at, %s", mrr.Scheduled.EffectiveAt)
 
 		// Changing back to the current plan cancels the change.
-		_, err = a.alpha.ChangeSubscription(t.Context(), "mrr-keep", sub.ID, billing.ChangeSubscriptionParams{PriceID: sub.PriceID, Reason: "Customer kept the plan"})
+		_, err = invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "mrr-keep", sub.ID, billing.ChangeSubscriptionParams{PriceID: sub.PriceID, Reason: "Customer kept the plan"})
 		require.NoError(t, err)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.ScheduledChange)
 		require.NotNil(t, current.MRR)
 		require.Nil(t, current.MRR.Scheduled, "a canceled change reverses its contraction")
 
-		_, err = a.alpha.ChangeSubscription(t.Context(), "mrr-downgrade-again", sub.ID, downgrade)
+		_, err = invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "mrr-downgrade-again", sub.ID, downgrade)
 		require.NoError(t, err)
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && *current.PriceID == smaller.ID && current.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal bills the smaller plan")
 		applied := mrrOf(t, a.alpha, sub.ID)
-		require.Equal(t, billing.SubscriptionMRR{Amount: dailyFiveMRR, Currency: "USD"}, applied, "the change applied schedules nothing more")
+		same(t, billing.SubscriptionMRR{Amount: dailyFiveMRR, Currency: "USD"}, applied, "the change applied schedules nothing more")
 		moves := mrrMoves(t, a.world, a.alpha, alice)
 		require.Equal(t, []string{mrrKind("USD", "new", dailyTenMRR), mrrKind("USD", "contraction", dailyFiveMRR-dailyTenMRR)}, mrrKinds(moves))
 		require.Equal(t, "price_change", moves[1].Cause)
@@ -402,11 +402,11 @@ func TestMRR(t *testing.T) {
 		held := tw.subscriptions(t, alice)
 		require.Len(t, held, 1)
 		sub := held[0]
-		require.Equal(t, billing.SubscriptionMRR{Amount: 9_000_000, Currency: "USD"}, mrrOf(t, tw.alpha, sub.ID))
+		same(t, billing.SubscriptionMRR{Amount: 9_000_000, Currency: "USD"}, mrrOf(t, tw.alpha, sub.ID))
 
 		tw.send(t, "customer.subscription.updated", tw.stripe.PortalCancelAtPeriodEnd(remote, true))
 		completedOnce(t, tw.fleet, kindConverge)
-		canceled, err := tw.alpha.GetSubscription(t.Context(), sub.ID)
+		canceled, err := tw.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status, "the portal cancel is the customer's period-end cancel")
 		require.NotNil(t, canceled.MRR)
@@ -422,11 +422,11 @@ func TestMRR(t *testing.T) {
 
 		tw.send(t, "customer.subscription.updated", tw.stripe.PortalCancelAtPeriodEnd(remote, false))
 		completedOnce(t, tw.fleet, kindConverge)
-		resumed, err := tw.alpha.GetSubscription(t.Context(), sub.ID)
+		resumed, err := tw.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, resumed.Status)
 		require.NotNil(t, resumed.MRR)
-		require.Equal(t, billing.SubscriptionMRR{Amount: 9_000_000, Currency: "USD"}, *resumed.MRR)
+		same(t, billing.SubscriptionMRR{Amount: 9_000_000, Currency: "USD"}, *resumed.MRR)
 		require.Equal(t, []string{mrrKind("USD", "new", 9_000_000)}, mrrKinds(mrrMoves(t, tw.world, tw.alpha, alice)), "the resume removes the churn")
 	})
 
@@ -434,9 +434,9 @@ func TestMRR(t *testing.T) {
 		// Bob buys on CCBill's FlexForm: the merchant takes payments.
 		a := ccbillWebhookWorld(t, fullWrites)
 		price := ccbillMemberPrice(t, a.alpha)
-		upper, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
+		upper, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
 		require.NoError(t, err)
-		plus, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
+		plus, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
 			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		bob := customerOf(a.bob)
@@ -457,7 +457,7 @@ func TestMRR(t *testing.T) {
 		require.Len(t, invoice.Lines, 1)
 		sub := onlySubscription(t, a.alpha, bob)
 		require.Equal(t, &sub.ID, invoice.Lines[0].SubscriptionID)
-		require.Equal(t, billing.SubscriptionMRR{Amount: ccbillMemberMRR, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
+		same(t, billing.SubscriptionMRR{Amount: ccbillMemberMRR, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
 		moves := mrrMoves(t, a.world, a.alpha, bob)
 		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR)}, mrrKinds(moves))
 		require.Equal(t, "subscribed", moves[0].Cause)
@@ -481,7 +481,7 @@ func TestMRR(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, body)
 		upgraded := onlySubscription(t, a.alpha, bob)
 		require.Equal(t, plus.ID, *upgraded.PriceID)
-		require.Equal(t, billing.SubscriptionMRR{Amount: ccbillPlusMRR, Currency: "USD"}, mrrOf(t, a.alpha, upgraded.ID))
+		same(t, billing.SubscriptionMRR{Amount: ccbillPlusMRR, Currency: "USD"}, mrrOf(t, a.alpha, upgraded.ID))
 		moves = mrrMoves(t, a.world, a.alpha, bob)
 		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR), mrrKind("USD", "expansion", ccbillPlusMRR-ccbillMemberMRR)}, mrrKinds(moves), "one expansion: no churn, no new")
 		require.Equal(t, "price_change", moves[1].Cause)
@@ -492,16 +492,22 @@ func TestMRR(t *testing.T) {
 	t.Run("OR-J42-S06/mrr-as-a-past-local-day-ends-equals-the-movements-before-it", func(t *testing.T) {
 		zone, err := time.LoadLocation("America/New_York")
 		require.NoError(t, err)
-		// New York leaves daylight time at 2:00 on 2 November 2025: that day
-		// has 25 hours, 04:00 to 05:00 UTC the next day.
-		bought := time.Date(2025, time.November, 1, 22, 0, 0, 0, time.UTC)
+		// New York leaves daylight time at 2:00 on a Sunday: that day has 25
+		// hours, 04:00 to 05:00 UTC the next day.
+		var fallBack time.Time
 		a, provider := newPaymentWorld(t, func(w *world) {
-			w.clock.Advance(bought.Sub(w.clock.Now()))
+			fallBack = w.clock.nextZoneShift(zone, -time.Hour)
+			if fallBack.Sub(w.clock.Now()) < 24*time.Hour {
+				w.clock.advanceTo(fallBack)
+				fallBack = w.clock.nextZoneShift(zone, -time.Hour)
+			}
+			sunday := fallBack.In(zone)
+			w.clock.advanceTo(time.Date(sunday.Year(), sunday.Month(), sunday.Day()-1, 18, 0, 0, 0, zone))
 			m := cfgMerchant(w.cfg, "alpha")
 			m.Accounting = &billing.AccountingSettings{Timezone: "America/New_York"}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		settings, err := a.alphaRemote.GetMerchantConfiguration(t.Context())
+		settings, err := a.alphaRemote.Merchant().Get(t.Context())
 		require.NoError(t, err)
 		require.NotNil(t, settings.Accounting)
 		require.Equal(t, "America/New_York", settings.Accounting.Timezone)
@@ -511,11 +517,14 @@ func TestMRR(t *testing.T) {
 
 		// Saturday 18:00 EDT, Sunday 23:30 EST and Monday 00:15 EST: UTC
 		// days would put the second and third on one day.
+		y, m, d := fallBack.In(zone).Date()
+		localDay := func(offset int) time.Time { return time.Date(y, m, d+offset, 0, 0, 0, 0, zone) }
+		date := func(offset int) string { return localDay(offset).Format(time.DateOnly) }
 		first := buyMRRPlan(t, a, provider, small, 120_000_000, "mrr-year-small")
-		a.clock.Advance(time.Date(2025, time.November, 3, 4, 30, 0, 0, time.UTC).Sub(a.clock.Now()))
+		a.clock.advanceTo(time.Date(y, m, d, 23, 30, 0, 0, zone))
 		buyMRRPlan(t, a, provider, large, 240_000_000, "mrr-year-large")
 		a.clock.Advance(45 * time.Minute)
-		_, err = a.alpha.CancelSubscription(t.Context(), first.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends the small plan", RevokeAccess: true})
+		_, err = a.alpha.Subscriptions().Cancel(t.Context(), first.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends the small plan", RevokeAccess: true})
 		require.NoError(t, err)
 		require.Equal(t, []string{mrrKind("USD", "new", 10_000_000), mrrKind("USD", "expansion", 20_000_000), mrrKind("USD", "contraction", -10_000_000)},
 			mrrKinds(mrrMoves(t, a.world, a.alpha, alice)))
@@ -525,38 +534,37 @@ func TestMRR(t *testing.T) {
 		// merchant's zone, the 25-hour day included.
 		days := map[string]int64{}
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, By: []string{"time"}, Grain: "day",
-			Range: &billing.MetricsRange{From: "2025-11-01", To: "2025-11-04"}}) {
+			Range: &billing.MetricsRange{From: date(-1), To: date(2)}}) {
 			if n := whole(t, row["mrr_movements"]); n != 0 {
 				day, err := time.Parse(time.RFC3339, fmt.Sprint(row["time"]))
 				require.NoError(t, err)
 				days[day.In(zone).Format(time.DateOnly)] = n
 			}
 		}
-		require.Equal(t, map[string]int64{"2025-11-01": 10_000_000, "2025-11-02": 20_000_000, "2025-11-03": -10_000_000}, days, "New York days")
+		require.Equal(t, map[string]int64{date(-1): 10_000_000, date(0): 20_000_000, date(1): -10_000_000}, days, "New York days")
 
 		// MRR as each local day ends (the read's instant, for the day in
 		// progress) is the movements before it, the day named by its start.
 		ends := map[string]int64{}
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day",
-			Range: &billing.MetricsRange{From: "2025-11-01", To: "2025-11-04"}}) {
+			Range: &billing.MetricsRange{From: date(-1), To: date(2)}}) {
 			ends[fmt.Sprint(row["time"])] = whole(t, row["mrr"])
 		}
 		for _, sample := range []struct {
 			day  int
 			want int64
-		}{{1, 10_000_000}, {2, 30_000_000}, {3, 20_000_000}, {4, 20_000_000}} {
-			start := time.Date(2025, time.November, sample.day, 0, 0, 0, 0, zone)
-			end := time.Date(2025, time.November, sample.day+1, 0, 0, 0, 0, zone)
+		}{{-1, 10_000_000}, {0, 30_000_000}, {1, 20_000_000}, {2, 20_000_000}} {
+			start, end := localDay(sample.day), localDay(sample.day+1)
 			if now := a.clock.Now(); end.After(now) {
 				end = now
 			}
 			fromMovements, err := pgx.CollectExactlyOneRow(mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), settledBy(t, a.world),
 				"SELECT COALESCE(sum(delta), 0)::bigint FROM mrr_mv WHERE currency = $2 AND occurred_at < $3", "USD", end), pgx.RowTo[int64])
 			require.NoError(t, err)
-			require.Equal(t, sample.want, fromMovements, "MRR as New York's %d November ended", sample.day)
+			require.Equal(t, sample.want, fromMovements, "MRR as New York's %s ended", date(sample.day))
 			read, ok := ends[start.UTC().Format(time.RFC3339)]
-			require.True(t, ok, "New York's %d November is named by its start", sample.day)
-			require.Equal(t, sample.want, read, "the metrics read of New York's %d November", sample.day)
+			require.True(t, ok, "New York's %s is named by its start", date(sample.day))
+			require.Equal(t, sample.want, read, "the metrics read of New York's %s", date(sample.day))
 		}
 		require.Len(t, ends, 4)
 	})
@@ -575,8 +583,8 @@ func TestMRR(t *testing.T) {
 		require.NotNil(t, changed.SubscriptionID)
 		require.NotEqual(t, sub.ID, *changed.SubscriptionID, "the engine replaces the subscription")
 
-		require.Equal(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID), "the replaced subscription leaves at once")
-		require.Equal(t, billing.SubscriptionMRR{Amount: dailyTwentyMRR, Currency: "USD"}, mrrOf(t, a.alpha, *changed.SubscriptionID))
+		same(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID), "the replaced subscription leaves at once")
+		same(t, billing.SubscriptionMRR{Amount: dailyTwentyMRR, Currency: "USD"}, mrrOf(t, a.alpha, *changed.SubscriptionID))
 		moves := mrrMoves(t, a.world, a.alpha, alice)
 		require.Equal(t, []string{mrrKind("USD", "new", dailyTenMRR), mrrKind("USD", "expansion", dailyTwentyMRR-dailyTenMRR)}, mrrKinds(moves),
 			"one expansion: no churn, no new")
@@ -600,12 +608,12 @@ func TestMRR(t *testing.T) {
 		start, paid := rebill.Add(-720*time.Hour), rebill.Add(720*time.Hour)
 		// The member CCBill's roster lists lands through the host's book,
 		// awaiting CCBill's read: it adds no MRR yet.
-		res, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"},
+		res, err := w.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"},
 			Customers:     []billing.DeclaredCustomer{{Customer: kept}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "kept", Customer: kept, Price: price, Rail: "ccbill", RailSubscriptionID: ccbillStored}}})
 		require.NoError(t, err)
 		require.Equal(t, []string{"kept"}, res.Imported, "%v", res.Reasons)
-		psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		// Canceled at the end of its paid period, which is ahead.

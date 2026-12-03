@@ -20,7 +20,7 @@ Customers are your app's users. OpenRails gives them no account and no sign-in o
 
 | Mode | Credential at `/v1/me` | Issued by | Carries | Bound to the merchant by |
 |---|---|---|---|---|
-| Embedded | your app's own session credential, on your mount | your app's auth | who your `Routes.Auth` says the user is | its `BoundScope`, else the merchant whose declared `Issuer` signed it |
+| Embedded | your app's own session credential, on your mount | your app's auth | who your `Routes.Auth` says the user is | the scope it is bound to (`auth.Bound`), else the merchant whose declared `Issuer` signed it |
 | Standalone | an `openrails:self` access token whose `aud` is the server's resource, its `public_url` | (a) your app's issuer, or (b) the server's token endpoint, for an assertion your backend signs | `sub` (the customer), the scope and verified contact claims; no permissions | the trusted issuer: its remote application's merchant |
 | SaaS | the same token, for the platform's resource | (b) the platform's token endpoint, for an assertion signed with a key registered under **Integration → Customer tokens**, or (a) an issuer registered there | the same | the merchant the key or issuer is registered under |
 
@@ -65,12 +65,12 @@ browser                         your issuer                       OpenRails
 
 Your issuer can also mint that RFC 9068 token directly, without the exchange ([client: credentials](client.md#credentials)).
 
-**(b) A customer token.** A backend with no authorization server registers a signing key as the merchant's application (standalone: the manifest's `remote_application`, or the console's **Team → Signing keys**; SaaS: **Integration → Customer tokens**). It signs an RFC 7523 assertion naming the customer, and OpenRails' token endpoint mints the token. `CreateCustomerToken` signs and redeems in one call; `CreateCustomerAssertion` only signs, for the browser to redeem with its own DPoP key. An assertion lives at most two minutes and redeems once.
+**(b) A customer token.** A backend with no authorization server registers a signing key as the merchant's application (standalone: the manifest's `remote_application`, or the console's **Team → Signing keys**; SaaS: **Integration → Customer tokens**). It signs an RFC 7523 assertion naming the customer, and OpenRails' token endpoint mints the token. `Customers.CreateToken` signs and redeems in one call. An assertion lives at most two minutes and redeems once.
 
 ```text
 browser               your backend                   token endpoint           OpenRails API
   | your own route       |                                 |                        |
-  |--------------------->| CreateCustomerToken             |                        |
+  |--------------------->| Customers().CreateToken         |                        |
   |                      | assertion: iss=your app, sub=U, |                        |
   |                      | aud=token endpoint, jti         |                        |
   |                      |-------------------------------->| jwt-bearer grant,      |
@@ -88,7 +88,7 @@ The hosted platform also offers its own customer sign-in to merchants' sites (**
 |---|---|---|---|---|
 | Embedded | none: `Engine.Merchant(id)` is the in-process `*Client` | nobody | no permission check: authorize your own request first | the handle's merchant id |
 | Standalone | an access token from your issuer (`client_credentials`, scope `openrails:merchant`), or a merchant API key | your issuer; the server's AuthKit for a key | the client's permissions at your issuer, within the application's role and the scope; a key, its role's | the issuer's merchant; the key's merchant |
-| SaaS | a merchant API key | the console's **API keys** page | its role's permissions | the key's merchant, which `GetAdminAccess` reports as `ScopeID` |
+| SaaS | a merchant API key | the console's **API keys** page | its role's permissions | the key's merchant, which `GET /v1/admin/access` reports as `ScopeID` |
 
 Over HTTP, `NewRemote` takes one `RemoteCredential` per merchant and every call sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is `412 merchant_mismatch` before anything runs ([client: handles](client.md#handles)). A person's token is refused on `/v1/app` (`403 application_required`).
 

@@ -28,7 +28,7 @@ type Access struct {
 // NewAccess binds an Access writer; now nil is the real clock.
 func NewAccess(q *gen.Queries, merchant uuid.UUID, now func() time.Time) *Access {
 	if now == nil {
-		now = func() time.Time { return time.Now().UTC() }
+		now = func() time.Time { return time.Now().UTC() } //openrails:clock default when no clock is supplied
 	}
 	return &Access{q: q, merchant: merchant, now: now}
 }
@@ -266,6 +266,15 @@ func (a *Access) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 	start, end, ok := SubscriptionWindow(sub.StartedAt, sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt, sub.AccessDurationHoursSnapshot, sub.ProviderAccessDefaultSnapshot)
 	if !ok {
 		return nil
+	}
+	// A canceled subscription holds nothing past its end, whatever its access
+	// duration: a cancel that revoked access ended it then.
+	if sub.Status == string(models.StatusCanceled) && sub.EndedAt != nil && (end == nil || sub.EndedAt.Before(*end)) {
+		at := sub.EndedAt.UTC()
+		if start != nil && !at.After(*start) {
+			return nil
+		}
+		end = &at
 	}
 	w := customerWindow{Customer: sub.CustomerID, Product: sub.ProductID, Source: models.AccessSourceSubscription, SourceID: sub.ID.String(), End: end}
 	switch now := a.now(); {

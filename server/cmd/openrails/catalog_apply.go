@@ -34,7 +34,7 @@ func newCatalogApplyCmd() *cobra.Command {
 		Short: "Apply one catalog document to an explicitly selected merchant",
 		Long: "Applies one catalog document and prints the changes, revision conflicts and provider warnings. " +
 			"Read the current catalog before changing an existing object. Omitted objects and equal declarations stay unchanged. " +
-			"A completed application replays by its content hash. Starting OpenRails never applies a catalog.",
+			"Applying a file again reconciles it with the catalog as it is then. Starting OpenRails never applies a catalog.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCatalogApply(cmd, strings.TrimSpace(args[0]), opts)

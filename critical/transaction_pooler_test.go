@@ -28,7 +28,7 @@ import (
 )
 
 // poolerServers is the pool size PgBouncer keeps for the critical database
-// (scripts/ci-services.sh): that many concurrent transactions reach every
+// (ci.yaml's PgBouncer step): that many concurrent transactions reach every
 // server connection it hands out.
 const poolerServers = 4
 
@@ -228,7 +228,7 @@ func TestTransactionPooler(t *testing.T) {
 			wg.Go(func() {
 				document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  pooled:\n    display_name: Pooled\n    prices:\n      monthly: {kind: fixed, fixed: {amount: " + []string{"10", "20"}[i] + " USD, billing_interval: 1 month}}\n"))
 				if err == nil {
-					_, err = client.ApplyCatalog(t.Context(), document)
+					_, err = client.Catalog().Apply(t.Context(), document)
 				}
 				errs <- err
 			})
@@ -239,10 +239,10 @@ func TestTransactionPooler(t *testing.T) {
 			require.NoError(t, err)
 		}
 		for i, client := range []*openrails.Client{w.alpha, w.beta} {
-			products, err := client.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"pooled"}})
+			products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), client, "ListProducts", billing.ProductListParams{Keys: []string{"pooled"}})
 			require.NoError(t, err)
 			require.Len(t, products.Items, 1, "each merchant's apply landed on its own catalog")
-			prices, err := client.ListPrices(t.Context(), billing.PriceListParams{ProductID: products.Items[0].ID})
+			prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), client, "ListPrices", billing.PriceListParams{ProductID: products.Items[0].ID})
 			require.NoError(t, err)
 			require.Len(t, prices.Items, 1)
 			require.Equal(t, int64((i+1)*10_000_000), prices.Items[0].UnitAmount)
@@ -276,7 +276,7 @@ func TestTransactionPooler(t *testing.T) {
 			return pids
 		}
 		var listeners []int32
-		require.Eventually(t, func() bool { listeners = listening(); return len(listeners) == 1+len(workerChannels) }, 15*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { listeners = listening(); return len(listeners) == 1+len(workerChannels) }, 15*time.Second, 100*time.Millisecond,
 			"River and each worker listen on a direct session")
 		awaitChore := func(id int64) {
 			t.Helper()
@@ -298,7 +298,7 @@ func TestTransactionPooler(t *testing.T) {
 			_, err := w.pool.Exec(t.Context(), "SELECT pg_terminate_backend($1)", pid)
 			require.NoError(t, err)
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			now := listening()
 			if len(now) != len(listeners) {
 				return false
@@ -317,7 +317,7 @@ func TestTransactionPooler(t *testing.T) {
 		// OpenRails' own jobs run through the pooler: the periodic passes
 		// River starts with complete.
 		for _, kind := range []string{"openrails.cleanup_expired_data", "openrails.billing_pass"} {
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kind))
 				require.NoError(t, err)
 				for _, j := range jobs.Jobs {
@@ -397,6 +397,7 @@ func TestTransactionPooler(t *testing.T) {
 		// whatever the hour's count: a revoke that would fit is refused too.
 		hold := onlyTrip(t, r.alpha)
 		require.Equal(t, "merchant", hold.Scope)
+		require.EqualValues(t, 2, hold.Observed, "the quota admitted exactly two before the trip")
 		status, _, raw := r.revoke(t, active[0])
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		// A person's reset restarts the hour just after its instant, forgiving
@@ -404,7 +405,7 @@ func TestTransactionPooler(t *testing.T) {
 		// the next trips the merchant again.
 		reviewer, err := r.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		_, err = reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
+		_, err = invoke[*billing.DestructiveHold](t.Context(), reviewer, "ClearDestructiveHold", hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
 		r.clock.Advance(time.Minute)
 		admitted := 0
@@ -431,9 +432,9 @@ func TestTransactionPooler(t *testing.T) {
 		for i := range 64 {
 			client := []*openrails.Client{w.alpha, w.beta}[i%2]
 			wg.Go(func() {
-				_, err := client.ListProducts(t.Context(), billing.ProductListParams{})
+				_, err := invoke[*billing.ListPage[billing.Product]](t.Context(), client, "ListProducts", billing.ProductListParams{})
 				if err == nil {
-					_, err = client.ListCustomers(t.Context(), billing.CustomerListParams{})
+					_, err = invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{})
 				}
 				if err == nil {
 					err = database.RunInMerchantConn(merchant.WithID(t.Context(), client.MerchantID()), func(ctx context.Context) error {

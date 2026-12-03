@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +19,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -41,7 +38,7 @@ import (
 // running totals hold: what limits count) to its stream's running totals
 // (usage_totals), which the balance deducts as pending until a posting takes
 // them, and makes it one event in the event store, carrying its priced meter
-// cells (under the card print in force, in its pricing period) and the limit
+// cells (under the price version in force, in its pricing period) and the limit
 // windows that count it, located when it was admitted. A failed item is not
 // priced: what its grace leaves is charged at once, with its own balance transactions.
 //
@@ -91,7 +88,7 @@ type UsageItem struct {
 	StreamID         uuid.UUID
 	N                int64
 	Source, SourceID string
-	Customer         identity.CustomerID
+	Customer         billing.CustomerID
 	Invoker          string
 	Delegated        bool
 	Currency         string
@@ -137,7 +134,6 @@ type UsageIntake struct {
 	Results  []UsageResult
 	events   []*eventstore.UsageEvent
 	priced   []pricedItem
-	prints   map[string]ratingCard
 	opens    map[uuid.UUID][]limitOpening
 	// opened are the customers whose items open a window.
 	opened map[uuid.UUID]bool
@@ -189,9 +185,9 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		return nil, eventstore.Required("usage")
 	}
 	merchantID := mid.UUID()
-	now := instant(s.now())
+	now := s.now()
 	b := &UsageIntake{fx: rates, quotes: map[[2]string]float64{}, settled: settled, merchant: merchantID, items: items, Results: make([]UsageResult, len(items)),
-		events: make([]*eventstore.UsageEvent, len(items)), prints: map[string]ratingCard{}, opens: map[uuid.UUID][]limitOpening{}, opened: map[uuid.UUID]bool{}, now: now}
+		events: make([]*eventstore.UsageEvent, len(items)), opens: map[uuid.UUID][]limitOpening{}, opened: map[uuid.UUID]bool{}, now: now}
 	from, to := now.Add(-retention.UsageIngestWindow), now.Add(retention.UsageClockSkew)
 	var eventTypes []string
 	currencies := s.UsageCurrencies()
@@ -389,14 +385,15 @@ type pricedItem struct {
 }
 
 type itemCharge struct {
-	meter, cell, print string
-	model              catalog.Model
-	quantity, stated   int64
-	amount, discount   int64
+	meter, cell      string
+	version          uuid.UUID
+	model            catalog.Model
+	quantity, stated int64
+	amount, discount int64
 }
 
 // priceItems resolves each item's cards and quantities and prices them
-// provisionally: each group sharing a period, meter cell and print is
+// provisionally: each group sharing a period, meter cell and price version is
 // charged R(Q + Σq) - R(Q) at the period position Q the running totals hold,
 // never below zero, shared out by quantity. Where a volume tier's price
 // falls, the fall is the group's discount, shared the same way, for history:
@@ -411,7 +408,6 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 	type group struct {
 		account
 		key     cellKey
-		print   string
 		card    ratingCard
 		members []member
 		total   int64
@@ -475,16 +471,11 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 				b.Results[i].Err = apperr.New(http.StatusUnprocessableEntity, billing.CodeUsageNotPriced, err.Error()).WithParam("event_type")
 				break
 			}
-			print, err := cardPrint(u.card)
-			if err != nil {
-				return nil, err
-			}
-			b.prints[print] = u.card
 			a := account{it.Customer.UUID(), it.Currency}
-			k := strings.Join([]string{a.customer.String(), a.currency, period.Format(time.RFC3339Nano), u.card.MeterKey, u.cell, print}, "\x00")
+			k := strings.Join([]string{a.customer.String(), a.currency, period.Format(time.RFC3339Nano), u.card.MeterKey, u.cell, u.card.Version.String()}, "\x00")
 			g := groups[k]
 			if g == nil {
-				g = &group{account: a, key: cellKey{period, u.card.MeterKey, u.cell}, print: print, card: u.card}
+				g = &group{account: a, key: cellKey{period, u.card.MeterKey, u.cell}, card: u.card}
 				groups[k] = g
 			}
 			if g.total > maxQuantity-u.quantity {
@@ -540,7 +531,7 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 	}
 	slices.SortFunc(ordered, func(x, y *group) int {
 		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency), x.key.period.Compare(y.key.period),
-			strings.Compare(x.key.meter, y.key.meter), strings.Compare(x.key.cell, y.key.cell), strings.Compare(x.print, y.print))
+			strings.Compare(x.key.meter, y.key.meter), strings.Compare(x.key.cell, y.key.cell), compareUUID(x.card.Version, y.card.Version))
 	})
 	for _, g := range ordered {
 		if position[g.account] == nil {
@@ -568,7 +559,7 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 		position[g.account][g.key] = addSat(before, g.total)
 		for j, m := range g.members {
 			p := &priced[m.item]
-			p.charges = append(p.charges, itemCharge{meter: g.key.meter, cell: g.key.cell, print: g.print, model: g.card.Price.Model,
+			p.charges = append(p.charges, itemCharge{meter: g.key.meter, cell: g.key.cell, version: g.card.Version, model: g.card.Price.Model,
 				quantity: m.quantity, stated: m.stated, amount: shares[j], discount: discounts[j]})
 		}
 	}
@@ -984,14 +975,14 @@ func (b *UsageIntake) event(i int, it UsageItem, p pricedItem) *eventstore.Usage
 		Dimensions: it.Dimensions, Metadata: it.metadata, Stated: it.Amount,
 		Charged: charged, Forgiven: forgiven, Limits: p.limits}
 	for _, c := range p.charges {
-		e.Charges = append(e.Charges, eventstore.UsageCharge{Meter: c.meter, Cell: c.cell, Print: c.print, Quantity: c.quantity, Stated: c.stated,
+		e.Charges = append(e.Charges, eventstore.UsageCharge{Meter: c.meter, Cell: c.cell, PriceID: c.version, Quantity: c.quantity, Stated: c.stated,
 			Amount: c.amount, Discount: c.discount})
 	}
 	return e
 }
 
 // CommitUsageTx, in the caller's transaction: queues the customers' usage for
-// posting and holds its queued accounts, records the card prints, adds each item's
+// posting at its period's end and holds its queued accounts, adds each item's
 // quantities and provisional price to its stream's running totals, opens the
 // session and first-use windows and posts what failed items charge. The
 // caller settles each stream number once, in this transaction, so each item is
@@ -1007,9 +998,7 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 	}
 	marks := map[account]*mark{}
 	var accounts []account
-	var zone *time.Location
 	var stream uuid.UUID
-	var err error
 	for i, e := range b.events {
 		if e == nil {
 			continue
@@ -1026,14 +1015,9 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 		if len(e.Charges) == 0 {
 			continue
 		}
-		// Priced usage is pending until a posting takes it; a failed item's
-		// charge posts below.
-		if zone == nil {
-			if zone, err = s.AccountingZone(ctx); err != nil {
-				return err
-			}
-		}
-		if due := dayAfter(zone, e.OccurredAt); m.due.IsZero() || due.Before(m.due) {
+		// Priced usage is pending until its period's end posting takes it; a
+		// failed item's charge posts below.
+		if due := b.priced[i].end; m.due.IsZero() || due.Before(m.due) {
 			m.due = due
 		}
 	}
@@ -1044,20 +1028,6 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 	// finished before any of it was settled.
 	if err := b.queueUsage(ctx, q, accounts, func(a account) time.Time { return marks[a].due }); err != nil {
 		return err
-	}
-	prints := make([]string, 0, len(b.prints))
-	for p := range b.prints {
-		prints = append(prints, p)
-	}
-	slices.Sort(prints)
-	for _, p := range prints {
-		raw, err := json.Marshal(b.prints[p])
-		if err != nil {
-			return err
-		}
-		if err := q.InsertUsageCardPrint(ctx, gen.InsertUsageCardPrintParams{MerchantID: b.merchant, Print: p, Card: raw, Now: b.now}); err != nil {
-			return err
-		}
 	}
 	if err := b.addTotals(ctx, q, stream); err != nil {
 		return err
@@ -1144,18 +1114,19 @@ func (b *UsageIntake) queueUsage(ctx context.Context, q *gen.Queries, accounts [
 }
 
 // totalKey is a stream's running total: a customer's meter cell under one
-// card print in a pricing period's lapse segment.
+// price version in a pricing period's lapse segment.
 type totalKey struct {
 	account
 	period, end, lapse time.Time
-	meter, cell, print string
+	meter, cell        string
+	version            uuid.UUID
 }
 
 // addTotals adds each item's quantities and provisional price to the stream's
 // running totals, one row per key. Only the stream's syncs, which serialize
 // on it, write its rows.
 func (b *UsageIntake) addTotals(ctx context.Context, q *gen.Queries, stream uuid.UUID) error {
-	type total struct{ quantity, stated, requests, amount int64 }
+	type total struct{ quantity, stated, amount int64 }
 	sums := map[totalKey]*total{}
 	var keys []totalKey
 	for i, e := range b.events {
@@ -1164,15 +1135,14 @@ func (b *UsageIntake) addTotals(ctx context.Context, q *gen.Queries, stream uuid
 		}
 		p := b.priced[i]
 		for _, c := range p.charges {
-			k := totalKey{account: account{e.CustomerID.UUID(), e.Currency}, period: p.period, end: p.end, lapse: p.lapse, meter: c.meter, cell: c.cell, print: c.print}
+			k := totalKey{account: account{e.CustomerID.UUID(), e.Currency}, period: p.period, end: p.end, lapse: p.lapse, meter: c.meter, cell: c.cell, version: c.version}
 			t := sums[k]
 			if t == nil {
 				t = &total{}
 				sums[k] = t
 				keys = append(keys, k)
 			}
-			t.quantity, t.stated = addSat(t.quantity, c.quantity), addSat(t.stated, c.stated)
-			t.requests, t.amount = t.requests+1, addSat(t.amount, c.amount)
+			t.quantity, t.stated, t.amount = addSat(t.quantity, c.quantity), addSat(t.stated, c.stated), addSat(t.amount, c.amount)
 		}
 	}
 	if len(keys) == 0 {
@@ -1180,17 +1150,17 @@ func (b *UsageIntake) addTotals(ctx context.Context, q *gen.Queries, stream uuid
 	}
 	slices.SortFunc(keys, func(x, y totalKey) int {
 		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency), x.period.Compare(y.period),
-			strings.Compare(x.meter, y.meter), strings.Compare(x.cell, y.cell), strings.Compare(x.print, y.print), x.lapse.Compare(y.lapse))
+			strings.Compare(x.meter, y.meter), strings.Compare(x.cell, y.cell), compareUUID(x.version, y.version), x.lapse.Compare(y.lapse))
 	})
 	arg := gen.AddUsageTotalsParams{MerchantID: b.merchant, StreamID: stream, Now: b.now}
 	for _, k := range keys {
 		t := sums[k]
 		arg.CustomerIds, arg.Currencies = append(arg.CustomerIds, k.customer), append(arg.Currencies, k.currency)
 		arg.PeriodStartsAts, arg.PeriodEndsAts = append(arg.PeriodStartsAts, k.period), append(arg.PeriodEndsAts, k.end)
-		arg.MeterKeys, arg.Cells, arg.Prints = append(arg.MeterKeys, k.meter), append(arg.Cells, k.cell), append(arg.Prints, k.print)
+		arg.MeterKeys, arg.Cells, arg.PriceIds = append(arg.MeterKeys, k.meter), append(arg.Cells, k.cell), append(arg.PriceIds, k.version)
 		arg.LapseAts = append(arg.LapseAts, k.lapse)
 		arg.Quantities, arg.Stateds = append(arg.Quantities, t.quantity), append(arg.Stateds, t.stated)
-		arg.Requests, arg.Amounts = append(arg.Requests, t.requests), append(arg.Amounts, t.amount)
+		arg.Amounts = append(arg.Amounts, t.amount)
 	}
 	return q.AddUsageTotals(ctx, arg)
 }
@@ -1258,17 +1228,6 @@ func share(amount int64, weights []int64) []int64 {
 		prev.Set(&x)
 	}
 	return out
-}
-
-// cardPrint names a rate card's terms: usage priced under two revisions of a
-// card is priced card by card.
-func cardPrint(card ratingCard) (string, error) {
-	raw, err := json.Marshal(card)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:8]), nil
 }
 
 func compareUUID(a, b uuid.UUID) int { return strings.Compare(string(a[:]), string(b[:])) }

@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
-	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 func checkoutSessionID(r *httprequest.Request) (billing.CheckoutSessionID, bool) {
@@ -51,7 +50,7 @@ func PreviewMerchantCheckoutSession(r *httprequest.Request) {
 
 func writeCheckoutPreview(r *httprequest.Request, view *billing.Preview, err error) {
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -80,7 +79,7 @@ func listCheckoutSessions(r *httprequest.Request, customer billing.CustomerID) {
 	}
 	page, err := svc.ListCheckoutSessions(r.Request.Context(), customer, p)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	if customer.IsZero() {
@@ -139,27 +138,17 @@ func CreateMerchantCheckoutSession(r *httprequest.Request) {
 	if !r.BindJSON(&p) {
 		return
 	}
-	// Attribution drops a card number field by field; it never refuses a sale.
-	scanned := p
-	scanned.Attribution = nil
-	if refuseCardNumber(r, scanned) {
-		return
-	}
-	key := invoiceKey(r)
-	if key == "" {
-		return
-	}
 	svc := invoiceService(r)
 	if svc == nil {
 		return
 	}
-	session, replay, err := svc.CreateMerchantCheckoutSession(r.Request.Context(), p, key)
+	session, replay, err := svc.CreateMerchantCheckoutSession(r.Request.Context(), p, r.Header("Idempotency-Key"))
 	writeCheckoutCreated(r, session, replay, err)
 }
 
 func writeCheckoutCreated(r *httprequest.Request, session *billing.CheckoutSession, replay bool, err error) {
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	status := http.StatusCreated
@@ -190,10 +179,7 @@ func GetCheckoutSession(r *httprequest.Request) {
 	if !ok || svc == nil {
 		return
 	}
-	session, err := svc.GetCheckoutSession(r.Request.Context(), billingservice.InvoiceActor{}, id)
-	if err == nil {
-		session.CustomerContact = customerContacts(r, []billing.CustomerID{session.CustomerID})[session.CustomerID]
-	}
+	session, err := svc.GetMerchantCheckoutSession(r.Request.Context(), id)
 	writeCheckout(r, session, err)
 }
 
@@ -242,7 +228,7 @@ func PayMyCheckoutSession(r *httprequest.Request) {
 	ctx := intents.WithInvoiceCaptchaSubjects(r.Request.Context(), middleware.SubjectKeysFromContext(r.Request.Context()))
 	session, failed, err := svc.PayCheckoutSession(ctx, *actor, id, p, key)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	if failed {
@@ -293,7 +279,7 @@ func ReportMyCheckoutPayURLFailure(r *httprequest.Request) {
 		return
 	}
 	if err := svc.ReportCheckoutPayURLFailure(r.Request.Context(), *actor, id); err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.NoContent()
@@ -301,7 +287,7 @@ func ReportMyCheckoutPayURLFailure(r *httprequest.Request) {
 
 func writeCheckout(r *httprequest.Request, session *billing.CheckoutSession, err error) {
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")

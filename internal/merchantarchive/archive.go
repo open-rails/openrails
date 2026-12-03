@@ -277,14 +277,10 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		if err := q.SetCatalogRevision(ctx, gen.SetCatalogRevisionParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision}); err != nil {
 			return err
 		}
-		invalidReceipts, err := q.CatalogApplicationsAfterRevisionExist(ctx, gen.CatalogApplicationsAfterRevisionExistParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision})
-		if err != nil {
+		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		if invalidReceipts {
-			return &Error{Code: "integrity", Table: "catalog_applications"}
-		}
-		if err := validateReferences(ctx, tx, id); err != nil {
+		if err := refuseFuturePayments(ctx, tx, id, db.BusinessTimeOf(q, restoreNow)); err != nil {
 			return err
 		}
 		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())

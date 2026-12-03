@@ -27,7 +27,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		status, declined := movedBuy(t, nmi, journal, price, nmimock.Card{Brand: "visa", Last4: "1111", AVS: "Z", CVV: "M", Decline: "200"}, "moved-declined")
 		require.Equal(t, http.StatusPaymentRequired, status)
 		require.Equal(t, billing.CheckoutSessionOpen, declined.Status)
-		tried, err := nmi.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{CustomerID: customer})
+		tried, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), nmi.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, tried.Items, 1, "the decline is its attempt")
 		require.Equal(t, billing.AttemptDeclined, tried.Items[0].Outcome)
@@ -35,7 +35,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Zero(t, recoveryCount(t, nmi.world, "payments", "customer_id = $2", customer.UUID()), "a decline writes no payment row")
 		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND intent_type = 'nmi_sale' AND status = 'failed_terminal' AND payment_id IS NULL", declined.ID.UUID()),
 			"its collection records the decline")
-		listed, err := nmi.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+		listed, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), nmi.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, listed.Items)
 
@@ -82,10 +82,10 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 			t.Helper()
 			nmi.clock.Advance(6 * time.Minute)
 			var current *billing.CheckoutSession
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				var err error
-				current, err = nmi.alpha.GetCheckoutSession(t.Context(), waiting.ID)
+				current, err = nmi.alpha.Checkouts().Get(t.Context(), waiting.ID)
 				return err == nil && current.Status == billing.CheckoutSessionComplete
 			}, 20*time.Second, 50*time.Millisecond)
 			return *current
@@ -110,26 +110,26 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 	})
 	t.Run("OR-J09-S83/a-refunded-sale-reads-refunded", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "moved-refund", DisplayName: "Refunded pass", Entitlements: []string{"moved:refund"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "moved-refund", DisplayName: "Refunded pass", Entitlements: []string{"moved:refund"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "moved-refund", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "moved-refund", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 		require.NoError(t, err)
 		invoice := publicPurchase(t, a, p, price.ID, 1, 30_000_000, "moved-refund")
 		charge := *invoice.Payment.PaymentID
-		partial, err := a.alpha.RefundPayment(t.Context(), "moved-partial", charge, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial refund"})
+		partial, err := a.alpha.Payments().Refund(t.Context(), "moved-partial", charge, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, partial.Status)
-		read, err := a.alpha.GetPayment(t.Context(), charge)
+		read, err := a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPartiallyRefunded, read.Status)
-		_, err = a.alpha.RefundPayment(t.Context(), "moved-full", charge, billing.RefundPaymentParams{Full: true, Reason: "Refund the rest"})
+		_, err = a.alpha.Payments().Refund(t.Context(), "moved-full", charge, billing.RefundPaymentParams{Full: true, Reason: "Refund the rest"})
 		require.NoError(t, err)
-		read, err = a.alpha.GetPayment(t.Context(), charge)
+		read, err = a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentRefunded, read.Status, "its reversals make it refunded")
 		require.EqualValues(t, 30_000_000, read.AmountRefunded)
 		for status, want := range map[billing.PaymentStatus]int{billing.PaymentRefunded: 1, billing.PaymentSucceeded: 2, billing.PaymentPartiallyRefunded: 0} {
-			listed, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: invoice.CustomerID, Status: status})
+			listed, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: invoice.CustomerID, Status: status})
 			require.NoError(t, err)
 			require.Len(t, listed.Items, want, "status %s", status)
 		}
@@ -145,7 +145,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
 		require.NotNil(t, paid.InvoiceID)
-		invoice, err := nmi.alpha.GetInvoice(t.Context(), *paid.InvoiceID)
+		invoice, err := nmi.alpha.Invoices().Get(t.Context(), *paid.InvoiceID)
 		require.NoError(t, err)
 		require.NotNil(t, invoice.Lines[0].SubscriptionID)
 		sub := *invoice.Lines[0].SubscriptionID
@@ -154,7 +154,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, 1, recoveryCount(t, nmi.world, "payments", "id = $2 AND invoice_id = $3 AND subscription_id = $4 AND status IS NULL AND transaction_id = $5",
 			charge.UUID(), invoice.ID.UUID(), sub.UUID(), journal.core.LastSale().TransactionID), "the sale is the subscription's charge on the invoice that bought it")
 		for _, params := range []billing.PaymentListParams{{CustomerID: customer}, {SubscriptionID: sub}, {InvoiceID: invoice.ID}} {
-			listed, err := nmi.alpha.ListPayments(t.Context(), params)
+			listed, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), nmi.alpha, "ListPayments", params)
 			require.NoError(t, err)
 			require.Len(t, listed.Items, 1)
 			require.Equal(t, charge, listed.Items[0].ID)
@@ -177,23 +177,23 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		one := first.Payment.PaymentID.UUID()
 		// A refund, a replayed refund and money the merchant took by hand move
 		// nothing at a rail the feed has not reported.
-		_, err := nmi.alpha.RefundPayment(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: 200_000, Reason: "Partial refund"})
+		_, err := nmi.alpha.Payments().Refund(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: 200_000, Reason: "Partial refund"})
 		require.NoError(t, err)
-		_, err = nmi.alpha.RefundPayment(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: 200_000, Reason: "Partial refund"})
+		_, err = nmi.alpha.Payments().Refund(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: 200_000, Reason: "Partial refund"})
 		require.NoError(t, err)
-		extra, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "moved-bill", DisplayName: "Bill", Entitlements: []string{"moved:bill"}})
+		extra, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "moved-bill", DisplayName: "Bill", Entitlements: []string{"moved:bill"}})
 		require.NoError(t, err)
-		billed, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: extra.ID, Key: "moved-bill", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 900_000}})
+		billed, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "moved-bill", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 900_000}})
 		require.NoError(t, err)
-		bill, err := nmi.alphaRemote.CreateInvoice(t.Context(), "moved-feed-bill", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: billed.ID}}})
+		bill, err := nmi.alphaRemote.Invoices().Create(t.Context(), "moved-feed-bill", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: billed.ID}}})
 		require.NoError(t, err)
-		manual, err := nmi.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: bill.ID, Amount: 900_000, TransactionID: "wire-1"})
+		manual, err := invoke[*billing.Payment](t.Context(), nmi.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: bill.ID, Amount: 900_000, TransactionID: "wire-1"})
 		require.NoError(t, err)
 		require.Equal(t, billing.ChannelManual, manual.Channel)
 		_, second := movedBuy(t, nmi, journal, movedPrice(t, nmi, "moved-feed-2", nil), good, "moved-feed-2")
 		require.NotNil(t, second.Payment.PaymentID)
 		two := second.Payment.PaymentID.UUID()
-		facts, err := nmi.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
+		facts, err := invoke[*billing.EventPage](t.Context(), nmi.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 		require.NoError(t, err)
 		seen := map[string]int{}
 		for _, event := range facts.Events {
@@ -207,9 +207,9 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 // movedPrice is a $0.70 price on alpha, recurring every hours when set.
 func movedPrice(t *testing.T, a *authorityWorld, key string, hours *int) billing.PriceID {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":owned"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed",
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed",
 		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 700_000, BillingIntervalHours: hours, AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return price.ID
@@ -225,7 +225,7 @@ func movedBuy(t *testing.T, a *authorityWorld, journal *nmiJournal, price billin
 	pay := billing.PayParams{Payment: billing.PaymentParams{Token: journal.core.Tokenize(card), BillingDetails: billedTo("US", "10001")}, ExpectedTotal: session.Total, Reusable: ptr(true)}
 	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": key})
 	require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
-	current, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+	current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 	require.NoError(t, err)
 	return status, *current
 }
@@ -233,7 +233,7 @@ func movedBuy(t *testing.T, a *authorityWorld, journal *nmiJournal, price billin
 // settledEvents counts the payment.settled facts naming payment.
 func settledEvents(t *testing.T, a *authorityWorld, payment uuid.UUID) int {
 	t.Helper()
-	facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
+	facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
 	n := 0
 	for _, event := range facts.Events {

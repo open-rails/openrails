@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // Payload is the stored payload of a solana_pull operation: the episode it was scheduled with,
@@ -62,12 +63,7 @@ func NewHandler(h Handler) *Handler {
 	return &h
 }
 
-func (h *Handler) now() time.Time {
-	if h.Clock != nil {
-		return h.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (h *Handler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 func (h *Handler) Type() string { return solanasubs.PullType }
 
@@ -240,7 +236,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 			if err := pullEpisodeState(ctx, d, sub, p.NextPullAt, p.Agreement); err != nil {
 				return err
 			}
-			execution = &observed.Execution{IntentID: intent.ID, ClaimAttempt: intent.Attempts, Signature: sig, SubmittedAt: h.now().Truncate(time.Microsecond),
+			execution = &observed.Execution{IntentID: intent.ID, ClaimAttempt: intent.Attempts, Signature: sig, SubmittedAt: h.now(),
 				LastValidBlockHeight: terminal.LastValidBlockHeight}
 			encoded, err := json.Marshal(execution)
 			if err != nil {

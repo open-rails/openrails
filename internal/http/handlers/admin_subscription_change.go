@@ -89,11 +89,11 @@ func adminChangeRequest(
 // adminChangeCustomer reads the subscription a staff change names and the
 // customer it changes for, with the customer's email from the directory.
 func adminChangeCustomer(r *httprequest.Request, subscriptionID uuid.UUID) (*payment.CustomerIdentity, *models.Subscription, bool) {
-	if r.State.PurchaseService == nil || r.State.SubscriptionService == nil {
+	if r.State.PurchaseService == nil || r.State.SubscriptionRepo == nil {
 		r.ErrorCode(billing.CodeInternalError, "subscription service unavailable")
 		return nil, nil, false
 	}
-	subscription, err := r.State.SubscriptionService.GetByID(r.Request.Context(), subscriptionID)
+	subscription, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			r.ErrorCode(billing.CodeResourceNotFound, "subscription not found")
@@ -154,7 +154,7 @@ func adminTierChangeAdmissible(r *httprequest.Request, subscription *models.Subs
 	// An engine subscription's service answers its own schedule: the same
 	// downgrade replays, another is a typed refusal, an upgrade replaces it.
 	if subscription.Pending != nil && subscription.CollectionPolicy != models.CollectionPolicyEngine {
-		r.APIError(api.NewAPIError(http.StatusConflict, api.ErrorTypeInvalidRequest, billing.CodeSubscriptionChangeAlreadyScheduled, "subscription already has a change scheduled"))
+		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodeSubscriptionChangeAlreadyScheduled, "subscription already has a change scheduled"))
 		return false
 	}
 	// CCBill changes on its own hosted page and Solana in the customer's

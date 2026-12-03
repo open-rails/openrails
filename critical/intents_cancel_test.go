@@ -27,7 +27,7 @@ func TestIntentsCancel(t *testing.T) {
 		})
 		const blind = "billing-import terminal cancel, remote may be alive"
 		psp := func(client *openrails.Client) uuid.UUID {
-			page, err := client.ListPSPs(t.Context(), billing.PSPListParams{})
+			page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), client, "ListPSPs", billing.PSPListParams{})
 			require.NoError(t, err)
 			require.Len(t, page.Items, 1)
 			return page.Items[0].ID.UUID()
@@ -152,11 +152,11 @@ func TestIntentsCancel(t *testing.T) {
 
 		// The Go client: nothing is left of the import's; the other reason's is
 		// another decision.
-		again, err := a.alpha.CancelProviderIntents(t.Context(), billing.CancelProviderIntentsParams{OriginReason: blind, Reason: "legacy void is no evidence"})
+		again, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{OriginReason: blind, Reason: "legacy void is no evidence"})
 		require.NoError(t, err)
 		require.Empty(t, again.Canceled)
 		require.Len(t, again.Skipped, 2)
-		other, err := a.alpha.CancelProviderIntents(t.Context(), billing.CancelProviderIntentsParams{OriginReason: "customer requested", Reason: "check only", DryRun: true})
+		other, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{OriginReason: "customer requested", Reason: "check only", DryRun: true})
 		require.NoError(t, err)
 		require.Len(t, other.Canceled, 1)
 		require.Equal(t, billing.ProviderIntentID(wanted), other.Canceled[0].ID)
@@ -166,7 +166,7 @@ func TestIntentsCancel(t *testing.T) {
 
 	t.Run("OR-J43-S17/a-revive-keeps-a-persons-cancel-and-clears-an-earlier-approval", func(t *testing.T) {
 		a, _ := newNMIWorld(t)
-		page, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
 		store, err := producerDB(a.pool, a.schema)
@@ -233,7 +233,7 @@ func TestIntentsCancel(t *testing.T) {
 		require.True(t, revived.CanceledAt.Equal(*denied.CanceledAt), "who canceled it, and why, survives the revive")
 		require.Equal(t, denied.CanceledBy, revived.CanceledBy)
 		require.Equal(t, denied.CancelReason, revived.CancelReason)
-		pending, err := a.alpha.ListPendingActions(t.Context(), billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
+		pending, err := invoke[*billing.ListPage[billing.PendingAction]](t.Context(), a.alpha, "ListPendingActions", billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
 		require.NoError(t, err)
 		require.Len(t, pending.Items, 1)
 		require.True(t, pending.Items[0].Approvable, "it waits for a person again")

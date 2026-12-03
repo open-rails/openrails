@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const KindFindingAlerts = "openrails.finding_alerts"
@@ -44,11 +45,7 @@ type FindingAlertsWorker struct {
 func (FindingAlertsWorker) Kind() string { return KindFindingAlerts }
 
 func (w FindingAlertsWorker) Work(ctx context.Context, _ *river.Job[FindingAlertsArgs]) error {
-	clock := w.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock()
-	}
-	return SweepFindingAlerts(ctx, w.DB, w.Window, clock.Now().UTC())
+	return SweepFindingAlerts(ctx, w.DB, w.Window, timeutil.FirstClock(w.Clock).Now())
 }
 
 // SweepFindingAlerts decides the findings whose alert has been pending for

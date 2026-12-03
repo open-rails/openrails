@@ -3,7 +3,7 @@
 -- name: CreatePrice :one
 INSERT INTO billing.prices (
     id, merchant_id, product_id, archived, amount, currency,
-    access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at,
+    access_duration_hours, billing_interval_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at,
     revision, public_id, kind, meter_key, metered_terms, edits
 ) SELECT
     sqlc.arg(id),
@@ -11,7 +11,7 @@ INSERT INTO billing.prices (
     sqlc.arg(product_id),
     sqlc.arg(archived)::boolean,
     sqlc.narg(amount)::bigint, sqlc.narg(currency)::text,
-    sqlc.narg(access_duration_hours), sqlc.narg(billing_interval_hours)::int, sqlc.narg(trial_unit_amount), sqlc.narg(trial_duration_hours),
+    sqlc.narg(access_duration_hours), sqlc.narg(billing_interval_hours)::int,
     sqlc.narg(customer_amount)::jsonb,
     sqlc.narg(quantity)::jsonb,
     sqlc.arg(key)::text,
@@ -164,8 +164,6 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND product_id=sqlc.arg(product_id
   AND access_duration_hours IS NOT DISTINCT FROM sqlc.narg(access_duration_hours)::int
   AND billing_interval_hours IS NOT DISTINCT FROM sqlc.narg(billing_interval_hours)::int
   AND billing_interval_months IS NOT DISTINCT FROM sqlc.narg(billing_interval_months)::int
-  AND trial_unit_amount IS NOT DISTINCT FROM sqlc.narg(trial_unit_amount)::bigint
-  AND trial_duration_hours IS NOT DISTINCT FROM sqlc.narg(trial_duration_hours)::int
   AND customer_amount IS NOT DISTINCT FROM sqlc.narg(customer_amount)::jsonb
   AND quantity IS NOT DISTINCT FROM sqlc.narg(quantity)::jsonb;
 

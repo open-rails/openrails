@@ -263,15 +263,15 @@ func TestAuthority(t *testing.T) {
 	t.Run("OR-J01-S06/human-cannot-use-application-authority", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "authority-control"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "authority-control"}})
 		require.NoError(t, err)
-		before, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		before, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		status, raw := a.request(t, "POST", "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: newStream(),
 			Usage: []billing.UsageItem{{N: 1, CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call", Outcome: billing.UsageSucceeded}}})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"application_required"`)
-		after, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		after, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Equal(t, before.BalanceAmount, after.BalanceAmount)
 		require.Equal(t, before.PendingAmount, after.PendingAmount)

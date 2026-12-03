@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/admission"
@@ -253,7 +252,7 @@ func (v *viewing) tier(key viewKey) (billing.EffectiveTrustLevel, error) {
 	if tier, ok := v.tiers[key]; ok {
 		return tier, nil
 	}
-	tier, err := v.money.TrustLevel(v.ctx, identity.CustomerID(key.customer), key.currency)
+	tier, err := v.money.TrustLevel(v.ctx, billing.CustomerID(key.customer), key.currency)
 	if err == nil {
 		v.tiers[key] = tier
 	}
@@ -381,7 +380,7 @@ func (v *viewing) line(customer uuid.UUID, c limits.Claim, next *limits.Window) 
 
 // limitSet selects the built view's limits which measure this request.
 func (v *viewing) limitSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.LimitSet, error) {
-	refusal, err := v.run.Admitter.Check(v.ctx, identity.CustomerID(vp.CustomerID), strings.TrimSpace(vp.Invoker),
+	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), strings.TrimSpace(vp.Invoker),
 		cmp.Or(vp.InvokerType, billing.InvokerTypeCustomer), b.key.currency)
 	if err != nil {
 		return nil, err

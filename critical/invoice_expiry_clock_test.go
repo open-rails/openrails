@@ -59,9 +59,9 @@ func expiredAsThePassLeavesIt(t *testing.T, session billing.CheckoutSession) {
 
 func uniqueSale(t *testing.T, a *authorityWorld, key string) billing.PriceID {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: "Unique " + key, Ownership: catalog.OwnershipUnique, Entitlements: []string{key + ":owned"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Unique " + key, Ownership: catalog.OwnershipUnique, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -70,15 +70,15 @@ func TestInvoiceExpiryClock(t *testing.T) {
 	t.Run("OR-J37-S70/transfer-after-invoice-expiry-goes-to-review-before-the-pass", func(t *testing.T) {
 		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
 		passlessFleet(t, s.world)
-		product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "chain-expiring", DisplayName: "Chain purchase", Ownership: catalog.OwnershipUnique, Entitlements: []string{"chain:paid"}})
+		product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-expiring", DisplayName: "Chain purchase", Ownership: catalog.OwnershipUnique, Entitlements: []string{"chain:paid"}})
 		require.NoError(t, err)
-		price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
+		price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
 		created := openPurchase(t, s.authorityWorld, price.ID, 1)
 		// Quoted ten minutes before the purchase expires: the quote and its late
 		// window outlive it.
-		s.clock.Advance(created.ExpiresAt.Sub(s.clock.Now()) - 10*time.Minute)
+		s.clock.advanceTo(created.ExpiresAt.Add(-10 * time.Minute))
 		pay := billing.PayParams{ExpectedTotal: 10_000_000, Payment: billing.PaymentParams{TokenSymbol: "USDC"}}
 		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+created.ID.String()+"/pay", s.aliceToken, pay, map[string]string{"Idempotency-Key": "solana-expiring-pay"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -89,15 +89,15 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		s.clock.Advance(11 * time.Minute)
 		// Past the cutoff, before the expiry pass, the merchant grants the
 		// product: the late transfer finds it owned and fulfils nothing.
-		_, err = s.alpha.CreateProductAccess(t.Context(), "grant-before-late-transfer", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}})
+		_, err = s.alpha.Access().Grant(t.Context(), "grant-before-late-transfer", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000,
 			Reference: waiting.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})
 		require.NoError(t, err)
 		var review *billing.Finding
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
-			findings, err := s.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.checkout_session.late_payment"})
+			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.checkout_session.late_payment"})
 			require.NoError(t, err)
 			for i, f := range findings.Items {
 				if f.Evidence["transaction_id"] == sig {
@@ -107,26 +107,25 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			return review != nil
 		}, 20*time.Second, 100*time.Millisecond, "the poller must settle the landed transfer")
 		require.Equal(t, created.ID.UUID().String(), review.Evidence["checkout_session_id"])
-		expired, err := s.alpha.GetCheckoutSession(t.Context(), created.ID)
+		expired, err := s.alpha.Checkouts().Get(t.Context(), created.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Nil(t, expired.InvoiceID)
 		require.NotNil(t, expired.Payment.PaymentID)
-		payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
 		require.Equal(t, *expired.Payment.PaymentID, payments.Items[0].ID)
 		require.Equal(t, &expired.ID, payments.Items[0].CheckoutSessionID)
 		require.Nil(t, payments.Items[0].InvoiceID, "the late payment is held on the expired session")
 		require.Equal(t, 1, windows(t, s.authorityWorld, product.ID), "the grant alone: the late transfer delivered nothing")
-		events, err := s.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 100})
+		events, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, events.Events)
 	})
 
 	t.Run("OR-J09-S70/challenge-and-hosted-confirm-after-expiry-close-the-invoice-before-the-pass", func(t *testing.T) {
-		// A payment is never recorded in the database's future.
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t)
 		passlessFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		input := saleInput(t, a, p)
@@ -171,24 +170,24 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		_, err := p.core.CompleteCheckoutSession(t.Context(), providerSession(paidLate)["id"].(string))
 		require.NoError(t, err)
 		var settled *billing.CheckoutSession
-		require.Eventually(t, func() bool {
-			settled, err = a.alpha.GetCheckoutSession(t.Context(), paidLate.ID)
+		eventually(t, func() bool {
+			settled, err = a.alpha.Checkouts().Get(t.Context(), paidLate.ID)
 			return err == nil && settled.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 50*time.Millisecond)
 		require.NotNil(t, settled.ExpiredAt)
 		require.True(t, settled.ExpiredAt.Equal(settled.ExpiresAt))
 		require.NotNil(t, settled.InvoiceID)
-		invoice, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *settled.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.Equal(t, &settled.ID, invoice.CheckoutSessionID)
 		require.NotNil(t, settled.Payment.PaymentID)
-		payment, err := a.alpha.GetPayment(t.Context(), *settled.Payment.PaymentID)
+		payment, err := a.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 		require.EqualValues(t, 90_000_000, payment.Amount)
 		require.Equal(t, settled.InvoiceID, payment.InvoiceID)
-		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.expired", "invoice.paid", "checkout.session.completed"}, Limit: 100})
+		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired", "invoice.paid", "checkout.session.completed"}, Limit: 100})
 		require.NoError(t, err)
 		var trail []string
 		for _, e := range events.Events {
@@ -209,17 +208,17 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			lapsed = append(lapsed, readCheckout(t, raw).ID)
 		}
-		whileOpen, err := a.alphaRemote.CreateInvoice(t.Context(), "while-open", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
+		whileOpen, err := a.alphaRemote.Invoices().Create(t.Context(), "while-open", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
 		require.NoError(t, err, "before its expiry an open checkout holds nothing")
 		require.Equal(t, billing.InvoiceOpen, whileOpen.Status)
 		a.clock.Advance(invoiceTTL)
 
-		preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}, {PriceID: forCart}}})
+		preview, err := invoke[*billing.Preview](t.Context(), a.alpha, "PreviewInvoice", billing.PreviewParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}, {PriceID: forCart}}})
 		require.NoError(t, err)
 		for _, line := range preview.Lines {
 			require.Nil(t, line.Refusal)
 		}
-		merchantInvoice, err := a.alpha.CreateInvoice(t.Context(), "after-expiry", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
+		merchantInvoice, err := a.alpha.Invoices().Create(t.Context(), "after-expiry", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, merchantInvoice.Status)
 		status, raw := a.request(t, http.MethodPut, "/v1/me/cart/lines/"+forCart.String(), a.aliceToken, billing.SetCartLineParams{})
@@ -230,15 +229,15 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionOpen, cartSession.Status)
 		require.Nil(t, cartSession.InvoiceID)
 		for _, id := range lapsed {
-			session, err := a.alpha.GetCheckoutSession(t.Context(), id)
+			session, err := a.alpha.Checkouts().Get(t.Context(), id)
 			require.NoError(t, err)
 			expiredAsThePassLeavesIt(t, *session)
 		}
-		open, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer, Status: billing.InvoiceOpen})
+		open, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer, Status: billing.InvoiceOpen})
 		require.NoError(t, err)
 		require.Len(t, open.Items, 2, "an open bill holds nothing either")
 		require.ElementsMatch(t, []billing.InvoiceID{whileOpen.ID, merchantInvoice.ID}, []billing.InvoiceID{open.Items[0].ID, open.Items[1].ID})
-		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer, Status: billing.CheckoutSessionOpen})
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customer, Status: billing.CheckoutSessionOpen})
 		require.NoError(t, err)
 		require.Len(t, sessions.Items, 1)
 		require.Equal(t, cartSession.ID, sessions.Items[0].ID)
@@ -258,14 +257,14 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		a.clock.Advance(invoiceTTL)
 
 		expiredAsThePassLeavesIt(t, myCheckoutSession(t, a, created.ID))
-		staff, err := a.alphaRemote.GetCheckoutSession(t.Context(), created.ID)
+		staff, err := a.alphaRemote.Checkouts().Get(t.Context(), created.ID)
 		require.NoError(t, err)
 		expiredAsThePassLeavesIt(t, *staff)
 		customer := created.CustomerID
-		open, err := a.alphaRemote.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer, Status: billing.CheckoutSessionOpen})
+		open, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alphaRemote, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customer, Status: billing.CheckoutSessionOpen})
 		require.NoError(t, err)
 		require.Empty(t, open.Items)
-		expired, err := a.alphaRemote.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer, Status: billing.CheckoutSessionExpired})
+		expired, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alphaRemote, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customer, Status: billing.CheckoutSessionExpired})
 		require.NoError(t, err)
 		require.Len(t, expired.Items, 1)
 		expiredAsThePassLeavesIt(t, expired.Items[0])
@@ -290,7 +289,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			expiredAsThePassLeavesIt(t, session)
 			expiries = append(expiries, session.ExpiredAt)
 		}
-		require.Equal(t, expiries[0], expiries[1])
+		same(t, expiries[0], expiries[1])
 		expiredAsThePassLeavesIt(t, myCheckoutSession(t, a, created.ID))
 		require.Empty(t, p.effects(t))
 	})

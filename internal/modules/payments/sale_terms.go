@@ -76,6 +76,9 @@ type NMISalePayload struct {
 	// no Reuse): no stored-credential agreement, and nothing is saved.
 	Reuse          bool `json:"reuse,omitempty"`
 	PurchaseScoped bool `json:"purchase_scoped,omitempty"`
+	// KeepDefault: the customer keeps their default card; the card pays the
+	// subscriptions this sale buys as their own.
+	KeepDefault bool `json:"keep_default,omitempty"`
 	// HyperSwitch binds an invoice's HyperSwitch-held card to the custodian
 	// account that holds it: the sale goes through its NMI proxy.
 	HyperSwitch *charge.HyperSwitchBinding `json:"hyperswitch,omitempty"`

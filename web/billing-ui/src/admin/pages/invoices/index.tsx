@@ -244,6 +244,7 @@ function InvoiceFiltersForm({
             <AdminMessage id={"All statuses"} />
           </option>
           {[
+            "draft",
             "open",
             "paid",
             "void",

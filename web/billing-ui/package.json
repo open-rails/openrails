@@ -63,8 +63,8 @@
     "test:e2e": "pnpm test",
     "critical:build": "pnpm build && vite build --config critical/vite.config.ts && vite build --config critical/hosted/vite.config.ts && vite build --config critical/invoice/vite.config.ts && vite build --config critical/admin/vite.config.ts && tsc --noEmit --project critical/tsconfig.json",
     "critical:static": "pnpm typecheck && pnpm lint && tsc --noEmit --project critical/tsconfig.json && node critical/check-package.mjs",
-    "contract": "cd ../.. && go run ./scripts/contracts -write",
-    "contract:check": "cd ../.. && go run ./scripts/contracts",
+    "contract": "cd ../.. && go -C tools run ./contracts -write",
+    "contract:check": "cd ../.. && go -C tools run ./contracts",
     "format": "prettier --write \"**/*.{css,ts,tsx,json,md}\"",
     "check": "pnpm typecheck && pnpm lint && pnpm build",
     "prepublishOnly": "pnpm check"

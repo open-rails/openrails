@@ -113,7 +113,7 @@ func TestMerchantHost(t *testing.T) {
 		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": alpha.ID, "ID": alpha.ID.String()}, &deletion)
 		require.False(t, deletion.Deleted)
 		require.Equal(t, billing.UnusedMerchantRefusedUsed, deletion.Refusal)
-		before, err := w.alpha.GetPrice(t.Context(), price.ID)
+		before, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 10_000_000, before.UnitAmount)
 		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": beta.ID, "ID": alpha.ID.String()}, &deletion)
@@ -135,7 +135,7 @@ func TestMerchantHost(t *testing.T) {
 		var restored billing.Merchant
 		w.command(t, map[string]any{"Op": "host-restore", "Merchant": alpha.ID}, &restored)
 		require.Equal(t, billing.MerchantActive, restored.Status)
-		after, err := w.alpha.GetPrice(t.Context(), price.ID)
+		after, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.Equal(t, before.ID, after.ID)
 		require.Equal(t, before.UnitAmount, after.UnitAmount)
@@ -153,17 +153,17 @@ func TestMerchantHost(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, "its customer still reaches it: %s", raw)
 		// Canceled, its customer still holds the access they paid for: the
 		// deletion waits for it.
-		_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "merchant winding down"})
+		_, err = a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "merchant winding down"})
 		require.NoError(t, err)
 		_, err = directory.SoftDelete(t.Context(), id)
 		require.ErrorIs(t, err, billing.ErrConflict)
 		require.ErrorContains(t, err, "paid access still running")
 		// Its access ended, it deletes.
-		access, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		access, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
 		require.NoError(t, err)
 		for _, w := range access.Items {
 			if w.Status == "active" {
-				require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"}))
+				require.NoError(t, a.alpha.Access().Revoke(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"}))
 			}
 		}
 		deleted, err := directory.SoftDelete(t.Context(), id)
@@ -248,9 +248,9 @@ func TestMerchantHost(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = log, log
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
+		eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
 		require.Contains(t, log.String(), "the manifest did not create", "the boot reports the name it would not bind: %s", log)
-		require.Never(t, func() bool { return strings.Contains(log.String(), "retrying in the background") }, 5*time.Second, 200*time.Millisecond, "a name another's merchant holds is not retried: %s", log)
+		holds(t, func() bool { return !strings.Contains(log.String(), "retrying in the background") }, 5*time.Second, 200*time.Millisecond, "a name another's merchant holds is not retried: %s", log)
 
 		bound := map[string]bool{}
 		rows, err := w.pool.Query(t.Context(), "SELECT slug, manifest_bound_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize())
@@ -564,7 +564,7 @@ products:
 	})
 	t.Run("OR-J32-S05/cli-purge-queues-its-vault-cleanup", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		merchant := a.alpha.MerchantID().UUID()
 		customer, method, checkout := uuid.New(), uuid.New(), uuid.New()
@@ -637,7 +637,7 @@ products:
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "maintenance_runs"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", merchant, purged.RunID.UUID()).Scan(&status))
 			return status
 		}
-		require.Eventually(t, func() bool { return run() == "completed" && len(documents()) == 0 },
+		eventually(t, func() bool { return run() == "completed" && len(documents()) == 0 },
 			30*time.Second, 100*time.Millisecond, "the job queued with the purge deletes the merchant's Vault configuration")
 	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
@@ -675,20 +675,20 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		// The store refuses the deletion from one of its tables.
+		// The store refuses the deletion from a table it deletes before usage_history.
 		store := "`" + a.schema + "`"
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage TO "+store+".limit_usage_away"))
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_periods TO "+store+".usage_periods_away"))
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
 			"the purge commits; the store's deletion is its job's")
 		require.NotZero(t, rows("usage_history"), "the store kept the merchant's usage")
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage_away TO "+store+".limit_usage"))
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_periods_away TO "+store+".usage_periods"))
 
 		fleet := hostFleet(t, a.world)
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
-			return rows("usage_events", "limit_usage", "usage_history") == 0
+		eventually(t, func() bool {
+			return rows("usage_events", "usage_periods", "usage_history", "limit_usage") == 0
 		}, 60*time.Second, 200*time.Millisecond, "the job queued with the purge deletes the merchant's usage from the store")
 	})
 	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
@@ -792,7 +792,7 @@ func bootManifest(t *testing.T, w *world, keys, path, manifest string) string {
 			_ = cmd.Wait()
 		}
 	}()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return strings.Contains(log.String(), "merchant startup: manifest applied") && strings.Contains(log.String(), "OpenRails background work running")
 	}, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest and starts its worker: %s", log)
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))

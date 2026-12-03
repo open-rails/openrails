@@ -100,7 +100,7 @@ func TestOneOperationsTable(t *testing.T) {
 	t.Run("OR-J10-S08/two-tabs-paying-one-invoice-hold-one-live-collection", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		input := saleInput(t, a, p)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "two-tabs", billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: input.Lines})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), "two-tabs", billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: input.Lines})
 		require.NoError(t, err)
 		path := "/v1/me/invoices/" + invoice.ID.String() + "/pay"
 		tabs := map[string]billing.PayParams{}
@@ -293,7 +293,7 @@ func TestOneOperationsTable(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -329,10 +329,7 @@ func TestOneOperationsTable(t *testing.T) {
 	})
 
 	t.Run("OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) {
-			w.clock.Advance(-100 * 24 * time.Hour)
-			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
-		})
+		a, p := newPaymentWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
 		fleet := passlessFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		_, abandonedPrice := soleProduct(t, a, "abandoned-page", 5_000_000, nil, nil)
@@ -345,8 +342,8 @@ func TestOneOperationsTable(t *testing.T) {
 		page := startHosted(t, a, paid, "paid-pay")
 		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetCheckoutSession(t.Context(), paid.ID)
+		eventually(t, func() bool {
+			current, err := a.alpha.Checkouts().Get(t.Context(), paid.ID)
 			return err == nil && current.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 50*time.Millisecond)
 		gone := collectionsOf(t, a.world, "checkout_session_id", abandoned.ID.UUID())
@@ -372,7 +369,7 @@ func TestOneOperationsTable(t *testing.T) {
 	})
 
 	t.Run("OR-J29-S80/a-ccbill-page-is-kept-past-90-days-and-a-late-sale-on-it-settles", func(t *testing.T) {
-		a, _, lines, page := ccbillMembership(t, func(w *world) { w.clock.Advance(-100 * 24 * time.Hour) })
+		a, _, lines, page := ccbillMembership(t)
 		fleet := passlessFleet(t, a.world)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -404,7 +401,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Len(t, settled, 1)
 		require.Equal(t, "succeeded", settled[0].Status)
 		require.NotNil(t, settled[0].PaymentID)
-		payment, err := a.alpha.GetPayment(t.Context(), billing.PaymentID(*settled[0].PaymentID))
+		payment, err := a.alpha.Payments().Get(t.Context(), billing.PaymentID(*settled[0].PaymentID))
 		require.NoError(t, err)
 		require.Equal(t, "812233445566778891", payment.TransactionID, "its sale, as CCBill numbers it")
 		require.Zero(t, recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND resolved_at IS NULL"),
@@ -426,11 +423,11 @@ func TestOneOperationsTable(t *testing.T) {
 		repairs := func() int {
 			return recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND evidence::text LIKE '%' || $2 || '%'", "stripe_checkout_unhonored")
 		}
-		require.Eventually(t, func() bool { return repairs() == 1 }, 20*time.Second, 50*time.Millisecond, "the paid page asks for a refund by hand")
-		current, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		eventually(t, func() bool { return repairs() == 1 }, 20*time.Second, 50*time.Millisecond, "the paid page asks for a refund by hand")
+		current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.Payment.PaymentID, "nothing is granted for it")
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
-		require.Never(t, func() bool { return repairs() > 1 }, time.Second, 100*time.Millisecond, "a replay raises it once")
+		holds(t, func() bool { return repairs() == 1 }, time.Second, 100*time.Millisecond, "a replay raises it once")
 	})
 }

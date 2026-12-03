@@ -36,9 +36,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
 	authkitgin "github.com/open-rails/authkit/adapters/gin"
-	"github.com/open-rails/authkit/adapters/smtp"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/verify"
+	"github.com/open-rails/helpers/message/email"
+	"github.com/open-rails/helpers/smtp"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -54,14 +55,18 @@ type settings struct {
 	TokenURL   string             // where customer-token assertions are redeemed
 	KeyID      string             // the kid the signing key is registered under
 	SigningKey crypto.Signer      // the private half of the key registered for customer tokens
-	SMTP       smtp.Server        // AuthKit's mail: the codes that prove each user's email
+	SMTP       smtp.Config        // AuthKit's mail: the codes that prove each user's email
 }
 
 // newAuth is a development AuthKit for the app's own users. Users prove their
 // email: the customer token carries only a proven address, and the platform
 // sends receipts to it.
 func newAuth(ctx context.Context, db *pgxpool.Pool, s settings) (*authkit.Client, error) {
-	email, err := smtp.New(smtp.Config{Server: s.SMTP, AppName: "OnlyDemo"})
+	transport, err := smtp.New(s.SMTP)
+	if err != nil {
+		return nil, err
+	}
+	mail, err := email.New(email.Config{Transport: transport, AppName: "OnlyDemo"})
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +75,7 @@ func newAuth(ctx context.Context, db *pgxpool.Pool, s settings) (*authkit.Client
 		Issuer:    s.PublicURL,
 		HTTP:      &authkit.HTTPConfig{DirectPeerIP: true},
 		TwoFactor: iam.TwoFactorDisabled,
-	}, authkit.Deps{Postgres: db, Email: email})
+	}, authkit.Deps{Postgres: db, Email: mail})
 }
 
 // newBilling is the merchant's handle on the platform: the same
@@ -107,7 +112,7 @@ func billingRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, s 
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		token, err := bill.CreateCustomerToken(c, billing.CustomerTokenParams{
+		token, err := bill.Customers().CreateToken(c, billing.CustomerTokenParams{
 			CustomerID: customer, Email: claims.Email, EmailVerified: claims.EmailVerified,
 		})
 		if err != nil {
@@ -136,7 +141,7 @@ func billingRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, s 
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		session, err := bill.CreateCheckoutSession(c, key, billing.CreateCheckoutSessionParams{
+		session, err := bill.Checkouts().Create(c, key, billing.CreateCheckoutSessionParams{
 			CustomerID: customer,
 			Lines:      []billing.LineParams{{PriceID: price}},
 			PayURL: &billing.CheckoutPayURLParams{
@@ -215,8 +220,10 @@ func run(ctx context.Context) error {
 	defer func() { _ = ak.Close(context.WithoutCancel(ctx)) }()
 
 	if os.Getenv("EXAMPLE_CHECK_ONLY") != "" {
-		_, err := bill.ListMeters(ctx, billing.PageRequest{Limit: 1}) // reaches the platform as the merchant
-		return err
+		for _, err := range bill.Uncached().Catalog().ListProducts(ctx, billing.ProductListParams{PageRequest: billing.PageRequest{Limit: 1}}) {
+			return err // reaches the platform as the merchant
+		}
+		return nil
 	}
 	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
 	server := &http.Server{Addr: addr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
@@ -235,7 +242,7 @@ func load() (settings, error) {
 		APIKey:    os.Getenv("OPENRAILS_API_KEY"),
 		TokenURL:  os.Getenv("OPENRAILS_TOKEN_URL"),
 		KeyID:     os.Getenv("OPENRAILS_KEY_ID"),
-		SMTP: smtp.Server{
+		SMTP: smtp.Config{
 			Host: cmp.Or(os.Getenv("EMAIL_SMTP_HOST"), "localhost"),
 			Port: cmp.Or(atoi(os.Getenv("EMAIL_SMTP_PORT")), 1025),
 			From: "OnlyDemo <hello@onlydemo.example>",

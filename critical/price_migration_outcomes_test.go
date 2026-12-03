@@ -18,7 +18,7 @@ import (
 // pushes.
 func migrationHistory(t *testing.T, client *openrails.Client, sub billing.SubscriptionID) (changes []billing.SubscriptionHistoryChange, pushes []billing.SubscriptionHistoryOperation) {
 	t.Helper()
-	history, err := client.GetSubscriptionHistory(t.Context(), sub, billing.PageRequest{Limit: 100})
+	history, err := invoke[*billing.SubscriptionHistory](t.Context(), client, "GetSubscriptionHistory", sub, billing.PageRequest{Limit: 100})
 	require.NoError(t, err)
 	require.Empty(t, history.Events.Next)
 	for _, e := range history.Events.Items {
@@ -41,10 +41,10 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 		t.Run("an-engine-renewal-past-an-archived-target-records-its-blocked-move-once", func(t *testing.T) {
 			a, _, alice := purchasedMembership(t)
 			target := migrationPrice(t, a, alice, "outcome-withdrawn", 30_000_000)
-			migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+			migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 			require.NoError(t, err)
 			require.Equal(t, 1, migration.Scheduled)
-			_, err = a.alpha.UpdatePrice(t.Context(), target.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+			_, err = invoke[*billing.Price](t.Context(), a.alpha, "UpdatePrice", target.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 			require.NoError(t, err)
 			changes, _ := migrationHistory(t, a.alpha, alice.ID)
 			require.Empty(t, changes, "nothing is recorded before the move falls due")
@@ -62,7 +62,7 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 			require.Equal(t, migration.ID, *blocked.PriceMigrationID)
 			require.Equal(t, alice.PriceID, blocked.From.PriceID, "the price it stays on")
 			require.Nil(t, blocked.To.PriceID)
-			result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
+			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 			require.NoError(t, err)
 			require.Equal(t, 1, result.Blocked)
 			require.Zero(t, result.Applied, "a blocked move is not counted applied")
@@ -74,12 +74,12 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 			target := weeklyTarget(t, c, c.price, "nmi-weekly-outcomes")
 			movable := nmiScheduleMembers(t, c, 1, false)[0]
 			named := nmiScheduleMembers(t, c, 1, true)[0]
-			migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: c.price, ToPriceID: target, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
+			migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: c.price, ToPriceID: target, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
 			require.NoError(t, err)
 			fleet := manualFleet(t, a.world)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeOperations(t, fleet)
-				result, err := a.alpha.GetPriceMigration(t.Context(), migration.ID)
+				result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 				return err == nil && result.Applied == 1 && result.Blocked == 1
 			}, 30*time.Second, 50*time.Millisecond)
 
@@ -110,16 +110,16 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 			now := a.clock.Now().UTC().Truncate(time.Second)
 			importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, "0556677889900118826", "0812233445566718826", ccbillPaidThrough(now.Add(10*24*time.Hour))))
 			sub := onlySubscription(t, a.alpha, alice)
-			source, err := a.alpha.GetPrice(t.Context(), price)
+			source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", price)
 			require.NoError(t, err)
-			target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: source.ProductID, Key: "ccbill-monthly-outcomes", Currency: "USD", Kind: "fixed",
+			target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: source.ProductID, Key: "ccbill-monthly-outcomes", Currency: "USD", Kind: "fixed",
 				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 			require.NoError(t, err)
 			params := billing.CreatePriceMigrationParams{FromPriceID: price, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
-			migration, err := a.alpha.CreatePriceMigration(t.Context(), params)
+			migration, err := a.alpha.Catalog().Migrate(t.Context(), params)
 			require.NoError(t, err)
 			require.Equal(t, 1, migration.Blocked)
-			again, err := a.alpha.CreatePriceMigration(t.Context(), params)
+			again, err := a.alpha.Catalog().Migrate(t.Context(), params)
 			require.NoError(t, err)
 			require.Equal(t, migration.ID, again.ID)
 			changes, pushes := migrationHistory(t, a.alpha, sub.ID)

@@ -22,8 +22,12 @@ func writePaymentMethodError(r *httprequest.Request, pmErr *paymentmethods.Payme
 // writePaymentMethodStale renders billing.CodePaymentMethodStale: the saved
 // instrument the request named can no longer be charged; collect it again.
 func writePaymentMethodStale(r *httprequest.Request) {
-	r.APIError(api.NewAPIError(http.StatusPaymentRequired, api.ErrorTypeCard, billing.CodePaymentMethodStale,
-		"This saved payment method can no longer be used. Add the card again."))
+	r.APIError(paymentMethodStale())
+}
+
+func paymentMethodStale() *api.APIError {
+	return api.NewAPIError(http.StatusPaymentRequired, billing.ErrorTypeCard, billing.CodePaymentMethodStale,
+		"This saved payment method can no longer be used. Add the card again.")
 }
 
 // paymentRefusalError maps an NMI failure code (localization id or numeric
@@ -51,10 +55,10 @@ func railPaymentRefusalError(rail, failureCode string, reason billing.DeclineRea
 	}
 	switch {
 	case decline.ProviderFault(reason):
-		return api.NewAPIError(http.StatusBadGateway, api.ErrorTypeAPI, billing.CodePaymentProviderRejected,
+		return api.NewAPIError(http.StatusBadGateway, billing.ErrorTypeAPI, billing.CodePaymentProviderRejected,
 			"The payment processor could not complete this payment. Please try again later.").WithMetadata(metadata)
 	default:
-		return api.NewAPIError(http.StatusPaymentRequired, api.ErrorTypeCard, billing.CodeCardDeclined,
+		return api.NewAPIError(http.StatusPaymentRequired, billing.ErrorTypeCard, billing.CodeCardDeclined,
 			failure.Message).WithMetadata(metadata)
 	}
 }

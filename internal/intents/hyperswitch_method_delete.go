@@ -193,7 +193,7 @@ func (h *HyperSwitchMethodDeleteHandler) complete(ctx context.Context, in gen.Bi
 			return err
 		}
 		evidence, _ := json.Marshal(deletionEvidence(p))
-		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: evidence, Now: h.Clock.Now().UTC()})
+		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: evidence, Now: h.Clock.Now()})
 		if err != nil {
 			return err
 		}

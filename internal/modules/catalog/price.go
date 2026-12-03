@@ -113,8 +113,6 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 			CustomerAmount:       customAmount,
 			AccessDurationHours:  models.IntPtrTo32(price.AccessDurationHours),
 			BillingIntervalHours: models.IntPtrTo32(price.BillingIntervalHours),
-			TrialUnitAmount:      price.TrialUnitAmount,
-			TrialDurationHours:   models.IntPtrTo32(price.TrialDurationHours),
 			Key:                  price.Key,
 			ProviderOwned:        price.ProviderOwned,
 			ProviderPspID:        price.ProviderPSPID, ProviderSnapshot: providerSnapshot, BillingIntervalMonths: models.IntPtrTo32(price.BillingIntervalMonths), ProviderAccessDefault: price.ProviderAccessDefault,
@@ -607,7 +605,7 @@ func (s *PriceService) FindByTerms(ctx context.Context, req billing.CreatePriceP
 		Quantity:   quantity,
 		MerchantID: mid.UUID(), ProductID: req.ProductID.UUID(), Key: key,
 		Amount: req.UnitAmount, Currency: string(req.Currency), AccessDurationHours: models.IntPtrTo32(req.AccessDurationHours), BillingIntervalHours: models.IntPtrTo32(req.BillingIntervalHours), BillingIntervalMonths: models.IntPtrTo32(req.BillingIntervalMonths),
-		TrialUnitAmount: req.TrialUnitAmount, TrialDurationHours: models.IntPtrTo32(req.TrialDurationHours), CustomerAmount: customAmount,
+		CustomerAmount: customAmount,
 	})
 	if err != nil {
 		return nil, err

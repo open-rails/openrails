@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	billingservice "github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/redact"
 )
@@ -127,7 +126,7 @@ func AdminResumeSubscription(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	sub, err := r.State.SubscriptionService.GetByID(r.Request.Context(), id)
+	sub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), id)
 	if err != nil {
 		writeSubscriptionLoadError(r, err)
 		return
@@ -152,27 +151,22 @@ func AdminCancelSubscription(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	cancel := func() error {
-		sub, err := r.State.AdminSubscriptionService.Subscription(r.Request.Context(), id)
-		if err != nil {
-			return err
-		}
-		if req.StopDunning {
-			return r.State.AdminSubscriptionService.StopDunning(r.Request.Context(), sub, strings.TrimSpace(req.Reason))
-		}
-		return r.State.AdminSubscriptionService.CancelSubscription(r.Request.Context(), sub, strings.TrimSpace(req.Reason), req.RevokeAccess, req.AccountDeletion)
+	svc, ok := billingService(r)
+	if !ok {
+		return
 	}
-	if err := cancel(); err != nil {
+	sub, err := svc.CancelSubscription(r.Request.Context(), billing.SubscriptionID(id), req)
+	if err != nil {
 		writeRefusal(r, err, "failed to cancel subscription")
 		return
 	}
-	writeMerchantSubscription(r, id)
+	r.SuccessJSON(sub)
 }
 
 // resume restores a resumable subscription, writing the refusal when it is
 // not resumable or the resume fails. origin is who asked.
 func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Origin) bool {
-	now := r.Clock.Now().UTC()
+	now := r.Clock.Now()
 	if !subscriptions.Resumable(sub, now) {
 		switch {
 		case sub.Status != models.StatusCanceled:
@@ -256,7 +250,7 @@ func resumeStripe(ctx context.Context, r *httprequest.Request, sub *models.Subsc
 			row, err := store.Enqueue(ctx, intents.EnqueueParams{
 				MerchantID: resumed.MerchantID, Provider: string(models.RailStripe), IntentType: intents.TypeStripeResumeSubscription,
 				SubscriptionID: &resumed.ID, PspID: resumed.PspID, Payload: intents.StripeResumePayload{RailSubscriptionID: resumed.RailSubscriptionID},
-				IdempotencyKey: intents.StripeResumeIdempotencyKey(resumed.ID, canceledAt), NextAttemptAt: r.Clock.Now().UTC(), Origin: origin, OriginReason: "subscription resumed", Inline: true,
+				IdempotencyKey: intents.StripeResumeIdempotencyKey(resumed.ID, canceledAt), NextAttemptAt: r.Clock.Now(), Origin: origin, OriginReason: "subscription resumed", Inline: true,
 			})
 			operation = row.ID
 			return err
@@ -315,7 +309,7 @@ func resumeNMI(ctx context.Context, r *httprequest.Request, sub *models.Subscrip
 		// have reached NMI refuses the resume; one that has not is superseded
 		// and the marker cleared with the reactivation.
 		Guard: func(ctx context.Context, d *db.DB, locked *models.Subscription) error {
-			if !subscriptions.Resumable(locked, r.Clock.Now().UTC()) {
+			if !subscriptions.Resumable(locked, r.Clock.Now()) {
 				return subscriptions.ErrNotResumable
 			}
 			underway, err := d.Gen(ctx).SubscriptionNMIDeleteUnderway(ctx, gen.SubscriptionNMIDeleteUnderwayParams{MerchantID: locked.MerchantID, SubscriptionID: locked.ID, RailSubscriptionID: locked.RailSubscriptionID})
@@ -360,7 +354,7 @@ func ownSubscription(r *httprequest.Request) (string, *models.Subscription, bool
 	if !ok {
 		return "", nil, false
 	}
-	sub, err := r.State.SubscriptionService.GetByID(r.Request.Context(), id)
+	sub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), id)
 	if err != nil {
 		writeSubscriptionLoadError(r, err)
 		return "", nil, false
@@ -400,21 +394,20 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 		}
 		return billing.Subscription{}, false
 	}
-	out := subscription.View()
-	one := []billing.Subscription{out}
-	if !withMandates(r, one) {
-		return billing.Subscription{}, false
-	}
-	out = one[0]
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return billing.Subscription{}, false
 	}
-	svc, err := billingservice.New(r.Log, r.State)
-	if err != nil {
-		r.InternalError("billing service unavailable", err)
+	svc, ok := billingService(r)
+	if !ok {
 		return billing.Subscription{}, false
 	}
+	one := []billing.Subscription{subscription.View()}
+	if err := svc.SubscriptionMandates(r.Request.Context(), one); err != nil {
+		r.InternalError("failed to read subscription mandates", err)
+		return billing.Subscription{}, false
+	}
+	out := one[0]
 	if out.Recovery, err = svc.SubscriptionRecovery(r.Request.Context(), customer, id); err != nil {
 		r.InternalError("subscription recovery unavailable", err)
 		return billing.Subscription{}, false
@@ -425,15 +418,14 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 // writeMerchantSubscription answers the subscription as GET
 // /v1/admin/subscriptions/{id} serves it.
 func writeMerchantSubscription(r *httprequest.Request, id uuid.UUID) {
-	svc := r.State.AdminSubscriptionService
-	if svc == nil {
-		r.ErrorCode(billing.CodeInternalError, "admin subscription service unavailable")
+	svc, ok := billingService(r)
+	if !ok {
 		return
 	}
-	subscription, err := svc.GetSubscriptionByID(r.Request.Context(), id)
+	sub, err := svc.GetSubscription(r.Request.Context(), billing.SubscriptionID(id))
 	if err != nil {
 		writeRefusal(r, err, "failed to load subscription")
 		return
 	}
-	writeMerchantSubscriptionOne(r, subscriptionView(subscription, r.Clock.Now()))
+	r.SuccessJSON(sub)
 }

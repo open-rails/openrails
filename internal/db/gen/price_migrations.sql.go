@@ -548,7 +548,7 @@ func (q *Queries) ListMigrationPushesDue(ctx context.Context, arg ListMigrationP
 }
 
 const listPriceMigrationSources = `-- name: ListPriceMigrationSources :many
-SELECT p.id, p.product_id, p.kind, p.amount, p.currency, p.archived, p.created_at, p.updated_at, p.merchant_id, p.access_duration_hours, p.trial_unit_amount, p.trial_duration_hours, p.key, p.revision, p.customer_amount, p.billing_interval_hours, p.quantity, p.deleted_at, p.public_id, p.provider_owned, p.provider_psp_id, p.provider_snapshot, p.billing_interval_months, p.provider_access_default, p.sell_via, p.meter_key, p.metered_terms, p.edits FROM billing.price_migrations m
+SELECT p.id, p.product_id, p.kind, p.amount, p.currency, p.archived, p.created_at, p.updated_at, p.merchant_id, p.access_duration_hours, p.key, p.revision, p.customer_amount, p.billing_interval_hours, p.quantity, p.deleted_at, p.public_id, p.provider_owned, p.provider_psp_id, p.provider_snapshot, p.billing_interval_months, p.provider_access_default, p.sell_via, p.meter_key, p.metered_terms, p.edits FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
@@ -583,8 +583,6 @@ func (q *Queries) ListPriceMigrationSources(ctx context.Context, arg ListPriceMi
 			&i.UpdatedAt,
 			&i.MerchantID,
 			&i.AccessDurationHours,
-			&i.TrialUnitAmount,
-			&i.TrialDurationHours,
 			&i.Key,
 			&i.Revision,
 			&i.CustomerAmount,

@@ -132,7 +132,7 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 			return err
 		}
-		first, err = NewStore(d).RecordProgressIfAbsent(ctx, in.ID, confirmationSubmitted, h.Clock.Now().UTC().Format(time.RFC3339Nano))
+		first, err = NewStore(d).RecordProgressIfAbsent(ctx, in.ID, confirmationSubmitted, h.Clock.Now().Format(time.RFC3339Nano))
 		return err
 	})
 	if err != nil {
@@ -234,7 +234,7 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 			out = TerminalWithEvidence("confirmation refused", out.Evidence)
 			return nil
 		}
-		now := h.Clock.Now().UTC()
+		now := h.Clock.Now()
 		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{
 			MerchantID: in.MerchantID, CustomerID: p.CustomerID, PSPID: p.Instrument.PSPID, Rail: p.Rail,
 			Kind: attempts.Verify, Owner: attempts.OwnerNMISchedule, Approved: approved,

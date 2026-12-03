@@ -86,13 +86,13 @@ func TestCardGuard(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {
 			w.cfg.RateLimits = paymentLimitOnly
 		})
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		psp := psps.Items[0].ID
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "firewalled", DisplayName: "Firewalled"})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "firewalled", DisplayName: "Firewalled"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		checkout := func(payment billing.PaymentParams, reusable *bool) billing.CreateMyCheckoutSessionParams {
 			return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Payment: &payment, Reusable: reusable}
@@ -155,7 +155,7 @@ func TestCardGuard(t *testing.T) {
 		var methods billing.ListPage[billing.PaymentMethod]
 		require.NoError(t, json.Unmarshal(raw, &methods))
 		require.Empty(t, methods.Items, "nothing was stored")
-		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Empty(t, invoices.Items)
 	})
@@ -163,12 +163,12 @@ func TestCardGuard(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {
 			w.cfg.RateLimits = paymentLimitOnly
 		})
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		psp := psps.Items[0].ID
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "firewall-legit", DisplayName: "Firewall legit"})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "firewall-legit", DisplayName: "Firewall legit"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.
 
 			// A German mobile in E.164 is 13 digits that pass Luhn; a UUID, a Solana
 			// address and a long numeric order id hold no card either.
@@ -249,9 +249,9 @@ func TestCardGuard(t *testing.T) {
 	})
 	t.Run("OR-J38-S36/ccbill-references-import-and-export-unchanged", func(t *testing.T) {
 		iw := bootImportWorld(t, "ccbill")
-		product, err := iw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "legacy-ccbill", DisplayName: "Legacy CCBill", Entitlements: []string{"legacy:member"}})
+		product, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "legacy-ccbill", DisplayName: "Legacy CCBill", Entitlements: []string{"legacy:member"}})
 		require.NoError(t, err)
-		price, err := iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
+		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(iw.alice.ID))
 		ended := iw.clock.Now().Add(-30 * 24 * time.Hour)
@@ -262,15 +262,15 @@ func TestCardGuard(t *testing.T) {
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("ccbill-%d", i), Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: ref,
 				End: &billing.DeclaredEnd{At: ended, CancelType: billing.CancelTypeExpired}})
 		}
-		result, err := iw.alphaRemote.ImportBilling(t.Context(), book)
+		result, err := iw.alphaRemote.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{"ccbill-0", "ccbill-1"}, result.Imported)
 		require.Empty(t, result.Blocked)
-		result, err = iw.alphaRemote.ImportBilling(t.Context(), book)
+		result, err = iw.alphaRemote.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		require.Empty(t, result.Imported)
 		require.ElementsMatch(t, []string{"ccbill-0", "ccbill-1"}, result.Skipped)
-		subscriptions, err := iw.alphaRemote.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+		subscriptions, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), iw.alphaRemote, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, subscriptions.Items, 2)
 		found := make([]string, 0, 2)
@@ -293,7 +293,7 @@ func TestCardGuard(t *testing.T) {
 				case "cancel-type":
 					refused.Subscriptions[0].End.CancelType = "5200-0000-0000-0007"
 				}
-				_, err := iw.alphaRemote.ImportBilling(t.Context(), refused)
+				_, err := iw.alphaRemote.Merchant().Import(t.Context(), refused)
 				require.Error(t, err)
 				var apiErr *billing.StatusError
 				require.ErrorAs(t, err, &apiErr)
@@ -301,7 +301,7 @@ func TestCardGuard(t *testing.T) {
 				require.Equal(t, billing.CodeInvalidParam, apiErr.Code)
 				require.Contains(t, apiErr.Message, "card-number-shaped")
 				require.False(t, strings.Contains(apiErr.Message, "5100000000000008"))
-				after, err := iw.alphaRemote.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+				after, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), iw.alphaRemote, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, after.Items, 2, "a refused book must not write a subscription")
 			})

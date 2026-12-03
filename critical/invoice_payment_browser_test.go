@@ -33,14 +33,14 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	_, err = os.Stat(app)
 	require.NoError(t, err, "critical:build must build the invoice payment app")
 	s := newSolanaWorld(t, false)
-	product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "chain-content", DisplayName: "Chain purchase", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"chain:paid"}})
+	product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-content", DisplayName: "Chain purchase", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
-	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
+	price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 	require.NoError(t, err)
 	var invoice billing.Invoice
 	var created json.RawMessage
 	if !slices.Contains(mode, "buy") {
-		issued, err := s.alpha.CreateInvoice(t.Context(), "browser-issued-invoice", billing.CreateInvoiceParams{
+		issued, err := s.alpha.Invoices().Create(t.Context(), "browser-issued-invoice", billing.CreateInvoiceParams{
 			CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID)),
 			Lines:      []billing.LineParams{{PriceID: price.ID}},
 		})
@@ -133,7 +133,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 	t.Run("OR-J04-S79/an-invoice-awaiting-its-wallet-is-read-and-confirmed-well-under-the-purchase-limit", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-02")
 		require.Equal(t, 1, collections(t, s.world, invoice))
-		current, err := s.alpha.GetInvoice(t.Context(), invoice)
+		current, err := s.alpha.Invoices().Get(t.Context(), invoice)
 		require.NoError(t, err)
 		require.NotEqual(t, billing.InvoicePaid, current.Status, "no wallet paid")
 	})
@@ -144,7 +144,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 	t.Run("OR-J04-S99/a-buy-button-shows-its-new-checkout-without-reading-it-or-the-merchant-config-again", func(t *testing.T) {
 		s, _ := invoicePaymentBrowser(t, "OR-ORDERPAY-05", "buy")
 		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
-		page, err := s.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		page, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), s.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, page.Items, "opening checkout has no invoice")
 		var checkouts, attempts int
@@ -160,7 +160,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 	t.Run("OR-J04-S100/a-second-buy-button-click-reopens-the-customers-open-checkout", func(t *testing.T) {
 		s, _ := invoicePaymentBrowser(t, "OR-ORDERPAY-06", "buy")
 		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
-		sessions, err := s.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), s.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, sessions.Items, 1, "two clicks open one checkout")
 		require.Equal(t, billing.CheckoutSessionOpen, sessions.Items[0].Status)
@@ -169,7 +169,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 	t.Run("OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-03")
 		require.Equal(t, 1, collections(t, s.world, invoice))
-		current, err := s.alpha.GetInvoice(t.Context(), invoice)
+		current, err := s.alpha.Invoices().Get(t.Context(), invoice)
 		require.NoError(t, err)
 		require.NotEqual(t, billing.InvoicePaid, current.Status, "no wallet paid")
 	})

@@ -61,7 +61,7 @@ FROM (
        FROM billing.provider_intents pi
       WHERE (sqlc.narg(after)::uuid IS NULL OR pi.merchant_id > sqlc.narg(after)::uuid)
         AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
+        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
         AND pi.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
@@ -121,7 +121,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
     SELECT sc.id FROM billing.subscription_changes sc
     WHERE sc.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND sc.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int) AND sc.kind NOT IN ('terms', 'pending_change')
+      AND sc.occurred_at < ((now() AT TIME ZONE 'UTC') - make_interval(days => sqlc.arg(retention_days)::int)) AT TIME ZONE 'UTC' AND sc.kind NOT IN ('terms', 'pending_change')
     ORDER BY sc.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );
@@ -170,7 +170,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     SELECT pi.id FROM billing.provider_intents pi
     WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid
       AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
+      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
       AND pi.updated_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY pi.updated_at
     LIMIT sqlc.arg(row_limit)::int
@@ -217,8 +217,8 @@ WHERE (s.merchant_id, s.id) IN (
 -- rows, unless a row of it is still unposted (its posting waits).
 -- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.print, t.lapse_at, t.stream_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.print, e.lapse_at, e.stream_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.lapse_at, t.stream_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.lapse_at, e.stream_id
     FROM billing.usage_totals e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
       AND e.period_ends_at < sqlc.arg(cutoff)::timestamptz

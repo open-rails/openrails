@@ -57,7 +57,8 @@ type ForecastPaymentMethod struct {
 
 // ForecastItem is one thing OpenRails would do. Kind names it within its
 // category (for a charge: engine_renewal, engine_retry, nmi_recovery,
-// usage_collection or solana_pull; for a provider write and a queued charge:
+// usage_collection, invoice_collection (a merchant invoice charged
+// automatically) or solana_pull; for a provider write and a queued charge:
 // its operation type; for a message: its event type). At is when it is due.
 // Intent is the queued operation it is, when it is one already. Held is what
 // would still stop it with the merchant's controls open (a record its

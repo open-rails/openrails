@@ -1,3 +1,0 @@
-You have {{default "a balance" .Event.OverdueAmount}} overdue{{with .Event.OverdueInvoices}} across {{.}} invoices{{end}}. Until it is paid, new purchases may be refused.
-
-{{with .Links.Pay}}Pay it here: {{.}}{{else}}You can pay it in your account.{{end}}

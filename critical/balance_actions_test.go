@@ -32,7 +32,7 @@ func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count 
 	t.Helper()
 	require.Len(t, balanceFacts(t, w, customer, "balance.low"), count)
 	require.Equal(t, count, lowNotices(t, w, customer))
-	events, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"balance.low"}, Limit: 100})
+	events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.low"}, Limit: 100})
 	require.NoError(t, err)
 	var published int
 	for _, event := range events.Events {
@@ -50,7 +50,7 @@ func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count 
 func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (billing.CustomerID, billing.CreditGrantID) {
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
-	grants, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
 	require.NoError(t, err)
 	return customer, grants[0].ID
 }
@@ -83,7 +83,7 @@ func TestBalanceActions(t *testing.T) {
 			customer, _ := fundForBalance(t, w, 1000, nil)
 			request := usage(customer, "crossing-usage", 500)
 			failAfterCommit(t, request.StreamID)
-			_, err := w.alpha.SyncUsage(t.Context(), request)
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
 			require.Error(t, err)
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
@@ -103,7 +103,7 @@ func TestBalanceActions(t *testing.T) {
 			m := newMixedSale(t, lowAt600)
 			payment := m.buy(t, "pack-low-refund")
 			fund(t, m.a.alpha, m.customer, "kept", 300)
-			_, err := m.a.alpha.RefundPayment(t.Context(), "pack-low-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+			_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-low-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
 			require.NoError(t, err)
 			balance(t, m.a.alpha, m.customer, 300, 0, 300)
 			checkLowActions(t, m.a.world, m.customer, 1)
@@ -116,7 +116,7 @@ func TestBalanceActions(t *testing.T) {
 			fund(t, w.alpha, customer, "kept", 300)
 			job := balanceDeadline(t, fleet, customer, lapse)
 			require.True(t, lapse.Equal(job.ScheduledAt))
-			advanceTo(w, lapse)
+			w.clock.advanceTo(lapse)
 			runBalanceDeadline(t, fleet, job)
 			require.EqualValues(t, 1000, lotExpired(t, w.alpha, lot))
 			checkLowActions(t, w, customer, 1)
@@ -129,7 +129,7 @@ func TestBalanceActions(t *testing.T) {
 			customer, _ := fundForBalance(t, w, 1000, &lapse)
 			fund(t, w.alpha, customer, "kept", 300)
 			job := balanceDeadline(t, fleet, customer, lapse)
-			advanceTo(w, lapse.Add(time.Second))
+			w.clock.advanceTo(lapse.Add(time.Second))
 			spend(t, w.alpha, customer, "while-expiry-is-pending", 10)
 			for _, event := range balanceFacts(t, w, customer, "balance.low") {
 				require.Equal(t, "290", event["available_amount"], "a low event reflects the settled available amount")
@@ -152,7 +152,7 @@ func TestBalanceActions(t *testing.T) {
 		customer, _ := fundForBalance(t, w, 1000, nil)
 		restore := storageFault(t, w, w.schema, "eventlog_events", "NEW.source = 'notification' AND NEW.event_type = 'balance_low'")
 		request := usage(customer, "crossing-while-failing", 500)
-		_, err := w.alpha.SyncUsage(t.Context(), request)
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
 		require.Error(t, err)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 		checkLowActions(t, w, customer, 0)
@@ -172,7 +172,7 @@ func TestBalanceActions(t *testing.T) {
 		customer, lot := fundForBalance(t, w, 1000, &lapse)
 		fund(t, w.alpha, customer, "kept", 300)
 		conn.down.Store(true)
-		advanceTo(w, lapse.Add(time.Minute))
+		w.clock.advanceTo(lapse.Add(time.Minute))
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lot))
 		balance(t, w.alpha, customer, 300, 0, 300)
@@ -182,14 +182,14 @@ func TestBalanceActions(t *testing.T) {
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(time.Hour)
 		customer, _ := fundForBalance(t, w, 1000, &lapse)
-		advanceTo(w, lapse.Add(time.Second))
+		w.clock.advanceTo(lapse.Add(time.Second))
 		require.False(t, runPass(t, fleet))
 		requireDepletedNotice(t, w, customer, "expired")
 
 		m := newMixedSale(t, lowAt600)
 		payment := m.buy(t, "pack-refund")
 		balance(t, m.a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-		_, err := m.a.alpha.RefundPayment(t.Context(), "pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+		_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
 		require.NoError(t, err)
 		balance(t, m.a.alpha, m.customer, 0, 0, 0)
 		requireDepletedNotice(t, m.a.world, m.customer, "")
@@ -199,9 +199,9 @@ func TestBalanceActions(t *testing.T) {
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(100 * time.Second)
 		customer, lot := fundForBalance(t, w, 1000, &lapse)
-		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
 		require.NoError(t, err)
-		advanceTo(w, lapse.Add(time.Second))
+		w.clock.advanceTo(lapse.Add(time.Second))
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 900, lotExpired(t, w.alpha, lot))
 		requireDepletedNotice(t, w, customer, "expired")
@@ -228,7 +228,7 @@ func TestBalanceActions(t *testing.T) {
 		// A changed low line re-tells low at it, and never depleted.
 		setLine := func(amount *int64) {
 			t.Helper()
-			_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: amount}}})
+			_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: amount}}})
 			require.NoError(t, err)
 		}
 		setLine(ptr(int64(700)))
@@ -248,7 +248,7 @@ func TestBalanceActions(t *testing.T) {
 			request := usage(customer, key, 300)
 			go func() {
 				<-start
-				_, err := w.alpha.SyncUsage(t.Context(), request)
+				_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
 				settled <- err
 			}()
 		}

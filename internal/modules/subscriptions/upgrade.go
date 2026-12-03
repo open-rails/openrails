@@ -40,7 +40,8 @@ func LockReplacedMembership(ctx context.Context, d *db.DB, terms InitialMembersh
 	if err != nil {
 		return nil, err
 	}
-	if sub.CustomerID != terms.CustomerID || sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
+	// Completed, it may have moved to another PSP since: the charge stands where it ran.
+	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
 		return nil, ErrUpgradeReplacedChanged
 	}
 	if !admission {
@@ -75,9 +76,7 @@ func (s *SubscriptionLifecycleService) SupersedeForUpgradeTx(ctx context.Context
 	if err != nil {
 		return err
 	}
-	// at is at the microsecond the row stores, so the period below still ends
-	// after it starts when the upgrade lands in the microsecond it started.
-	at := terms.PeriodStart.Truncate(time.Microsecond)
+	at := terms.PeriodStart
 	reason := models.CancelTypeUpgrade
 	old.Status, old.CancelType, old.CanceledAt, old.EndedAt = models.StatusCanceled, &reason, &at, &at
 	if err := dropPendingChange(ctx, txDB, old, at); err != nil {

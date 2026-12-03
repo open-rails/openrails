@@ -52,21 +52,11 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
 # guide:end
 # guide:messages
 messages:
-  default_language: en
   events:
     premium_renewed:
-      enabled: true # on, with its built-in message
+      enabled: true # on: renewals send their message
     one_off_purchase_completed:
-      templates:
-        en:
-          subject: "Your {{.Merchant.Name}} receipt"
-          text: "You paid {{.Event.Amount}} for {{.Event.ProductName}}."
-          html: "<p>You paid <strong>{{.Event.Amount}}</strong> for {{.Event.ProductName}}.</p>"
-  layouts:
-    en:
-      text: |
-        {{template "body" .}}
-        -- {{.Merchant.Name}}
+      enabled: false # off: you send receipts yourself
 # guide:end
 # guide:notifications
 notifications:

@@ -12,7 +12,7 @@ func GetDunningPlan(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	plan, err := subscriptions.ResumedBacklogPlan(r.Request.Context(), r.State.DB, mid, r.Clock.Now().UTC())
+	plan, err := subscriptions.ResumedBacklogPlan(r.Request.Context(), r.State.DB, mid, r.Clock.Now())
 	if err != nil {
 		r.InternalError("dunning plan could not be read", err)
 		return

@@ -87,7 +87,7 @@ func ChangeSubscription(r *httprequest.Request) {
 		return
 	}
 	// The wallet signs a Solana tier change; ownership is checked there.
-	if sub, err := r.State.SubscriptionService.GetByID(r.Request.Context(), req.SubscriptionID); err == nil && sub.Rail == models.RailSolana {
+	if sub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), req.SubscriptionID); err == nil && sub.Rail == models.RailSolana {
 		if body.Quantity != nil {
 			r.APIError(api.Coded(billing.CodeQuantityNotAllowed, "a Solana subscription has no seats").WithParam("quantity"))
 			return

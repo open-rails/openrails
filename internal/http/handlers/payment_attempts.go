@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -52,8 +53,8 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		MerchantID: mid, Kinds: filled(query.Kind), Owners: filled(query.Owner), Outcomes: filled(query.Outcome), DeclineCauses: filled(query.DeclineCause), Reasons: filled(query.Reason),
 		ResponseCodes: filled(query.ResponseCode), CardEntries: filled(query.CardEntry), Sources: filled(query.Source), ObservedVias: filled(query.ObservedVia),
 		AvsResults: filled(query.AVSResult), CvvResults: filled(query.CVVResult), PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID),
-		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), RenewalDueAt: instant(query.RenewalDueAt),
-		TransactionIds: filled(query.TransactionID), Since: instant(query.Since), Until: instant(query.Until),
+		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), RenewalDueAt: timeutil.Instant(query.RenewalDueAt),
+		TransactionIds: filled(query.TransactionID), Since: timeutil.Instant(query.Since), Until: timeutil.Instant(query.Until),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
@@ -168,7 +169,7 @@ func ListRenewals(r *httprequest.Request) {
 	now := r.Clock.Now()
 	params := gen.ListRenewalsParams{
 		MerchantID: mid, Now: now, EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline, Owners: filled(query.Owner), FirstOutcomes: filled(query.FirstOutcome), MissReasons: filled(query.MissReason), Outcomes: outcomes,
-		PspID: idOf(query.PSPID), DueSince: instant(query.DueSince), DueUntil: instant(query.DueUntil),
+		PspID: idOf(query.PSPID), DueSince: timeutil.Instant(query.DueSince), DueUntil: timeutil.Instant(query.DueUntil),
 	}
 	if !query.SubscriptionID.IsZero() {
 		params.SubscriptionIds = []uuid.UUID{query.SubscriptionID.UUID()}

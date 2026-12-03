@@ -32,5 +32,5 @@ FOR NO KEY UPDATE;
 -- name: AdmitCancelWindow :execrows
 UPDATE billing.merchants
 SET cancel_window_started_at = CASE WHEN cancel_window_started_at > now() - make_interval(secs => sqlc.arg(window_seconds)::float8) THEN cancel_window_started_at ELSE now() END,
-    cancels_in_window = sqlc.arg(admitted)::int
+    cancels_in_window = sqlc.arg(admitted)::bigint
 WHERE id = sqlc.arg(merchant_id)::uuid;

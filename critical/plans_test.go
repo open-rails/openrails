@@ -31,9 +31,9 @@ func tierPlans(t *testing.T, a *authorityWorld, hours int) (basic, pro billing.P
 	months := map[int]int64{720: 1, 8760: 12}[hours]
 	require.NotZero(t, months)
 	plan := func(key string, rank int, mrr int64) billing.PriceID {
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("level"), TierRank: rank, Entitlements: []string{"level:" + key}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("level"), TierRank: rank, Entitlements: []string{"level:" + key}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-plan", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: mrr * months,
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-plan", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: mrr * months,
 			BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 		require.NoError(t, err)
 		return price.ID
@@ -80,11 +80,11 @@ func sumOf(t *testing.T, rows []map[string]any, measure string) int64 {
 // reading the same.
 func netExpansion(t *testing.T) {
 	day := 24 * time.Hour
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-45 * day) })
+	a, p := newPaymentWorld(t)
 	t0 := a.clock.Now()
 	plans := func() []string {
 		t.Helper()
-		board, err := a.alpha.GetDashboard(t.Context())
+		board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 		require.NoError(t, err)
 		var ids []string
 		for _, w := range board.Widgets {
@@ -95,12 +95,12 @@ func netExpansion(t *testing.T) {
 		}
 		return ids
 	}
-	basicProduct, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"solo:paid"}})
+	basicProduct, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"solo:paid"}})
 	require.NoError(t, err)
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
 		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: basicProduct.ID, Key: "solo-once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
 	require.Empty(t, plans(), "one recurring plan and a one-off price: no Plans section")
 
@@ -113,16 +113,16 @@ func netExpansion(t *testing.T) {
 	carol := buyAs(t, a, p, carolToken, pro, 25_000_000, "plans-carol")
 	dave := buyAs(t, a, p, daveToken, basic, 10_000_000, "plans-dave")
 	buyAs(t, a, p, fayToken, pro, 25_000_000, "plans-fay")
-	at := func(n time.Duration) { a.clock.Advance(t0.Add(n).Sub(a.clock.Now())) }
+	at := func(n time.Duration) { a.clock.advanceTo(t0.Add(n)) }
 
 	at(day)
-	_, err = a.alpha.CancelSubscription(t.Context(), dave.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends Dave's plan", RevokeAccess: true})
+	_, err = a.alpha.Subscriptions().Cancel(t.Context(), dave.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends Dave's plan", RevokeAccess: true})
 	require.NoError(t, err)
 	at(10 * day)
 	upgradeAs(t, a, a.aliceToken, alice.ID, pro, "plans-alice-up")
 	at(11 * day)
 	for _, sub := range []*billing.Subscription{bob, carol} {
-		changed, err := a.alpha.ChangeSubscription(t.Context(), "plans-down-"+sub.ID.String(), sub.ID, billing.ChangeSubscriptionParams{PriceID: &basic, Reason: "Customer asked for the smaller plan"})
+		changed, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "plans-down-"+sub.ID.String(), sub.ID, billing.ChangeSubscriptionParams{PriceID: &basic, Reason: "Customer asked for the smaller plan"})
 		require.NoError(t, err)
 		require.Equal(t, "period_end", changed.Effective)
 	}
@@ -155,12 +155,12 @@ func netExpansion(t *testing.T) {
 
 	due := *bob.CurrentPeriodEndsAt
 	require.True(t, due.Equal(*carol.CurrentPeriodEndsAt))
-	a.clock.Advance(due.Sub(a.clock.Now()))
+	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	for _, sub := range []*billing.Subscription{bob, carol} {
-		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && *current.PriceID == basic && current.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal bills Basic")
 	}
@@ -229,7 +229,7 @@ func netExpansion(t *testing.T) {
 
 	// The section's tiles read the same over the range, against nothing
 	// the period before.
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	for id, want := range map[string]float64{"kpi-net-expansion": -15_000_000, "kpi-net-expansion-rate": -15.0 / 85, "kpi-entry-arpa": 10_000_000, "kpi-first-upgrade": 10} {
 		q := widget(t, board.Widgets, id).Query
@@ -276,7 +276,8 @@ func netExpansion(t *testing.T) {
 // has no such section (OR-J38-S41).
 func consolePlans(t *testing.T) {
 	day := 24 * time.Hour
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-40 * day) })
+	// The console in Chromium reads "the last 30 days" on the wall clock.
+	a, p := newPaymentWorld(t, behindWall(40*day, "the console reads its range on the browser's wall clock"))
 	basic, pro := tierPlans(t, a, 8760)
 	alice := buyAs(t, a, p, a.aliceToken, basic, 120_000_000, "console-plans-alice")
 	a.clock.Advance(35 * day)

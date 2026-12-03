@@ -108,7 +108,7 @@ func (l *landing) grants(ctx context.Context) error {
 		// the earlier window gave it.
 		from := start
 		if l.now.After(from) {
-			from = l.now.UTC().Truncate(time.Microsecond)
+			from = l.now
 		}
 		o.object = held.ID
 		ended, err := access.Bound(ctx, held.ID, l.now)

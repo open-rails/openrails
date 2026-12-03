@@ -28,7 +28,7 @@ import (
 // first attach. Another identity is an empty or different ClickHouse under a
 // database that has used one: refused.
 func attachEventStore(ctx context.Context, cfg *billing.Config, database *db.DB, conn driver.Conn, logger *slog.Logger) (*eventstore.Store, error) {
-	store, err := eventstore.Open(ctx, conn, config.ClickHouseDatabase(cfg), eventstore.Options{Logger: logger,
+	store, err := eventstore.Open(ctx, conn, config.ClickHouseDatabase(cfg), eventstore.Options{Logger: logger, EventsKeptDays: config.EventsKeptDays(cfg),
 		Serialize: migrate.ClickHouseLock(database.SessionDialConfig(), config.ClickHouseDatabase(cfg))})
 	if err != nil {
 		return nil, err

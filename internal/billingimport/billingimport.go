@@ -137,7 +137,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		}
 		clock := timeutil.FirstClock(opts.Clock)
 		l := &landing{db: txdb, q: q, ent: entitlements.NewEntitlementService(txdb, clock), log: logger, merchant: merchantID.UUID(), run: run, book: book, psps: psps,
-			now: clock.Now().UTC(), res: &res, bookImport: opts.Import == uuid.Nil}
+			now: clock.Now(), res: &res, bookImport: opts.Import == uuid.Nil}
 		if err := l.land(ctx); err != nil {
 			return err
 		}

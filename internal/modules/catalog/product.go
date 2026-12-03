@@ -160,19 +160,6 @@ func (s *ProductService) GetByID(ctx context.Context, id uuid.UUID) (*models.Pro
 	return models.ProductFromGen(row)
 }
 
-func (s *ProductService) GetActive(ctx context.Context) ([]*models.Product, error) {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return nil, queryScopeErr
-	}
-
-	rows, err := s.db.Gen(ctx).ListActiveProducts(ctx, queryMerchant.UUID())
-	if err != nil {
-		return nil, err
-	}
-	return models.ProductsFromGen(rows)
-}
-
 // ProductFilter selects products. Archived nil lists every product; false
 // lists live products only; true lists archived products only. Entitlement
 // lists the products granting that key now. ForSale true lists products a

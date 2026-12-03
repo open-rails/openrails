@@ -442,7 +442,7 @@ func (v *Verifier) PlaceTransactions(ctx context.Context, mid billing.MerchantID
 			}
 			txns = append(txns, t)
 		}
-		return recordNMIHistory(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, txns, true, v.Clock.Now().UTC().Truncate(time.Second))
+		return recordNMIHistory(ctx, v.DB, v.lifecycle(), client, mid.UUID(), psp, txns, true, v.Clock.Now().Truncate(time.Second))
 	})
 }
 

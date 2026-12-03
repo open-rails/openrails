@@ -69,7 +69,7 @@ func (r *CollectionRepo) BindSolanaTransactionRequest(ctx context.Context, sessi
 		return errors.New("solana payer is required")
 	}
 	if now.IsZero() {
-		now = time.Now()
+		now = time.Now() //openrails:clock updated_at default; expiry lookups pass the time
 	}
 	session.UpdatedAt = now
 	state, err := models.ToJSONB(bound)

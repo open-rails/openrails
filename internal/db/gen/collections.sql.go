@@ -248,6 +248,7 @@ WHERE status = 'requires_action'
     SELECT w.ctid FROM billing.provider_intents w
     WHERE w.merchant_id = $2::uuid
       AND w.status = 'requires_action' AND w.expires_at < $1::timestamptz AND w.checkout_session_id IS NULL
+      AND w.intent_type <> 'stripe_checkout'
     LIMIT $3::int
 )
 `
@@ -259,9 +260,38 @@ type ExpireWaitingCollectionsParams struct {
 }
 
 // Invoice collections still waiting on their customer past their deadline, a
-// bounded batch. A checkout session's expire with it.
+// bounded batch. A checkout session's expire with it; a Stripe page closes only
+// on Stripe's word (ListLapsedStripePages).
 func (q *Queries) ExpireWaitingCollections(ctx context.Context, arg ExpireWaitingCollectionsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, expireWaitingCollections, arg.Now, arg.MerchantID, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const extendWaitingCollection = `-- name: ExtendWaitingCollection :execrows
+UPDATE billing.provider_intents
+SET expires_at = $1::timestamptz, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'requires_action'
+`
+
+type ExtendWaitingCollectionParams struct {
+	ExpiresAt  time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A page whose payment its provider is still processing waits until
+// expires_at, when it is asked again.
+func (q *Queries) ExtendWaitingCollection(ctx context.Context, arg ExtendWaitingCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, extendWaitingCollection,
+		arg.ExpiresAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -388,6 +418,89 @@ func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (B
 		&i.ClaimToken,
 	)
 	return i, err
+}
+
+const listLapsedStripePages = `-- name: ListLapsedStripePages :many
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND status = 'requires_action' AND intent_type = 'stripe_checkout'
+  AND expires_at < $2::timestamptz AND checkout_session_id IS NULL
+ORDER BY expires_at, id
+LIMIT $3::int
+`
+
+type ListLapsedStripePagesParams struct {
+	MerchantID uuid.UUID
+	Now        time.Time
+	RowLimit   int32
+}
+
+// Invoice collections on a Stripe Checkout page past their deadline, a
+// bounded batch, oldest first: each is asked of Stripe before it closes.
+func (q *Queries) ListLapsedStripePages(ctx context.Context, arg ListLapsedStripePagesParams) ([]BillingProviderIntent, error) {
+	rows, err := q.db.Query(ctx, listLapsedStripePages, arg.MerchantID, arg.Now, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingProviderIntent
+	for rows.Next() {
+		var i BillingProviderIntent
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.Rail,
+			&i.IntentType,
+			&i.SubscriptionID,
+			&i.PaymentID,
+			&i.PriceID,
+			&i.Payload,
+			&i.IdempotencyKey,
+			&i.Status,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LeaseExpiresAt,
+			&i.Origin,
+			&i.OriginReason,
+			&i.Actor,
+			&i.LastFailureReason,
+			&i.ExpiresAt,
+			&i.ResultEvidence,
+			&i.CreatedAt,
+			&i.ExecutedAt,
+			&i.UpdatedAt,
+			&i.PspID,
+			&i.CustodianID,
+			&i.Subject,
+			&i.Credential,
+			&i.DestructiveActionID,
+			&i.SentAttempt,
+			&i.ApprovedAt,
+			&i.ApprovedBy,
+			&i.ApprovalReason,
+			&i.CanceledAt,
+			&i.CanceledBy,
+			&i.CancelReason,
+			&i.AdmittedAt,
+			&i.BlockedBy,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.CheckoutSessionID,
+			&i.Amount,
+			&i.Currency,
+			&i.Reference,
+			&i.TransactionID,
+			&i.RailState,
+			&i.BoundAt,
+			&i.ClaimToken,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const mergeCollectionRailState = `-- name: MergeCollectionRailState :execrows

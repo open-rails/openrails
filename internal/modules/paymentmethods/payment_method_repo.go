@@ -252,24 +252,11 @@ func (r *PaymentMethodRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.
 	return pm, nil
 }
 
-func (r *PaymentMethodRepo) GetByUserID(ctx context.Context, userID string) ([]*models.PaymentMethod, error) {
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	tsid, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := r.db.Gen(ctx).ListPaymentMethodsByCustomer(ctx, gen.ListPaymentMethodsByCustomerParams{MerchantID: tid.UUID(), CustomerID: tsid})
-	if err != nil {
-		return nil, err
-	}
-	return models.PaymentMethodsFromGen(rows)
-}
-
 // ListPage is one page of a customer's methods, newest first.
 func (r *PaymentMethodRepo) ListPage(ctx context.Context, customerID uuid.UUID, page billing.PageRequest) (billing.ListPage[*models.PaymentMethod], error) {
+	if customerID == uuid.Nil {
+		return billing.ListPage[*models.PaymentMethod]{}, errors.New("customer ID is required")
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return billing.ListPage[*models.PaymentMethod]{}, err
@@ -316,14 +303,6 @@ func (r *PaymentMethodRepo) ListByIDs(ctx context.Context, customerID uuid.UUID,
 	return methods, r.attachPaymentMethodSubscriptions(ctx, methods)
 }
 
-func (r *PaymentMethodRepo) GetByPSPMethodRef(ctx context.Context, rail, methodRef string) (*models.PaymentMethod, error) {
-	pspID, err := db.RequirePSPID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return r.GetByRailMethodRefForPSP(ctx, rail, pspID, methodRef)
-}
-
 func (r *PaymentMethodRepo) GetByRailMethodRefForPSP(ctx context.Context, rail string, pspID uuid.UUID, methodRef string) (*models.PaymentMethod, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -346,54 +325,30 @@ func (r *PaymentMethodRepo) GetByRailMethodRefForPSP(ctx context.Context, rail s
 	return models.PaymentMethodFromGen(row)
 }
 
-// GetByCustodianRef finds a customer's custodian-held card by its custodian
-// token.
-func (r *PaymentMethodRepo) GetByCustodianRef(ctx context.Context, custodianID, customerID uuid.UUID, methodRef string) (*models.PaymentMethod, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
+// ValidatePaymentMethodOperation reads payment method id, refusing it unless
+// it belongs to userID.
+func (r *PaymentMethodRepo) ValidatePaymentMethodOperation(ctx context.Context, id uuid.UUID, userID string) (*models.PaymentMethod, error) {
+	if id == uuid.Nil {
+		return nil, errors.New("invalid payment method ID")
 	}
-	row, err := r.db.Gen(ctx).GetPaymentMethodByCustodianRef(ctx, gen.GetPaymentMethodByCustodianRefParams{MerchantID: mid.UUID(), CustomerID: customerID, CustodianID: custodianID, RailMethodRef: methodRef})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if userID == "" {
+		return nil, errors.New("user ID is required")
+	}
+	paymentMethod, err := r.GetByID(ctx, id)
+	if errors.Is(err, ErrPaymentMethodNotFound) {
 		return nil, ErrPaymentMethodNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to get payment method: %w", err)
 	}
-	return models.PaymentMethodFromGen(row)
-}
-
-func (r *PaymentMethodRepo) Update(ctx context.Context, method *models.PaymentMethod) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	details, err := models.BillingDetailsColumn(method.BillingDetails)
+	exists, err := r.ExistsForUser(ctx, id, userID)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("failed to validate ownership: %w", err)
 	}
-	brand, last4, month, year := method.Card.Columns()
-	rows, err := r.db.Gen(ctx).UpdatePaymentMethod(ctx, gen.UpdatePaymentMethodParams{MerchantID: queryMerchant.UUID(),
-		ID:              method.ID,
-		CustomerID:      method.CustomerID,
-		Rail:            string(method.Rail),
-		RailCustomerRef: method.RailCustomerRef,
-		RailMethodRef:   method.RailMethodRef,
-		CardBrand:       brand,
-		CardLast4:       last4,
-		CardExpMonth:    month,
-		CardExpYear:     year,
-		BillingDetails:  details,
-		UpdatedAt:       models.UpdateTimestamp(method.UpdatedAt),
-	})
-	if err != nil {
-		return err
+	if !exists {
+		return nil, ErrPaymentMethodAccessDenied
 	}
-	if rows < 1 {
-		return ErrPaymentMethodNotFound
-	}
-	return nil
+	return paymentMethod, nil
 }
 
 func (r *PaymentMethodRepo) ExistsForUser(ctx context.Context, id uuid.UUID, userID string) (bool, error) {
@@ -416,19 +371,19 @@ func (r *PaymentMethodRepo) ExistsForUser(ctx context.Context, id uuid.UUID, use
 	return count > 0, nil
 }
 
-func (r *PaymentMethodRepo) WithTx(txdb *db.DB) *PaymentMethodRepo {
-	return NewPaymentMethodRepo(txdb)
-}
-
-// LatestChargeByMethodIDs returns the most recent charge (time and raw status)
-// per payment method id, derived via the subscription link. Methods with no
-// charge history are absent.
-func (r *PaymentMethodRepo) LatestChargeByMethodIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]models.PaymentMethodCharge, error) {
+// LatestCharges returns the last-charge health of each method, keyed by id,
+// derived via the subscription link. Methods with no charge history are absent.
+func (r *PaymentMethodRepo) LatestCharges(ctx context.Context, methods []*models.PaymentMethod) (map[uuid.UUID]models.PaymentMethodCharge, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, queryScopeErr
 	}
-
+	ids := make([]uuid.UUID, 0, len(methods))
+	for _, m := range methods {
+		if m != nil {
+			ids = append(ids, m.ID)
+		}
+	}
 	out := make(map[uuid.UUID]models.PaymentMethodCharge, len(ids))
 	if len(ids) == 0 {
 		return out, nil

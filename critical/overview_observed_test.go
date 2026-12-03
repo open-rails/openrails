@@ -72,10 +72,10 @@ func unrecordedRenewals(t *testing.T) {
 		require.Nil(t, rates[rate], "%s has no renewal to count", rate)
 	}
 
-	page, err := client.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: member.ID})
+	page, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), client, "ListRenewals", billing.RenewalListParams{SubscriptionID: member.ID})
 	require.NoError(t, err)
 	require.Empty(t, page.Items)
-	lost, err := client.ListRenewals(t.Context(), billing.RenewalListParams{Outcome: []string{"lost"}})
+	lost, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), client, "ListRenewals", billing.RenewalListParams{Outcome: []string{"lost"}})
 	require.NoError(t, err)
 	require.Empty(t, lost.Items)
 	status, raw := c.a.request(t, http.MethodGet, "/v1/admin/renewals?outcome=unobserved", c.a.alphaKey.Secret, nil)
@@ -100,7 +100,7 @@ func unknownForecast(t *testing.T) {
 	require.InDelta(t, 0, fraction(t, row["expected_involuntary_rate"]), 1e-12, "nobody was lost to a failed payment: a known rate")
 	require.EqualValues(t, 10_000_000, whole(t, row["expected_renewal_revenue"]), "expected in full: known, not unknown")
 
-	board, err := client.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), client, "GetDashboard")
 	require.NoError(t, err)
 	answers := overviewAnswers(t, client, board.Widgets, "USD")
 	require.EqualValues(t, 10_000_000, whole(t, only(t, answers["kpi-expected-renewals"])["expected_renewal_revenue"]))
@@ -110,15 +110,15 @@ func unknownForecast(t *testing.T) {
 // renewal declines: past due with an expiring card. The overview's at-risk
 // tile counts her MRR once; by reason it is under each.
 func atRiskOnce(t *testing.T) {
-	boundary := monthsAgo(1)
-	a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.clock.Advance(boundary.Add(-3 * 24 * time.Hour).Sub(w.clock.Now())) })
+	var boundary time.Time
+	a, p, sub := purchasedMembershipWith(t, 7*24, beforeMonthStart(&boundary, 3*24*time.Hour))
 	began := a.clock.Now()
 	expiry := boundary.Add(-24 * time.Hour)
-	status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+sub.PaymentMethodID.String(), a.aliceToken,
+	status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+chargedCard(t, a, sub).String(), a.aliceToken,
 		billing.UpdatePaymentMethodParams{ExpMonth: ptr(int(expiry.Month())), ExpYear: ptr(expiry.Year())})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	p.core.SetDecline("4242", "insufficient_funds")
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	subscriptionState(t, a, sub.ID, "past_due")
@@ -131,7 +131,7 @@ func atRiskOnce(t *testing.T) {
 	tile := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Range: window, Filters: map[string][]string{"risk_reason": overviewRisk}})
 	require.EqualValues(t, weeklyTenMRR, whole(t, only(t, tile)["mrr_at_risk"]), "one subscription, counted once")
 
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	for _, w := range board.Widgets {
 		if w.ID == "kpi-at-risk" {
@@ -167,9 +167,7 @@ func atRiskOnce(t *testing.T) {
 // unconfirmed, not at risk on the overview, and Alice a member of unknown
 // state.
 func unconfirmedMRR(t *testing.T) {
-	// The world runs in the past, so no payment is dated in the database's
-	// future.
-	a, _, sub := stripeMembership(t, func(w *world) { w.clock.Advance(-40 * 24 * time.Hour) })
+	a, _, sub := stripeMembership(t)
 	usd := map[string][]string{"currency": {"USD"}}
 	at := func(when time.Time) *billing.MetricsRange {
 		return &billing.MetricsRange{From: when.Add(-time.Hour).Format(time.RFC3339), To: when.Add(time.Minute).Format(time.RFC3339)}
@@ -177,11 +175,11 @@ func unconfirmedMRR(t *testing.T) {
 	confirmed := a.clock.Now()
 	level := mrrOf(t, a.alpha, sub.ID).Amount
 	require.Positive(t, level)
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 49*time.Hour)
+	a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.Eventually(t, func() bool {
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+	eventually(t, func() bool {
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.Status == billing.SubscriptionUnverified && current.UnverifiedReason != nil && *current.UnverifiedReason == billing.UnverifiedUnconfirmed
 	}, 20*time.Second, 20*time.Millisecond, "a read that cannot tell leaves it unconfirmed")
 
@@ -206,9 +204,9 @@ func unconfirmedMRR(t *testing.T) {
 // members on every day, and the overview leads its Members section with them.
 func membersByState(t *testing.T) {
 	day := 24 * time.Hour
-	boundary := monthsAgo(1)
+	var boundary time.Time
+	a, p := newPaymentWorld(t, beforeMonthStart(&boundary, 3*day-6*time.Hour))
 	start := boundary.Add(-3 * day).Add(6 * time.Hour)
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(start.Sub(w.clock.Now())) })
 	weekly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}}
 	plan, other := mrrPlan(t, a.alpha, "members-weekly", weekly), mrrPlan(t, a.alpha, "members-other", weekly)
 	user := func() string { return signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken }
@@ -225,18 +223,18 @@ func membersByState(t *testing.T) {
 	a.clock.Advance(time.Hour)
 	cancel(carolToken, carol)
 	expiry := boundary.Add(-day)
-	status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+dave.PaymentMethodID.String(), daveToken,
+	status, raw := a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+chargedCard(t, a, dave).String(), daveToken,
 		billing.UpdatePaymentMethodParams{ExpMonth: ptr(int(expiry.Month())), ExpYear: ptr(expiry.Year())})
 	require.Equal(t, http.StatusOK, status, string(raw))
 
 	p.core.SetDecline("4545", "insufficient_funds")
 	due := *alice.CurrentPeriodEndsAt
-	a.clock.Advance(due.Sub(a.clock.Now()))
+	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	for _, sub := range []*billing.Subscription{alice, bob} {
-		require.Eventually(t, func() bool {
-			renewed, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && renewed.CurrentPeriodStartsAt != nil && renewed.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal settles")
 	}
@@ -247,7 +245,7 @@ func membersByState(t *testing.T) {
 	back := buyCard(t, a, p, carolToken, other, "members-carol-back", "4646")
 	frank := buyCard(t, a, p, frankToken, plan, "members-frank", "4747")
 	erin := billing.CustomerID(uuid.New())
-	_, err := a.alpha.CreateProductAccess(t.Context(), "members-erin", []billing.CreateProductAccessParams{{CustomerID: erin, ProductID: frank.ProductID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp}})
+	_, err := a.alpha.Access().Grant(t.Context(), "members-erin", []billing.CreateProductAccessParams{{CustomerID: erin, ProductID: frank.ProductID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp}})
 	require.NoError(t, err)
 	require.NotEqual(t, carol.ID, back.ID)
 	a.clock.Advance(time.Hour)
@@ -288,7 +286,7 @@ func membersByState(t *testing.T) {
 	// The overview leads with the owner's tiles in his order, then Members
 	// (the breakdown, today's and each day's), then Revenue. Over its range,
 	// the last 30 days, all but Erin are new customers and Carol came back.
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	var sections, ids []string
 	for _, w := range board.Widgets {

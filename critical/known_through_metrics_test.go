@@ -62,8 +62,6 @@ func restartAlpha(t *testing.T, a *authorityWorld, m billing.MerchantDeclaration
 	require.NoError(t, err)
 	a.beta, err = declaredMerchant(a.engine, "beta")
 	require.NoError(t, err)
-	a.local, err = a.engine.LocalMerchant(a.alpha.MerchantID())
-	require.NoError(t, err)
 	a.serve(t)
 	a.alphaRemote = a.remote(t, a.alpha.MerchantID(), a.alphaKey.Secret)
 	a.betaRemote = a.remote(t, a.beta.MerchantID(), a.betaKey.Secret)
@@ -90,7 +88,7 @@ func readThenStale(t *testing.T) (*authorityWorld, legacyNMIBook) {
 func staleKnownThrough(t *testing.T, a *authorityWorld, key string, readAt *time.Time, failed time.Time) {
 	t.Helper()
 	var psp billing.PSPID
-	page, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, item := range page.Items {
 		if item.Key == key {
@@ -131,7 +129,7 @@ func undatedReads(t *testing.T, client *openrails.Client, window *billing.Metric
 	}
 	var out []*billing.MetricsResult
 	for _, q := range queries {
-		res, err := client.QueryMetrics(t.Context(), q)
+		res, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", q)
 		require.NoError(t, err)
 		out = append(out, res)
 	}
@@ -154,7 +152,7 @@ func measureCells(res *billing.MetricsResult) []any {
 // pspIDOf is alpha's PSP key's id.
 func pspIDOf(t *testing.T, client *openrails.Client, key string) billing.PSPID {
 	t.Helper()
-	page, err := client.ListPSPs(t.Context(), billing.PSPListParams{})
+	page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), client, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, item := range page.Items {
 		if item.Key == key {
@@ -221,7 +219,7 @@ func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], l
 	t.Helper()
 	var last string
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		sub, err := a.alpha.GetSubscription(t.Context(), live.subs[0])
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), live.subs[0])
 		if err != nil {
 			last = err.Error()
 			continue
@@ -338,7 +336,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		}
 		require.Positive(t, known)
 		require.Positive(t, unknown)
-		mrr, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day", Range: window})
+		mrr, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day", Range: window})
 		require.NoError(t, err)
 		require.NotNil(t, mrr.KnownThrough)
 		require.True(t, mrr.KnownThrough.Equal(nmi.asOf), "the series turns unknown at nmi's known-through, not %s", mrr.KnownThrough)
@@ -361,13 +359,13 @@ func TestKnownThroughMetrics(t *testing.T) {
 			}
 		}
 		require.EqualValues(t, 10_000_000, after, "live's renewal after nmi's known-through counts in its own series")
-		res, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day", Range: window, Filters: only})
+		res, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day", Range: window, Filters: only})
 		require.NoError(t, err)
 		require.Nil(t, res.KnownThrough, "live is complete")
 
 		// A figure is its last known value, as of nmi's known-through.
 		for _, measure := range []string{"mrr", "subscribers"} {
-			res, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"}})
+			res, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"}})
 			require.NoError(t, err)
 			require.NotNil(t, res.KnownThrough, measure)
 			require.True(t, res.KnownThrough.Equal(nmi.asOf), "%s as of nmi's known-through, not %s", measure, res.KnownThrough)
@@ -422,7 +420,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 			{Measures: []string{"mrr"}, Range: &billing.MetricsRange{Last: "30d"}},
 			{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day", Range: window},
 		} {
-			res, err := a.alpha.QueryMetrics(t.Context(), q)
+			res, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", q)
 			require.NoError(t, err)
 			require.Nil(t, res.KnownThrough)
 			for _, cell := range measureCells(res) {
@@ -508,14 +506,14 @@ func TestKnownThroughMetrics(t *testing.T) {
 		// nmi was last read at its book's as_of and cannot be read since.
 		readThrough(t, a, "nmi", b.asOf)
 		now := a.clock.Now().UTC()
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		psp := psps.Items[0].ID
 
 		// NMI's own record of a cycle due inside the gap, as a pull would leave
 		// it: missed. Nobody could see it, so no rebill rate counts it.
-		sub, err := a.alpha.GetSubscription(t.Context(), b.subs[0])
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[0])
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "subscription_changes"}.Sanitize()+
 			` (merchant_id, subscription_id, kind, occurred_at, decision, from_current_period_ends_at)
@@ -524,7 +522,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		require.NoError(t, err)
 
 		window := &billing.MetricsRange{From: b.asOf.Add(-30 * 24 * time.Hour).Format(time.RFC3339), To: now.Add(time.Second).Format(time.RFC3339)}
-		res, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"cash", "payments"}, By: []string{"time"}, Grain: "day", Range: window})
+		res, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"cash", "payments"}, By: []string{"time"}, Grain: "day", Range: window})
 		require.NoError(t, err)
 
 		// Every read reports each PSP's known-through.
@@ -568,7 +566,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		// what it did, all of it awaiting the provider.
 		var carried int64
 		for _, id := range b.subs {
-			sub, err := a.alpha.GetSubscription(t.Context(), id)
+			sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, sub.Status)
 			require.NotNil(t, sub.MRR)

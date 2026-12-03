@@ -83,6 +83,10 @@ type DatabaseConfig struct {
 type ClickHouseConfig struct {
 	// Database holds the event store's tables.
 	Database string `yaml:"-"`
+	// EventsKeptDays is how long raw usage events are kept after ingestion
+	// (7 by default): what reads by invoker reach back to. The rollups that
+	// meter, limit, price and chart usage are kept regardless.
+	EventsKeptDays int `yaml:"-"`
 }
 
 // RateLimitsConfig is each bucket's request limit. A bucket left nil takes
@@ -192,7 +196,7 @@ type SolanaCrankerConfig struct {
 func DefaultConfig() Config {
 	return Config{
 		Database:   DatabaseConfig{Schema: "billing"},
-		ClickHouse: ClickHouseConfig{Database: "openrails"},
+		ClickHouse: ClickHouseConfig{Database: "openrails", EventsKeptDays: 7},
 		RateLimits: RateLimitsConfig{
 			Purchase: &RateLimit{RequestsPerMinute: 10},
 			// The per-user limit is the real fraud control.

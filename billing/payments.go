@@ -69,8 +69,8 @@ type Payment struct {
 	Reason *string `json:"reason"`
 	// RefundReason is why a refund was made; null on every other payment.
 	RefundReason *RefundReason `json:"refund_reason"`
-	// Refunds are the reversals of a charge: read with a single payment, null
-	// in lists.
+	// Refunds are a charge's reversals, filled when it is read alone; a list
+	// leaves them empty (AmountRefunded totals them), and a reversal has none.
 	Refunds []Payment `json:"refunds"`
 	// CreatedAt is when the payment or reversal occurred, including imported history.
 	CreatedAt time.Time `json:"created_at"`

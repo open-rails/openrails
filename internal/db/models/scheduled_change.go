@@ -41,8 +41,8 @@ func (c *ScheduledChange) View() *billing.ScheduledChange {
 		return nil
 	}
 	out := &billing.ScheduledChange{
-		PriceID: c.PublicPriceID, Quantity: c.Quantity, EffectiveAt: c.EffectiveAt.UTC(),
-		Source: c.Source, CreatedAt: c.CreatedAt.UTC(),
+		PriceID: c.PublicPriceID, Quantity: c.Quantity, EffectiveAt: c.EffectiveAt,
+		Source: c.Source, CreatedAt: c.CreatedAt,
 	}
 	if c.PriceMigrationID != nil {
 		id := billing.PriceMigrationID(*c.PriceMigrationID)

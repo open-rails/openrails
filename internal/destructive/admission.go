@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // Admissions owns the durable admission boundary. The root pool is retained
@@ -33,10 +34,7 @@ type Admissions struct {
 
 // NewAdmissions admits under DefaultLimits, counting ops' provider operations.
 func NewAdmissions(database *db.DB, clock clockwork.Clock, project HoldProjector, ops ProviderOperations) *Admissions {
-	if clock == nil {
-		clock = clockwork.NewRealClock()
-	}
-	return &Admissions{db: database, clock: clock, project: project, operations: ops}
+	return &Admissions{db: database, clock: timeutil.FirstClock(clock), project: project, operations: ops}
 }
 
 func (a *Admissions) limitsNow() Limits {
@@ -166,7 +164,7 @@ func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, com
 	if err != nil || held != nil {
 		return nil, held, err
 	}
-	now := a.clock.Now().UTC()
+	now := a.clock.Now()
 	for _, i := range fresh {
 		c := commands[i]
 		id, err := uuid.NewV7()
@@ -238,12 +236,12 @@ func (a *Admissions) start(ctx context.Context, mid, id uuid.UUID, provenUnsent 
 		}
 		// A reservation past ReservationLife no longer holds budget: it is
 		// admitted against the budget again before it starts.
-		if row.AdmittedAt.Before(a.clock.Now().UTC().Add(-ReservationLife)) && Kind(row.Kind) != EraseContact {
+		if row.AdmittedAt.Before(a.clock.Now().Add(-ReservationLife)) && Kind(row.Kind) != EraseContact {
 			if held, err = a.admitUnits(ctx, q, tx, commandOf(row), 1); err != nil || held != nil {
 				return err
 			}
 		}
-		row, err = q.StartDestructiveAction(ctx, gen.StartDestructiveActionParams{MerchantID: mid, ID: id, Now: a.clock.Now().UTC()})
+		row, err = q.StartDestructiveAction(ctx, gen.StartDestructiveActionParams{MerchantID: mid, ID: id, Now: a.clock.Now()})
 		if err == nil {
 			out = actionOf(row)
 		}
@@ -310,7 +308,7 @@ func (a *Admissions) FinishTx(ctx context.Context, tx pgx.Tx, mid, id uuid.UUID,
 	if outcome == OutcomeSucceeded && row.State == string(StateReserved) {
 		return errors.New("destructive action has not started")
 	}
-	now := a.clock.Now().UTC()
+	now := a.clock.Now()
 	state := string(outcome)
 	started := row.StartedAt
 	var finished *time.Time
@@ -416,7 +414,7 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 			out = holdOf(row)
 			return nil
 		}
-		row, err = q.ClearDestructiveHold(ctx, gen.ClearDestructiveHoldParams{MerchantID: mid, ID: id, Issuer: by.Issuer, ActorID: by.ID, Reason: reason, Now: a.clock.Now().UTC()})
+		row, err = q.ClearDestructiveHold(ctx, gen.ClearDestructiveHoldParams{MerchantID: mid, ID: id, Issuer: by.Issuer, ActorID: by.ID, Reason: reason, Now: a.clock.Now()})
 		if err != nil {
 			return err
 		}
@@ -427,7 +425,7 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 		if err := a.project(ctx, tx, out); err != nil {
 			return fmt.Errorf("project destructive clear: %w", err)
 		}
-		if _, err := blocks.Release(ctx, a.db.NewWithPgxTx(tx).Gen(ctx), mid, blocks.Breaker(row.ScopeKey), a.clock.Now().UTC()); err != nil {
+		if _, err := blocks.Release(ctx, a.db.NewWithPgxTx(tx).Gen(ctx), mid, blocks.Breaker(row.ScopeKey), a.clock.Now()); err != nil {
 			return fmt.Errorf("release what the trip held: %w", err)
 		}
 		return nil

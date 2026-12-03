@@ -125,14 +125,15 @@ func normalizedKeys(in map[string]string) map[string]string {
 }
 
 // overlapUntil reads the declared end of a rotated-out webhook secret's
-// overlap; no end, or an unparsable one, refuses the old secret.
+// overlap, at the business clock's microsecond, so the old secret ends when
+// that clock reaches it; no end, or an unparsable one, refuses the old secret.
 func overlapUntil(settings map[string]any) time.Time {
 	raw, _ := settings[WebhookOverlapExpiresKey].(string)
 	at, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
 	if err != nil {
 		return time.Time{}
 	}
-	return at.UTC()
+	return at.UTC().Truncate(time.Microsecond)
 }
 
 // live are the PSPs that take new work on rail ("" any), newest first.

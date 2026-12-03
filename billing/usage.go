@@ -84,7 +84,8 @@ const (
 // GetUsageParams selects a usage report: one currency over the days of
 // Timezone (an IANA zone; the merchant's accounting zone when empty)
 // overlapping [From, To), grouped by GroupBy (event_type when empty; by
-// invoker the window reaches back 90 days, CodeUsageEventsExpired), a page
+// invoker the window reaches back as far as the deployment keeps raw
+// events, 7 days by default, CodeUsageEventsExpired), a page
 // of at most Limit groups (DefaultUsagePageLimit when zero) after Cursor. A
 // zero From or To is the cursor's, or without a cursor the month before now.
 // A cursor reads only the report it came from: the same currency, zone,
@@ -184,39 +185,4 @@ type UsageBucket struct {
 	StartsAt time.Time  `json:"starts_at"`
 	Rows     []UsageRow `json:"rows"`
 	Discount int64      `json:"discount,string"`
-}
-
-// UsageReceipt is what one posting of a customer's metered spend in a
-// currency took: the usage that occurred before Through, per pricing period
-// and meter cell the period's price less what earlier postings took, and
-// what each running charge accrued since its last posting. Amount sums them;
-// a period whose volume price fell has negative lines.
-type UsageReceipt struct {
-	Through time.Time            `json:"through"`
-	Amount  int64                `json:"amount,string"`
-	Lines   []UsageReceiptLine   `json:"lines"`
-	Charges []UsageReceiptCharge `json:"charges"`
-}
-
-// UsageReceiptLine is what a receipt added for one meter cell in a pricing
-// period: requests, quantity and amount. Cell is null without a matrix.
-type UsageReceiptLine struct {
-	PeriodStartsAt time.Time `json:"period_starts_at"`
-	PeriodEndsAt   time.Time `json:"period_ends_at"`
-	MeterKey       string    `json:"meter_key"`
-	Cell           *string   `json:"cell"`
-	Requests       int64     `json:"requests"`
-	Quantity       int64     `json:"quantity"`
-	Amount         int64     `json:"amount,string"`
-}
-
-// UsageReceiptCharge is what a running charge accrued from StartsAt, its last
-// posting, to EndsAt.
-type UsageReceiptCharge struct {
-	RunningChargeID RunningChargeID `json:"running_charge_id"`
-	Reference       string          `json:"reference"`
-	Resource        *string         `json:"resource"`
-	StartsAt        time.Time       `json:"starts_at"`
-	EndsAt          time.Time       `json:"ends_at"`
-	Amount          int64           `json:"amount,string"`
 }

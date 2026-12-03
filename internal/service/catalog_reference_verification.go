@@ -51,8 +51,8 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 		// verify or create. Preserve the declared rail instead of dropping it.
 		return map[string]string{models.RailKeyProvider: "solana"}, nil
 	}
-	if req.TrialUnitAmount != nil || req.TrialDurationHours != nil || *req.BillingIntervalHours <= 0 {
-		return nil, apperr.Invalidf("Solana recurring references require a positive period without a trial")
+	if *req.BillingIntervalHours <= 0 {
+		return nil, apperr.Invalidf("Solana recurring references require a positive period")
 	}
 	periodHours := uint64(*req.BillingIntervalHours) // #nosec G115 -- the period was checked positive above
 	if plan == nil || reader == nil {

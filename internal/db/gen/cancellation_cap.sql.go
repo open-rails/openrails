@@ -14,13 +14,13 @@ import (
 const admitCancelWindow = `-- name: AdmitCancelWindow :execrows
 UPDATE billing.merchants
 SET cancel_window_started_at = CASE WHEN cancel_window_started_at > now() - make_interval(secs => $1::float8) THEN cancel_window_started_at ELSE now() END,
-    cancels_in_window = $2::int
+    cancels_in_window = $2::bigint
 WHERE id = $3::uuid
 `
 
 type AdmitCancelWindowParams struct {
 	WindowSeconds float64
-	Admitted      int32
+	Admitted      int64
 	MerchantID    uuid.UUID
 }
 

@@ -17,7 +17,6 @@ var opsRoutes = []Route{
 			"and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip " +
 			"says when it releases, a day after it tripped (EndsAt)."},
 	{Method: POST, Path: "/v1/merchant/destructive-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearDestructiveHold", Level: LevelUpdate, Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: incidentClear,
-		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; " +
 			"a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the " +
 			"merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage too, " +
@@ -25,7 +24,6 @@ var opsRoutes = []Route{
 			"credential; in process the handle ActingFor names them, once the host has authenticated them."},
 	{Method: POST, Path: "/v1/merchant/erasure-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearErasureHold", Level: LevelUpdate, Person: true,
 		Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: erasureClear,
-		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearErasureHold clears the merchant's contact-erasure hold after review, recording who and why; " +
 			"its waiting erasures then run. It needs a person other than the one whose erasure opened it, holding " +
 			"merchant:config:manage and merchant:customer:manage: over HTTP a " +
@@ -38,8 +36,8 @@ var opsRoutes = []Route{
 		Responses: []Reply{{200, billing.AdminAccess{}}}, Bind: adminAccess},
 	{Method: POST, Path: "/v1/metrics/query", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetrics",
 		Doc:     "QueryMetrics runs one metrics query.",
-		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("event_store_required", "metrics_query_invalid", "service_unavailable"), Handler: h(handlers.MerchantMetricsQuery)},
-	{Method: POST, Path: "/v1/metrics/batch", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetricsBatch", Client: HandWritten,
+		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("event_store_required", "metrics_query_invalid", "service_unavailable", "usage_events_expired"), Handler: h(handlers.MerchantMetricsQuery)},
+	{Method: POST, Path: "/v1/metrics/batch", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetricsBatch",
 		Doc: "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own " +
 			"line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first " +
 			"and identical ones once. A page's currency, or its range's with the most cash, is applied to each query " +
@@ -85,11 +83,9 @@ var opsRoutes = []Route{
 			"for the end.",
 		Request: billing.SnoozeFindingsParams{}, Responses: []Reply{{200, billing.FindingResults{}}}, Errors: codes("invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.AdminSnoozeFindings)},
 	{Method: GET, Path: "/v1/merchant/findings/{id}", Group: MerchantConfig, Auth: AuthMerchant, Name: "GetFinding", Level: LevelRead,
-		Args:      []any{billing.FindingID{}},
 		Doc:       "GetFinding returns one finding with its evidence and recommendation.",
 		Responses: []Reply{{200, billing.Finding{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminGetFinding)},
 	{Method: GET, Path: "/v1/merchant/findings/{id}/subjects", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListFindingSubjects", Level: LevelRead,
-		Args:  []any{billing.FindingID{}},
 		Doc:   "ListFindingSubjects pages the records a finding's cause affects, the open ones unless params.IncludeCleared, in key order.",
 		Query: billing.FindingSubjectListParams{}, Responses: []Reply{{200, billing.ListPage[billing.FindingSubject]{}}}, Errors: codes("invalid_cursor", "invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminListFindingSubjects)},
 	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
@@ -100,7 +96,6 @@ var opsRoutes = []Route{
 			"cancels.",
 		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
 	{Method: POST, Path: "/v1/merchant/findings/{id}/resolve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ResolveFinding", Level: LevelUpdate,
-		Args: []any{billing.FindingID{}},
 		Doc: "ResolveFinding approves the recommendation of one open finding, or of one of its records " +
 			"(params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a " +
 			"refund, cancellation or product-access recommendation also needs what that action's own route " +

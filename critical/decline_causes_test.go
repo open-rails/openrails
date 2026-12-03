@@ -44,7 +44,7 @@ func TestDeclineCauses(t *testing.T) {
 				a, p, sub := purchasedMembership(t, 7*24)
 				tc.refuse(p)
 				p.core.SetAdvice("4242", tc.advice)
-				a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+				a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -60,7 +60,7 @@ func TestDeclineCauses(t *testing.T) {
 					{SubscriptionID: sub.ID, Outcome: []billing.AttemptOutcome{tc.outcome}},
 					{SubscriptionID: sub.ID, DeclineCause: []billing.DeclineCause{tc.cause}},
 				} {
-					found, err := a.alpha.ListPaymentAttempts(t.Context(), filter)
+					found, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", filter)
 					require.NoError(t, err)
 					require.Len(t, found.Items, 1)
 					require.Equal(t, rebill.ID, found.Items[0].ID)
@@ -80,7 +80,7 @@ func TestDeclineCauses(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, _ := newNMIWorld(t)
-				psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+				psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 				require.NoError(t, err)
 				require.NotEmpty(t, psps.Items)
 				merchant, customer := a.alpha.MerchantID().UUID(), uuid.New()
@@ -91,7 +91,7 @@ func TestDeclineCauses(t *testing.T) {
 				var due *time.Time
 				if tc.cycle {
 					kind, entry = "dunning_retry", "saved"
-					product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership"})
+					product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership"})
 					require.NoError(t, err)
 					subscription = ptr(uuid.New())
 					_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
@@ -122,7 +122,7 @@ func TestDeclineCauses(t *testing.T) {
 				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.payments.system_errors"})
+				found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.payments.system_errors"})
 				require.NoError(t, err)
 				if tc.raised {
 					require.Len(t, found.Items, 1, "one error in twenty attempts is past 2%")
@@ -150,7 +150,7 @@ func TestDeclineCauses(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				a, p, sub := purchasedMembership(t, 7*24)
 				tc.block(p)
-				a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+				a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -181,7 +181,7 @@ func TestDeclineCauses(t *testing.T) {
 			t.Run("stripe-"+tc.code, func(t *testing.T) {
 				a, p, sub := purchasedMembership(t, 7*24)
 				p.core.SetDecline("4242", tc.code)
-				a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+				a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -199,7 +199,7 @@ func TestDeclineCauses(t *testing.T) {
 			due := *sub.CurrentPeriodEndsAt
 			sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 			p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "461" })
-			a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+			a.clock.advanceTo(due.Add(time.Hour))
 			fleet := hostFleet(t, a.world)
 			fleet.PeriodicJobs().Clear()
 			require.NoError(t, a.engine.Start(t.Context()))
@@ -216,7 +216,7 @@ func TestDeclineCauses(t *testing.T) {
 			a, p, sub := purchasedMembership(t, 7*24)
 			p.core.SetDecline("4242", "insufficient_funds")
 			p.core.SetAdvice("4242", stripemock.Advice{NetworkAdviceCode: "26", NetworkDeclineCode: "51"})
-			a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+			a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -231,7 +231,7 @@ func TestDeclineCauses(t *testing.T) {
 			a, p, sub := purchasedMembership(t, 7*24)
 			p.core.SetDecline("4242", "insufficient_funds")
 			p.core.SetAdvice("4242", stripemock.Advice{NetworkAdviceCode: "27", NetworkDeclineCode: "51"})
-			a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+			a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -243,29 +243,28 @@ func TestDeclineCauses(t *testing.T) {
 			require.NotNil(t, dunned.Dunning.NextRetryAt)
 			require.WithinDuration(t, rebill.AttemptedAt.Add(96*time.Hour), *dunned.Dunning.NextRetryAt, time.Minute)
 			require.False(t, dunned.Dunning.WaitingForNewCard, "the card is fine: nobody is asked for another")
-			a.clock.Advance(rebill.AttemptedAt.Add(84 * time.Hour).Sub(a.clock.Now()))
+			a.clock.advanceTo(rebill.AttemptedAt.Add(84 * time.Hour))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			subscriptionState(t, a, sub.ID, "past_due")
 			require.Zero(t, noticeCount(t, a, "payment_method_update_required"))
 			// The advised retry is paid.
 			p.core.SetDecline("4242", "")
-			a.clock.Advance(dunned.Dunning.NextRetryAt.Sub(a.clock.Now()) + time.Minute)
+			a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool {
-				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			eventually(t, func() bool {
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 			}, 20*time.Second, 20*time.Millisecond, "the advised retry collects the renewal")
 		})
 	})
 	t.Run("OR-J45-S12/an-issuer-that-keeps-deferring-ends-the-case-at-the-next-renewal", func(t *testing.T) {
-		// A month further back, so every retry is dated in the database's past.
-		a, p, sub := purchasedMembershipWith(t, 30*24, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p, sub := purchasedMembershipWith(t, 30*24)
 		enableLifecycleMaintenance(t, a)
 		due := *sub.CurrentPeriodEndsAt
 		renewal := due.Add(30 * 24 * time.Hour)
 		p.core.SetDecline("4242", "insufficient_funds")
 		p.core.SetAdvice("4242", stripemock.Advice{NetworkAdviceCode: "30", NetworkDeclineCode: "51"})
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		awaitAttempt(t, a, sub.ID, "rebill")
@@ -276,10 +275,10 @@ func TestDeclineCauses(t *testing.T) {
 			require.NotNil(t, dunned.Dunning)
 			require.NotNil(t, dunned.Dunning.NextRetryAt)
 			require.True(t, dunned.Dunning.NextRetryAt.Before(renewal))
-			a.clock.Advance(dunned.Dunning.NextRetryAt.Sub(a.clock.Now()) + time.Minute)
+			a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool {
-				page, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"dunning_retry"}})
+			eventually(t, func() bool {
+				page, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"dunning_retry"}})
 				require.NoError(t, err)
 				return len(page.Items) == retries
 			}, 20*time.Second, 20*time.Millisecond)
@@ -287,13 +286,12 @@ func TestDeclineCauses(t *testing.T) {
 		awaitDeferredToRenewal(t, a, fleet, sub.ID, renewal, 2)
 	})
 	t.Run("OR-J45-S13/a-late-retry-without-advice-keeps-dunning", func(t *testing.T) {
-		// Two months back, so the late retry is dated in the database's past.
-		a, p, sub := purchasedMembershipWith(t, 30*24, func(w *world) { w.clock.Advance(-60 * 24 * time.Hour) })
+		a, p, sub := purchasedMembershipWith(t, 30*24)
 		enableLifecycleMaintenance(t, a)
 		due := *sub.CurrentPeriodEndsAt
 		renewal := due.Add(30 * 24 * time.Hour)
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		awaitAttempt(t, a, sub.ID, "rebill")
@@ -303,7 +301,7 @@ func TestDeclineCauses(t *testing.T) {
 		// Nothing ran for four weeks: the retry runs the day before the next
 		// renewal and declines with no advice, so the policy's next retry
 		// falls after the renewal. The case goes on with the attempts left.
-		a.clock.Advance(renewal.Add(-24 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(renewal.Add(-24 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		retry := awaitAttempt(t, a, sub.ID, "dunning_retry")
 		require.True(t, retry.AttemptedAt.Before(renewal))
@@ -322,7 +320,7 @@ func TestDeclineCauses(t *testing.T) {
 		p.core.SetDecline("4242", "insufficient_funds")
 		// Ten days, past the weekly renewal: no retry may run before it.
 		p.core.SetAdvice("4242", stripemock.Advice{NetworkAdviceCode: "30", NetworkDeclineCode: "51"})
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		awaitAttempt(t, a, sub.ID, "rebill")
@@ -335,7 +333,7 @@ func TestDeclineCauses(t *testing.T) {
 		renewal := due.Add(7 * 24 * time.Hour)
 		p.core.SetDecline("4242", "insufficient_funds")
 		p.core.SetAdvice("4242", stripemock.Advice{NetworkAdviceCode: "30", NetworkDeclineCode: "51"})
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		awaitAttempt(t, a, sub.ID, "rebill")
@@ -357,7 +355,7 @@ func TestDeclineCauses(t *testing.T) {
 		require.True(t, dunned.Dunning.NextRetryAt.Before(renewal))
 		// Its last retry declines too: the case ends as the card failed, not
 		// as the issuer deferred.
-		a.clock.Advance(dunned.Dunning.NextRetryAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "canceled")
 		reason := cancelReason(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())
@@ -380,7 +378,7 @@ func TestDeclineCauses(t *testing.T) {
 				a, p, sub := purchasedMembership(t, 7*24)
 				p.core.SetDecline("4242", "generic_decline")
 				p.core.SetAdvice("4242", tc.advice)
-				a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+				a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -444,7 +442,7 @@ func TestDeclineCauses(t *testing.T) {
 				p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
 				// NMI's schedule moves to its next date whatever its charge's answer.
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-				a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+				a.clock.advanceTo(due.Add(time.Hour))
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
 				require.NoError(t, a.engine.Start(t.Context()))
@@ -458,7 +456,7 @@ func TestDeclineCauses(t *testing.T) {
 				// only the Query API names the issuer's code.
 				p.core.SetDecline("4242", "200")
 				p.core.SetIssuerCode("4242", tc.issuer)
-				a.clock.Advance(dunned.Dunning.NextRetryAt.Sub(a.clock.Now()) + time.Minute)
+				a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				retry := awaitAttempt(t, a, sub.ID, "dunning_retry")
 				require.Equal(t, tc.reason, retry.Reason)
@@ -486,7 +484,7 @@ func TestDeclineCauses(t *testing.T) {
 		// category, and the Query API's issuer code is a plain do-not-honor.
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "200", "Issuer Declined MCC" })
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -518,7 +516,7 @@ func TestDeclineCauses(t *testing.T) {
 			sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 			p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "200", text })
 			p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-			a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+			a.clock.advanceTo(due.Add(time.Hour))
 			fleet := hostFleet(t, a.world)
 			fleet.PeriodicJobs().Clear()
 			require.NoError(t, a.engine.Start(t.Context()))
@@ -539,8 +537,8 @@ func TestDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclineStolenCard, rebill.Reason)
 			require.Equal(t, "non_recoverable", rebill.Action)
 			require.Equal(t, billing.DeclineCauseFraud, rebill.DeclineCause)
-			require.Eventually(t, func() bool {
-				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			eventually(t, func() bool {
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
 			}, 20*time.Second, 20*time.Millisecond, "a stolen card ends dunning, or holds it for the merchant's arming")
 			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
@@ -553,8 +551,8 @@ func TestDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclineFraudulent, rebill.Reason)
 			require.Equal(t, "non_recoverable", rebill.Action)
 			require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
-			require.Eventually(t, func() bool {
-				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			eventually(t, func() bool {
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
 			}, 20*time.Second, 20*time.Millisecond)
 			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
@@ -579,7 +577,7 @@ func TestDeclineCauses(t *testing.T) {
 			// OpenRails' retry: Direct Post answers the catch-all and the text.
 			p.core.SetDecline("4242", "200")
 			p.core.SetDeclineText("4242", "Transaction not permitted by issuer")
-			a.clock.Advance(dunned.Dunning.NextRetryAt.Sub(a.clock.Now()) + time.Minute)
+			a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			retry := awaitAttempt(t, a, sub.ID, "dunning_retry")
 			require.Equal(t, billing.DeclineTransactionNotAllowed, retry.Reason)
@@ -606,7 +604,7 @@ func TestDeclineCauses(t *testing.T) {
 		ctx := t.Context()
 		a, _, sub := nmiMembership(t)
 		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
-		listed, err := a.alpha.ListPSPs(ctx, billing.PSPListParams{})
+		listed, err := invoke[*billing.ListPage[billing.PSP]](ctx, a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1)
 		merchant, customer, psp := a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), listed.Items[0].ID.UUID()
@@ -797,13 +795,13 @@ func awaitDeferredToRenewal(t *testing.T, a *authorityWorld, fleet *river.Client
 	require.Zero(t, *deferred.Dunning.RetriesLeft)
 	require.NotNil(t, deferred.Dunning.FinalRetryAt)
 	require.True(t, deferred.Dunning.FinalRetryAt.Equal(renewal), "the case ends at the renewal")
-	a.clock.Advance(renewal.Add(-time.Hour).Sub(a.clock.Now()))
+	a.clock.advanceTo(renewal.Add(-time.Hour))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	subscriptionState(t, a, id, "past_due")
-	page, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: id, Kind: []string{"dunning_retry"}})
+	page, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: id, Kind: []string{"dunning_retry"}})
 	require.NoError(t, err)
 	require.Len(t, page.Items, retries, "nothing is charged while the issuer defers")
-	a.clock.Advance(renewal.Add(time.Minute).Sub(a.clock.Now()))
+	a.clock.advanceTo(renewal.Add(time.Minute))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	subscriptionState(t, a, id, "canceled")
 	require.Equal(t, "issuer_deferred", cancelReason(t, a.world, a.alpha.MerchantID().UUID(), id.UUID()), "the issuer deferred: not a card that failed")
@@ -821,9 +819,16 @@ func nmiEngineMembership(t *testing.T, configure ...func(*world)) (*authorityWor
 func nmiEngineMembershipFor(t *testing.T, accessHours int, configure ...func(*world)) (*authorityWorld, *nmiJournal, *billing.Subscription) {
 	t.Helper()
 	a, p := newNMIWorld(t, configure...)
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-engine-membership", DisplayName: "NMI engine membership", Entitlements: []string{"nmi:engine"}})
+	return a, p, nmiEngineMembershipOn(t, a, p, accessHours)
+}
+
+// nmiEngineMembershipOn buys alice the weekly OpenRails membership on NMI in
+// a world, its access lasting accessHours of each period.
+func nmiEngineMembershipOn(t *testing.T, a *authorityWorld, p *nmiJournal, accessHours int) *billing.Subscription {
+	t.Helper()
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-engine-membership", DisplayName: "NMI engine membership", Entitlements: []string{"nmi:engine"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-engine-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(accessHours)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-engine-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(accessHours)}})
 	require.NoError(t, err)
 	token := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}}
@@ -832,10 +837,10 @@ func nmiEngineMembershipFor(t *testing.T, accessHours int, configure ...func(*wo
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	require.Equal(t, "engine", string(sub.CollectionPolicy))
-	return a, p, sub
+	return sub
 }
 
 // transactionLookup matches the Query API's read of one transaction by id.
@@ -873,8 +878,8 @@ func convergeNMISubscription(t *testing.T, a *authorityWorld, fleet *river.Clien
 func awaitAttempt(t *testing.T, a *authorityWorld, id billing.SubscriptionID, kind string) billing.PaymentAttempt {
 	t.Helper()
 	var found []billing.PaymentAttempt
-	require.Eventually(t, func() bool {
-		page, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: id, Kind: []string{kind}})
+	eventually(t, func() bool {
+		page, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: id, Kind: []string{kind}})
 		require.NoError(t, err)
 		found = page.Items
 		return len(found) > 0
@@ -889,7 +894,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 	t.Helper()
 	a, p, sub := nmiEngineMembership(t)
 	refuse(p)
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	fleet := hostFleet(t, a.world)
 	fleet.PeriodicJobs().Clear()
 	require.NoError(t, a.engine.Start(t.Context()))
@@ -897,7 +902,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var rebill []billing.PaymentAttempt
 	recorded := func() bool {
-		page, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"rebill"}})
+		page, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"rebill"}})
 		require.NoError(t, err)
 		rebill = page.Items
 		return len(rebill) > 0
@@ -906,7 +911,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 	// answered or left its outcome for the verifier, whose first look
 	// waits a few minutes.
 	var status string
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		if recorded() {
 			return true
 		}
@@ -916,7 +921,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 	}, 30*time.Second, 50*time.Millisecond)
 	if len(rebill) == 0 {
 		a.clock.Advance(6 * time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return recorded()
 		}, 30*time.Second, 50*time.Millisecond, "the verifier settles the charge (%s)", status)

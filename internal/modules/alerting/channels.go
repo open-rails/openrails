@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"strings"
@@ -85,14 +84,4 @@ func chatMessage(alert Alert) string {
 
 func alertTitle(alert Alert) string {
 	return fmt.Sprintf("[%s] %s", strings.ToUpper(string(alert.Severity)), alert.Title)
-}
-
-func renderEmail(alert Alert) (htmlBody, plain string) {
-	htmlBody = fmt.Sprintf(`<h2>%s</h2><p>%s</p>`, html.EscapeString(alertTitle(alert)), html.EscapeString(alert.Summary))
-	plain = alertTitle(alert) + "\n\n" + alert.Summary
-	if alert.DashboardLink != "" {
-		htmlBody += fmt.Sprintf(`<p><a href="%s">Open dashboard</a></p>`, html.EscapeString(alert.DashboardLink))
-		plain += "\nDashboard: " + alert.DashboardLink
-	}
-	return htmlBody, plain
 }

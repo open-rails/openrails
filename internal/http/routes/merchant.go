@@ -10,7 +10,6 @@ import (
 // webhooks, portable archive and bulk import.
 var merchantRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/configuration", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetMerchantConfiguration", NoConn: true,
-		Cache: billing.ReadMerchantConfiguration,
 		Doc: "GetMerchantConfiguration reads the merchant's configuration, never its credentials, and its " +
 			"revision.",
 		Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Handler: h(handlers.GetMerchantConfiguration)},
@@ -53,11 +52,9 @@ var merchantRoutes = []Route{
 		Doc:     "CreateAlertWebhook adds a destination for the merchant's operational alerts.",
 		Request: billing.CreateAlertWebhookParams{}, Responses: []Reply{{201, billing.AlertWebhook{}}}, Errors: codes("revision_mismatch", "service_unavailable", "webhook_invalid"), Handler: h(handlers.CreateAlertWebhook)},
 	{Method: DELETE, Path: "/v1/merchant/alert-webhooks/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeleteAlertWebhook", When: FeatureMerchantConfigManages,
-		Args:      []any{billing.AlertWebhookID{}},
 		Doc:       "DeleteAlertWebhook removes an alert webhook.",
 		Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "resource_not_found", "revision_mismatch", "service_unavailable"), Handler: h(handlers.DeleteAlertWebhook)},
 	{Method: PATCH, Path: "/v1/merchant/alert-webhooks/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateAlertWebhook", When: FeatureMerchantConfigManages,
-		Args:    []any{billing.AlertWebhookID{}},
 		Doc:     "UpdateAlertWebhook changes an alert webhook; omitted fields keep their values.",
 		Request: billing.UpdateAlertWebhookParams{}, Responses: []Reply{{200, billing.AlertWebhook{}}}, Errors: codes("invalid_param", "resource_not_found", "revision_mismatch", "service_unavailable", "webhook_invalid"), Handler: h(handlers.UpdateAlertWebhook)},
 
@@ -65,7 +62,6 @@ var merchantRoutes = []Route{
 	// transaction and its merchant pin; no outer merchant connection is held
 	// while transferring the artifact.
 	{Method: GET, Path: "/v1/merchant/billing-archive", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ExportBillingArchive", NoConn: true,
-		Client: HandWritten,
 		Doc: "ExportBillingArchive writes the bound merchant's versioned billing archive. Stop source writers for " +
 			"the final cutover export. Authentication identities, provider credentials and live jobs are not " +
 			"portable billing records.\n\n" +
@@ -74,7 +70,6 @@ var merchantRoutes = []Route{
 			"binding and timeout as other methods.",
 		Responses: []Reply{{200, Stream{ContentType: "application/x-ndjson"}}}, Errors: codes("billing_archive_platform_cards", "billing_archive_unavailable", "billing_archive_unsupported_state"), Handler: h(handlers.ExportBillingArchive)},
 	{Method: POST, Path: "/v1/merchant/billing-archive", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ImportBillingArchive", NoConn: true,
-		Client: HandWritten,
 		Doc: "ImportBillingArchive atomically restores an archive into an empty destination with the same merchant " +
 			"UUID. Provision destination authority separately and keep destination workers stopped through " +
 			"restoration and reconfiguration. No provider call is made. A lost response can be retried with the " +
@@ -106,36 +101,29 @@ var merchantRoutes = []Route{
 		Doc:   "ListPSPImports lists the merchant's PSP imports, newest first: one PSP's when set.",
 		Query: billing.PSPImportListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSPImport]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "psp_not_found", "service_unavailable"), Handler: h(handlers.ListPSPImports)},
 	{Method: GET, Path: "/v1/merchant/psp-imports/{id}", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetPSPImport",
-		Args:      []any{billing.PSPImportID{}},
 		Doc:       "GetPSPImport reads one PSP import with its records counted.",
 		Responses: []Reply{{200, billing.PSPImport{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetPSPImport)},
 	{Method: PATCH, Path: "/v1/merchant/psp-imports/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdatePSPImport",
-		Args:    []any{billing.PSPImportID{}},
 		Doc:     "UpdatePSPImport replaces the import's rules; LinkPSPImport applies them.",
 		Request: billing.UpdatePSPImportParams{}, Responses: []Reply{{200, billing.PSPImport{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.UpdatePSPImport)},
 	{Method: DELETE, Path: "/v1/merchant/psp-imports/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeletePSPImport",
-		Args:      []any{billing.PSPImportID{}},
 		Doc:       "DeletePSPImport deletes an import and its staged records; what it landed stays.",
 		Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.DeletePSPImport)},
 	{Method: GET, Path: "/v1/merchant/psp-imports/{id}/records", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPImportRecords",
-		Args: []any{billing.PSPImportID{}},
 		Doc: "ListPSPImportRecords lists an import's staged provider objects, by state or kind: the unmatched ones " +
 			"are what no rule linked.",
 		Query: billing.PSPImportRecordListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSPImportRecord]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListPSPImportRecords)},
 	{Method: GET, Path: "/v1/merchant/psp-imports/{id}/plans", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPImportPlans",
-		Args: []any{billing.PSPImportID{}},
 		Doc: "ListPSPImportPlans lists the plans an import's subscriptions name, from what it staged: each with the " +
 			"terms they state, how many name it and the provider price mapping it. Map each unmapped one by creating " +
 			"a provider price; a plan its provider no longer has maps on these terms.",
 		Query: billing.PSPImportPlanListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSPImportPlan]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListPSPImportPlans)},
 	{Method: POST, Path: "/v1/merchant/psp-imports/{id}/link", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "LinkPSPImport",
-		Args: []any{billing.PSPImportID{}},
 		Doc: "LinkPSPImport stores manual links and price picks, then relinks the import in the background: every " +
 			"staged record not yet landed is linked again by the import's rules. The import is pulling until it has; " +
 			"GetPSPImport reports it.",
 		Request: billing.LinkPSPImportParams{}, Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("invalid_param", "psp_import_in_progress", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.LinkPSPImport)},
 	{Method: POST, Path: "/v1/merchant/psp-imports/{id}/apply", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ApplyPSPImport", Person: true,
-		Args: []any{billing.PSPImportID{}},
 		Doc: "ApplyPSPImport lands the import's linked records through the merchant's book: customers, their cards " +
 			"and customer objects, and subscriptions, ended ones as the provider ended them; their history is read " +
 			"from the provider afterwards. Only a person signed in, or the in-process host, applies. It runs in the " +

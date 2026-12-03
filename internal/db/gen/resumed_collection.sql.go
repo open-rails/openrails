@@ -15,7 +15,7 @@ import (
 const countResumedAttempts = `-- name: CountResumedAttempts :one
 SELECT count(*)::int AS attempts FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND origin = 'system'
-  AND created_at >= clock_timestamp() - interval '2 days'
+  AND created_at >= clock_timestamp() - interval '48 hours'
   AND intent_type = 'manual_rebill' AND origin_reason = $2::text
 `
 

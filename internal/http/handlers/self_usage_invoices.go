@@ -54,7 +54,7 @@ func getUsageSeries(r *httprequest.Request, customer billing.CustomerID) {
 	}
 	series, err := svc.GetUsageSeries(r.Request.Context(), customer, params)
 	if err != nil {
-		writeMoneyError(r, err, "usage read failed")
+		writeRefusal(r, err, "usage read failed")
 		return
 	}
 	r.SuccessJSON(series)
@@ -77,7 +77,7 @@ func getUsage(r *httprequest.Request, customer billing.CustomerID) {
 	}
 	usage, err := svc.GetUsage(r.Request.Context(), customer, params)
 	if err != nil {
-		writeMoneyError(r, err, "usage read failed")
+		writeRefusal(r, err, "usage read failed")
 		return
 	}
 	r.SuccessJSON(usage)

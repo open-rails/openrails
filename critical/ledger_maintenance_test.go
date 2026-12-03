@@ -17,7 +17,7 @@ import (
 )
 
 func TestLedgerMaintenance(t *testing.T) {
-	t.Run("OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit", func(t *testing.T) {
+	t.Run("OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit", func(t *testing.T) {
 		for _, mode := range []string{"valid", "unfinished", "balance", "lot", "changed-after-finish"} {
 			t.Run(mode, func(t *testing.T) {
 				source := newWorld(t)
@@ -70,15 +70,15 @@ func TestLedgerMaintenance(t *testing.T) {
 				}
 				if mode != "valid" {
 					// The refused transaction leaves an empty, usable destination.
-					_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archiveBytes(t, source.alpha)))
+					_, err := importArchive(t.Context(), client, bytes.NewReader(archiveBytes(t, source.alpha)))
 					require.NoError(t, err)
 				}
 			})
 		}
 	})
 
-	t.Run("OR-J22-S04/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
-		w := newWorld(t)
+	t.Run("OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
+		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
 		input := []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
 		var results [2][]billing.CreditGrant
@@ -88,7 +88,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		for i := range results {
 			group.Go(func() {
 				<-start
-				results[i], errs[i] = w.alpha.CreateCreditGrants(t.Context(), input)
+				results[i], errs[i] = w.alpha.Customers().Credit(t.Context(), input)
 			})
 		}
 		close(start)
@@ -100,7 +100,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		require.Equal(t, results[0][0].ID, results[1][0].ID)
 		require.NotEqual(t, results[0][0].Replayed, results[1][0].Replayed)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
-		ledger, err := w.alpha.ListBalanceTransactions(t.Context(), customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		ledger, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 1)
 		meterForCapture(t, w)
@@ -118,7 +118,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 0, 0, 0)
-		ledger, err = w.alpha.ListBalanceTransactions(t.Context(), customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		ledger, err = invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the resend leaves no extra transaction")
 		booksAudited(t, w)

@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -44,6 +45,10 @@ type CreateInput struct {
 	ExpectedTotal  *int64
 	IdempotencyKey string
 	RequestDigest  []byte
+	// CollectionMethod is a merchant invoice's: send_invoice (the default)
+	// or charge_automatically, its customer's default card charged at once
+	// and its declines retried on the dunning policy.
+	CollectionMethod billing.InvoiceCollectionMethod
 	// Attach runs in the invoice's transaction once the invoice exists, before a
 	// zero total completes it: the payment page is written with it.
 	Attach func(ctx context.Context, q *gen.Queries, invoice uuid.UUID) error
@@ -113,11 +118,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		if in.IdempotencyKey != "" {
 			key = &in.IdempotencyKey
 		}
-		// A merchant's bill waits for the customer to pay it; a checkout's is
-		// paid in session.
-		method := billing.CollectSendInvoice
-		if in.Origin == billing.InvoiceOriginCheckout {
-			method = billing.CollectChargeAutomatically
+		// A merchant's bill waits for the customer to pay it unless the
+		// merchant has it charged; a checkout's is paid in session.
+		method, err := collectionMethod(in, quote)
+		if err != nil {
+			return err
 		}
 		params := gen.CreateInvoiceParams{MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
 			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method)}
@@ -186,6 +191,33 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		return nil, err
 	}
 	return s.Get(ctx, id)
+}
+
+// collectionMethod is how the new invoice is collected. A merchant invoice
+// charged automatically is charged to a saved card without the customer
+// present: in a card currency, in whole minor units, and with no recurring
+// line, whose subscription starts with the customer present.
+func collectionMethod(in CreateInput, quote *Quote) (billing.InvoiceCollectionMethod, error) {
+	switch {
+	case in.Origin == billing.InvoiceOriginCheckout:
+		return billing.CollectChargeAutomatically, nil
+	case in.CollectionMethod == "" || in.CollectionMethod == billing.CollectSendInvoice:
+		return billing.CollectSendInvoice, nil
+	case in.CollectionMethod != billing.CollectChargeAutomatically || in.Origin != billing.InvoiceOriginMerchant:
+		return "", apperr.Invalidf("collection_method must be send_invoice or charge_automatically").WithParam("collection_method")
+	}
+	if InMerchantUnit(quote.Currency) || moneyutil.RequireFiatCurrency(quote.Currency) != nil {
+		return "", apperr.Invalidf("an invoice charged automatically is in a card currency").WithParam("collection_method")
+	}
+	if _, err := moneyutil.NativeToRailMinorExact(quote.Currency, quote.Total); err != nil {
+		return "", apperr.Invalidf("an invoice charged automatically totals whole minor units").WithParam("collection_method")
+	}
+	for _, l := range quote.Lines {
+		if l.Price != nil && l.Price.IsRecurring() {
+			return "", apperr.Invalidf("an invoice charged automatically sells no recurring price: a subscription starts with the customer present").WithParam("collection_method")
+		}
+	}
+	return billing.CollectChargeAutomatically, nil
 }
 
 // Get reads an invoice of the context's merchant.

@@ -1,0 +1,36 @@
+name: Pinned tool
+description: >-
+  Installs a tool tools/pins.txt pins, from its upstream linux/amd64 release
+  checked against the pinned sha256, and puts it on PATH.
+
+inputs:
+  name:
+    description: The tool's name in tools/pins.txt.
+    required: true
+outputs:
+  path:
+    description: The installed binary.
+    value: ${{ steps.install.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        TOOL: ${{ inputs.name }}
+      run: |
+        set -euo pipefail
+        read -r version sum url < <(awk -v tool="$TOOL" '$1 == tool { print $2, $3, $4 }' tools/pins.txt) || true
+        [[ -n "${url:-}" ]] || { echo "::error::tools/pins.txt pins no $TOOL"; exit 1; }
+        member="${url#*#}" url="${url%%#*}"
+        dir="$RUNNER_TEMP/tools/$TOOL-$version"
+        bin="$dir/${member##*/}"
+        if [[ ! -x "$bin" ]]; then
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors -o "$dir/archive.tar.gz" "$url"
+          echo "$sum  $dir/archive.tar.gz" | sha256sum --check --quiet -
+          tar -xzf "$dir/archive.tar.gz" -C "$dir" "$member"
+          [[ "$member" == "${member##*/}" ]] || mv "$dir/$member" "$bin"
+        fi
+        echo "$dir" >> "$GITHUB_PATH"
+        echo "path=$bin" >> "$GITHUB_OUTPUT"

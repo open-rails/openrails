@@ -731,7 +731,7 @@ func (g *gateState) syncOnce() {
 	params := billing.SyncUsageParams{StreamID: g.stream, Usage: usage, Holds: holds, Views: views, Close: closing}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
-	res, err := g.c.SyncUsage(ctx, params)
+	res, err := g.c.syncUsage(ctx, params)
 	cancel()
 	acks := g.apply(params, keys, res, err, build, sent)
 	g.write(acks)
@@ -1091,7 +1091,7 @@ func (g *gateState) resendOnce(stream billing.UsageStreamID) (progress, ok bool)
 		return false, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
-	res, err := g.c.SyncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Usage: usage, Close: true})
+	res, err := g.c.syncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Usage: usage, Close: true})
 	cancel()
 	if err != nil && unreachable(err) {
 		return false, false
@@ -1303,7 +1303,7 @@ func (g *gateState) limits(ctx context.Context, customer billing.CustomerID) ([]
 	}
 	g.vmu.RUnlock()
 	if len(views) == 0 {
-		page, err := g.c.ListCustomerLimits(ctx, billing.CustomerLimitListParams{CustomerID: customer})
+		page, err := g.c.customerLimits(ctx, customer)
 		if errors.Is(err, billing.ErrUnreachable) {
 			return nil, unavailable(err)
 		}

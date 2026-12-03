@@ -3,6 +3,7 @@ package eventstore
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -10,7 +11,7 @@ import (
 )
 
 // usageTables are the usage family's tables: raw events, then the rollups.
-var usageTables = []string{"usage_events", "limit_usage", "usage_history"}
+var usageTables = []string{"usage_events", "usage_periods", "usage_history", "limit_usage"}
 
 // exec runs a statement that names the context's merchant, waiting for a
 // mutation to finish.
@@ -19,8 +20,8 @@ func (s *Store) mutate(ctx context.Context, what, stmt string) error {
 }
 
 // EraseCustomer clears the invoker and metadata of a customer's usage
-// events; quantities, charges and what posted stay. History names no
-// invoker, so it keeps the customer's usage as it is. The update is
+// events; quantities, charges and what posted stay. The rollups name no
+// invoker, so they keep the customer's usage as it is. The update is
 // idempotent: a run stopped part way is run again to the same end.
 func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) error {
 	mid, err := s.merchant(ctx)
@@ -58,9 +59,11 @@ func (s *Store) HasUsage(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	var found bool
-	err = s.query(ctx, "read usage", "SELECT count() > 0 FROM (SELECT 1 FROM {database}.usage_events WHERE merchant_id = "+mid+
-		" LIMIT 1 UNION ALL SELECT 1 FROM {database}.usage_history WHERE merchant_id = "+mid+
-		" LIMIT 1 UNION ALL SELECT 1 FROM {database}.limit_usage WHERE merchant_id = "+mid+" LIMIT 1)",
+	parts := make([]string, 0, len(usageTables))
+	for _, table := range usageTables {
+		parts = append(parts, "SELECT 1 FROM {database}."+table+" WHERE merchant_id = "+mid+" LIMIT 1")
+	}
+	err = s.query(ctx, "read usage", "SELECT count() > 0 FROM ("+strings.Join(parts, " UNION ALL ")+")",
 		func(rows interface{ Scan(...any) error }) error { return rows.Scan(&found) })
 	return found, err
 }

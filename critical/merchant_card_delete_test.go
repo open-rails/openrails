@@ -72,7 +72,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 					billingID = "stale-billing-id"
 				}
 				before := journal.core.Vault(vaultID)
-				imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
+				imported, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
 					Customers:      []billing.DeclaredCustomer{{Customer: customer}},
 					PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + vaultID, Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: billingID}}})
 				require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				var cardStatus string
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&cardStatus))
 				require.Equal(t, "active", cardStatus, "a refused removal leaves the card as it was")
-				require.Equal(t, before, journal.core.Vault(vaultID), "the provider keeps the vault exactly as it was")
+				same(t, before, journal.core.Vault(vaultID), "the provider keeps the vault exactly as it was")
 				status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
 				require.Equal(t, http.StatusOK, status, string(raw))
 				var listed billing.ListPage[billing.PaymentMethod]
@@ -118,7 +118,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 
 	t.Run("OR-J12-S07/merchant-card-removal-keeps-customer-scope", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		// NMI's v5 refusals, as its sandbox answers them: a request it finds
@@ -145,7 +145,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.Contains(t, string(raw), refusal.code)
 			require.NotContains(t, strings.ToLower(string(raw)), refusal.recorded)
 			require.NotContains(t, string(raw), "test card")
-			tried, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{ResponseCode: []string{refusal.recorded}})
+			tried, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{ResponseCode: []string{refusal.recorded}})
 			require.NoError(t, err)
 			require.Len(t, tried.Items, 1, "the attempt records NMI's error code")
 		}
@@ -165,18 +165,18 @@ func TestMerchantCardRemoval(t *testing.T) {
 		}
 		status, raw = a.request(t, http.MethodDelete, "/v1/admin/customers/"+billing.CustomerID(uuid.MustParse(a.bob.ID)).String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, 404, status, string(raw))
-		kept, err := a.alpha.ListPaymentMethods(t.Context(), method.CustomerID, billing.PaymentMethodListParams{})
+		kept, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", method.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, kept.Items, 1)
 		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
-		require.Error(t, a.alpha.DeletePaymentMethod(t.Context(), method.CustomerID, method.ID), "an explicit host request never bypasses the merchant's readonly write posture")
+		require.Error(t, invokeErr(t.Context(), a.alpha, "DeletePaymentMethod", method.CustomerID, method.ID), "an explicit host request never bypasses the merchant's readonly write posture")
 		require.Len(t, journal.core.Vaults(), 1, "read-only removal sends no provider mutation")
 		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
 		status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
-		require.NoError(t, a.alphaRemote.DeletePaymentMethod(t.Context(), method.CustomerID, method.ID))
-		require.NoError(t, a.alpha.DeletePaymentMethod(t.Context(), method.CustomerID, method.ID), "embedded host uses the same confirmed-operation replay")
-		after, err := a.alpha.ListPaymentMethods(t.Context(), method.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, invokeErr(t.Context(), a.alphaRemote, "DeletePaymentMethod", method.CustomerID, method.ID))
+		require.NoError(t, invokeErr(t.Context(), a.alpha, "DeletePaymentMethod", method.CustomerID, method.ID), "embedded host uses the same confirmed-operation replay")
+		after, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", method.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Empty(t, after.Items, "removed cards are no longer offered for charging")
 		require.Empty(t, journal.core.Vaults(), "the external holder confirmed removal")
@@ -185,7 +185,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 
 	t.Run("OR-J12-S71/nmi-erasure-requires-confirmed-absence", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 
@@ -289,7 +289,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		}
 		t.Run("concurrent-clicks-reuse-the-active-removal", func(t *testing.T) {
 			a, journal := newNMIWorld(t)
-			psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+			psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 			require.NoError(t, err)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
 				PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}),
@@ -367,7 +367,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				}
 			})
 			const originalKey, otherAccountKey = "critical-nmi-key", "critical-other-nmi-key"
-			psp, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{
+			psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{
 				Key: "nmi", Rail: billing.RailNMI, Environment: "test", PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"},
 				TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": originalKey, "webhook_signing_secret": "critical-nmi-webhook"},
 			})
@@ -403,7 +403,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			pending := readCardRemoval(t, raw)
 			require.Equal(t, billing.PaymentMethodRemovalPending, pending.Status)
 			require.EqualValues(t, 1, deletes.Load())
-			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": otherAccountKey}})
+			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": otherAccountKey}})
 			require.NoError(t, err)
 			a.clock.Advance(time.Hour)
 			status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
@@ -414,11 +414,11 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.Positive(t, otherAccountReads.Load(), "verification used the changed key")
 			require.EqualValues(t, 1, deletes.Load())
 			require.Len(t, journal.core.Vaults(), 1)
-			methods, err := a.alpha.ListPaymentMethods(t.Context(), method.CustomerID, billing.PaymentMethodListParams{})
+			methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", method.CustomerID, billing.PaymentMethodListParams{})
 			require.NoError(t, err)
 			require.Len(t, methods.Items, 1, "the unconfirmed removal keeps the local card")
 
-			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": originalKey}})
+			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": originalKey}})
 			require.NoError(t, err)
 			journal.core.ClearIntercepts()
 			a.clock.Advance(time.Hour)
@@ -438,7 +438,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 					w.cfg.Merchants[i].MerchantDocument = billing.MerchantDocument{Slug: w.cfg.Merchants[i].Slug}
 				}
 			})
-			psp, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{
+			psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{
 				Key: "nmi", Rail: billing.RailNMI, Environment: "test", PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"},
 				TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"},
 			})
@@ -536,7 +536,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.Nil(t, journal.core.Vault(vaultID), "the delete landed; only its answer was lost")
 			journal.core.ClearIntercepts()
 			countDeletes()
-			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-rotated-nmi-key"}})
+			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-rotated-nmi-key"}})
 			require.NoError(t, err)
 			a.clock.Advance(time.Hour)
 			status, raw = a.request(t, http.MethodDelete, path, a.bobToken, nil)
@@ -555,7 +555,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
@@ -577,11 +577,11 @@ func TestMerchantCardRemoval(t *testing.T) {
 		// The removal's age is the database's: a day past it, it is stuck.
 		a.clock.Advance(time.Since(a.clock.Now()) + 25*time.Hour)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
-		page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.stuck"})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.provider_intent.stuck"})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
 		require.Equal(t, "requires_review", string(page.Items[0].Status))
-		records, err := a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{})
+		records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), a.alpha, "ListFindingSubjects", page.Items[0].ID, billing.FindingSubjectListParams{})
 		require.NoError(t, err)
 		i := slices.IndexFunc(records.Items, func(r billing.FindingSubject) bool { return r.SubjectKey == removal.Reference.UUID().String() })
 		require.GreaterOrEqual(t, i, 0, "the removal is a record of the stuck finding")
@@ -593,7 +593,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 	})
 	t.Run("OR-J12-S72/a-removed-card-stays-a-removed-row-with-its-agreements-ended", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
@@ -617,11 +617,11 @@ func TestMerchantCardRemoval(t *testing.T) {
 		// NMI cannot be read when the renewal falls due: a day on it is
 		// unverified, still on its card.
 		journal.core.QueryUnavailable(true)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "unverified")
-		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)
 		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+methods.Items[0].ID.String(), a.aliceToken, nil)

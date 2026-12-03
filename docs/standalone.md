@@ -184,9 +184,9 @@ declared environment does ([merchant configuration](client.md#merchant-configura
 [`config.example.yaml`](../config.example.yaml) is an annotated file;
 [`.env.example`](../.env.example) lists every environment variable with its
 default and [`merchant.example.yaml`](../merchant.example.yaml) every key of a
-merchant's document, both generated from the configuration types (`go run
-./internal/examplegen -write` in `server/`; `scripts/check.sh guards` refuses
-them stale). Durations
+merchant's document, both generated from the configuration types (`go -C server
+test ./internal/hostconfig -run TestExamples -update`; that test refuses them
+stale). Durations
 are Go durations (`90s`, `24h`). Every key below is read at boot. The defaults
 run a server on this machine against the repository's Compose dependencies
 (`docker compose up -d`) with nothing configured but `public_url`; none relaxes a protection, and a deployment that leaves one unset fails to connect or refuses to boot. The top-level keys: `host`, `port`, `metrics_port`, `logger`, `public_url`, `checkout_origin`, `trusted_proxies`, `database`, `clickhouse`, `redis`, `auth`, `admin_console`, `email_smtp`, `vault`, `card_vault`, `solana`, `hyperswitch`, `rate_limits` and `captcha`.
@@ -233,6 +233,7 @@ tables in `<database.schema>_auth` (`billing_auth`) and its jobs in `<database.s
 | Key | Default | Meaning |
 |---|---|---|
 | `clickhouse.url` | `clickhouse://localhost:9000/openrails` | `clickhouse://user:password@host:9000/database` over the native protocol; the path names the event store's database (`openrails` by default), created or upgraded at boot. A secret (`CLICKHOUSE_URL`). Set, the server waits for it at boot like the database; set empty, usage is off. The default is Compose's ClickHouse: when it does not answer at boot, the server logs one line and runs with usage off |
+| `clickhouse.events_kept_days` | `7` | how many days raw usage events are kept after ingestion: what usage reads by invoker reach back to. The rollups (periods, history, limit windows) are kept regardless; a boot sets the TTL |
 
 **Redis**
 
@@ -267,7 +268,9 @@ A renamed merchant answers only at its new name: its former name resolves nothin
 |---|---|
 | `email_smtp.host`, `email_smtp.port` | any SMTP server; port 465 is implicit TLS, others STARTTLS. An empty host sends no mail |
 | `email_smtp.username`, `email_smtp.password` | credentials (`EMAIL_SMTP_PASSWORD` from a secret) |
-| `email_smtp.from` | the deployment's own mailbox (`Billing <billing@example.com>`); billing mail uses the merchant's `profile.from_email` when set |
+| `email_smtp.from` | the deployment's own mailbox (`Billing <billing@example.com>`), whose name heads every email; billing mail uses the merchant's `profile.from_email` when set |
+
+The server sends customer messages, merchant alerts and account email through `helpers/message/email` over this SMTP server, in its one built-in layout. It sends no text messages: OpenRails' messages carry no phone number. To queue, retry and record messages, or to send texts, embed OpenRails and wire User Intelligence's outbox as `Deps.Email`.
 
 **Vault, card vault and Solana**
 
@@ -473,6 +476,8 @@ The server's own accounts are staff. The first is the owner the setup link creat
 
 A hosted product built on `server` sets its own account policy (open registration with `MerchantCreation`, agreements, usernames, group OAuth clients, SMS countries, AuthKit's opt-in route groups) in code, with `server.Config.AuthKit`: it adjusts the derived configuration before the fixed parts apply.
 
+It manages a merchant's PSPs and its network wallet's cards and receipts with `server.Server` methods: `ListPSPs`, `CreatePSP` and `UpdatePSP`, and `WalletPaymentMethods`, `RemoveWalletPaymentMethod` and `WalletPaymentReceipt`. Each runs its route's checks and service in process for the merchant it names; the caller authorizes and audits it.
+
 ### The account directory
 
 The server's AuthKit is single-tenant: `openrails migrate up`, or the first boot, creates its one operator account directory on a fresh database and adopts the one an existing database holds; a database with several refuses to start. Nothing names it in configuration.
@@ -576,15 +581,15 @@ There is no exchange at the server: the token is bound to its issuer's merchant 
 
 ### Customer contacts
 
-SCIM is AuthKit's: the server mounts AuthKit's directory at `/directory/scim/v2`, and OpenRails reads it live. A customer of the server's own accounts is read from them once it has signed in at the merchant itself, with a token the server issued to that account; until then (a customer the merchant made by API, import or archive, or one its backend asserts) it has only what the merchant's applications pushed or asserted for it. A trusted issuer's customer is read from the merchant's directory in the server's AuthKit, which the issuer pushes to over SCIM at `/directory/scim/v2` with a directory key (an API key of the merchant's group bound to its application, `provisions_for` on `POST /auth/v1/groups/{merchant_id}/api-keys`) or its own client-credentials token, and from the verified contact claims of its tokens (an AuthKit issuer adds `email` to a token asked for with the `email` scope). Each customer is read from its own issuer's directory, newest write winning. A customer your backend names in an assertion (`CreateCustomerToken`) is the merchant's own, and its contact is what that application pushed or asserted for it. OpenRails emails a customer only at an address the issuer proved.
+SCIM is AuthKit's: the server mounts AuthKit's directory at `/directory/scim/v2`, and OpenRails reads it live. A customer of the server's own accounts is read from them once it has signed in at the merchant itself, with a token the server issued to that account; until then (a customer the merchant made by API, import or archive, or one its backend asserts) it has only what the merchant's applications pushed or asserted for it. A trusted issuer's customer is read from the merchant's directory in the server's AuthKit, which the issuer pushes to over SCIM at `/directory/scim/v2` with a directory key (an API key of the merchant's group bound to its application, `provisions_for` on `POST /auth/v1/groups/{merchant_id}/api-keys`) or its own client-credentials token, and from the verified contact claims of its tokens (an AuthKit issuer adds `email` to a token asked for with the `email` scope). Each customer is read from its own issuer's directory, newest write winning. A customer your backend names in an assertion (`Customers.CreateToken`) is the merchant's own, and its contact is what that application pushed or asserted for it. OpenRails emails a customer only at an address the issuer proved.
 
 ## The payment page
 
 A hosted pay link at `/pay/<id>#<secret>` pays one checkout session or issued invoice. Set `checkout_origin` (the engine's `Config.CheckoutOrigin`) and point that origin's DNS and TLS at the server. The payment page runs payment providers' scripts, so its origin must have no path and be distinct from `public_url`, the issuer and the frontend's origin. An installation that uses only its own payment form can leave the origin unset. A request for a hosted URL then receives `400 pay_url_unavailable`.
 
 The page is built from `web/pay` and embedded in the release binary and image.
-A host building its own binary on `server` builds it with
-`scripts/build-payment-page.sh <dir>` and passes it as the engine's
+A host building its own binary on `server` extracts its release's
+`openrails-pay-<version>.tar.gz` and passes `os.DirFS` of it as the engine's
 `Deps.CheckoutAssets`; one that mounts the server's routes on its own
 router sends the checkout origin's requests to `Server.CheckoutPage`. The
 checkout origin also serves Stripe's Apple Pay domain-association file at
@@ -610,7 +615,7 @@ the checkout origin. Give one public origin to `public_url`, which is also the s
   account id. The account resolves the merchant and its own secret verifies the
   request. NMI and Stripe sign; CCBill signs nothing and is accepted only from
   its published ranges, and, when its PSP declares a `webhook_token`, only at
-  `/v1/webhooks/ccbill/{account_id}/{token}` ([CCBill](client.md#ccbill)).
+  `/v1/webhooks/ccbill/{account_id}/{token}` ([CCBill](merchant-configuration.md#ccbill)).
   Request logs show that path's token as `{token}`. Your proxy, ingress and CDN access logs record the full path: mask the token segment there too, since only OpenRails' own request log masks it. Without a token, or with `require_webhook_token: false`, the source-address check is all that stands, and anything that can set `X-Forwarded-For` through a proxy you list in `trusted_proxies` that passes it on unchanged can forge it (behind Cloudflare the address is the `CF-Connecting-IP` Cloudflare writes, which a sender cannot choose): keep the transition short. Stripe endpoints are registered automatically once
   `public_url` is public https and provider writes are allowed.
   Per-rail setup: [PSPs](client.md#merchant-configuration-and-psps).
@@ -633,9 +638,9 @@ Besides the hosts you configure (database, Redis, Vault, SMTP, trusted issuers' 
 
 ## Event store
 
-Usage needs an event store on ClickHouse; money stays in PostgreSQL. Every usage item is a raw event there (kept 90 days: what was reported, its identity and its priced meter cells), with the rollups limits and history read (limit windows, and history by UTC quarter hour, kept with no TTL and grouped into the merchant's `accounting.timezone` days as it is read). PostgreSQL keeps what usage settled, per pricing period and meter (`usage_totals`: its provisional price, which the balance deducts at once, until a posting takes it), each posting's receipt (`usage_receipts`) and the immutable terms accepted with the usage (`usage_card_prints`). Usage and running charges post once a day, after the day ends in the merchant's `accounting.timezone` (UTC by default), in the billing pass (`openrails.usage_posting`), before a usage invoice and before a credit lot's expiry, revocation or refund. A posting prices each period's total from PostgreSQL alone; ClickHouse holds the usage history and limit counts: back it up nightly ([backup and restore](#backup-and-restore)).
+Usage needs an event store on ClickHouse; money stays in PostgreSQL. Every usage item is a raw event there (kept `clickhouse.events_kept_days` after ingestion, 7 by default: what was reported, its identity and its priced meter cells under their price versions), with the rollups that sum it: per pricing period, meter cell and price version (`usage_periods`), limit windows, and history by UTC quarter hour, the last two read by limits and usage reads, periods and history kept with no TTL and history grouped into the merchant's `accounting.timezone` days as it is read. Each delivery is inserted under a deduplication token every table keeps, so a retried one counts once. PostgreSQL keeps what usage settled, per pricing period, meter cell and the immutable price version that priced it (`usage_totals`: its provisional price, which the balance deducts at once, until a posting takes it), and bills it on the period's usage invoice. Usage and running charges post at the end of their pricing period, in the billing pass (`openrails.usage_posting`), and earlier into the period's invoice before a credit lot's expiry, revocation or refund. A posting prices each period's total from PostgreSQL alone; ClickHouse holds the usage history and limit counts: back it up nightly ([backup and restore](#backup-and-restore)).
 
-Without an event store (`clickhouse.url` empty, or the default one unreachable at boot) the server runs subscriptions, purchases, checkout, entitlements, credit packs and balances, running charges, usage invoices, customer messages and revenue; the usage routes stay mounted and answer 409 `event_store_required`, catalog documents and edits declaring metered prices are refused, and so are the settings only usage reads (rated-spend limits, failed-usage grace and cutoffs). Meters, limits and `Consume` work on PostgreSQL alone. Metered prices already stored stay dormant: they are named in one log line at boot and in a `consistency.dormant_usage` finding. Their configuration is preserved. A database with usage the balances have not taken starts without ClickHouse: that usage is PostgreSQL's, so it reads, posts and bills as before. Replicas starting together take turns migrating ClickHouse under a PostgreSQL advisory lock.
+Without an event store (`clickhouse.url` empty, or the default one unreachable at boot) the server runs subscriptions, purchases, checkout, entitlements, credit packs and balances, running charges, usage invoices, customer messages and revenue; the usage routes stay mounted and answer 409 `event_store_required`, catalog documents and edits declaring metered prices are refused, and so are the settings only usage reads (rated-spend limits, failed-usage grace and cutoffs). Meters, limits and strict admissions (`AdmitParams.Strict`) work on PostgreSQL alone. Metered prices already stored stay dormant: they are named in one log line at boot and in a `consistency.dormant_usage` finding. Their configuration is preserved. A database with usage the balances have not taken starts without ClickHouse: that usage is PostgreSQL's, so it reads, posts and bills as before. Replicas starting together take turns migrating ClickHouse under a PostgreSQL advisory lock.
 
 The first boot with ClickHouse records the store's identity in PostgreSQL. A later boot against a ClickHouse with another identity, an empty or different one, is refused: restore the event store's backup instead. Where none exists, `openrails usage attach` records the configured ClickHouse as the store: usage not yet posted stays and posts, and the new store starts without the old one's history and limit counts. While ClickHouse is out of reach, syncs answer 503 `service_unavailable` (gates spend their offline share); balances read and move and pending usage posts as before.
 
@@ -651,7 +656,7 @@ plus `run-worker` processes if you want workers apart, and embedded engines in o
   logs, counts `openrails_abuse_state_fallbacks_total` and reports Redis
   degraded; what it counted meanwhile still counts when Redis returns. Use a
   trusted Redis 6.2+ with synchronized clocks across failover nodes.
-- **Identical everywhere:** schemas, merchant configuration (the same manifest, or Vault mount),
+- **Identical everywhere:** schemas, merchant configuration (the same manifest, or Vault mount; an embedded host beside it declares each merchant's entry, without the manifest-only `remote_application`, as a document it parses with `ParseMerchantDocument`),
   `rate_limits`, `captcha`, `trusted_proxies`
   (a route some instances lack is a 404 on them), the signing key and `totp.key`
   (generated development keys are one instance only), the captcha
@@ -731,7 +736,7 @@ lists each provider call and local change behind them.
 
 Each merchant has three operator controls, columns of its `billing.merchants` row. Every new merchant (created by the manifest, `openrails merchants create`, the console or a host's declaration) is `readonly`, its rebills held and its destructive actions disarmed: OpenRails sends nothing to its providers, armed credentials or not, until an operator turns writes on. One merchant's controls never hold another's.
 
-Change them with the CLI, the console (Settings, PSPs: root or the merchant's owner, with a warning before `full`) or `PATCH /v1/merchant/controls` (`merchant:config:manage`, a person signed in or the in-process host, never an API key: `403 person_required`); `GET /v1/merchant/controls` reads them. Every command names one merchant (`--merchant NAME`) or every merchant in the directory (`--all-merchants`), and requires `--by NAME` and `--reason TEXT`; each change is a `controls` entry of the merchant's configuration history (`GET /v1/merchant/changes`), and a control already at its value records nothing.
+Change them with the CLI, the console (Settings, PSPs: root or the merchant's owner, with a warning before `full`) or `PATCH /v1/merchant/controls` (`merchant:config:manage`, a person signed in or the in-process host, never an API key: `403 person_required`), which the Go client's `Merchant().UpdateControls` calls; `GET /v1/merchant/controls` (`Merchant().GetControls`) reads them. Every command names one merchant (`--merchant NAME`) or every merchant in the directory (`--all-merchants`), and requires `--by NAME` and `--reason TEXT`; each change is a `controls` entry of the merchant's configuration history (`GET /v1/merchant/changes`), and a control already at its value records nothing.
 
 | Command | Control |
 |---|---|
@@ -971,14 +976,13 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `carts` | 30 days after `last_changed_at` |
 | the event log | 90 days |
 | `webhook_events` | 90 days after completion |
-| `delivery_receipts` | two years (731 days) after created |
 | `idempotency_keys` | at expiry |
 | `limit_windows` | a first-use window a day after `window_ends_at`; a staff reset 61 days after it |
 | `consumptions` | a day after `window_ends_at`, when the row stops counting; a lifetime limit's with the customer |
 | `usage_streams` (with their usage holds) | 61 days after the last sync |
 | `webhook_health_daily` | 13 months |
 
-The event store's tables expire by their own TTLs: raw usage events 90 days after they occurred and a limit window's usage a day after it ends (a lifetime limit's stays). Usage history, by UTC quarter hour, event type and meter, has no TTL; a merchant purge deletes its rows.
+The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, and a limit window's usage a day after it ends (a lifetime limit's stays). Usage periods and history have no TTL; a merchant purge deletes their rows.
 
 The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a usage stream answers resends for 61 days after its last sync, and usage settled after its limit window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 
@@ -998,7 +1002,7 @@ Turn on point-in-time recovery (`wal_level = replica`, `archive_mode = on`, an o
 Drill restores into a scratch instance: migrations current, PSPs arm, a refresh
 produces sane findings.
 
-**ClickHouse.** The event store holds the usage whose exact price a posting reads (the daily posting, or a late item's later one), so back it up nightly to S3-compatible storage: `BACKUP DATABASE openrails TO S3('https://<bucket>/clickhouse/<date>', '<key>', '<secret>')`, incremental (`SETTINGS base_backup = S3(...)`) from a weekly full one, kept 8 days like PostgreSQL's window. A backup carries the store's identity: restore it (`RESTORE DATABASE openrails FROM S3(...)`) before starting OpenRails, and the boot finds the store its database recorded. Usage that arrived after the backup is lost with it; what posted is in PostgreSQL. With no backup, `openrails usage attach` records an empty ClickHouse ([event store](#event-store)).
+**ClickHouse.** The event store holds the usage history and limit counts, so back it up nightly to S3-compatible storage: `BACKUP DATABASE openrails TO S3('https://<bucket>/clickhouse/<date>', '<key>', '<secret>')`, incremental (`SETTINGS base_backup = S3(...)`) from a weekly full one, kept 8 days like PostgreSQL's window. A backup carries the store's identity: restore it (`RESTORE DATABASE openrails FROM S3(...)`) before starting OpenRails, and the boot finds the store its database recorded. Usage that arrived after the backup is lost with it; what posted is in PostgreSQL. With no backup, `openrails usage attach` records an empty ClickHouse ([event store](#event-store)).
 
 **One merchant's archive.** `openrails billing export` writes a complete,
 integrity-protected snapshot of one merchant's billing to a private file, with

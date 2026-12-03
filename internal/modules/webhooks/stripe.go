@@ -41,6 +41,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -48,7 +49,7 @@ type StripeWebhookService struct {
 	DB                           *db.DB
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
@@ -71,12 +72,7 @@ type StripeWebhookService struct {
 	Log      *slog.Logger
 }
 
-func (s *StripeWebhookService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *StripeWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 type stripeEvent struct {
 	ID         string          `json:"id"`
@@ -798,10 +794,6 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 	return s.refuseUnknownCheckout(ctx, sess)
 }
 
-// StripeCheckoutUnhonored is the refusal code for a paid Checkout Session
-// that names no collection of OpenRails'.
-const StripeCheckoutUnhonored = "stripe_checkout_unhonored"
-
 // refuseUnknownCheckout raises the repair a paid page with no collection
 // needs, as an unhonored CCBill sale does, and refuses the event for good.
 func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess stripeCheckoutSession) error {
@@ -812,15 +804,15 @@ func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess s
 		transaction = sess.ID
 	}
 	if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
-		Provider: string(models.RailStripe), Operation: StripeCheckoutUnhonored, TransactionID: transaction,
-		IdempotencyKey: StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
+		Provider: string(models.RailStripe), Operation: payment.StripeCheckoutUnhonored, TransactionID: transaction,
+		IdempotencyKey: payment.StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
 		Action:   fmt.Sprintf("Stripe Checkout Session %s was paid, but OpenRails has no collection for it, so nothing was granted. Refund payment %s in Stripe.", sess.ID, transaction),
 		Metadata: map[string]any{"checkout_session_id": sess.ID, "order_attempt_id": named, "payable_id": strings.TrimSpace(sess.Metadata["order_id"])},
 	}); err != nil {
 		return fmt.Errorf("record unhonored Stripe checkout repair alert: %w", err)
 	}
 	s.Log.ErrorContext(ctx, "Paid Stripe Checkout Session names no collection: refund it in Stripe", "checkout_session_id", sess.ID, "payment_intent", sess.PaymentIntent)
-	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: StripeCheckoutUnhonored, Err: refused})
+	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: payment.StripeCheckoutUnhonored, Err: refused})
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx context.Context, obj json.RawMessage) error {
@@ -1336,10 +1328,10 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 }
 
 func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx context.Context, subscriptionID uuid.UUID, original *models.Payment, disputeID string) error {
-	if s.SubscriptionService == nil || s.SubscriptionLifecycleService == nil || original == nil {
+	if s.SubscriptionRepo == nil || s.SubscriptionLifecycleService == nil || original == nil {
 		return nil
 	}
-	sub, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		return fmt.Errorf("load stripe subscription for won dispute recovery: %w", err)
 	}
@@ -1364,7 +1356,7 @@ func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx c
 		s.Log.InfoContext(ctx, "Stripe dispute won; subscription was not canceled by this dispute and stays canceled", "subscription_id", sub.ID, "dispute_id", disputeID)
 		return nil
 	}
-	now := s.now().UTC()
+	now := s.now()
 	var paidThrough time.Time
 	if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 		paidThrough = sub.CurrentPeriodEndsAt.UTC()

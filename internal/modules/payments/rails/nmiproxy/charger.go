@@ -147,7 +147,7 @@ func (c *Charger) chargeThroughProxy(ctx context.Context, req charge.Request, sr
 	if refusal != nil {
 		code := nmidirect.FailureCode(refusal)
 		message := refusal.Error()
-		return charge.Result{TokenType: res.TokenType, Declined: true, FailureCode: &code, FailureMessage: &message}, nil
+		return charge.Result{TransactionID: refusal.TransactionID, TokenType: res.TokenType, Declined: true, FailureCode: &code, FailureMessage: &message}, nil
 	}
 	return res, err
 }

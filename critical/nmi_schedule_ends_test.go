@@ -43,7 +43,7 @@ func newNMIEnds(t *testing.T) *nmiEnds {
 func (n *nmiEnds) declineRenewal(t *testing.T, fleet *river.Client[pgx.Tx], code string) {
 	t.Helper()
 	n.p.core.EditVault(n.vault, func(v *nmimock.Vault) { v.Card.Decline = code })
-	n.a.clock.Advance(n.due.Add(25 * time.Hour).Sub(n.a.clock.Now()))
+	n.a.clock.advanceTo(n.due.Add(25 * time.Hour))
 	require.NotEmpty(t, n.p.core.RunDue())
 	require.NoError(t, n.p.persist(t.Context()))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -55,18 +55,18 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	subscriptionState(t, n.a, n.sub.ID, "past_due")
 	for range 12 {
-		cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		cur, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		if cur.Status == billing.SubscriptionCanceled {
 			return
 		}
 		require.NotNil(t, cur.Dunning, "status %s", cur.Status)
 		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.Advance(cur.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
+		n.a.clock.advanceTo(cur.Dunning.NextRetryAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
-			next, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		eventually(t, func() bool {
+			next, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 			return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
 		}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
 	}
@@ -110,7 +110,7 @@ func (n *nmiEnds) restart(t *testing.T, fleet *river.Client[pgx.Tx], connected b
 // newCard saves alice a new NMI card and puts the subscription on it.
 func (n *nmiEnds) newCard(t *testing.T) {
 	t.Helper()
-	psps, err := n.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), n.a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	status, raw := n.a.request(t, http.MethodPost, "/v1/me/payment-methods", n.a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID,
 		Token: n.p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1881", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
@@ -123,7 +123,7 @@ func (n *nmiEnds) newCard(t *testing.T) {
 
 func (n *nmiEnds) paused(t *testing.T, want bool, why string) {
 	t.Helper()
-	require.Eventually(t, func() bool { return n.p.core.Schedule(n.schedule).Paused == want }, 20*time.Second, 20*time.Millisecond, why)
+	eventually(t, func() bool { return n.p.core.Schedule(n.schedule).Paused == want }, 20*time.Second, 20*time.Millisecond, why)
 }
 
 func TestNMIScheduleEnds(t *testing.T) {
@@ -145,8 +145,8 @@ func TestNMIScheduleEnds(t *testing.T) {
 		setPosture(t, n.a, "full")
 		n.a.clock.Advance(24 * time.Hour) // past the hold's next look
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "writes full, armed: NMI deletes the schedule")
-		require.Eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
+		eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "writes full, armed: NMI deletes the schedule")
+		eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
 	})
 
 	t.Run("OR-J16-S74/a-card-to-replace-pauses-its-nmi-schedule", func(t *testing.T) {
@@ -157,7 +157,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 			subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
 			wakeOperations(t, fleet)
 			n.paused(t, true, "NMI is told to stop charging the card")
-			require.Eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond)
+			eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond)
 
 			// Inside the wait, the customer puts a new card on it.
 			n.newCard(t)
@@ -178,7 +178,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 			require.NotEqual(t, n.vault, n.p.core.Schedule(n.schedule).Vault, "the schedule moves to the new card first")
 			wakeOperations(t, fleet)
 			n.paused(t, false, "a schedule NMI paused resumes once a new card is on it")
-			require.Eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond)
+			eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond)
 		})
 
 		t.Run("an-expired-wait-ends-it-and-deletes-the-schedule", func(t *testing.T) {
@@ -197,7 +197,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 			require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""))
 			n.a.clock.Advance(8 * 24 * time.Hour)
 			wakeOperations(t, fleet)
-			require.Eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "the ended wait deletes the schedule")
+			eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "the ended wait deletes the schedule")
 		})
 	})
 
@@ -211,7 +211,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		// The PSP's credentials go: its catch-up cannot read it, and it is
 		// stale from then.
 		fleet = n.restart(t, fleet, false)
-		psps, err := n.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), n.a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		_, err = fleet.Insert(t.Context(), reconcile.CatchUpArgs{MerchantID: n.a.alpha.MerchantID().UUID(), PSPID: psps.Items[0].ID.UUID()}, nil)
 		require.NoError(t, err)
@@ -223,7 +223,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		n.a.clock.Advance(24 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
-		held, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		held, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("awaiting_method"), held.Status, "nothing ends on a record that stops short of the decision")
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access stays")
@@ -234,7 +234,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		fleet = n.restart(t, fleet, true)
 		n.a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return pspFreshness(t, n.a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond, "the catch-up reads the gap")
+		eventually(t, func() bool { return pspFreshness(t, n.a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond, "the catch-up reads the gap")
 		catchUpsSettled(t, fleet)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, n.a, n.sub.ID, "canceled")

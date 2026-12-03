@@ -53,7 +53,7 @@ browser's key. Requests omit credentials; any origin may call.
 ## Buying
 
 The browser never reads the catalog: your server reads the products it sells
-(Go `Client.ListProducts`) and puts them, priced as a buyer sees them
+(Go `Catalog.ListProducts`) and puts them, priced as a buyer sees them
 (`billing.BuyerPrices`), in its own page.
 
 ```tsx
@@ -66,7 +66,7 @@ The browser never reads the catalog: your server reads the products it sells
 - A button creates the signed-in customer's checkout session and pays it in a dialog. On a registered merchant origin, it frames the session's `pay_url` with `<EmbeddedPayment>`. OpenRails can reuse an open checkout with the same lines.
 - `onPaid` receives the completed session, including its `invoice_id`. Grant access from your server's entitlement check or the `invoice.paid` event.
 - `<CheckoutPayment sessionId>` pays a session using the same form as `InvoicePayment`. Pass `session` to show the result of a prior read or creation.
-- `<InvoicePayment invoiceId>` pays an invoice your server created (`CreateInvoice`): saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay through Stripe. `onSettled` follows completion. `returnUrl` must be on one of your app's return origins. Pass `invoice` when your page already read it: the form shows at once instead of reading it again.
+- `<InvoicePayment invoiceId>` pays an invoice your server created (`Invoices.Create`): saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay through Stripe. `onSettled` follows completion. `returnUrl` must be on one of your app's return origins. Pass `invoice` when your page already read it: the form shows at once instead of reading it again.
 - A rail's next step comes from the bill or checkout's `payment.next_action`. It can be `redirect_to_url`
   (top window), `solana_pay` (a QR code or wallet link) or `authenticate` (the
   bank's challenge, in the page). In the EEA and UK a new card is kept only with

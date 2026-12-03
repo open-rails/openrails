@@ -137,7 +137,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, customer, 400, 600, 1000)
 	})
 	t.Run("OR-J24-S08/a-batch-job-that-loses-its-first-reply-posts-once", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		stream := newStream()
@@ -158,7 +158,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1_000_000)
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
 		require.NoError(t, err)
 		_, err = setMeterAndPrice(t.Context(), w.alpha, "tokens", billing.SetMeterParams{EventType: "chat", ValueProperty: "input_tokens", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
 			PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}}}, Currency: "USD"},
@@ -176,7 +176,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 
 	t.Run("OR-J24-S10/periods-and-rate-card-revisions-are-priced-apart", func(t *testing.T) {
 		w := newWorld(t)
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "graduated", DisplayName: "Graduated"})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "graduated", DisplayName: "Graduated"})
 		require.NoError(t, err)
 		ten := int64(10)
 		_, err = setMeterAndPrice(t.Context(), w.alpha, "graduated", billing.SetMeterParams{EventType: "graduated", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
@@ -199,8 +199,8 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, periods, 1000-16, 16, 1000)
 	})
 
-	t.Run("OR-J24-S11/a-day-posts-once-and-a-top-up-posts-nothing", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+	t.Run("OR-J24-S11/a-period-posts-once-at-its-end-and-a-top-up-posts-nothing", func(t *testing.T) {
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		stream := newStream()
@@ -218,27 +218,28 @@ func TestUsageStreamSyncs(t *testing.T) {
 		settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "b", 1))...)
 		balance(t, w.alpha, customer, 1200, 300, 1500)
 
-		// The day's usage posts once, after the day ends.
+		// The period's usage posts once, at its end.
 		fleet := startFleet(t, w)
 		postDays(t, fleet)
-		require.Empty(t, usageDeductions(t, w.alpha, customer), "the day has not ended")
+		require.Empty(t, usageDeductions(t, w.alpha, customer), "the period has not ended")
 		now := w.clock.Now().UTC()
-		day := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
+		_, end := monthOf(now)
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 1200, 0, 1200)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -300, deductions[0].Amount)
-		require.True(t, deductions[0].Usage.Through.After(day), "a posting takes everything the event store holds")
-		require.EqualValues(t, 300, deductions[0].Usage.Amount)
-		require.Equal(t, []billing.UsageReceiptLine{{MeterKey: "compute", Requests: 2, Quantity: 3, Amount: 300}}, periodless(t, now, deductions[0].Usage.Lines))
+		invoice := postedOn(t, w.alpha, deductions[0])
+		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's invoice: %s", invoice.Usage.PeriodEndsAt)
+		require.Equal(t, [2]any{int64(300), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
+		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, now, invoice))
 		postDays(t, fleet)
-		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted day posts nothing again")
+		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted period posts nothing again")
 	})
 
 	t.Run("OR-J24-S71/usage-past-the-balance-is-pending-and-posts-as-owed", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		// Gates decide on views that lag settled usage by a few syncs: usage
@@ -247,15 +248,21 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, customer, -500, 1500, 1000)
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.EqualValues(t, -500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
-		// The posting takes the balance and leaves the rest owed.
+		// The period's end posting takes the balance and leaves the rest owed,
+		// due on the period's invoice.
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 0, 0, 0)
 		require.EqualValues(t, 500, owed(t, w.alpha, customer))
 		deductions := usageDeductions(t, w.alpha, customer)
-		require.NotEmpty(t, deductions)
-		require.EqualValues(t, 1500, deductions[0].Usage.Amount, "one posting took it all")
+		require.Len(t, deductions, 2, "the lot's spend and the owed accrual")
+		// The owed leg's id adds its share (meter and period) to the posting's.
+		posting := func(id string) string { p, _, _ := strings.Cut(id, "/"); return p }
+		require.Equal(t, posting(deductions[0].SourceID), posting(deductions[1].SourceID), "one posting took it all")
+		require.ElementsMatch(t, []int64{-1000, 500}, []int64{deductions[0].Amount, deductions[1].Amount})
+		invoice := postedOn(t, w.alpha, deductions[0])
+		require.Equal(t, [3]any{int64(1500), billing.InvoiceOpen, int64(500)}, [3]any{invoice.Total, invoice.Status, invoice.Usage.AmountDue})
 	})
 
 	t.Run("OR-J24-S14/views-of-an-occasional-customer-reserve-nothing-and-show-what-settled", func(t *testing.T) {
@@ -313,7 +320,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		require.EqualValues(t, 2, again.Usage.ThroughN)
-		require.Equal(t, out.Stream.ExpiresAt, again.Stream.ExpiresAt, "a stream closes once")
+		sameInstant(t, out.Stream.ExpiresAt, again.Stream.ExpiresAt, "a stream closes once")
 	})
 
 	t.Run("OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before", func(t *testing.T) {
@@ -324,20 +331,20 @@ func TestUsageStreamSyncs(t *testing.T) {
 		// nothing else.
 		stream := newStream()
 		items := numbered(1, usageInput(customer, "fee-1", 1), usageInput(customer, "fee-2", 2))
-		out, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
+		out, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		require.Empty(t, out.Usage.Refused)
 		require.Empty(t, out.Views)
 		require.Empty(t, out.LimitSets)
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		again, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
+		again, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, again.Usage.ThroughN)
 		require.Empty(t, again.Usage.Refused, "a resend answers its receipt")
 		changed := items[1]
 		changed.Dimensions = map[string]int64{"units": 3}
-		out, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{items[0], changed}})
+		out, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{items[0], changed}})
 		require.NoError(t, err)
 		require.Len(t, out.Usage.Refused, 1)
 		require.Equal(t, billing.CodeIdempotencyKeyReused, refusedItem(t, out, 2).Error.Code)
@@ -391,7 +398,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		setCustomerTier(t, w, gold, "JPY", "gold")
 		stream := newStream()
 		items := numbered(1, usageInput(gold, "gold", 2))
-		_, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err, "the missing conversion leaves capture retryable")
 		balance(t, w.alpha, gold, 1000, 0, 1000)
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(plain, "plain", 1))...)
@@ -431,8 +438,8 @@ func TestUsageStreamSyncs(t *testing.T) {
 		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
 		customer, _ := fundedCustomer(t, w)
 		boundary := w.clock.Now().Truncate(time.Second).Add(time.Second + 500*time.Millisecond)
-		w.clock.Advance(boundary.Sub(w.clock.Now()))
-		_, err := w.alpha.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
+		w.clock.advanceTo(boundary)
+		_, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
 		require.NoError(t, err)
 		w.clock.Advance(2 * time.Second)
 		before, after := usageInput(customer, "before", 1), usageInput(customer, "after", 2)
@@ -454,12 +461,12 @@ func TestUsageStreamSyncs(t *testing.T) {
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer tx.Rollback(context.Background()) //nolint:errcheck
-		_, err = w.local.StartRunningChargeTx(t.Context(), tx, billing.StartRunningChargeParams{Reference: "host", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		_, err = withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
 		require.NoError(t, err)
 		// A sync holding the customer's usage for the first time takes no
 		// lock of the customer and so commits at once.
 		started := time.Now()
-		_, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
 		require.NoError(t, err)
 		require.Less(t, time.Since(started), time.Second)
 		require.NoError(t, tx.Commit(t.Context()))

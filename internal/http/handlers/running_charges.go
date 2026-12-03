@@ -27,7 +27,7 @@ func StartRunningCharge(r *httprequest.Request) {
 	}
 	charge, started, err := svc.StartRunningCharge(r.Request.Context(), params)
 	if err != nil {
-		writeMoneyError(r, err, "running charge start failed")
+		writeRefusal(r, err, "running charge start failed")
 		return
 	}
 	if started {
@@ -52,7 +52,7 @@ func StopRunningCharge(r *httprequest.Request) {
 	}
 	charge, err := svc.StopRunningCharge(r.Request.Context(), r.Param("reference"), params)
 	if err != nil {
-		writeMoneyError(r, err, "running charge stop failed")
+		writeRefusal(r, err, "running charge stop failed")
 		return
 	}
 	r.SuccessJSON(charge)
@@ -69,7 +69,7 @@ func GetRunningCharge(r *httprequest.Request) {
 	}
 	charge, err := svc.GetRunningCharge(r.Request.Context(), r.Param("reference"))
 	if err != nil {
-		writeMoneyError(r, err, "running charge read failed")
+		writeRefusal(r, err, "running charge read failed")
 		return
 	}
 	r.SuccessJSON(charge)
@@ -96,7 +96,7 @@ func ListRunningCharges(r *httprequest.Request) {
 	}
 	page, err := svc.ListRunningCharges(r.Request.Context(), params)
 	if err != nil {
-		writeMoneyError(r, err, "running charge list failed")
+		writeRefusal(r, err, "running charge list failed")
 		return
 	}
 	r.SuccessJSON(page)

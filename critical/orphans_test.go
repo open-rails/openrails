@@ -120,9 +120,9 @@ func TestOrphans(t *testing.T) {
 
 		// Mapping the plan places both and returns the import's record to
 		// its review queue.
-		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "silver", DisplayName: "Silver", Entitlements: []string{"member:silver"}})
+		product, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "silver", DisplayName: "Silver", Entitlements: []string{"member:silver"}})
 		require.NoError(t, err)
-		price, err := tw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-silver", PSP: "nmi", PlanID: "silver"})
+		price, err := invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-silver", PSP: "nmi", PlanID: "silver"})
 		require.NoError(t, err)
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		for _, who := range []billing.CustomerID{customerOf(tw.bob), customerOf(tw.alice)} {
@@ -174,15 +174,16 @@ func TestOrphans(t *testing.T) {
 		var paid uuid.UUID
 		require.NoError(t, tw.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{tw.schema, "payments"}.Sanitize()+" WHERE merchant_id = $1 AND transaction_id = $2",
 			tw.alpha.MerchantID().UUID(), charge).Scan(&paid), "the charge is recorded")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			got := disputePayment(t, tw.world, dispute)
 			return got != nil && *got == paid
 		}, 30*time.Second, 50*time.Millisecond, "the dispute attaches to its charge")
-		require.Eventually(t, func() bool {
-			read, err := tw.alpha.GetPayment(t.Context(), billing.PaymentID(paid))
+		eventually(t, func() bool {
+			read, err := tw.alpha.Payments().Get(t.Context(), billing.PaymentID(paid))
 			return err == nil && len(read.Refunds) == 1
 		}, 30*time.Second, 50*time.Millisecond, "its chargeback reverses the charge once")
-		require.Empty(t, tw.orphans(t))
+		// The placement clears the record after the replay commits.
+		eventually(t, func() bool { return len(tw.orphans(t)) == 0 }, 30*time.Second, 50*time.Millisecond, "the kept event clears once placed")
 		require.NotNil(t, tw.findings(t, "life.charge.unknown")[charge].ResolvedAt)
 	})
 
@@ -209,7 +210,7 @@ func TestOrphans(t *testing.T) {
 		require.Equal(t, billing.FindingStatus("reconcile_required"), f.Status, "within its race no person is asked")
 
 		// Its race over with the sale still unknown, a person is asked.
-		advanceTo(a.world, a.clock.Now().Add(61*time.Minute))
+		a.clock.Advance(61 * time.Minute)
 		settle(t, fleet, kindPlace)
 		f = causeFinding(t, a.alpha, "life.subscription.unknown")
 		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
@@ -218,7 +219,7 @@ func TestOrphans(t *testing.T) {
 		// The sale lands at last: the kept void applies to it.
 		status, body = ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, reservation, subscription, sale))
 		require.Equal(t, http.StatusOK, status, body)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return recoveryCount(t, a.world, "payments", "transaction_id = '"+payments.VoidTransactionID(sale[1:])+"'") == 1
 		}, 30*time.Second, 50*time.Millisecond, "the void reverses the sale")
 		sub := onlySubscription(t, a.alpha, customerOf(a.alice))
@@ -238,10 +239,10 @@ func TestOrphans(t *testing.T) {
 		// The key leaves Vault; a person asks to read the member anyway.
 		h.putPSP(t, false)
 		h.announce(t)
-		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
+		eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 		fleet := quietFleet(t, c.a.world)
 		traffic, scheduleReads := nmiTraffic(c.p.core), c.p.core.Reads()["v5:subscriptions/{id}"]
-		_, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alphaRemote, "CreateProviderRead", billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
 		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
 		f := causeFinding(t, c.a.alpha, "life.block.psp_credentials")
@@ -250,17 +251,17 @@ func TestOrphans(t *testing.T) {
 
 		// Nothing polls it: hours on, the billing pass's read retry scan and
 		// a wake read nothing.
-		advanceTo(c.a.world, c.a.clock.Now().Add(3*time.Hour))
+		c.a.clock.Advance(3 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Never(t, func() bool { return nmiTraffic(c.p.core) != traffic }, 2*time.Second, 100*time.Millisecond, "nothing reaches NMI")
+		holds(t, func() bool { return nmiTraffic(c.p.core) == traffic }, 2*time.Second, 100*time.Millisecond, "nothing reaches NMI")
 		require.Equal(t, 1, blockedReads(t, c.a.world, cause))
 		require.Empty(t, recoveryJobs(t, fleet), "no job waits to poll it")
 
 		// The key comes back: its release reads the member once.
 		h.putPSP(t, true)
 		h.announce(t)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return blockedReads(t, c.a.world, cause) == 0 && c.count(t, "psp_reads", "'requested' = ANY(reasons)") == 0
 		}, 30*time.Second, 50*time.Millisecond, "the release reads it")
 		require.Greater(t, c.p.core.Reads()["v5:subscriptions/{id}"], scheduleReads, "the read reached NMI")
@@ -338,16 +339,16 @@ func TestOrphansKept(t *testing.T) {
 		f := causeFinding(t, tw.alpha, "life.charge.unknown")
 
 		// Resolving it whole would throw the provider's report away.
-		_, err := tw.alphaRemote.ResolveFinding(t.Context(), f.ID, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "not ours"})
+		_, err := invoke[*billing.FindingResolution](t.Context(), tw.alphaRemote, "ResolveFinding", f.ID, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "not ours"})
 		_, code := refusalCode(t, err)
 		require.Equal(t, billing.CodeFindingNotActionable, code)
-		_, err = tw.alphaRemote.ResolveFinding(t.Context(), f.ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "event:dp_kept"})
+		_, err = invoke[*billing.FindingResolution](t.Context(), tw.alphaRemote, "ResolveFinding", f.ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "event:dp_kept"})
 		_, code = refusalCode(t, err)
 		require.Equal(t, billing.CodeInvalidParam, code, "a discard says why")
 		require.Equal(t, "life.charge.unknown", tw.orphan(t, "dp_kept").Type, "it is still kept")
 
 		// A person discards it, saying why: their name and reason stay on it.
-		_, err = tw.alphaRemote.ResolveFinding(t.Context(), f.ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "event:dp_kept", Notes: "a charge of another merchant"})
+		_, err = invoke[*billing.FindingResolution](t.Context(), tw.alphaRemote, "ResolveFinding", f.ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "event:dp_kept", Notes: "a charge of another merchant"})
 		require.NoError(t, err)
 		require.Empty(t, tw.orphans(t))
 		require.True(t, findingClosed(t, tw.alpha, f.ID))
@@ -376,7 +377,7 @@ func TestOrphansKept(t *testing.T) {
 		require.Equal(t, "catalog.price.unmapped", tw.orphan(t, sub).Type)
 
 		var archive bytes.Buffer
-		err := tw.alpha.ExportBillingArchive(t.Context(), &archive)
+		err := exportArchive(t.Context(), tw.alpha, &archive)
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
@@ -386,7 +387,7 @@ func TestOrphansKept(t *testing.T) {
 		tw.mapStripe(t, tw.stripeProduct(t, "gold", "member:gold"), "stripe-gold", "price_gold")
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Empty(t, tw.orphans(t))
-		if err := tw.alpha.ExportBillingArchive(t.Context(), &archive); errors.As(err, &refused) {
+		if err := exportArchive(t.Context(), tw.alpha, &archive); errors.As(err, &refused) {
 			require.NotEqual(t, "operator_finding_records", refused.Metadata["table"], "nothing kept refuses it")
 		}
 	})
@@ -486,7 +487,7 @@ func TestOrphanHandOffs(t *testing.T) {
 			tw.alpha.MerchantID().UUID(), imp.ID.UUID())
 		require.NoError(t, err)
 		deleted := make(chan error, 1)
-		go func() { deleted <- tw.api.DeletePSPImport(ctx, imp.ID) }()
+		go func() { deleted <- invokeErr(ctx, tw.api, "DeletePSPImport", imp.ID) }()
 		awaitLockWait(t, tw.world, "DeletePSPImport", nil)
 
 		// NMI reports the schedule meanwhile: its converge asks whether the
@@ -498,7 +499,7 @@ func TestOrphanHandOffs(t *testing.T) {
 				return
 			}
 			for _, j := range jobs.Jobs {
-				if jobWaits(j) {
+				if jobWaits(tw.fleet, j) {
 					_, _ = tw.fleet.JobRetry(ctx, j.ID)
 				}
 			}
@@ -535,7 +536,7 @@ func openRecord(t *testing.T, w *world, findingType, subject string) bool {
 // waits on a lock, calling nudge before each look.
 func awaitLockWait(t *testing.T, w *world, query string, nudge func()) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		if nudge != nil {
 			nudge()
 		}

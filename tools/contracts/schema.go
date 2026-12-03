@@ -1,0 +1,87 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/mod/semver"
+
+	"github.com/open-rails/openrails/internal/migrate"
+)
+
+// sqlcVetDB is the database sqlc vet prepares every query against.
+const sqlcVetDB = "openrails_sqlc_vet"
+
+// sqlcDB recreates sqlcVetDB on admin's server from this build's migrations,
+// never from a drifted volume, and prints its URL.
+func sqlcDB(ctx context.Context, admin string) error {
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	name := pgx.Identifier{sqlcVetDB}.Sanitize()
+	if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		return err
+	}
+	target, err := url.Parse(admin)
+	if err != nil {
+		return err
+	}
+	target.Path = "/" + sqlcVetDB
+	pool, err := pgxpool.New(ctx, target.String())
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := migrate.Apply(ctx, pool, migrate.Options{Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))}); err != nil {
+		return err
+	}
+	fmt.Println(target.String())
+	return nil
+}
+
+// released checks that from v1.0.0 every migration file the latest release
+// shipped is unchanged: a schema change is a new migration. Before it a
+// schema change edits 0001 and databases are rebuilt.
+func released(ctx context.Context) error {
+	const first = "v1.0.0"
+	out, err := exec.CommandContext(ctx, "git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/v*").Output()
+	if err != nil {
+		return fmt.Errorf("git ls-remote: %w", err)
+	}
+	latest := ""
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		tag := strings.TrimPrefix(line[strings.LastIndexByte(line, '\t')+1:], "refs/tags/")
+		if semver.Canonical(tag) == tag && semver.Prerelease(tag) == "" && semver.Compare(tag, latest) > 0 {
+			latest = tag
+		}
+	}
+	if semver.Compare(latest, first) < 0 {
+		fmt.Printf("No release from %s on; nothing to compare.\n", first)
+		return nil
+	}
+	if err := exec.CommandContext(ctx, "git", "fetch", "--quiet", "--no-tags", "--depth=1", "origin", "refs/tags/"+latest+":refs/tags/"+latest).Run(); err != nil {
+		return fmt.Errorf("fetch %s: %w", latest, err)
+	}
+	// Added files are new migrations; anything else touches a released one.
+	changed, err := exec.CommandContext(ctx, "git", "diff", "--name-only", "--diff-filter=a", latest, "HEAD", "--", migrations).Output()
+	if err != nil {
+		return err
+	}
+	if len(changed) > 0 {
+		return fmt.Errorf("released migrations are immutable; add a new migration. Changed since %s:\n%s", latest, changed)
+	}
+	fmt.Printf("The migrations released in %s are unchanged.\n", latest)
+	return nil
+}

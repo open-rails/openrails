@@ -57,7 +57,7 @@ perhaps still running. A caller sends a new key only after `no_effect`. An
 admission a crash leaves open stays `in_progress`: the key never refunds twice,
 and its holder starts over only deliberately.
 
-Before its first send a refund takes the charge's lock (`fenceSend`): its reservation must still be pending and no dispute may decide the charge (`PaymentDisputeDecides`), and it records `refund_sent_at` in that transaction. Booking a chargeback takes the same lock and releases every refund of the charge without that fence (`ReleaseUnsentRefundReservations`), so a queued or held refund (limited posture, a breaker trip, a staff approval) is never sent after a chargeback returned the money; its intent is superseded when it next runs. A refund already sent is left to its provider.
+Before its first send a refund takes the charge's lock (`fenceSend`): its reservation must still be pending and the charge's open or lost disputes must leave room for it: what they claim beyond their booked reversals (`PaymentUnbookedDisputeAmount`), with every refund and reversal, may not pass the charge, so a won or closed dispute holds nothing and a partial one holds only its part. It records `refund_sent_at` in that transaction. Booking a chargeback takes the same lock and releases every refund of the charge without that fence (`ReleaseUnsentRefundReservations`), so a queued or held refund (limited posture, a breaker trip, a staff approval) is never sent after a chargeback returned the money; its intent is superseded when it next runs. A refund already sent is left to its provider.
 
 - **Stripe** (`StripeRefundHandler`): the intent key is the Stripe `Idempotency-Key`; `Verify` pages the charge's refunds for it (`FindRefundByIdempotencyKey`). A refund it does not find is sent again with the same key only while Stripe still holds the key (`StripeReplaySafe`, counted from its first send, `refund_sent_at` on the handler's clock); after that it stays `unknown_needs_verify` with a `life.refund.unresolved` finding until its receipt is found or an operator resolves it (`Resolve`): a receipt must be a succeeded refund of the charge for the reserved amount (`GetRefund`) that OpenRails has not recorded and whose metadata names no other operation (`unclaimedRefund`), and a release needs Stripe to list no refund of the charge that OpenRails has not recorded (`ListChargeRefunds`). Only the live claim sends (`RequireClaim`). A refusal over the key (409 `idempotency_key_in_use`, `idempotency_error`) is ambiguous and read back by key, never released; any other 4xx is terminal, 429 retryable, 5xx ambiguous.
 - **NMI** (`NMIRefundHandler`): no request idempotency, so a second attempt never
@@ -126,7 +126,7 @@ money at a rail, so it is never refundable through OpenRails.
 
 ## Interfaces
 
-- Go: `Client.RefundPayment` (`billing.RefundPaymentParams`), `Client.GetPayment`, `Client.ListPayments`, `Client.ListDisputes`, `Client.GetDispute`, `Client.ListDisputePrograms`, `Client.RecordExternalPayment` (`billing.RecordExternalPaymentParams`). `billing.PaymentKind` is `charge`, `refund`, `chargeback` or `dispute_reversal`; a charge with reversals reads `refunded` or `partially_refunded` by their net, so a won dispute gives back what its chargeback took. Sentinels: `billing.ErrRefundUnsupported`, `billing.ErrRefundRailUnavailable`.
+- Go: `Payments.Refund` (`billing.RefundPaymentParams`), `Payments.Get`; HTTP: `GET /v1/admin/payments`, `GET /v1/admin/disputes`, `GET /v1/admin/disputes/{id}`, `GET /v1/metrics/dispute-programs`, `POST /v1/admin/payments` (`billing.RecordExternalPaymentParams`). `billing.PaymentKind` is `charge`, `refund`, `chargeback` or `dispute_reversal`; a charge with reversals reads `refunded` or `partially_refunded` by their net, so a won dispute gives back what its chargeback took. Sentinels: `billing.ErrRefundUnsupported`, `billing.ErrRefundRailUnavailable`.
 - HTTP: `POST /v1/admin/payments/{id}/refunds` and `POST /v1/admin/payments`
   (`merchant:customer:manage`); `GET /v1/admin/payments` and
   `GET /v1/admin/payments/{id}`, `GET /v1/admin/disputes` and
@@ -205,7 +205,7 @@ Refund and external-payment routes need `merchant:customer:manage`, reads
 Checks:
 - OR-J20-S04: another merchant's refund of the payment is `ErrNotFound` and moves
   nothing.
-- `RefundPayment` is `Level: LevelUpdate` in `internal/http/routes/payments.go`.
+- `Payments.Refund` is `Level: LevelUpdate` in `internal/http/routes/payments.go`.
 - OR-J21-S03: a receipt cannot be relinked to another customer or merchant.
 
 ### 5. Contracts match the code
@@ -214,7 +214,7 @@ in `api/go.txt` and `api/openapi.json`; `payments` and `provider_intents` are in
 `api/schema.txt`. The in-process client calls the same routes as the remote one.
 
 Checks:
-- `go run ./scripts/contracts` shows no removed line here.
+- `go -C tools run ./contracts` shows no removed line here.
 - A new reversal kind adds to the `reversal_kind` CHECK and `billing.PaymentKind`.
 
 ### 6. Data lifecycle
@@ -245,7 +245,7 @@ minute).
 Checks:
 - No customer route reaches `PaymentService.ReserveRefund` or
   `service.Service.RecordPayment`.
-- `RecordExternalPayment` refuses a `transaction_id` containing card data
+- `POST /v1/admin/payments` refuses a `transaction_id` containing card data
   (`cardguard.ContainsPAN`).
 
 ### 9. Destructive-action safeguards

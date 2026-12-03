@@ -16,14 +16,15 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchantbootstrap"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -36,11 +37,10 @@ import (
 type world struct {
 	pool   *pgxpool.Pool
 	schema string
-	clock  *clockwork.FakeClock
+	clock  *businessClock
 	engine *openrails.Engine
 	alpha  *openrails.Client
 	beta   *openrails.Client
-	local  *openrails.LocalClient
 	cfg    openrails.Config
 	deps   openrails.Deps
 	// posture is the declared merchants' write posture once the engine is
@@ -91,10 +91,15 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	pc, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
 	pc.MaxConns = 16
+	// Instants a scenario reads back compare in UTC, as the engine's do.
+	pc.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
+		return nil
+	}
 	pool, err := pgxpool.NewWithConfig(t.Context(), pc)
 	require.NoError(t, err)
 	require.NoError(t, pool.Ping(t.Context()))
-	w := &world{pool: pool, schema: criticalSchema(), clock: clockwork.NewFakeClockAt(time.Now().UTC()), posture: "readonly"}
+	w := &world{pool: pool, schema: criticalSchema(), clock: newBusinessClock(t), posture: "readonly"}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -125,8 +130,6 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	w.alpha, err = declaredMerchant(w.engine, "alpha")
 	require.NoError(t, err)
 	w.beta, err = declaredMerchant(w.engine, "beta")
-	require.NoError(t, err)
-	w.local, err = w.engine.LocalMerchant(w.alpha.MerchantID())
 	require.NoError(t, err)
 	if w.posture != "" {
 		// The fixture's merchants bill at once: rebills released, writes at
@@ -332,11 +335,28 @@ func setCfgMerchant(cfg *openrails.Config, slug string, m billing.MerchantDeclar
 	cfg.Merchants = append(cfg.Merchants, m)
 }
 
+// redeclare edits the host's declaration of slug and provisions it as the
+// engine's next start would: a declaration read from a file is the
+// configuration, and no route edits it. The load records the change and
+// queues its follow-up.
+func redeclare(t *testing.T, w *world, slug string, change func(*billing.MerchantDeclaration)) {
+	t.Helper()
+	m := cfgMerchant(w.cfg, slug)
+	change(&m)
+	setCfgMerchant(&w.cfg, slug, m)
+	graph := embedded.Graph(w.engine)
+	_, refused, err := merchantbootstrap.ProvisionMerchant(t.Context(), merchantbootstrap.ProvisionMerchantParams{
+		Config: graph.Config, Database: graph.Runtime.DB, Merchants: graph.Runtime.Merchants, Slug: slug, Merchant: m.MerchantDocument,
+	})
+	require.NoError(t, err)
+	require.Empty(t, refused, "the declaration serves whole")
+}
+
 // balance asserts a customer's USD balance: what it may spend, its usage
 // not yet posted (at provisional prices) and the ledger's balance.
 func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
 	t.Helper()
-	b, err := client.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Balance](t.Context(), client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency("USD"), b.Currency)

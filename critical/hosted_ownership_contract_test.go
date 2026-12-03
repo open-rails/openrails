@@ -27,7 +27,7 @@ func hostedCustomerAdmission(t *testing.T) {
 	customer := billing.CustomerID(uuid.MustParse(w.AliceID))
 	status, raw := w.request(t, http.MethodGet, "/v1/me/invoices", native.Value, nil)
 	require.Equal(t, http.StatusForbidden, status, string(raw))
-	_, err := w.alpha.GetCustomer(t.Context(), customer)
+	_, err := w.alpha.Customers().Get(t.Context(), customer)
 	require.ErrorIs(t, err, billing.ErrNotFound, "policy refuses before customer allocation")
 	var policy map[string]bool
 	w.command(t, map[string]string{"Op": "customer-policy", "ID": "allow"}, &policy)
@@ -36,7 +36,7 @@ func hostedCustomerAdmission(t *testing.T) {
 	w.command(t, map[string]string{"Op": "customer-policy", "ID": "deny"}, &policy)
 	status, raw = w.request(t, http.MethodGet, "/v1/me/invoices", native.Value, nil)
 	require.Equal(t, http.StatusForbidden, status, string(raw), "existing row does not bypass host policy")
-	_, err = w.alpha.GetCustomer(t.Context(), customer)
+	_, err = w.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err, "staff reads keep their own permission gate")
 	// Merchant-asserted identities keep ordinary merchant-specific access.
 	status, raw = w.request(t, http.MethodGet, "/v1/me/invoices", w.Merchants["alpha"].CustomerToken, nil)
@@ -60,7 +60,7 @@ func hostedCustomerAdmission(t *testing.T) {
 	status, raw = w.request(t, http.MethodGet, "/v1/admin/customers", token.AccessToken, nil)
 	require.Equal(t, http.StatusForbidden, status, string(raw), "host override cannot broaden canonical self scope")
 	w.command(t, map[string]string{"Op": "legacy-account-fact", "Merchant": "alpha", "Account": "alice"}, &policy)
-	events, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(billing.HostEventMandateRevoked)}})
+	events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventMandateRevoked)}})
 	require.NoError(t, err)
 	require.Len(t, events.Events, 1)
 	require.Equal(t, string(billing.HostEventMandateRevoked), events.Events[0].Type)

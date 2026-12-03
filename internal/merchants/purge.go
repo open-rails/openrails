@@ -11,13 +11,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
-	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // DestructiveRunKindMerchantPurge is the merchant purge's kind in the general
@@ -38,7 +38,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // below (each table has a STATIC generated count/purge query — no runtime SQL
 // assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
-	delivery.Table, "usage_deliveries",
+	"usage_deliveries",
 	"payment_attempts", "mandates",
 	"provider_intents",
 	"product_access", "consumptions", "disputes", "payments", "subscriptions",
@@ -66,8 +66,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	switch table {
 	case "eventlog_events":
 		return q.CountMerchantNotificationFacts(ctx, id)
-	case delivery.Table:
-		return db.MessageReceipts(q).CountScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.CountMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
@@ -109,8 +107,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 			return err
 		}
 		return q.PurgeMerchantNotificationFacts(ctx, id)
-	case delivery.Table:
-		return db.MessageReceipts(q).DeleteScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
@@ -560,8 +556,8 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 }
 
 // postUsage posts the merchant's usage and running charges the balances have
-// not taken, whose money the purge keeps, and answers the event store its
-// usage is deleted from.
+// not taken, whose money the purge keeps, issues each customer's draft usage
+// invoice, and answers the event store its usage is deleted from.
 func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*eventstore.Store, error) {
 	var store *eventstore.Store
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
@@ -577,7 +573,7 @@ func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*events
 		}
 		now := time.Now().UTC()
 		for _, r := range rows {
-			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, "purge"); err != nil {
+			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, true); err != nil {
 				return fmt.Errorf("post usage of customer %s: %w", r.CustomerID, err)
 			}
 		}

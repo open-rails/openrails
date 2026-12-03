@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -23,12 +23,12 @@ const (
 // GetAccountSettings returns the stored settings for (customer, currency), or the
 // implicit prepaid policy when none exists (never nil, never an error for a
 // missing row).
-func (s *MoneyService) GetAccountSettings(ctx context.Context, customer identity.CustomerID, currency string) (*models.MoneyAccount, error) {
+func (s *MoneyService) GetAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
 	return s.getAccountSettings(ctx, customer, currency)
 }
 
 // getAccountSettings is the currency-aware form.
-func (s *MoneyService) getAccountSettings(ctx context.Context, customer identity.CustomerID, currency string) (*models.MoneyAccount, error) {
+func (s *MoneyService) getAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -67,7 +67,7 @@ type AccountSettingsInput struct {
 
 // UpsertAccountSettings creates or updates the spend policy for (customer,
 // currency). Validates the billing mode.
-func (s *MoneyService) UpsertAccountSettings(ctx context.Context, customer identity.CustomerID, currency string, in AccountSettingsInput) (*models.MoneyAccount, error) {
+func (s *MoneyService) UpsertAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in AccountSettingsInput) (*models.MoneyAccount, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -91,7 +91,7 @@ func (s *MoneyService) UpsertAccountSettings(ctx context.Context, customer ident
 	return out, err
 }
 
-func (s *MoneyService) upsertAccountSettingsTx(ctx context.Context, customer identity.CustomerID, currency string, in AccountSettingsInput) (*models.MoneyAccount, error) {
+func (s *MoneyService) upsertAccountSettingsTx(ctx context.Context, customer billing.CustomerID, currency string, in AccountSettingsInput) (*models.MoneyAccount, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}

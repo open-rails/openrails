@@ -53,8 +53,7 @@ func (s *CollectionService) railSkipReason(price *models.Price, target railTarge
 	if !price.ProviderOwned && price.BillingIntervalMonths != nil && rail != models.RailStripe && rail != models.RailNMI {
 		return models.PSPRoutingSkipModeUnsupported
 	}
-	trial := price.TrialUnitAmount != nil || price.TrialDurationHours != nil
-	if !rails.CanSellNew(rail, subscription, trial) {
+	if !rails.CanSellNew(rail, subscription) {
 		return models.PSPRoutingSkipModeUnsupported
 	}
 	// A provider price sells only through its own provider, and only CCBill

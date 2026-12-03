@@ -207,7 +207,7 @@ func setGoldSpendLimits(t *testing.T, w *world) {
 
 func setCustomerTier(t *testing.T, w *world, customer billing.CustomerID, currency catalog.Currency, tier string) {
 	t.Helper()
-	_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: currency, TrustLevel: tier}}})
+	_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: currency, TrustLevel: tier}}})
 	require.NoError(t, err)
 }
 
@@ -258,7 +258,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		fund(t, a.alphaRemote, alice, "funded", 1000)
 
 		random := billing.UsageStreamID(uuid.New())
-		_, err := a.alphaRemote.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: random})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: random})
 		require.ErrorIs(t, err, billing.ErrInvalid)
 		status, raw := a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret, map[string]any{"stream_id": random.String()})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
@@ -267,7 +267,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// An id minted before the replay horizon names a stream that may be
 		// forgotten: its usage never posts again.
 		old := streamMintedAt(a.clock.Now().Add(-retention.UsageStreams))
-		_, err = a.alphaRemote.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: old, Usage: numbered(1, usageInput(alice, "forgotten", 1))})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: old, Usage: numbered(1, usageInput(alice, "forgotten", 1))})
 		requireCode(t, err, billing.CodeUsageStreamNotFound)
 		balance(t, a.alphaRemote, alice, 1000, 0, 1000)
 
@@ -329,7 +329,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// A price change reaches the gate with its next view; usage admitted
 		// before it and settled after is priced by the cards in force.
 		params.Metered.Pricing.PerUnit.UnitAmount = 300
-		_, err := w.alpha.CreatePrice(t.Context(), params)
+		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
 		admitted := usageInput(customer, "before-the-edit", 1)
 		admitted.AdmittedAt = ptr(w.clock.Now().Add(-time.Second))
@@ -339,31 +339,28 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.EqualValues(t, 700, lineOf(t, viewOf(t, out, customer), "balance").Remaining, "the view shows what the sync's own usage settled")
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
-	t.Run("OR-J24-S21/what-a-days-usage-leaves-owed-is-dated-on-its-day", func(t *testing.T) {
+	t.Run("OR-J24-S21/what-usage-leaves-owed-is-dated-before-its-periods-end", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
+		periodEnd := billDate(a.clock.Now())
 		oneUsage(t, a.alpha, usageInput(customer, "late-in-the-day", 3))
 		fleet := startFleet(t, a.world)
-		// The month's close posts it, before the usage-billing check: what it
-		// leaves owed is dated before its pricing period ended, so the bill
+		// Its period's end posts it, before the usage-billing check: what it
+		// leaves owed is dated at the period's last instant, so the invoice
 		// of that period bills it.
 		postUsageMonth(t, a.world, fleet)
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		require.EqualValues(t, 30_000_000, invoice.Total)
-		dayEnd := time.Date(2026, 9, 24, 23, 59, 59, 999_999_000, time.UTC)
-		require.True(t, dayEnd.Equal(owedAccruedAt(t, a.world, invoice.ID)), "dated at its day's end, not at its posting")
-		require.True(t, invoice.Usage.PeriodStartsAt.Before(dayEnd), "the invoice's period starts with the usage's: %s", invoice.Usage.PeriodStartsAt)
+		require.True(t, periodEnd.Add(-time.Microsecond).Equal(owedAccruedAt(t, a.world, invoice.ID)), "dated at its period's last instant, not at its posting")
+		require.True(t, invoice.Usage.PeriodEndsAt.Equal(periodEnd), "the invoice of that period: %s", invoice.Usage.PeriodEndsAt)
 	})
 
 	t.Run("OR-J24-S22/usage-after-a-credit-lot-lapses-never-draws-it", func(t *testing.T) {
-		w := newWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			w.clock.Advance(now.Truncate(24 * time.Hour).Add(36 * time.Hour).Sub(now))
-		})
+		w := newWorld(t, calendarMonths, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(12 * time.Hour)) })
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		expires := w.clock.Now().Add(time.Hour)
-		_, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
 		require.NoError(t, err)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "while-live", 2))...)
@@ -372,7 +369,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		b, err := w.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Zero(t, b.BalanceAmount, "the lot paid for the usage before it lapsed and expired with the rest")
 		require.EqualValues(t, 300, b.OwedAmount, "usage after the lapse is owed, never drawn from the lapsed lot")
@@ -514,7 +511,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.False(t, after.Allowed())
 		require.Equal(t, billing.DenyLimitReached, after.Refusal().DenyCode)
 		// The capture reports the admitted event type.
-		require.NoError(t, crossing.Capture(t.Context(), billing.CaptureUsage{Dimensions: map[string]int64{"units": 5}}))
+		require.NoError(t, crossing.Capture(t.Context(), &billing.CaptureUsage{Dimensions: map[string]int64{"units": 5}}))
 		gateFlush(t, g)
 		require.EqualValues(t, -3, customerLimit(t, w.alpha, customer, "quota").Remaining, "the crossing request settles in full")
 	})
@@ -544,7 +541,7 @@ func TestUsageStreamVersions(t *testing.T) {
 						params.Usage = append(params.Usage, workReport(c, fmt.Sprintf("use-%d-%d-%d", g, round, i), 1))
 					}
 					params.Usage = numbered(int64(round*len(customers))+1, params.Usage...)
-					if _, err := w.alpha.SyncUsage(t.Context(), params); err != nil {
+					if _, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", params); err != nil {
 						errs <- err
 						return
 					}
@@ -589,13 +586,13 @@ func TestUsageStreamVersions(t *testing.T) {
 			require.EqualValues(t, 1, tag.RowsAffected(), "the row is held")
 
 			started := time.Now()
-			_, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: usage})
+			_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: usage})
 			require.Less(t, time.Since(started), limits.SyncTimeout-time.Second, "the sync failed fast, before the commit guard")
 			var failure *billing.StatusError
 			require.ErrorAs(t, err, &failure)
 			require.Equal(t, http.StatusServiceUnavailable, failure.Status)
 			require.Equal(t, billing.CodeServiceUnavailable, failure.Code)
-			require.Equal(t, before, progress(), "the stream was not renewed or advanced")
+			same(t, before, progress(), "the stream was not renewed or advanced")
 		}
 
 		first := numbered(1, usageInput(customer, "behind-a-spend-lock", 1))
@@ -654,7 +651,7 @@ func TestUsageStreamVersions(t *testing.T) {
 			require.EqualValues(t, 10, customerLimit(t, w.alpha, customer, key).Used, "granted usage opens and counts in %s", key)
 		}
 		w.clock.Advance(2 * time.Hour)
-		page, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
+		page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), w.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.NotContains(t, limitKeys(page.Items), "quota", "a customer reads only the limits it is granted")
 		require.NotContains(t, limitKeys(page.Items), "ever")
@@ -676,7 +673,7 @@ func TestUsageStreamVersions(t *testing.T) {
 	t.Run("OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Wednesday).Add(250 * time.Millisecond)
-		advanceTo(w, start)
+		w.clock.advanceTo(start)
 		applyLimits(t, w.alpha, everyKindPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24*30)
@@ -702,38 +699,38 @@ func TestUsageStreamVersions(t *testing.T) {
 		} {
 			line := customerLimit(t, w.alpha, customer, key)
 			require.EqualValues(t, 10, line.Used, key)
-			require.Equal(t, want[0], line.WindowStartsAt, key)
-			require.Equal(t, want[1], line.ResetsAt, key)
+			same(t, want[0], line.WindowStartsAt, key)
+			same(t, want[1], line.ResetsAt, key)
 		}
 		period := customerLimit(t, w.alpha, customer, "period")
 		require.EqualValues(t, 10, period.Used)
 		require.False(t, period.WindowStartsAt.After(start))
 		require.True(t, period.ResetsAt.After(start))
-		require.Equal(t, map[string][]time.Time{"quota": {second}, "visit": {second}}, storedStarts(t, w, customer),
+		same(t, map[string][]time.Time{"quota": {second}, "visit": {second}}, storedStarts(t, w, customer),
 			"only the first-use windows store their start")
 
 		// A staff reset stores its start, and the next admission counts from it.
 		w.clock.Advance(time.Second)
 		resetAt := w.clock.Now().UTC().Truncate(time.Microsecond)
-		reset, err := w.alpha.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "week", SourceID: "restart-week", Reason: "support ticket"})
+		reset, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "week", SourceID: "restart-week", Reason: "support ticket"})
 		require.NoError(t, err)
-		require.Equal(t, ptr(resetAt), reset.WindowStartsAt)
-		require.Equal(t, ptr(monday.Add(week)), reset.ResetsAt)
+		same(t, ptr(resetAt), reset.WindowStartsAt)
+		same(t, ptr(monday.Add(week)), reset.ResetsAt)
 		require.Zero(t, reset.Used)
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "after-reset", 5))...)
 		require.EqualValues(t, 5, customerLimit(t, w.alpha, customer, "week").Used)
 		require.EqualValues(t, 15, customerLimit(t, w.alpha, customer, "month").Used)
 
 		// A first-use window's next tile stores its start; a session opens anew.
-		advanceTo(w, start.Add(time.Hour))
+		w.clock.advanceTo(start.Add(time.Hour))
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "next-hour", 3))...)
 		for _, key := range []string{"quota", "visit"} {
 			line := customerLimit(t, w.alpha, customer, key)
 			require.EqualValues(t, 3, line.Used, key)
-			require.Equal(t, ptr(second.Add(time.Hour)), line.WindowStartsAt, key)
-			require.Equal(t, ptr(second.Add(2*time.Hour)), line.ResetsAt, key)
+			same(t, ptr(second.Add(time.Hour)), line.WindowStartsAt, key)
+			same(t, ptr(second.Add(2*time.Hour)), line.ResetsAt, key)
 		}
-		require.Equal(t, map[string][]time.Time{
+		same(t, map[string][]time.Time{
 			"quota": {second, second.Add(time.Hour)},
 			"visit": {second, second.Add(time.Hour)},
 			"week":  {resetAt},
@@ -743,7 +740,7 @@ func TestUsageStreamVersions(t *testing.T) {
 	t.Run("OR-J24-S92/a-lapsed-grant-counts-usage-in-the-windows-its-access-reached-used-or-not", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Monday)
-		advanceTo(w, start)
+		w.clock.advanceTo(start)
 		applyLimits(t, w.alpha, lapsePlan)
 		soon, late := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		// Neither uses the plan in the hour it holds it.
@@ -753,7 +750,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// A minute after the grant ends, its week, rolling hour and lifetime
 		// still reach back to it: they count the use. It opens no first-use
 		// window or session.
-		advanceTo(w, start.Add(61*time.Minute))
+		w.clock.advanceTo(start.Add(61 * time.Minute))
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(soon, "a-minute-after", 30))...)
 		grantLimitProduct(t, w.alpha, soon, "plan", 24)
 		for key, used := range map[string]int64{"weekly": 30, "recent": 30, "ever": 30, "quota": 0, "visit": 0} {
@@ -763,7 +760,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Nil(t, customerLimit(t, w.alpha, soon, "visit").WindowStartsAt)
 
 		// Two hours after it ended, the rolling hour no longer does.
-		advanceTo(w, start.Add(3*time.Hour))
+		w.clock.advanceTo(start.Add(3 * time.Hour))
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(late, "hours-after", 30))...)
 		grantLimitProduct(t, w.alpha, late, "plan", 24)
 		for key, used := range map[string]int64{"weekly": 30, "recent": 0, "ever": 30, "quota": 0, "visit": 0} {
@@ -860,8 +857,7 @@ func TestUsageStreamVersions(t *testing.T) {
 func TestLimitArchive(t *testing.T) {
 	t.Run("OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
-		now := source.clock.Now().UTC()
-		advanceTo(source, time.Date(now.Year(), now.Month(), 15, 12, 0, 0, 0, time.UTC))
+		source.clock.advanceTo(dayOfMonth(source.clock.Now(), 15).Add(12 * time.Hour))
 		applyLimits(t, source.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -893,25 +889,25 @@ products:
 		require.Zero(t, customerLimit(t, source.alpha, customer, "monthly").Remaining)
 		source.clock.Advance(time.Second)
 		params := billing.ResetCustomerLimitParams{Limit: "monthly", SourceID: "monthly-reset", Reason: "support ticket"}
-		reset, err := source.alpha.ResetCustomerLimit(t.Context(), customer, params)
+		reset, err := invoke[*billing.CustomerLimit](t.Context(), source.alpha, "ResetCustomerLimit", customer, params)
 		require.NoError(t, err)
 		require.EqualValues(t, 100, reset.Remaining)
 		use("after-reset", 20)
 		ever, monthly := customerLimit(t, source.alpha, customer, "ever"), customerLimit(t, source.alpha, customer, "monthly")
 		require.EqualValues(t, 120, ever.Used)
 		require.EqualValues(t, 20, monthly.Used)
-		require.Equal(t, reset.WindowStartsAt, monthly.WindowStartsAt)
+		same(t, reset.WindowStartsAt, monthly.WindowStartsAt)
 
 		archive := archiveBytes(t, source.alpha)
 		restored, target := archiveTarget(t, source)
-		advanceTo(restored, source.clock.Now())
-		_, err = target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		restored.clock.advanceTo(source.clock.Now())
+		_, err = importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
-		require.Equal(t, ever, customerLimit(t, target, customer, "ever"))
-		require.Equal(t, monthly, customerLimit(t, target, customer, "monthly"))
+		same(t, ever, customerLimit(t, target, customer, "ever"))
+		same(t, monthly, customerLimit(t, target, customer, "monthly"))
 		restored.clock.Advance(time.Second)
-		retried, err := target.ResetCustomerLimit(t.Context(), customer, params)
+		retried, err := invoke[*billing.CustomerLimit](t.Context(), target, "ResetCustomerLimit", customer, params)
 		require.NoError(t, err)
-		require.Equal(t, monthly, *retried, "a restored reset key replays without resetting again")
+		same(t, monthly, *retried, "a restored reset key replays without resetting again")
 	})
 }

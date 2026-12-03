@@ -184,7 +184,7 @@ func (b *Book) Lot(ctx context.Context, id uuid.UUID) (gen.BillingCreditLot, err
 // at the posting's source under its own source_id, apart from the posting's
 // draws, which may draw the lot it makes. sourceID is the posting's own id,
 // the lot's once-only key: a replay finds the lot already given.
-func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string) (gen.BillingCreditLot, error) {
+func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, invoice *uuid.UUID) (gen.BillingCreditLot, error) {
 	coord.SourceID += "/given_back"
 	if err := coord.Validate(); err != nil {
 		return gen.BillingCreditLot{}, err
@@ -212,7 +212,7 @@ func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string
 		return lot, fmt.Errorf("balance: record the usage given back: %w", err)
 	}
 	id := lot.ID
-	if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Lot: &id, Amount: amount, Coord: coord}); err != nil {
+	if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Lot: &id, Amount: amount, Coord: coord, Invoice: invoice}); err != nil {
 		return lot, err
 	}
 	return lot, nil
@@ -304,13 +304,13 @@ func (b *Book) SettleRunningCharges(ctx context.Context, customer uuid.UUID, cur
 // settleUsage posts the customer's usage that occurred before cut and its
 // running charges through through (none when zero), drawing the lots live
 // just before cut; a cut not before now posts all the usage. The usage
-// poster bound to the transaction posts them in one receipt.
+// poster bound to the transaction posts them into the period's usage invoice.
 func (b *Book) settleUsage(ctx context.Context, customer uuid.UUID, currency string, cut, through time.Time) (bool, error) {
 	if !cut.Before(b.now()) {
 		cut = time.Time{}
 	}
 	if usage := db.UsageLedgerOf(b.q); usage != nil {
-		return usage.PostUsage(ctx, b.q, b.merchant, customer, currency, cut, through, b.now(), "credit")
+		return usage.PostUsage(ctx, b.q, b.merchant, customer, currency, cut, through, b.now(), false)
 	}
 	_, err := b.q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -331,7 +331,7 @@ func (b *Book) ExpireLapsed(ctx context.Context, customer uuid.UUID, currency st
 
 // ExpireLapsedBy is ExpireLapsed for the lots that lapsed by an instant. Each
 // lot first funds the customer's usage and what its running charges accrued
-// until it lapsed; then the usage since posts from the lots left.
+// until it lapsed; the usage since waits for its period's end.
 func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency string, by time.Time) (int64, error) {
 	if err := b.LockCustomer(ctx, customer); err != nil {
 		return 0, err
@@ -362,9 +362,6 @@ func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 			return expired, fmt.Errorf("balance: expire lot %s: %w", lot.ID, err)
 		}
 		expired += current.UnitsRemaining
-	}
-	if _, err := b.settleUsage(ctx, customer, currency, time.Time{}, time.Time{}); err != nil {
-		return expired, fmt.Errorf("balance: post usage after the expiries: %w", err)
 	}
 	return expired, nil
 }

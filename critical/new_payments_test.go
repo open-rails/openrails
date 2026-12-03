@@ -38,7 +38,7 @@ func nmiAccount(key, gateway string) billing.CreatePSPParams {
 
 func setNewPayments(t *testing.T, a *authorityWorld, psp billing.PSPID, on bool) {
 	t.Helper()
-	updated, err := a.alphaRemote.UpdatePSP(t.Context(), psp, billing.UpdatePSPParams{TakesNewPayments: ptr(on)})
+	updated, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp, billing.UpdatePSPParams{TakesNewPayments: ptr(on)})
 	require.NoError(t, err)
 	require.Equal(t, on, updated.TakesNewPayments)
 }
@@ -47,7 +47,7 @@ func setNewPayments(t *testing.T, a *authorityWorld, psp billing.PSPID, on bool)
 // was passed over.
 func routedTo(t *testing.T, a *authorityWorld, price billing.PriceID) (string, map[string]string) {
 	t.Helper()
-	preview, err := a.alphaRemote.PreviewPSPRouting(t.Context(), billing.PreviewPSPRoutingParams{PriceID: price})
+	preview, err := invoke[*billing.PSPRoutingPreview](t.Context(), a.alphaRemote, "PreviewPSPRouting", billing.PreviewPSPRoutingParams{PriceID: price})
 	require.NoError(t, err)
 	skips := map[string]string{}
 	for _, c := range preview.Candidates {
@@ -79,12 +79,12 @@ func paymentPage(t *testing.T, a *authorityWorld) map[string]bool {
 func TestTakesNewPayments(t *testing.T) {
 	t.Run("OR-J06-S21/new-checkouts-route-only-to-psps-that-take-new-payments", func(t *testing.T) {
 		a, _ := vaultNMIWorld(t)
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "routed-pass", DisplayName: "Routed pass"})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "routed-pass", DisplayName: "Routed pass"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 
-		primary, err := a.alphaRemote.CreatePSP(t.Context(), nmiAccount("primary", "critical-primary"))
+		primary, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("primary", "critical-primary"))
 		require.NoError(t, err)
 		require.False(t, primary.TakesNewPayments, "a newly added PSP starts off")
 		psp, skips := routedTo(t, a, price.ID)
@@ -96,7 +96,7 @@ func TestTakesNewPayments(t *testing.T) {
 		psp, _ = routedTo(t, a, price.ID)
 		require.Equal(t, "primary", psp)
 
-		backup, err := a.alphaRemote.CreatePSP(t.Context(), nmiAccount("backup", "critical-backup"))
+		backup, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("backup", "critical-backup"))
 		require.NoError(t, err)
 		require.False(t, backup.TakesNewPayments)
 		psp, _ = routedTo(t, a, price.ID)
@@ -107,11 +107,11 @@ func TestTakesNewPayments(t *testing.T) {
 		psp, _ = routedTo(t, a, price.ID)
 		require.Equal(t, "backup", psp)
 		require.Equal(t, map[string]bool{"primary": false, "backup": true}, paymentPage(t, a))
-		explicit, err := a.alphaRemote.PreviewPSPRouting(t.Context(), billing.PreviewPSPRoutingParams{PriceID: price.ID, PSP: "primary"})
+		explicit, err := invoke[*billing.PSPRoutingPreview](t.Context(), a.alphaRemote, "PreviewPSPRouting", billing.PreviewPSPRoutingParams{PriceID: price.ID, PSP: "primary"})
 		require.NoError(t, err)
 		require.Nil(t, explicit.PSP, "a PSP named outright still must take new payments")
 
-		listed, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		listed, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		on := map[string]bool{}
 		for _, p := range listed.Items {
@@ -123,7 +123,7 @@ func TestTakesNewPayments(t *testing.T) {
 	t.Run("OR-J06-S160/a-psp-keyed-like-its-rail-yields-the-rail-while-it-takes-no-new-payments", func(t *testing.T) {
 		a, journal := vaultNMIWorld(t)
 		price := oneTimePrice(t, a, "rail-keyed-pass", 10_000_000)
-		first, err := a.alphaRemote.CreatePSP(t.Context(), nmiAccount("nmi", "critical-first"))
+		first, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("nmi", "critical-first"))
 		require.NoError(t, err)
 		setNewPayments(t, a, first.ID, true)
 		psp, _ := routedTo(t, a, price)
@@ -131,13 +131,13 @@ func TestTakesNewPayments(t *testing.T) {
 
 		// The merchant moves new payments to a second gateway: the rail's
 		// selector passes over its namesake and picks among those that take them.
-		second, err := a.alphaRemote.CreatePSP(t.Context(), nmiAccount("second", "critical-second"))
+		second, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("second", "critical-second"))
 		require.NoError(t, err)
 		setNewPayments(t, a, first.ID, false)
 		setNewPayments(t, a, second.ID, true)
 		psp, skips := routedTo(t, a, price)
 		require.Equal(t, "second", psp, "skips: %v", skips)
-		explicit, err := a.alphaRemote.PreviewPSPRouting(t.Context(), billing.PreviewPSPRoutingParams{PriceID: price, PSP: "nmi"})
+		explicit, err := invoke[*billing.PSPRoutingPreview](t.Context(), a.alphaRemote, "PreviewPSPRouting", billing.PreviewPSPRoutingParams{PriceID: price, PSP: "nmi"})
 		require.NoError(t, err)
 		require.NotNil(t, explicit.PSP)
 		require.Equal(t, "second", *explicit.PSP, "naming the rail is naming the rail, not its namesake")

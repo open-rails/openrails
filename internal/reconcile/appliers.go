@@ -35,7 +35,7 @@ func (w *PGLocalWriter) now() time.Time {
 	if w.Now != nil {
 		return w.Now()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAction) (bool, error) {

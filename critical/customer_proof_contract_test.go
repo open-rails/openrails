@@ -78,7 +78,7 @@ func TestCustomerProofResolution(t *testing.T) {
 	t.Run("OR-J01-S12/existing-native-customer-proof-is-read-only", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		signedIn := func() bool {
 			t.Helper()
@@ -109,9 +109,9 @@ func TestCustomerProofResolution(t *testing.T) {
 		require.NoError(t, err)
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, missing)
 		require.ErrorIs(t, err, billing.ErrNotFound)
-		_, err = a.alpha.GetCustomer(t.Context(), other)
+		_, err = a.alpha.Customers().Get(t.Context(), other)
 		require.ErrorIs(t, err, billing.ErrNotFound, "proof resolution must not admit an absent customer")
-		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"customer.network_linked"}, Limit: 100})
+		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"customer.network_linked"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, events.Events, "proof resolution must not announce platform enrollment")
 		stale := authtest.StaleSession(t, a.auth, a.aliceToken)
@@ -123,7 +123,7 @@ func TestCustomerProofResolution(t *testing.T) {
 	t.Run("OR-J01-S13/customer-proof-preserves-issuer-tenant-and-credential-boundaries", func(t *testing.T) {
 		a := newAuthorityWorldWithAuth(t, personalAccessTokens)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		provider := a.auth.Authenticator()
 		verified, _ := authenticateCustomerProof(t, a.auth, provider, a.aliceToken, nil)
@@ -148,7 +148,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		}), nil)
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, bound)
 		require.ErrorIs(t, err, billing.ErrNotFound, "a bound credential must not fall back to the issuer's other merchant")
-		_, err = a.beta.GetCustomer(t.Context(), customer)
+		_, err = a.beta.Customers().Get(t.Context(), customer)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 
 		customers := pgx.Identifier{a.schema, "customers"}.Sanitize()
@@ -161,7 +161,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		requireProofCode(t, err, billing.CodeCustomerIssuerMismatch)
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+customers+" SET issuer=NULL WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
-		_, err = a.beta.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err = a.beta.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+merchants+" SET permission_group_id=id::text,tenant_id=$1 WHERE id=$2", uuid.New(), a.beta.MerchantID().UUID())
 		require.NoError(t, err)
@@ -186,7 +186,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		app, err := a.auth.UpsertRemoteApplication(t.Context(), iam.SystemIdentity(), a.alphaGroup, registration)
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
-		_, err = a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err = a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		now := time.Now()
 		assertion := signCustomerProof(t, a.signer, "JWT", map[string]any{"iss": app.Issuer, "sub": customer.String(), "aud": authtest.Issuer + iam.OAuthTokenPath, "iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "jti": uuid.NewString()})
@@ -255,7 +255,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		// credential store must not also cut this independent billing read.
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		zero, err := a.auth.NewVerifier([]string{authtest.Issuer}, verify.WithSkew(0))
 		require.NoError(t, err)
@@ -282,7 +282,7 @@ func TestCustomerProofResolution(t *testing.T) {
 				defer cancel()
 				done := make(chan error, 1)
 				go func() { _, err := a.engine.ResolveCustomer(ctx, provider, verified); done <- err }()
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					var blocked bool
 					err := a.pool.QueryRow(t.Context(), "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation=$1::regclass AND NOT granted)", table).Scan(&blocked)
 					require.NoError(t, err)
@@ -307,7 +307,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		defer cancel()
 		_, err = a.engine.ResolveCustomer(ctx, provider, verified)
 		require.ErrorIs(t, err, auth.ErrUnavailable)
-		_, err = a.alpha.GetCustomer(t.Context(), customer)
+		_, err = a.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err, "the billing customer remains when proof authority is unavailable")
 	})
 }

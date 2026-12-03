@@ -33,7 +33,9 @@ import (
 // invoice awaits the customer with a redirect_to_url next action. Stripe sends
 // them back to return_url. The session's completion (its webhook, or confirm
 // reading it) completes the invoice; its expiry or failed payment returns the
-// invoice to requires_payment_method. Closing the invoice expires the session.
+// invoice to requires_payment_method. A session that took another amount or
+// currency pays nothing: its money is recorded and held for a person's
+// refund (PageMismatchFinding). Closing the invoice expires the session.
 // One-time lines only: a recurring line needs a saved card.
 
 // InvoiceHosted pays on the hosted page of the PSP named (zero: the only one
@@ -173,12 +175,12 @@ func (s *CollectionService) payHosted(ctx context.Context, in InvoicePayInput, t
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	_, err = s.db.Gen(ctx).MergeCollectionRailState(ctx, gen.MergeCollectionRailStateParams{MerchantID: mid.UUID(), ID: attemptID, RailState: state, Now: s.now().UTC()})
+	_, err = s.db.Gen(ctx).MergeCollectionRailState(ctx, gen.MergeCollectionRailStateParams{MerchantID: mid.UUID(), ID: attemptID, RailState: state, Now: s.now()})
 	return InvoiceCharge{}, err
 }
 
 func (s *CollectionService) startHostedAttempt(ctx context.Context, d *db.DB, merchantID uuid.UUID, target payable, id uuid.UUID, kind string, option InvoiceOption, state []byte, ttl time.Duration) error {
-	now := s.now().UTC().Truncate(time.Microsecond)
+	now := s.now()
 	p, err := s.lockPayable(ctx, d, merchantID, target, now)
 	if err != nil {
 		return err
@@ -379,24 +381,26 @@ func (s *CollectionService) SettleInvoiceHosted(ctx context.Context, attemptID u
 	if !stripeCheckoutCollection(attempt) || railStateText(attempt.RailState, "checkout_session_id") != sessionID {
 		return fmt.Errorf("checkout session %s does not pay collection %s", sessionID, attemptID)
 	}
-	if attempt.Amount == nil || attempt.Currency == nil || !strings.EqualFold(*attempt.Currency, currency) {
-		return fmt.Errorf("checkout session %s currency %s is not the invoice's", sessionID, currency)
+	if attempt.Amount == nil || attempt.Currency == nil {
+		return fmt.Errorf("collection %s has no frozen total", attemptID)
 	}
 	minor, err := moneyutil.NativeToRailMinorExact(*attempt.Currency, *attempt.Amount)
 	if err != nil {
 		return err
-	}
-	if int64(minor) != amountMinor {
-		return fmt.Errorf("checkout session %s amount %d is not the invoice's %d", sessionID, amountMinor, minor)
 	}
 	transaction := strings.TrimSpace(paymentIntent)
 	if transaction == "" {
 		transaction = sessionID
 	}
 	payment := uuidutil.DerivedV7(uuidutil.TimeOf(attemptID), uuid.NameSpaceURL, "openrails:order-payment:"+attemptID.String()+":"+transaction)
+	// Stripe took the money whatever it took: other terms are recorded, never
+	// refused.
+	if !strings.EqualFold(*attempt.Currency, currency) || int64(minor) != amountMinor {
+		return s.holdMismatchedPage(ctx, attempt, payment, sessionID, paymentIntent, transaction, currency, amountMinor)
+	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := s.settleCollection(db.WithPSPID(ctx, pspOf(attempt)), s.db.NewWithPgxTx(tx), attempt, invoices.Charge{PaymentID: payment, OperationID: attemptID, PSPID: pspOf(attempt),
-			Rail: string(models.RailStripe), TransactionID: transaction, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: s.now().UTC(),
+			Rail: string(models.RailStripe), TransactionID: transaction, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: s.now(),
 			Metadata: map[string]any{"stripe_payment_intent_id": paymentIntent}})
 		return err
 	})
@@ -424,7 +428,7 @@ func (s *CollectionService) CloseInvoiceHosted(ctx context.Context, attemptID uu
 		d := s.db.NewWithPgxTx(tx)
 		// An expired page closes expired, as the expiry pass closes it.
 		if !failed {
-			if err := closeLapsed(ctx, d.Gen(ctx), attempt, s.now().UTC()); err != nil {
+			if err := closeLapsed(ctx, d.Gen(ctx), attempt, s.now()); err != nil {
 				return err
 			}
 		}

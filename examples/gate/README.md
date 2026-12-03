@@ -13,7 +13,7 @@ An API whose requests count toward usage limits, admitted in process by
   sent is lost if the process crashes, and never billed.
 
 ```sh
-openrails catalog apply catalog.yaml   # or Client.ApplyCatalog
+openrails catalog apply catalog.yaml   # or Catalog().Apply
 OPENRAILS_URL=https://… OPENRAILS_MERCHANT_ID=… OPENRAILS_API_KEY=… go run .
 curl -X POST -H "X-Customer-ID: $CUSTOMER" 'localhost:8080/v1/work?units=40'
 curl -H "X-Customer-ID: $CUSTOMER" localhost:8080/v1/limits
