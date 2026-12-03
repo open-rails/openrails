@@ -141,7 +141,7 @@ func waitRecovery(t *testing.T, h *heldWorld, fleet *river.Client[pgx.Tx], cond 
 		return
 	}
 	for _, job := range recoveryJobs(t, fleet) {
-		t.Logf("recovery job %d: %s, attempt %d, scheduled %s from now, errors %v, metadata %s", job.ID, job.State, job.Attempt, time.Until(job.ScheduledAt).Round(time.Second), job.Errors, job.Metadata)
+		t.Logf("recovery job %d: %s, attempt %d, scheduled %s from now, errors %v, metadata %s", job.ID, job.State, job.Attempt, job.ScheduledAt.Sub(riverNow(fleet)).Round(time.Second), job.Errors, job.Metadata)
 	}
 	logs := h.logs.text()
 	if len(logs) > 6000 {

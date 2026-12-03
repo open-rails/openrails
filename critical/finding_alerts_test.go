@@ -44,7 +44,7 @@ func TestFindingAlerts(t *testing.T) {
 		sweepAlerts(t, a.world, database)
 		eventually(t, func() bool {
 			job := emailDelivery(t, fleet)
-			return job != nil && job.State == rivertype.JobStateScheduled && job.ScheduledAt.After(time.Now().Add(30*time.Minute))
+			return job != nil && job.State == rivertype.JobStateScheduled && job.ScheduledAt.After(riverNow(fleet).Add(30*time.Minute))
 		}, 20*time.Second, 20*time.Millisecond, "email without a sender waits for one: neither canceled nor retried at once")
 		undeliverable := undeliverableChannels(t, a.world, "email")
 

@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,6 +55,23 @@ func eventually(t testing.TB, cond func() bool, waitFor, tick time.Duration, msg
 	t.Helper()
 	if !await(cond, waitFor, tick) {
 		require.Fail(t, fmt.Sprintf("condition unmet after %s", waitFor), msgAndArgs...)
+	}
+}
+
+// releaseDue makes every job fleet's River clock has reached workable now:
+// one scheduled, or waiting to retry, at or before riverNow(fleet). River's
+// scheduler would promote it only on a tick of its own.
+func releaseDue(t testing.TB, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateScheduled, rivertype.JobStateRetryable).First(500))
+	require.NoError(t, err)
+	now := riverNow(fleet)
+	for _, job := range jobs.Jobs {
+		if job.ScheduledAt.After(now) {
+			continue
+		}
+		_, err := fleet.JobRetry(t.Context(), job.ID)
+		require.NoError(t, err)
 	}
 }
 

@@ -671,7 +671,7 @@ func TestOneReadsRun(t *testing.T) {
 		// A run queued again, with no other waiting, sleeps as the PSP's job
 		// until a later row is due.
 		asleep, err := fleet.Insert(t.Context(), pspreads.Args{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), Again: true},
-			&river.InsertOpts{ScheduledAt: time.Now().Add(time.Hour)})
+			&river.InsertOpts{ScheduledAt: riverNow(fleet).Add(time.Hour)})
 		require.NoError(t, err)
 
 		// The book's run, queued after it, asks NMI for the schedule's record,

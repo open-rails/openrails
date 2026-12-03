@@ -471,7 +471,7 @@ func TestCustomerMessages(t *testing.T) {
 			waiting = jobs.Jobs
 			return err == nil && len(waiting) == 1 && len(mail.to(a.alice.Email)) == 10
 		}, 30*time.Second, 20*time.Millisecond, "the message past the cap waits, its job snoozed")
-		require.WithinDuration(t, time.Now(), waiting[0].ScheduledAt, messages.RateWindow, "until the next window")
+		require.WithinDuration(t, riverNow(fleet), waiting[0].ScheduledAt, messages.RateWindow, "until the next window")
 		require.Len(t, mail.to(a.alice.Email), 10)
 		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.customer.messages_rate_limited"})
 		require.NoError(t, err)
