@@ -25,7 +25,7 @@ func (q *Queries) CountMerchantKeptProviderFacts(ctx context.Context, merchantID
 const countMerchantRowsCheckoutSessionLines = `-- name: CountMerchantRowsCheckoutSessionLines :one
 SELECT count(*) FROM billing.checkout_session_lines l
 JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
-WHERE s.merchant_id = $1 AND s.invoice_id IS NULL
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
   )
@@ -213,7 +213,7 @@ func (q *Queries) PurgeMerchantKeptProviderFacts(ctx context.Context, merchantID
 const purgeMerchantRowsCheckoutSessionLines = `-- name: PurgeMerchantRowsCheckoutSessionLines :execrows
 DELETE FROM billing.checkout_session_lines l USING billing.checkout_sessions s
 WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
-  AND s.merchant_id = $1 AND s.invoice_id IS NULL
+  AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
   )
@@ -229,14 +229,14 @@ func (q *Queries) PurgeMerchantRowsCheckoutSessionLines(ctx context.Context, mer
 
 const purgeMerchantRowsCheckoutSessions = `-- name: PurgeMerchantRowsCheckoutSessions :execrows
 DELETE FROM billing.checkout_sessions s
-WHERE s.merchant_id = $1 AND s.invoice_id IS NULL
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
   )
 `
 
-// Payments, subscriptions, attempts and provider operations have already
-// been purged. Invoice history can still refer to a checkout in either direction.
+// Invoice history can refer to a checkout in either direction. A checkout
+// holding captured funds keeps the payment's existing retained-history guard.
 func (q *Queries) PurgeMerchantRowsCheckoutSessions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeMerchantRowsCheckoutSessions, merchantID)
 	if err != nil {

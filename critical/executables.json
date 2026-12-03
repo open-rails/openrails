@@ -4186,6 +4186,9 @@
     "OR-J32-S17": [
       "TestMerchantHost/OR-J32-S17/claims-hold-no-pooled-connection-and-an-unverified-email-takes-no-lock"
     ],
+    "OR-J32-S18": [
+      "TestMerchantHost/OR-J32-S18/late-checkout-funds-block-merchant-purge"
+    ],
     "OR-J07-S22": [
       "TestDirectoryAuthority/OR-J07-S22/a-retried-erasure-answers-the-waiting-one"
     ],

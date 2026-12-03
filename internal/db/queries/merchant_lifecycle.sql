@@ -24,7 +24,7 @@ SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR 
 -- The inventory counts only lines whose checkout will be deleted.
 SELECT count(*) FROM billing.checkout_session_lines l
 JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
-WHERE s.merchant_id = $1 AND s.invoice_id IS NULL
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
   );
@@ -32,16 +32,16 @@ WHERE s.merchant_id = $1 AND s.invoice_id IS NULL
 -- name: PurgeMerchantRowsCheckoutSessionLines :execrows
 DELETE FROM billing.checkout_session_lines l USING billing.checkout_sessions s
 WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
-  AND s.merchant_id = $1 AND s.invoice_id IS NULL
+  AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
   );
 
 -- name: PurgeMerchantRowsCheckoutSessions :execrows
--- Payments, subscriptions, attempts and provider operations have already
--- been purged. Invoice history can still refer to a checkout in either direction.
+-- Invoice history can refer to a checkout in either direction. A checkout
+-- holding captured funds keeps the payment's existing retained-history guard.
 DELETE FROM billing.checkout_sessions s
-WHERE s.merchant_id = $1 AND s.invoice_id IS NULL
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
   );

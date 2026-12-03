@@ -6533,6 +6533,11 @@
       "name": "A user's merchant claim holds no pooled connection while it runs: twelve users' claims at once on a six-connection pool all complete, and an unverified user's claims are refused for the email before any lock"
     },
     {
+      "id": "OR-J32-S18",
+      "journey": "J32",
+      "name": "Merchant purge rolls back when an expired checkout still holds a captured payment and a pending refund"
+    },
+    {
       "id": "OR-J07-S22",
       "journey": "J07",
       "name": "An application's retried EraseCustomer answers its waiting erasure: one erasure, the budget spent once"

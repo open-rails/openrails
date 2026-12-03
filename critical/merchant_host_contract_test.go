@@ -598,6 +598,69 @@ products:
 		require.Eventually(t, func() bool { return run() == "completed" && len(documents()) == 0 },
 			30*time.Second, 100*time.Millisecond, "the job queued with the purge deletes the merchant's Vault configuration")
 	})
+	t.Run("OR-J32-S18/late-checkout-funds-block-merchant-purge", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		require.NoError(t, err)
+		price := hostProduct(t, a.alpha, "late-checkout-purge")
+		merchant, customer, checkout := a.alpha.MerchantID().UUID(), uuid.New(), uuid.New()
+		payment, refund := uuid.New(), uuid.New()
+		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("customers")+" (merchant_id, id) VALUES ($1, $2)", merchant, customer)
+		require.NoError(t, err)
+		// A provider capture arrived after expiry and could not issue an invoice.
+		// The checkout and payment both record that the refund is still owed.
+		occurred := a.clock.Now()
+		_, err = a.pool.Exec(t.Context(), "WITH expired AS (INSERT INTO "+table("checkout_sessions")+`
+			(merchant_id, id, customer_id, origin, status, currency, total, payment_id, payment_status, expires_at, expired_at, attribution_source)
+			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, $5, 'succeeded', $6, $6, 'late-capture')
+			RETURNING merchant_id, id, customer_id, currency, total, payment_id
+			) INSERT INTO `+table("payments")+`
+			(merchant_id, id, customer_id, channel, rail, psp_id, transaction_id, amount, currency, occurred_at, checkout_session_id)
+			SELECT merchant_id, payment_id, customer_id, 'rail', 'stripe', $7, 'ch_late_checkout_purge', total, currency, $8, id FROM expired`,
+			merchant, checkout, customer, price.UnitAmount, payment, occurred.Add(-time.Hour), psp.ID.UUID(), occurred)
+		require.NoError(t, err)
+		inserted, err := a.pool.Exec(t.Context(), "INSERT INTO "+table("checkout_session_lines")+`
+			(merchant_id, checkout_session_id, "position", price_id, product_id, description, unit_amount, amount, ownership)
+			SELECT merchant_id, $2, 0, id, product_id, key, amount, amount, 'consumable'
+			FROM `+table("prices")+` WHERE merchant_id = $1 AND public_id = $3`, merchant, checkout, string(price.ID))
+		require.NoError(t, err)
+		require.EqualValues(t, 1, inserted.RowsAffected())
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("provider_intents")+`
+			(merchant_id, id, rail, intent_type, payment_id, idempotency_key, status, next_attempt_at, origin, psp_id)
+			VALUES ($1, $2, 'stripe', 'stripe_refund', $3, 'late-checkout-purge-refund', 'pending', $4, 'system', $5)`,
+			merchant, refund, payment, occurred.AddDate(1, 0, 0), psp.ID.UUID())
+		require.NoError(t, err)
+
+		enableLifecycleMaintenance(t, a)
+		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
+		purge := func(args ...string) *exec.Cmd {
+			return hostCLICommand(t, a.world, vault, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...)
+		}
+		raw, err := purge().Output()
+		require.NoError(t, err)
+		var inventory billing.MerchantPurgeInventory
+		require.NoError(t, json.Unmarshal(raw, &inventory))
+		require.Equal(t, 1, inventory.RowCounts["checkout_sessions"])
+		require.Zero(t, inventory.RowCounts["checkout_session_lines"])
+		raw, err = purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
+		require.Error(t, err, "%s", raw)
+		require.Contains(t, string(raw), "checkout_sessions_payment_id_fkey")
+
+		var merchantLive, checkoutIntact, refundPending bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), `
+			SELECT m.deleted_at IS NULL,
+			       s.status = 'expired' AND s.invoice_id IS NULL AND s.attribution_source = 'late-capture' AND p.amount = s.total,
+			       r.status = 'pending' AND EXISTS (SELECT 1 FROM `+table("checkout_session_lines")+` l WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id)
+			FROM `+table("merchants")+` m
+			JOIN `+table("checkout_sessions")+` s ON s.merchant_id = m.id
+			JOIN `+table("payments")+` p ON p.merchant_id = m.id AND p.checkout_session_id = s.id AND p.id = s.payment_id
+			JOIN `+table("provider_intents")+` r ON r.merchant_id = m.id AND r.payment_id = p.id
+			WHERE m.id = $1 AND s.id = $2 AND p.id = $3 AND r.id = $4`, merchant, checkout, payment, refund).Scan(&merchantLive, &checkoutIntact, &refundPending))
+		require.True(t, merchantLive, "the merchant is not tombstoned")
+		require.True(t, checkoutIntact, "the checkout and captured payment survive the rollback")
+		require.True(t, refundPending, "the pending refund and frozen line survive the rollback")
+	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		usageMeter(t, a.alpha, 100)
