@@ -51,9 +51,11 @@ type Notice struct {
 // NoticeKindOf is the kind of an incident notice in the inbox.
 const NoticeKindOf = "openrails.incident"
 
-// notice is an incident's notice as it stands: published, or withdrawn.
+// notice is an incident's notice as it stands: published, or withdrawn;
+// previous is its episode before's, withdrawn with a publication.
 type notice struct {
 	id        string
+	previous  string
 	withdrawn bool
 	sequence  int64
 	severity  string
@@ -91,14 +93,14 @@ func Deliver(ctx context.Context, d *db.DB, audience Audience, consoleURL string
 		}
 		// Read it again under its notice's lock: what was read before may
 		// be older than a delivery that took the lock first.
-		key := noticeKey(row)
+		key := noticeKey(row, args.Episode)
 		if err := q.LockNotice(ctx, "openrails.incident_notice:"+key); err != nil {
 			return err
 		}
 		if row, err = get(); err != nil {
 			return err
 		}
-		n, err = read(ctx, q, row, key, consoleURL)
+		n, err = read(ctx, q, row, args.Episode, key, consoleURL)
 		return err
 	})
 	if err != nil || !found {
@@ -119,6 +121,10 @@ func Deliver(ctx context.Context, d *db.DB, audience Audience, consoleURL string
 			c.Kind, c.Data, c.CreatedAt, c.Severity = NoticeKindOf, data, n.createdAt, n.severity
 		}
 		changes = append(changes, c)
+		if n.previous != "" {
+			// The episode before may have closed where no job could tell.
+			changes = append(changes, Notice{Recipient: op, ID: n.previous, Sequence: n.sequence, Withdrawn: true})
+		}
 	}
 	if err := inbox.Send(ctx, changes); errors.Is(err, ErrRefused) {
 		return river.JobCancel(err)
@@ -127,9 +133,9 @@ func Deliver(ctx context.Context, d *db.DB, audience Audience, consoleURL string
 	}
 }
 
-// noticeKey is the inbox id of row's notice: one per incident and episode,
-// or for a grouped type one per type and PSP.
-func noticeKey(row gen.BillingIncident) string {
+// noticeKey is the inbox id of row's notice in episode: one per incident and
+// episode, or for a grouped type one per type and PSP.
+func noticeKey(row gen.BillingIncident, episode int32) string {
 	if t, _ := Lookup(row.Type); t.Grouped {
 		psp := "none"
 		if row.PspID != nil {
@@ -137,11 +143,12 @@ func noticeKey(row gen.BillingIncident) string {
 		}
 		return "incidents:" + row.Type + ":" + psp
 	}
-	return NoticeID(row.ID, row.Episode)
+	return NoticeID(row.ID, episode)
 }
 
-// read is row's notice, read under its lock with the clock that orders it.
-func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, key, consoleURL string) (notice, error) {
+// read is row's notice in episode, read under its lock with the clock that
+// orders it: an episode that is over is withdrawn.
+func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode int32, key, consoleURL string) (notice, error) {
 	t, _ := Lookup(row.Type)
 	at, err := q.NoticeClock(ctx)
 	if err != nil {
@@ -155,7 +162,10 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, key, con
 		n.data["psp_id"] = billing.PSPID(*row.PspID).String()
 	}
 	if !t.Grouped {
-		n.withdrawn = !told(row)
+		n.withdrawn = !told(row) || row.Episode != episode
+		if !n.withdrawn && episode > 1 {
+			n.previous = NoticeID(row.ID, episode-1)
+		}
 		return n, nil
 	}
 	group, err := q.IncidentGroup(ctx, gen.IncidentGroupParams{Type: row.Type, MerchantID: row.MerchantID, PspID: row.PspID})

@@ -510,9 +510,7 @@ type BillingIncident struct {
 	// What to do about it, in the raiser's words.
 	Action *string
 	// The latest evidence: provider, local, remote, intent, resolution; never a person's details or card data.
-	Evidence []byte
-	// Items stored; a new item past the cap is not stored and counts in items_dropped.
-	ItemCount    int32
+	Evidence     []byte
 	ItemsDropped int64
 	OpenedAt     time.Time
 	LastSeenAt   time.Time

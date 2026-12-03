@@ -3148,7 +3148,6 @@ CREATE TABLE billing.incidents (
     episode integer NOT NULL DEFAULT 1 CHECK (episode >= 1),
     action text CHECK (action <> ''),
     evidence jsonb CHECK (jsonb_typeof(evidence) = 'object' AND octet_length(evidence::text) <= 65536),
-    item_count integer NOT NULL DEFAULT 0 CHECK (item_count >= 0),
     items_dropped bigint NOT NULL DEFAULT 0 CHECK (items_dropped >= 0),
     opened_at timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz NOT NULL DEFAULT now(),
@@ -3191,7 +3190,6 @@ COMMENT ON COLUMN billing.incidents.state IS 'open; resolved (its cause cleared,
 COMMENT ON COLUMN billing.incidents.needs_person IS 'Whether the episode waits on a person; false while OpenRails repairs it. Only an open episode that needs a person is told (a notice); a closed one keeps its last value.';
 COMMENT ON COLUMN billing.incidents.action IS 'What to do about it, in the raiser''s words.';
 COMMENT ON COLUMN billing.incidents.evidence IS 'The latest evidence: provider, local, remote, intent, resolution; never a person''s details or card data.';
-COMMENT ON COLUMN billing.incidents.item_count IS 'Items stored; a new item past the cap is not stored and counts in items_dropped.';
 COMMENT ON COLUMN billing.incidents.resolved_by IS 'Who resolved or dismissed it; NULL when OpenRails did.';
 COMMENT ON COLUMN billing.incidents.reason IS 'Why a person resolved or dismissed it; a failed approval''s error.';
 COMMENT ON COLUMN billing.incidents.snoozed_until IS 'Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.';

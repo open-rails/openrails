@@ -160,7 +160,7 @@ var IncidentActionRoutes = map[string][]string{
 // executeIncidentAction dispatches one approved recommendation. The returned
 // map documents every completed effect (recorded under evidence.resolution on
 // success, appended to notes on partial failure).
-func executeIncidentAction(r *httprequest.Request, incident gen.BillingIncident, action string, params map[string]any, notes string) (map[string]any, error) {
+func executeIncidentAction(r *httprequest.Request, incident gen.BillingIncident, item, action string, params map[string]any, notes string) (map[string]any, error) {
 	result := map[string]any{"action": action}
 	switch action {
 	case recommend.ActionAckResume:
@@ -170,7 +170,7 @@ func executeIncidentAction(r *httprequest.Request, incident gen.BillingIncident,
 	case recommend.ActionRevokeProductAccess:
 		return result, executeRevokeProductAccess(r, params, result)
 	case recommend.ActionGrantProduct:
-		return result, executeGrantProduct(r, incident, params, result)
+		return result, executeGrantProduct(r, incident, item, params, result)
 	case recommend.ActionCancelAndRefund:
 		return result, executeCancelAndRefund(r, incident, params, notes, result)
 	case recommend.ActionCancelDuplicate:
@@ -218,7 +218,7 @@ func executeRevokeProductAccess(r *httprequest.Request, params map[string]any, r
 
 // executeGrantProduct grants the product free (makes freeloader access
 // legitimate), once per incident.
-func executeGrantProduct(r *httprequest.Request, incident gen.BillingIncident, params map[string]any, result map[string]any) error {
+func executeGrantProduct(r *httprequest.Request, incident gen.BillingIncident, item string, params map[string]any, result map[string]any) error {
 	svc := productAccessService(r)
 	if svc == nil {
 		return errors.New("product access service unavailable")
@@ -236,7 +236,7 @@ func executeGrantProduct(r *httprequest.Request, incident gen.BillingIncident, p
 	if !ok {
 		return errors.New("missing admin identity")
 	}
-	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: "incident:" + incident.ID.String()}
+	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: fmt.Sprintf("incident:%s:%d:%s", incident.ID, incident.Episode, item)}
 	if reason := paramString(params, "reason"); reason != "" {
 		grant.Note = &reason
 		result["reason"] = reason
