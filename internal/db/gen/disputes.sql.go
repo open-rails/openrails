@@ -1088,6 +1088,29 @@ func (q *Queries) PaymentDisputeDecides(ctx context.Context, arg PaymentDisputeD
 	return column_1, err
 }
 
+const paymentUnbookedDisputeAmount = `-- name: PaymentUnbookedDisputeAmount :one
+SELECT COALESCE(SUM(COALESCE(amount, $1::bigint)), 0)::bigint
+FROM billing.disputes
+WHERE merchant_id = $2::uuid AND payment_id = $3::uuid
+  AND kind <> 'fraud_warning' AND status IN ('open', 'lost') AND reversal_payment_id IS NULL
+`
+
+type PaymentUnbookedDisputeAmountParams struct {
+	ChargeAmount int64
+	MerchantID   uuid.UUID
+	PaymentID    uuid.UUID
+}
+
+// What the charge's disputes that still decide it (open, or lost) claim and
+// no booked reversal of theirs returned yet; an amount a case does not state
+// is the whole charge. A fraud warning is no dispute.
+func (q *Queries) PaymentUnbookedDisputeAmount(ctx context.Context, arg PaymentUnbookedDisputeAmountParams) (int64, error) {
+	row := q.db.QueryRow(ctx, paymentUnbookedDisputeAmount, arg.ChargeAmount, arg.MerchantID, arg.PaymentID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const updateDispute = `-- name: UpdateDispute :one
 UPDATE billing.disputes SET
     kind = $1::text,
