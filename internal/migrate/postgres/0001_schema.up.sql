@@ -1528,7 +1528,7 @@ CREATE TABLE billing.psp_reads (
     merchant_id uuid NOT NULL,
     subscription_id uuid NOT NULL,
     psp_id uuid NOT NULL,
-    reason text NOT NULL CHECK (reason IN ('import', 'resolve_schedule', 'requested', 'roster', 'unverified')),
+    reasons text[] NOT NULL CHECK (reasons <> '{}' AND reasons <@ ARRAY['import', 'resolve_schedule', 'requested', 'roster', 'unverified']),
     due_at timestamptz NOT NULL,
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_read_at timestamptz,
@@ -1536,15 +1536,16 @@ CREATE TABLE billing.psp_reads (
     blocked_by text CHECK (blocked_by <> ''),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, subscription_id, reason),
+    PRIMARY KEY (merchant_id, subscription_id),
     CONSTRAINT psp_reads_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT psp_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
 );
-COMMENT ON TABLE billing.psp_reads IS 'Subscriptions queued for a read of their PSP (after an import or roster pull, to resolve a schedule, on request, or while unverified); one job per PSP reads them and removes resolved work.';
-COMMENT ON COLUMN billing.psp_reads.due_at IS 'When the row is next read: at once, or after a failed read''s backoff.';
+COMMENT ON TABLE billing.psp_reads IS 'Subscriptions queued for a read of their PSP, one row each (after an import or roster pull, to resolve a schedule, on request, or while unverified); one job per PSP reads them and removes what a read settled.';
+COMMENT ON COLUMN billing.psp_reads.reasons IS 'Why it waits, a set: a read answers them together, and one whose condition still holds (unverified) stays.';
+COMMENT ON COLUMN billing.psp_reads.due_at IS 'When the row is next read: the earliest any reason asked, or after a failed read''s backoff.';
 COMMENT ON COLUMN billing.psp_reads.attempts IS 'Reads made while the row was queued. A failed read backs off.';
 COMMENT ON COLUMN billing.psp_reads.blocked_by IS 'The cause the read waits on (blocks.Cause: psp.credentials:<psp>): it is not read, and nothing polls it, until the cause''s release.';
-CREATE INDEX psp_reads_verification_due_idx ON billing.psp_reads (due_at, merchant_id, psp_id) WHERE reason = 'unverified' AND blocked_by IS NULL;
+CREATE INDEX psp_reads_verification_due_idx ON billing.psp_reads (due_at, merchant_id, psp_id) WHERE 'unverified' = ANY(reasons) AND blocked_by IS NULL;
 CREATE INDEX psp_reads_due_idx ON billing.psp_reads (merchant_id, psp_id, due_at, subscription_id);
 CREATE INDEX psp_reads_blocked_by_idx ON billing.psp_reads (merchant_id, blocked_by) WHERE blocked_by IS NOT NULL;
 

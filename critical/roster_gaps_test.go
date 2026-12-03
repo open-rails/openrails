@@ -50,7 +50,7 @@ func TestRosterGaps(t *testing.T) {
 		// The drained queue walks NMI's roster: a gap on a held vault lands
 		// and is read before the history; the other converges and waits.
 		for deadline := time.Now().Add(3 * time.Minute); c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", gap) == 0 ||
-			c.count(t, "psp_reads", "reason <> 'unverified'") > 0; {
+			c.count(t, "psp_reads", "reasons <> '{unverified}'") > 0; {
 			require.True(t, time.Now().Before(deadline), "the schedule the book lacks lands and is read")
 			settle(t, fleet, "openrails.psp_reads", "openrails.subscription_converge", "openrails.psp_history", "openrails.customer_converge")
 		}
@@ -113,7 +113,7 @@ func TestRosterGaps(t *testing.T) {
 		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Customers: []billing.CustomerID{held.customer}})
 		require.NoError(t, err)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reason <> 'unverified'") == 0 }, time.Minute, 100*time.Millisecond, "the Read now is read")
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, time.Minute, 100*time.Millisecond, "the Read now is read")
 		readsDrained(t, c, fleet)
 		require.Equal(t, 1, walks(), "a later drain walks nothing")
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", gap))
@@ -178,7 +178,7 @@ func TestRosterGaps(t *testing.T) {
 func readsDrained(t *testing.T, c *claimWorld, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	require.Eventually(t, func() bool {
-		if c.count(t, "psp_reads", "reason <> 'unverified'") > 0 {
+		if c.count(t, "psp_reads", "reasons <> '{unverified}'") > 0 {
 			return false
 		}
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").

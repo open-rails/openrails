@@ -32,9 +32,10 @@ import (
 )
 
 // What OpenRails must read of a subscription at its PSP waits in psp_reads,
-// never read inline: one job per PSP reads the due rows, oldest first, in
-// its rail's batches (PSPReader), paced per account. Whatever the rail, the
-// read settles through the same writers and decider.
+// never read inline: one row per subscription, the reasons it was queued for
+// a set. One job per PSP reads the due rows, oldest first, in its rail's
+// batches (PSPReader), paced per account. Whatever the rail, the read
+// settles through the same writers and decider.
 
 // PSPReadImport is a subscription an import landed: what its source did not
 // know (price, start, end) and its history (charges, declines, refunds,
@@ -650,7 +651,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		failed.Add("import reads", err)
 	}
 	// A full read answers each of its rows' reasons; a decision read only
-	// their verifications, an import's or a person's read waiting for its own.
+	// their verifications, a reason queued meanwhile waiting for its own.
 	full := mode == readFull
 	var done, inconclusive []uuid.UUID
 	for _, row := range due {
@@ -689,11 +690,11 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := v.DB.NewWithPgxTx(tx)
 			q := txdb.Gen(ctx)
-			if err := q.CompleteOtherPSPReads(ctx, gen.CompleteOtherPSPReadsParams{MerchantID: mid.UUID(), Ids: done, FullRead: full}); err != nil {
+			if err := q.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: done, FullRead: full}); err != nil {
 				return err
 			}
-			// A row still unverified keeps its verification, its age kept:
-			// read again in an hour.
+			// A row still unverified keeps its verification: read again in
+			// an hour.
 			if len(inconclusive) > 0 {
 				if _, err := subscriptionlog.Write(ctx, q, mid.UUID(), inconclusive, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 					return q.MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: inconclusive, ReadAt: now})

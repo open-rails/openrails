@@ -148,7 +148,7 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 	require.Eventually(t, func() bool {
 		for _, m := range ms {
 			if c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 ||
-				c.count(t, "psp_reads", "reason <> 'unverified' AND subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", m.schedule) > 0 {
+				c.count(t, "psp_reads", "reasons <> '{unverified}' AND subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", m.schedule) > 0 {
 				return false
 			}
 		}
@@ -252,7 +252,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "awaiting_read", c.scheduleRecord(t, live.schedule).State)
 		require.Equal(t, "landed", c.record(t, "grant", "comp-1").State)
 		require.Equal(t, 1, c.count(t, "product_access", "customer_id = $2 AND revoked_at IS NULL", comped.UUID()), "the comp grants its product")
-		require.Equal(t, 2, c.count(t, "psp_reads", "reason = 'import'"), "what the book created is read from NMI")
+		require.Equal(t, 2, c.count(t, "psp_reads", "'import' = ANY(reasons)"), "what the book created is read from NMI")
 		c.noMoney(t)
 	})
 
@@ -432,8 +432,8 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "user", e.CancelType)
 		require.Equal(t, "found another site", *e.Feedback)
 		require.Equal(t, string(billing.PSPImportAwaitingSchedule), c.record(t, "subscription", "sub-live").State)
-		require.Equal(t, 2, c.count(t, "psp_reads", "reason = 'resolve_schedule'"), "a read of NMI is to find each schedule")
-		require.Zero(t, c.count(t, "psp_reads", "reason = 'import'"), "nothing to read by id yet")
+		require.Equal(t, 2, c.count(t, "psp_reads", "'resolve_schedule' = ANY(reasons)"), "a read of NMI is to find each schedule")
+		require.Zero(t, c.count(t, "psp_reads", "'import' = ANY(reasons)"), "nothing to read by id yet")
 		c.noMoney(t)
 
 		// A caller cannot rebind a pending charge-only record by supplying
@@ -452,7 +452,7 @@ func TestImportBook(t *testing.T) {
 		require.ElementsMatch(t, []string{"sub-live", "sub-left"}, res.Skipped)
 		customers := []uuid.UUID{live.customer.UUID(), left.customer.UUID()}
 		require.Equal(t, 2, c.count(t, "subscriptions", "customer_id = ANY($2)", customers), "no duplicate")
-		require.Equal(t, 2, c.count(t, "psp_reads", "reason = 'resolve_schedule'"))
+		require.Equal(t, 2, c.count(t, "psp_reads", "'resolve_schedule' = ANY(reasons)"))
 
 		// A read finds each schedule from the charge, as NMI names it, and
 		// reads it: the subscription takes it, and nothing else of it changes.
@@ -865,7 +865,7 @@ func TestImportBook(t *testing.T) {
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{byCharge("sub-ann", ann.customer, annCharge.TransactionID),
 			byCharge("sub-dee", dee.customer, deeCharge.TransactionID), byCharge("sub-cal", cal.customer, calCharge.TransactionID), byCharge("sub-bea", bea, "8000000001")}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		require.Equal(t, 4, c.count(t, "psp_reads", "reason = 'resolve_schedule'"))
+		require.Equal(t, 4, c.count(t, "psp_reads", "'resolve_schedule' = ANY(reasons)"))
 
 		// The PSP's read job ties Ann's charge to the one schedule on her
 		// vault and Dee's to the one of two that billed it, and the read each
@@ -1009,7 +1009,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'import.subscription.conflict' AND cause_key = 'live_at_provider'"), "an operator is told")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the conflicts' reads settle")
 		for _, held := range members {
 			require.Equal(t, "unverified", c.stored(t, held).Status, "the book's end cancels nothing")
@@ -1044,7 +1044,7 @@ func TestImportBook(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "Ann's first read finishes")
 		require.Equal(t, "unverified", c.stored(t, ann).Status, "NMI states no paid period")
 		require.Nil(t, c.stored(t, ann).PeriodEnd, "there was no sale")
@@ -1062,7 +1062,7 @@ func TestImportBook(t *testing.T) {
 		require.NoError(t, err, "request the schedule's next charge")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the next charge is read")
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's next charge is recorded")
 		require.NotEqual(t, "canceled", c.stored(t, ann).Status, "NMI's charge renews her")
@@ -1126,7 +1126,7 @@ func TestImportBook(t *testing.T) {
 		c.accessUntil(t, bea, end)
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reason <> 'unverified'") == 0 }, 3*time.Minute, 100*time.Millisecond, "the queued reads finish")
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, 3*time.Minute, 100*time.Millisecond, "the queued reads finish")
 		s = c.stored(t, bea)
 		require.NotNil(t, s.Read, "Bea's read settled")
 		require.NotNil(t, s.Started, "NMI's record dates the start")
@@ -1146,14 +1146,14 @@ func TestImportBook(t *testing.T) {
 		require.Nil(t, c.stored(t, live).Started, "no read has dated the live row")
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reason <> 'unverified'") == 0 }, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, 3*time.Minute, 100*time.Millisecond, "the unknown schedules' queued reads finish")
 
 		// The verifier retries the inconclusive live row on the next hour.
 		c.a.clock.Advance(time.Hour + time.Minute)
 		require.False(t, runPass(t, fleet), "the hourly pass retries the unknown schedule")
 		sub := onlySubscription(t, c.a.alpha, live.customer)
 		require.Eventually(t, func() bool {
-			return c.count(t, "psp_reads", "subscription_id = $2 AND reason = 'unverified' AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1
+			return c.count(t, "psp_reads", "subscription_id = $2 AND 'unverified' = ANY(reasons) AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1
 		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes")
 		s := c.stored(t, live)
 		require.Equal(t, "unverified", s.Status, "provider absence proves no end")
@@ -1194,7 +1194,7 @@ func TestImportBook(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "Ann's first read finishes")
 		require.Equal(t, "active", c.stored(t, ann).Status, "NMI states a paid period")
 		sub := onlySubscription(t, c.a.alpha, ann.customer)
@@ -1210,7 +1210,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the book's end is pending")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the conflict's read settles")
 
 		// Her bank charges the sale back: a cancel that says why.
@@ -1232,7 +1232,7 @@ func TestImportBook(t *testing.T) {
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			s := c.stored(t, ann)
-			return s.Read != nil && s.Read.After(*before) && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return s.Read != nil && s.Read.After(*before) && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the read settles the canceled row")
 		s := c.stored(t, ann)
 		require.Equal(t, "canceled", s.Status)
@@ -1328,7 +1328,7 @@ func (c *claimWorld) heldCancel(t *testing.T, n int) ([]claimed, []billing.Subsc
 				return false
 			}
 		}
-		return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+		return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 	}, 3*time.Minute, 100*time.Millisecond, "the live schedules' reads settle")
 	var subs []billing.Subscription
 	var ends []time.Time
@@ -1356,14 +1356,14 @@ func (c *claimWorld) heldCancel(t *testing.T, n int) ([]claimed, []billing.Subsc
 	require.NoError(t, err, "request the deleted schedules' reads")
 	require.Eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+		return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 	}, 3*time.Minute, 100*time.Millisecond, "the deleted schedules' reads finish")
 	require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "nothing armed destructive actions")
 	for _, m := range members {
 		require.Equal(t, "unverified", c.stored(t, m).Status, "the switch holds the cancel")
 		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a held cancel keeps access")
 	}
-	require.Equal(t, n, c.count(t, "psp_reads", "reason = 'unverified'"), "held cancels remain queued for verification")
+	require.Equal(t, n, c.count(t, "psp_reads", "'unverified' = ANY(reasons)"), "held cancels remain queued for verification")
 	return members, subs, ends, fleet
 }
 

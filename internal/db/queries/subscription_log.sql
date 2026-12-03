@@ -54,18 +54,28 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(subscri
 
 -- name: TrackSubscriptionUnverified :execrows
 -- An unverified subscription awaits its verification read from when it
--- became unverified; a second write keeps that.
-INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at, created_at)
-SELECT s.merchant_id, s.id, s.psp_id, 'unverified', sqlc.arg(unverified_at)::timestamptz, sqlc.arg(unverified_at)::timestamptz
+-- became unverified, a read already queued brought forward to then; a second
+-- write keeps it. A blocked read stays blocked: its release reads it.
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', sqlc.arg(unverified_at)::timestamptz
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(subscription_id)::uuid
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
-ON CONFLICT (merchant_id, subscription_id, reason) DO NOTHING;
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE
+SET reasons = billing.psp_reads.reasons || EXCLUDED.reasons, due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), updated_at = now()
+WHERE NOT 'unverified' = ANY(billing.psp_reads.reasons);
 
 -- name: ForgetSubscriptionUnverified :exec
-DELETE FROM billing.psp_reads
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reason = 'unverified';
+-- Its verification leaves the subscription's queued read, and a read queued
+-- for nothing else goes.
+WITH gone AS (
+    DELETE FROM billing.psp_reads
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reasons = '{unverified}'
+)
+UPDATE billing.psp_reads SET reasons = array_remove(reasons, 'unverified'), updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND 'unverified' = ANY(reasons) AND reasons <> '{unverified}';
 
 -- name: GetSubscriptionDefaultCard :one
 -- The customer's default card, the card a priced card subscription without

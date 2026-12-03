@@ -53,9 +53,8 @@ GROUP BY intent_type
 ORDER BY intent_type;
 
 -- name: CountBlockedReads :one
--- The merchant's subscriptions whose PSP read is blocked by cause: one read
--- settles each of a subscription's rows.
-SELECT count(DISTINCT subscription_id)::bigint FROM billing.psp_reads
+-- The merchant's subscriptions whose PSP read is blocked by cause.
+SELECT count(*)::bigint FROM billing.psp_reads
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND blocked_by = sqlc.arg(cause)::text;
 
 -- name: PSPFailingSince :one

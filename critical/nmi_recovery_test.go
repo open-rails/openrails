@@ -369,7 +369,7 @@ func verificationRead(t *testing.T, a *authorityWorld, id billing.SubscriptionID
 	t.Helper()
 	var reads int
 	var failed *string
-	err := a.pool.QueryRow(t.Context(), "SELECT attempts, last_error FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE subscription_id = $1 AND reason = 'unverified'", id.UUID()).Scan(&reads, &failed)
+	err := a.pool.QueryRow(t.Context(), "SELECT attempts, last_error FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE subscription_id = $1 AND 'unverified' = ANY(reasons)", id.UUID()).Scan(&reads, &failed)
 	if err == pgx.ErrNoRows {
 		return 0, ""
 	}

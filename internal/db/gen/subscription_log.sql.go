@@ -31,8 +31,13 @@ func (q *Queries) DropPendingImportEnd(ctx context.Context, arg DropPendingImpor
 }
 
 const forgetSubscriptionUnverified = `-- name: ForgetSubscriptionUnverified :exec
-DELETE FROM billing.psp_reads
-WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND reason = 'unverified'
+WITH gone AS (
+    DELETE FROM billing.psp_reads
+    WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND reasons = '{unverified}'
+)
+UPDATE billing.psp_reads SET reasons = array_remove(reasons, 'unverified'), updated_at = now()
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+  AND 'unverified' = ANY(reasons) AND reasons <> '{unverified}'
 `
 
 type ForgetSubscriptionUnverifiedParams struct {
@@ -40,6 +45,8 @@ type ForgetSubscriptionUnverifiedParams struct {
 	SubscriptionID uuid.UUID
 }
 
+// Its verification leaves the subscription's queued read, and a read queued
+// for nothing else goes.
 func (q *Queries) ForgetSubscriptionUnverified(ctx context.Context, arg ForgetSubscriptionUnverifiedParams) error {
 	_, err := q.db.Exec(ctx, forgetSubscriptionUnverified, arg.MerchantID, arg.SubscriptionID)
 	return err
@@ -444,13 +451,15 @@ func (q *Queries) ReleaseInactiveDefaults(ctx context.Context, arg ReleaseInacti
 }
 
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows
-INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at, created_at)
-SELECT s.merchant_id, s.id, s.psp_id, 'unverified', $1::timestamptz, $1::timestamptz
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', $1::timestamptz
 FROM billing.subscriptions s
 WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
   AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
-ON CONFLICT (merchant_id, subscription_id, reason) DO NOTHING
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE
+SET reasons = billing.psp_reads.reasons || EXCLUDED.reasons, due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), updated_at = now()
+WHERE NOT 'unverified' = ANY(billing.psp_reads.reasons)
 `
 
 type TrackSubscriptionUnverifiedParams struct {
@@ -460,7 +469,8 @@ type TrackSubscriptionUnverifiedParams struct {
 }
 
 // An unverified subscription awaits its verification read from when it
-// became unverified; a second write keeps that.
+// became unverified, a read already queued brought forward to then; a second
+// write keeps it. A blocked read stays blocked: its release reads it.
 func (q *Queries) TrackSubscriptionUnverified(ctx context.Context, arg TrackSubscriptionUnverifiedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, trackSubscriptionUnverified, arg.UnverifiedAt, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
