@@ -13,20 +13,22 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retry"
 	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // StartProviderPosture verifies, in the background, every PSP credential set
@@ -372,7 +374,7 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 }
 
 // heldKinds are the jobs that park on a held PSP (psphold).
-var heldKinds = []string{reconcile.KindPSPReads, reconcile.KindPSPHistory, reconcile.KindPSPTransactions, riverjobs.KindSubscriptionConverge}
+var heldKinds = []string{pspreads.Kind, reconcile.KindPSPHistory, reconcile.KindPSPTransactions, riverjobs.KindSubscriptionConverge}
 
 // wakeHeld runs the merchant's work a held PSP held, now that PSPs of it
 // changed, and catches each of them up: the operations waiting on their
@@ -388,7 +390,7 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 			return err
 		}
 		for _, psp := range psps {
-			if _, err := blocks.Release(ctx, txdb.Gen(ctx), mid.UUID(), blocks.PSPCredentials(psp), r.now()); err != nil {
+			if _, err := incidents.Resolve(ctx, txdb.Gen(ctx), mid.UUID(), incidents.HoldPSPCredentials, &psp, ""); err != nil {
 				return err
 			}
 			if _, err := txdb.InsertRiverJob(ctx, reconcile.CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil); err != nil {
@@ -404,7 +406,7 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 
 // pspHeld reports whether the merchant's psp still cannot be used for its
 // writes: its credentials missing or unreadable, or its posture refused them
-// (blocks.Truth.PSPHeld). A PSP no longer served stays held.
+// (holds.Truth.PSPHeld). A PSP no longer served stays held.
 func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool, error) {
 	if r.Merchants == nil {
 		return true, nil
@@ -435,12 +437,7 @@ func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool,
 }
 
 // now is the runtime's clock.
-func (r *Runtime) now() time.Time {
-	if r.Clock != nil {
-		return r.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (r *Runtime) now() time.Time { return timeutil.FirstClock(r.Clock).Now() }
 
 // errState is err as a logged state.
 func errState(err error) string {

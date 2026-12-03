@@ -17,7 +17,7 @@ import (
 func TestRequestIdempotency(t *testing.T) {
 	t.Run("OR-J27-S15/a-grant-needs-its-key-and-replays-under-it", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp-pass", DisplayName: "Comp pass", Entitlements: []string{"library:read"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp-pass", DisplayName: "Comp pass", Entitlements: []string{"library:read"}})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		grant := billing.CreateProductAccessBatchParams{Items: []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}}}
@@ -34,7 +34,7 @@ func TestRequestIdempotency(t *testing.T) {
 			granted = append(granted, out.Items[0])
 		}
 		require.Equal(t, granted[0].ID, granted[1].ID, "the retry answers the first grant")
-		windows, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
+		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
 		require.NoError(t, err)
 		require.Len(t, windows.Items, 1, "a refused request and a retry grant nothing more")
 		changed := grant.Items[0]
@@ -48,22 +48,22 @@ func TestRequestIdempotency(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, batch, map[string]string{"Idempotency-Key": "comp-once"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
-		windows, err = a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{other.CustomerID}, ProductIDs: []billing.ProductID{product.ID}})
+		windows, err = invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{other.CustomerID}, ProductIDs: []billing.ProductID{product.ID}})
 		require.NoError(t, err)
 		require.Empty(t, windows.Items)
-		queued, err := a.alpha.CreateProductAccess(t.Context(), "comp-queued", grant.Items)
+		queued, err := a.alpha.Access().Grant(t.Context(), "comp-queued", grant.Items)
 		require.NoError(t, err)
 		require.Len(t, queued, 1)
 		require.Equal(t, "scheduled", queued[0].Status)
-		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), queued[0].ID, billing.RevokeProductAccessParams{Reason: "comp withdrawn before it starts"}))
+		require.NoError(t, a.alpha.Access().Revoke(t.Context(), queued[0].ID, billing.RevokeProductAccessParams{Reason: "comp withdrawn before it starts"}))
 		status, raw = a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, grant, map[string]string{"Idempotency-Key": "comp-queued"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"resource_conflict"`)
-		windows, err = a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
+		windows, err = invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}})
 		require.NoError(t, err)
 		require.Len(t, windows.Items, 1, "a retry after revocation grants nothing more")
 		require.Equal(t, granted[0].ID, windows.Items[0].ID)
-		_, err = a.alpha.CreateProductAccess(t.Context(), "comp-pair", batch.Items)
+		_, err = a.alpha.Access().Grant(t.Context(), "comp-pair", batch.Items)
 		require.NoError(t, err)
 		status, raw = a.request(t, http.MethodPost, "/v1/admin/product-access", a.alphaKey.Secret, grant, map[string]string{"Idempotency-Key": "comp-pair"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
@@ -94,7 +94,7 @@ func TestRequestIdempotency(t *testing.T) {
 	})
 	t.Run("OR-J10-S06/a-card-save-key-answers-one-saved-card", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		key := map[string]string{"Idempotency-Key": "save-once"}
@@ -112,7 +112,7 @@ func TestRequestIdempotency(t *testing.T) {
 		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, other, key)
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
-		methods, err := a.alpha.ListPaymentMethods(t.Context(), saved[0].CustomerID, billing.PaymentMethodListParams{})
+		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", saved[0].CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1, "one key vaults one card at the PSP")
 	})

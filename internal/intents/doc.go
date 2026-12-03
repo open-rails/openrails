@@ -7,11 +7,13 @@
 // (openrails.provider_operation). The job claims it under a lease, rechecks
 // relevance, gates on mode and origin (user and admin run under limited,
 // system only under full, nothing under readonly), executes and classifies the
-// outcome; each attempt's phases are written ahead to operation_log. An intent
-// a cause holds (the merchant's controls, a breaker trip, a PSP's credentials
-// or silence: blocks.Cause) stays pending naming it in blocked_by, with no
-// wake of its own, until the cause's release wakes it; one time fixes is tried
-// again after ParkRetryInterval; one past its window is superseded or expires
+// outcome. Its in_flight claim commits before the provider call, so a crash
+// leaves it for a provider read, never a blind resend. The row is the record
+// of the write: what, where, who asked, when it ran and its outcome. An intent
+// a hold stops (the merchant's controls, a breaker trip, a PSP's credentials
+// or silence: internal/holds) stays pending naming its holding incident in
+// blocked_by until the incident closes and wakes it, its one wake of its own
+// at its window's end, when it expires; one time fixes is tried again after ParkRetryInterval; one past its window is superseded or expires
 // instead of firing stale.
 //
 // Uncertainty: once the write-ahead fence is crossed, every adapter error is a

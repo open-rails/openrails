@@ -39,23 +39,21 @@ const ccbillDay = 24 * time.Hour
 // ccbillOption is one CCBill billing option of a product: amount in micros
 // every days.
 type ccbillOption struct {
-	key, option  string
-	amount       int64
-	days         int
-	initial      *int64
-	initialHours *int
+	key, option string
+	amount      int64
+	days        int
 }
 
 // ccbillOptions declares a product and its CCBill billing options as
 // provider prices on the ccbill PSP.
 func ccbillOptions(t *testing.T, client *openrails.Client, options ...ccbillOption) (billing.ProductID, map[string]billing.PriceID) {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
 	require.NoError(t, err)
 	prices := map[string]billing.PriceID{}
 	for _, o := range options {
-		price, err := client.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: o.key, PSP: "ccbill", RecurringBillingOptionID: o.option,
-			Currency: "USD", UnitAmount: ptr(o.amount), BillingIntervalHours: ptr(o.days * 24), TrialUnitAmount: o.initial, TrialDurationHours: o.initialHours})
+		price, err := invoke[*billing.Price](t.Context(), client, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: o.key, PSP: "ccbill", RecurringBillingOptionID: o.option,
+			Currency: "USD", UnitAmount: ptr(o.amount), BillingIntervalHours: ptr(o.days * 24)})
 		require.NoError(t, err)
 		prices[o.key] = price.ID
 	}
@@ -119,7 +117,7 @@ func importCCBillBook(t *testing.T, client *openrails.Client, asOf time.Time, su
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: s.Customer})
 		want = append(want, s.SourceID)
 	}
-	res, err := client.ImportBilling(t.Context(), book)
+	res, err := client.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	require.ElementsMatch(t, want, res.Imported, "%v", res.Reasons)
 }
@@ -130,19 +128,25 @@ func recoveryFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w, 2)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-	queued, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateAvailable, rivertype.JobStateScheduled, rivertype.JobStatePending, rivertype.JobStateRetryable).First(1000))
-	require.NoError(t, err)
-	history := 0
-	for _, job := range queued.Jobs {
-		if job.Kind == "openrails.ccbill_history" {
-			history++
-			continue
-		}
-		_, err := fleet.JobCancel(t.Context(), job.ID)
+	// others cancels every queued job but the history reads and counts those.
+	others := func() int {
+		queued, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateAvailable, rivertype.JobStateScheduled, rivertype.JobStatePending, rivertype.JobStateRetryable).First(1000))
 		require.NoError(t, err)
+		history := 0
+		for _, job := range queued.Jobs {
+			if job.Kind == "openrails.ccbill_history" {
+				history++
+				continue
+			}
+			_, err := fleet.JobCancel(t.Context(), job.ID)
+			require.NoError(t, err)
+		}
+		return history
 	}
-	require.Equal(t, 1, history, "the import queued its history read")
+	// Counted before the engine's own workers can take it.
+	require.Equal(t, 1, others(), "the import queued its history read")
+	require.NoError(t, w.engine.Start(t.Context()))
+	others()
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
 }
@@ -180,8 +184,7 @@ func TestCCBillRecovery(t *testing.T) {
 		product, prices := ccbillOptions(t, a.alpha, ccbillOption{key: "option-1495", option: "0000000101", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-19", option: "0000000102", amount: 19_000_000, days: 30}, ccbillOption{key: "option-19-quarterly", option: "0000000103", amount: 19_000_000, days: 90})
 		alice := customerOf(a.alice)
-		// The import, and CCBill's first renewal after it, a cycle ago: a
-		// payment is never dated ahead of the database's clock.
+		// The import, and CCBill's first renewal after it, a cycle ago.
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		first := now.Add(-30 * ccbillDay)
 		// Legacy stored the product, never the price.
@@ -193,20 +196,20 @@ func TestCCBillRecovery(t *testing.T) {
 		sub := onlySubscription(t, a.alpha, alice)
 		require.NotNil(t, sub.PriceID, "CCBill's renewal names the price")
 		require.Equal(t, prices["option-19"], *sub.PriceID, "19.00 USD every 30 days is one option; the quarterly one bills the amount every 90")
-		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["0912233445500000101"])
+		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["912233445500000101"])
 		id, price := sub.ID.UUID(), priceRow(t, a.world, prices["option-19"])
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price), "the renewal bills the price")
-		require.Equal(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
+		same(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
 			"its MRR takes the price, and adds nothing while no source has recorded its start")
 		require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'level'", id), "no level until DataLink's history states its start")
 		require.Zero(t, mrrCount(t, a.world, a.alpha.MerchantID().UUID(), "mrr_ln", "subscription_id = $2", id), "in no movement until then")
-		require.Equal(t, 1, recoveryCount(t, a.world, "provider_schedules", "subscription_id = $2 AND source_reference = 'ccbill_renewal:0912233445500000101' AND cadence_hours = 720", id),
+		require.Equal(t, 1, recoveryCount(t, a.world, "subscriptions", "id = $2 AND terms_source = 'ccbill_renewal:912233445500000101' AND terms_cadence_hours = 720", id),
 			"the renewal states the schedule")
 
 		// CCBill's next renewal bills the schedule the first one stated.
 		next := now
 		ccbillRenewal(t, a, "0223344556600000101", "0912233445500000102", "19.00", next, 30)
-		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["0912233445500000102"])
+		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["912233445500000102"])
 		require.Equal(t, 2, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price))
 		sub = onlySubscription(t, a.alpha, alice)
 		require.NotNil(t, sub.CurrentPeriodEndsAt)
@@ -233,16 +236,16 @@ func TestCCBillRecovery(t *testing.T) {
 				"the renewal is the customer's payment at CCBill's amount on the product")
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			require.True(t, sub.CurrentPeriodEndsAt.After(now), "and grants access")
-			require.Equal(t, 1, recoveryCount(t, a.world, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND cleared_at IS NULL AND subject_key = $2",
+			require.Equal(t, 1, recoveryCount(t, a.world, "incident_items", "type = 'import.review' AND cleared_at IS NULL AND key = $2",
 				"subscription:"+sub.ID.UUID().String()), "an operator is told to pick the price, once for the terms")
 		}
-		require.Zero(t, recoveryCount(t, a.world, "provider_schedules", "true"), "no schedule is inferred")
+		require.Zero(t, recoveryCount(t, a.world, "subscriptions", "terms_source IS NOT NULL"), "no schedule is inferred")
 	})
 
 	t.Run("OR-J56-S04/ccbill-datalink-history-names-prices-and-reasons-read-back-to-the-earliest-start-waiting", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000401", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-19", option: "0000000402", amount: 19_000_000, days: 30}, ccbillOption{key: "option-19-quarterly", option: "0000000403", amount: 19_000_000, days: 90},
 			ccbillOption{key: "option-23", option: "0000000404", amount: 23_000_000, days: 30})
@@ -272,7 +275,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000405", At: now.Add(-20 * ccbillDay), Expires: now.Add(-8 * ccbillDay)})
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1
@@ -301,8 +304,7 @@ func TestCCBillRecovery(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		// Its own account: DataLink's hour is the account's.
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000501", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000502", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
@@ -323,7 +325,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000502", TransactionID: "0912233445500000502", At: now.Add(-3*ccbillDay - 5*time.Hour), Amount: "14.95"})
 
 		rt := embedded.Graph(w.engine).Runtime
-		psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		mid, psp := w.alpha.MerchantID().UUID(), psps.Items[0].ID.UUID()
@@ -388,8 +390,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000601", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000602", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
@@ -465,6 +466,7 @@ func TestCCBillRecovery(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		a := ccbillWebhookWorld(t, func(w *world) {
 			declareCCBill(w, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 			// Lifecycle repairs need full writes: the merchant's refresh then
 			// reads its unverified rows too.
@@ -487,7 +489,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000803", At: now.Add(-2 * time.Hour), Expires: paid})
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
@@ -509,7 +511,7 @@ func TestCCBillRecovery(t *testing.T) {
 	t.Run("OR-J56-S09/an-unknown-start-bounds-no-history-read-which-goes-back-until-datalinks-history-ends", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-19", option: "0000000901", amount: 19_000_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000902", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
@@ -527,7 +529,7 @@ func TestCCBillRecovery(t *testing.T) {
 			Initial: "19.00", InitialDays: 30, Recurring: "19.00", RecurringDays: 30})
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1
@@ -544,6 +546,43 @@ func TestCCBillRecovery(t *testing.T) {
 		// The read ends where DataLink's history does: 400 days with no row
 		// before the earliest day it answered with one.
 		requireReadBack(t, historyReads(dataLink), now, signed.Add(-400*ccbillDay))
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
+		require.Empty(t, dataLink.Unexpected())
+	})
+	t.Run("OR-J56-S11/a-ccbill-signup-whose-first-charge-differs-is-priced-by-its-recurring-terms", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		// One option bills the first charge's amount, the other the recurring.
+		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000001101", amount: 14_950_000, days: 30},
+			ccbillOption{key: "option-1995", option: "0000001102", amount: 19_950_000, days: 30})
+		now := w.clock.Now().UTC().Truncate(time.Second)
+		customer := billing.CustomerID(uuid.New())
+		// The source recorded the member's end, not its price: it left inside
+		// its first 30 days, never rebilling.
+		importCCBillBook(t, w.alpha, now, billing.DeclaredSubscription{SourceID: "0223344556600001101", Customer: customer, Product: product, Rail: "ccbill",
+			RailSubscriptionID: "0223344556600001101", End: &billing.DeclaredEnd{At: now.Add(-2 * ccbillDay)}})
+		// CCBill's signup: 19.95 for the first 30 days, then 14.95 every 30.
+		dataLink.AddSignup(ccbillmock.Signup{SubscriptionID: "0223344556600001101", Username: "member1101", Email: "member1101@critical.invalid", At: now.Add(-6 * ccbillDay),
+			Initial: "19.95", InitialDays: 30, Recurring: "14.95", RecurringDays: 30})
+
+		fleet := recoveryFleet(t, w)
+		eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
+			require.NoError(t, err)
+			return len(jobs.Jobs) == 1
+		}, 3*time.Minute, 100*time.Millisecond, "DataLink's history is read back")
+
+		sub := ccbillSubscription(t, w, "0223344556600001101")
+		require.NotNil(t, sub.price, "its recurring terms name a price")
+		require.Equal(t, prices["option-1495"].String(), *sub.price, "the recurring 14.95 every 30 days, not the first charge's 19.95")
+		require.Zero(t, recoveryCount(t, w, "incident_items", "type = 'import.review' AND cleared_at IS NULL AND key = $2",
+			"subscription:"+sub.id.String()), "no operator is asked to pick its price")
+		// The first charge is no term of the price: DataLink's signup names
+		// no transaction, so nothing records it as a payment either.
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), w.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, payments.Items)
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 		require.Empty(t, dataLink.Unexpected())
 	})

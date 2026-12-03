@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
@@ -26,11 +25,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // poolerServers is the pool size PgBouncer keeps for the critical database
-// (scripts/ci-services.sh): that many concurrent transactions reach every
+// (ci.yaml's PgBouncer step): that many concurrent transactions reach every
 // server connection it hands out.
 const poolerServers = 4
 
@@ -230,7 +228,7 @@ func TestTransactionPooler(t *testing.T) {
 			wg.Go(func() {
 				document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  pooled:\n    display_name: Pooled\n    prices:\n      monthly: {kind: fixed, fixed: {amount: " + []string{"10", "20"}[i] + " USD, billing_interval: 1 month}}\n"))
 				if err == nil {
-					_, err = client.ApplyCatalog(t.Context(), document)
+					_, err = client.Catalog().Apply(t.Context(), document)
 				}
 				errs <- err
 			})
@@ -241,10 +239,10 @@ func TestTransactionPooler(t *testing.T) {
 			require.NoError(t, err)
 		}
 		for i, client := range []*openrails.Client{w.alpha, w.beta} {
-			products, err := client.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"pooled"}})
+			products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), client, "ListProducts", billing.ProductListParams{Keys: []string{"pooled"}})
 			require.NoError(t, err)
 			require.Len(t, products.Items, 1, "each merchant's apply landed on its own catalog")
-			prices, err := client.ListPrices(t.Context(), billing.PriceListParams{ProductID: products.Items[0].ID})
+			prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), client, "ListPrices", billing.PriceListParams{ProductID: products.Items[0].ID})
 			require.NoError(t, err)
 			require.Len(t, prices.Items, 1)
 			require.Equal(t, int64((i+1)*10_000_000), prices.Items[0].UnitAmount)
@@ -259,18 +257,11 @@ func TestTransactionPooler(t *testing.T) {
 		river.AddWorker(workers, chores)
 		// Producers poll every 30 seconds: a job that runs within seconds was
 		// woken by the listener.
-		fleet, err := riverhelpers.NewWithSession(t.Context(), w.deps.Postgres, w.deps.PostgresSession, &river.Config{
-			Schema: w.schema + "_river", Workers: workers, FetchPollInterval: 30 * time.Second,
-			Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}, "host": {MaxWorkers: 1}},
-		}, w.engine.RiverJobs())
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			require.NoError(t, fleet.StopAndCancel(ctx))
+		fleet := engineRiver(t, w.engine, func(c *river.Config) {
+			c.Workers, c.FetchPollInterval = workers, 30*time.Second
+			c.Queues = map[string]river.QueueConfig{queueBilling: {MaxWorkers: 2}, "host": {MaxWorkers: 1}}
 		})
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
+		require.NoError(t, w.engine.Start(t.Context()))
 
 		// River and every OpenRails worker listen on direct sessions.
 		listening := func() (pids []int32) {
@@ -285,7 +276,7 @@ func TestTransactionPooler(t *testing.T) {
 			return pids
 		}
 		var listeners []int32
-		require.Eventually(t, func() bool { listeners = listening(); return len(listeners) == 1+len(workerChannels) }, 15*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { listeners = listening(); return len(listeners) == 1+len(workerChannels) }, 15*time.Second, 100*time.Millisecond,
 			"River and each worker listen on a direct session")
 		awaitChore := func(id int64) {
 			t.Helper()
@@ -307,7 +298,7 @@ func TestTransactionPooler(t *testing.T) {
 			_, err := w.pool.Exec(t.Context(), "SELECT pg_terminate_backend($1)", pid)
 			require.NoError(t, err)
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			now := listening()
 			if len(now) != len(listeners) {
 				return false
@@ -326,7 +317,7 @@ func TestTransactionPooler(t *testing.T) {
 		// OpenRails' own jobs run through the pooler: the periodic passes
 		// River starts with complete.
 		for _, kind := range []string{"openrails.cleanup_expired_data", "openrails.billing_pass"} {
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kind))
 				require.NoError(t, err)
 				for _, j := range jobs.Jobs {
@@ -376,15 +367,6 @@ func TestTransactionPooler(t *testing.T) {
 		}
 		exclusive("usage policy", func(ctx context.Context) (func(), error) { return database.LockUsagePolicy(ctx, mid) })
 
-		// A merchant pull's lease is a row through the pooler: one holder.
-		lease, err := reconcile.LockMerchantPull(t.Context(), database, mid.UUID())
-		require.NoError(t, err)
-		require.NotNil(t, lease)
-		other, err := reconcile.LockMerchantPull(t.Context(), database, mid.UUID())
-		require.NoError(t, err)
-		require.Nil(t, other, "one pull of a merchant at a time")
-		lease.Release()
-
 		// Four revocations at once at a merchant allowed two an hour: their
 		// admissions take turns through the pooler, so at most two revoke and
 		// the rest are refused; a trip also stops an admitted one at its start.
@@ -414,7 +396,8 @@ func TestTransactionPooler(t *testing.T) {
 		// The burst tripped the merchant once, and the trip holds its day
 		// whatever the hour's count: a revoke that would fit is refused too.
 		hold := onlyTrip(t, r.alpha)
-		require.Equal(t, "merchant", hold.Scope)
+		require.Equal(t, "merchant", hold.Evidence["scope"])
+		require.EqualValues(t, 2, hold.Evidence["observed"], "the quota admitted exactly two before the trip")
 		status, _, raw := r.revoke(t, active[0])
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		// A person's reset restarts the hour just after its instant, forgiving
@@ -422,7 +405,7 @@ func TestTransactionPooler(t *testing.T) {
 		// the next trips the merchant again.
 		reviewer, err := r.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		_, err = reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
+		_, err = invoke[*billing.IncidentResolution](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
 		r.clock.Advance(time.Minute)
 		admitted := 0
@@ -449,9 +432,9 @@ func TestTransactionPooler(t *testing.T) {
 		for i := range 64 {
 			client := []*openrails.Client{w.alpha, w.beta}[i%2]
 			wg.Go(func() {
-				_, err := client.ListProducts(t.Context(), billing.ProductListParams{})
+				_, err := invoke[*billing.ListPage[billing.Product]](t.Context(), client, "ListProducts", billing.ProductListParams{})
 				if err == nil {
-					_, err = client.ListCustomers(t.Context(), billing.CustomerListParams{})
+					_, err = invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{})
 				}
 				if err == nil {
 					err = database.RunInMerchantConn(merchant.WithID(t.Context(), client.MerchantID()), func(ctx context.Context) error {

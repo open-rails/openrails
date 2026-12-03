@@ -49,25 +49,22 @@ func DocumentOf(name string, value any, revision int64) Document {
 	var secrets map[string]string
 	switch v := value.(type) {
 	case Merchant:
-		for _, hook := range v.AlertWebhooks {
-			field := "alert_webhooks." + hook.ID.String()
-			d.Fields[field] = jsonValue(map[string]any{"name": hook.Name, "format": hook.Format, "enabled": hook.Enabled})
-			d.Secrets[field+".url"] = hook.URL
+		if n := v.Notifications; n != nil {
+			d.Fields["notifications"] = jsonValue(map[string]any{"url": n.URL, "producer": n.Producer, "operators": n.Operators})
+			d.Secrets["notifications.secrets.signing_secret"] = n.Secrets.SigningSecret
 		}
-		if v.Secrets.SCIMToken != "" {
-			secrets = map[string]string{"scim_token": v.Secrets.SCIMToken}
+		if n := v.EventNotices; n != nil {
+			d.Fields["event_notices"] = jsonValue(map[string]any{"url": n.URL})
+			d.Secrets["event_notices.secrets.signing_secret"] = n.Secrets.SigningSecret
 		}
-		v.AlertWebhooks, v.Secrets = nil, MerchantSecrets{}
+		v.Notifications, v.EventNotices = nil, nil
 		fields = objectFields(v)
 	case billing.MessageSettings:
-		// One field per event type and per layout language.
+		// One field per event type.
 		for event, settings := range v.Events {
 			d.Fields["events."+event] = jsonValue(settings)
 		}
-		for language, layout := range v.Layouts {
-			d.Fields["layouts."+language] = jsonValue(layout)
-		}
-		v.Events, v.Layouts = nil, nil
+		v.Events = nil
 		fields = objectFields(v)
 	case PSP:
 		fields, secrets = config.PSPDocument(v).Fields(), v.Secrets

@@ -9,7 +9,6 @@ import (
 	"net/http"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/api"
 )
 
 // Error is a typed refusal. Status and Code are frozen contract; Message is
@@ -30,12 +29,12 @@ func New(status int, code billing.ErrorCode, message string) *Error {
 
 // Invalidf is an ad-hoc request-validation refusal (400, invalid_param).
 func Invalidf(format string, args ...any) *Error {
-	return &Error{Status: http.StatusBadRequest, Code: api.CodeInvalidParam, Message: fmt.Sprintf(format, args...)}
+	return &Error{Status: http.StatusBadRequest, Code: billing.CodeInvalidParam, Message: fmt.Sprintf(format, args...)}
 }
 
 // Conflictf is an ad-hoc state-conflict refusal (409, resource_conflict).
 func Conflictf(format string, args ...any) *Error {
-	return &Error{Status: http.StatusConflict, Code: api.CodeResourceConflict, Message: fmt.Sprintf(format, args...)}
+	return &Error{Status: http.StatusConflict, Code: billing.CodeResourceConflict, Message: fmt.Sprintf(format, args...)}
 }
 
 // ItemParam names field of the i-th item of a batch: items[i].field.

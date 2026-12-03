@@ -176,10 +176,6 @@ export const es: BillingUiMessageBundle = {
       "Cancelar también en la cadena (requiere firma de la cartera y una comisión de red).",
     solanaDescription:
       "Tu cartera firma una cancelación en la cadena. Conservas el acceso ya adquirido.",
-    reasonLabel: "¿Por qué cancelas?",
-    reasonPlaceholder: "Tus comentarios nos ayudan a mejorar.",
-    reasonHint: "{count}/{max}",
-    reasonTooShort: "Escribe al menos {min} caracteres.",
     keep: "Mantener suscripción",
     confirm: "Cancelar suscripción",
     confirmWallet: "Firmar con billetera",

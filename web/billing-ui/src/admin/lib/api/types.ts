@@ -65,7 +65,7 @@ export type UsageAggregation =
 export type UsagePriceModel = "per_unit" | "tiered" | "package"
 
 // PSPRoutingSkip mirrors the routing skip vocabulary
-// (internal/db/models/collection_attempt.go). null = the PSP is eligible.
+// (internal/db/models/collection.go). null = the PSP is eligible.
 export type PSPRoutingSkip =
   | "unknown_selector"
   | "ambiguous_selector"
@@ -110,8 +110,8 @@ export type {
 
 // --- Ops ---
 
-// The findings queue at a glance, from the metrics query's findings measures.
-export interface FindingsGauges {
+// The open incidents at a glance, from the metrics query's open_incidents.
+export interface IncidentGauges {
   total_open: number
   orphaned_members: number
   freeloaders: number
@@ -121,12 +121,7 @@ export interface FindingsGauges {
 // --- Settings / providers ---
 
 export type {
-  AlertWebhook,
   MerchantConfigurationState,
   PSP,
   RailDefinition,
 } from "#orck/client/generated/wire"
-
-// --- Alerting (#736) ---
-
-export type AlertSeverity = "warning" | "critical"

@@ -16,7 +16,7 @@ import (
 
 // TypeInvoiceCollection is one charge of a usage invoice: scheduled, a
 // merchant's retry or the customer's payment.
-const TypeInvoiceCollection = "order_collection"
+const TypeInvoiceCollection = "invoice_collection"
 
 // InvoiceCollectionPayload freezes the charge before submission. The amount is
 // what the usage invoice had due at enqueue, in native precision and rail minor
@@ -26,7 +26,8 @@ const TypeInvoiceCollection = "order_collection"
 // payment_method_id also pins the method against custody remap while the
 // operation is unresolved.
 type InvoiceCollectionPayload struct {
-	// InvoiceCaptchaSubjects preserves the initiating HTTP address for worker completion.
+	// InvoiceCaptchaSubjects preserves the initiating request's captcha subjects
+	// (no address: a keyed hash of it) for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`
 
 	Initiator           charge.Initiator           `json:"initiator"`
@@ -58,7 +59,7 @@ func DecodeInvoiceCollectionPayload(intent gen.BillingProviderIntent) (InvoiceCo
 	if p.Initiator != charge.InitiatorMerchant && p.Initiator != charge.InitiatorCustomer {
 		return p, errors.New("collection initiation is not established")
 	}
-	if p.Initiator == charge.InitiatorCustomer && (intent.Origin != string(OriginUser) || intent.Actor == nil || *intent.Actor != p.CustomerID.String() || p.Rail != "nmi" || (p.Instrument.Custodian != models.CustodianPSP && p.Instrument.Custodian != models.CustodianHyperSwitch) || !charge.CustomerPaymentKeyValid(TypeInvoiceCollection, p.CustomerID, intent.IdempotencyKey)) {
+	if p.Initiator == charge.InitiatorCustomer && (intent.Origin != string(OriginUser) || intent.Actor == nil || *intent.Actor != p.CustomerID.String() || p.Rail != "nmi" || (p.Instrument.Custodian != models.CustodianNMI && p.Instrument.Custodian != models.CustodianHyperSwitch) || !charge.CustomerPaymentKeyValid(TypeInvoiceCollection, p.CustomerID, intent.IdempotencyKey)) {
 		return p, errors.New("customer collection has an unsupported authority or rail")
 	}
 	if err := p.Instrument.Validate(); err != nil {

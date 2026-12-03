@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/open-rails/helpers/eventlog"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 )
@@ -19,10 +20,9 @@ func Fulfil(ctx context.Context, shop *openrails.Client, db *pgxpool.Pool) error
 		if err != nil {
 			return err
 		}
-		page, err := shop.ListEvents(ctx, billing.EventListParams{After: cursor, Limit: 100,
+		page, err := shop.Events().ListEvents(ctx, eventlog.Query{After: cursor, Limit: 100,
 			Types: []string{string(billing.HostEventInvoicePaid)}})
-		var status *billing.StatusError
-		if errors.As(err, &status) && status.Code == billing.CodeEventCursorExpired {
+		if errors.Is(err, eventlog.ErrExpiredCursor) {
 			return rebuild(ctx, db) // 410: re-derive your state, then start a new cursor
 		}
 		if err != nil {
@@ -65,7 +65,7 @@ func saveCursor(ctx context.Context, tx pgx.Tx, cursor string) error {
 }
 
 // fulfil grants what the invoice bought, once per event.
-func fulfil(ctx context.Context, tx pgx.Tx, event billing.Event) error {
+func fulfil(ctx context.Context, tx pgx.Tx, event eventlog.Event) error {
 	_, err := tx.Exec(ctx, `INSERT INTO app.fulfilled_invoices (event_id, invoice_id) VALUES ($1, $2)
 		ON CONFLICT (event_id) DO NOTHING`, event.ID, event.Subject.ID)
 	return err

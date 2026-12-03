@@ -47,10 +47,6 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 		if len(applied) > 0 {
 			// The paid window is the charge's own period, never moved backwards.
 			sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt = &effects.PeriodStart, &effects.PeriodEnd
-			if sub.Status != models.StatusCanceled {
-				sub.CancelFeedback = nil
-			}
-			sub.ClearRetrySchedule()
 		}
 	}
 	if err := NewSubscriptionRepo(d).UpdateAt(ctx, sub, s.now()); err != nil {
@@ -70,7 +66,7 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 	if _, err := entitlementsService.PushAccess(ctx, access); err != nil {
 		return nil, fmt.Errorf("grant renewal access %s: %w", sub.ID, err)
 	}
-	if !effects.PreserveLifecycle && effects.PeriodEnd.After(s.now().UTC()) {
+	if !effects.PreserveLifecycle && effects.PeriodEnd.After(s.now()) {
 		if err := pushRenewalGrace(ctx, d, entitlementsService, sub, &effects.PeriodStart, effects.PeriodEnd); err != nil {
 			return nil, err
 		}

@@ -36,7 +36,11 @@ func Atomic(ctx context.Context, q *gen.Queries, fn func(q *gen.Queries) error) 
 	}
 	tx, ok := raw.(schemaTx)
 	if !ok {
-		tx = rw.ownedTx(raw, nil)
+		var river *runtimeBinding
+		if p, pooled := h.(pooledDBTX); pooled {
+			river = p.river
+		}
+		tx = rw.ownedTx(raw, river)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if err := fn(gen.New(tx)); err != nil {

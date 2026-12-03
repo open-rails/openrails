@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/stretchr/testify/require"
 )
@@ -50,22 +54,22 @@ func merchantConfigState(t *testing.T, a *authorityWorld) map[string]any {
 // eventuallyServed waits until alpha serves a configuration ok accepts.
 func eventuallyServed(t *testing.T, a *authorityWorld, ok func(map[string]any) bool, msg string) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		state, err := readMerchantConfig(t.Context(), a)
 		return err == nil && ok(state)
 	}, 5*time.Second, 20*time.Millisecond, msg)
 }
 
-// refusedDocuments are alpha's documents an open not-served finding names.
+// refusedDocuments are alpha's documents an open not-served incident names.
 func refusedDocuments(ctx context.Context, a *authorityWorld) ([]string, error) {
-	page, err := a.alphaRemote.ListFindings(ctx, billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
+	page, err := invoke[*billing.ListPage[billing.Incident]](ctx, a.alphaRemote, "ListIncidents", billing.IncidentListParams{Type: incidents.ConfigInvalid, PageRequest: billing.PageRequest{Limit: 100}})
 	if err != nil {
 		return nil, err
 	}
 	var names []string
 	for _, f := range page.Items {
-		if f.Status == "requires_review" {
-			names = append(names, f.SubjectKey)
+		if name, ok := strings.CutPrefix(f.Subject, merchantdocs.RefusedDocument); ok && f.NeedsPerson {
+			names = append(names, name)
 		}
 	}
 	slices.Sort(names)
@@ -76,7 +80,7 @@ func refusedDocuments(ctx context.Context, a *authorityWorld) ([]string, error) 
 func eventuallyRefused(t *testing.T, a *authorityWorld, want ...string) {
 	t.Helper()
 	slices.Sort(want)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		names, err := refusedDocuments(t.Context(), a)
 		return err == nil && slices.Equal(names, want)
 	}, 10*time.Second, 50*time.Millisecond, "documents reported not served: %v", want)
@@ -278,6 +282,18 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.NotEqual(t, billing.LogActorVault, written[0].Actor)
 	})
 
+	t.Run("OR-J06-S156/a-cli-configuration-file-with-a-misspelled-field-is-refused-naming-it-and-applies-nothing", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		before := merchantConfigState(t, a)
+		patch := filepath.Join(t.TempDir(), "patch.yaml")
+		require.NoError(t, os.WriteFile(patch, []byte("display_nam: Misspelled shop\n"), 0o600))
+		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha", "-f", patch).CombinedOutput()
+		require.Error(t, err, "an operator's file with a typo is refused: %s", output)
+		require.Contains(t, string(output), `unknown field "display_nam"`)
+		require.Contains(t, string(output), `did you mean "display_name"`)
+		require.Equal(t, before, merchantConfigState(t, a), "nothing applied")
+	})
+
 	t.Run("OR-J06-S145/with-vault-out-of-reach-reads-answer-from-memory-and-edits-answer-503-with-retry-after-within-the-bound", func(t *testing.T) {
 		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
@@ -297,7 +313,6 @@ func TestMerchantConfigEdits(t *testing.T) {
 		// Vault answers nothing.
 		gate.hold(func(*http.Request) bool { return true })
 		refused(http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Recovered shop"})
-		refused(http.MethodPost, "/v1/merchant/alert-webhooks", map[string]any{"name": "operations", "url": "https://alerts.example/hook"})
 		gate.release()
 
 		// Vault answers reads but no write.
@@ -312,24 +327,24 @@ func TestMerchantConfigEdits(t *testing.T) {
 
 	t.Run("OR-J06-S146/a-new-vault-document-that-does-not-decode-is-reported-until-fixed-or-deleted", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		served := func() {
 			t.Helper()
-			psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+			psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
 			require.NoError(t, err)
 			require.Len(t, psps.Items, 1)
 			require.Equal(t, psp.ID, psps.Items[0].ID)
 		}
 
-		// Each misspells a field, so neither decodes; no served revision
-		// changes.
-		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "secrts": map[string]any{"secret_key": "sk_test_new"}})
-		writeVaultDoc(t, a, "messages", map[string]any{"default_langauge": "en"})
+		// Each gives a field a value of the wrong type, so neither decodes;
+		// no served revision changes.
+		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "archived": "maybe", "secrets": map[string]any{"secret_key": "sk_test_new"}})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": "yes"}}})
 		eventuallyRefused(t, a, "messages", "psps/newpsp")
 		served()
 
-		writeVaultDoc(t, a, "messages", map[string]any{"default_language": "en"})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": true}}})
 		eventuallyRefused(t, a, "psps/newpsp")
 
 		_, err = a.deps.Vault.Logical().DeleteWithContext(t.Context(), vaultDocPath(a, "metadata", "psps/newpsp"))
@@ -341,17 +356,15 @@ func TestMerchantConfigEdits(t *testing.T) {
 
 	t.Run("OR-J06-S147/a-refused-merchant-document-is-replaced-only-by-an-edit-naming-its-revision", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"alert_email": "ops@alpha.example"})
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		hook, err := a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "operations", URL: "https://alerts.example/hook"})
-		require.NoError(t, err)
 
 		for _, bad := range []struct {
 			name string
 			edit func(map[string]any)
 		}{
-			{"fails-its-checks", func(doc map[string]any) { doc["alert_email"] = "broken" }},
-			{"does-not-decode", func(doc map[string]any) { doc["alert_emial"] = "ops@alpha.example" }},
+			{"fails-its-checks", func(doc map[string]any) { doc["billing_period_boundary"] = "broken" }},
+			{"does-not-decode", func(doc map[string]any) { doc["billing_period_boundary"] = 5 }},
 		} {
 			served := merchantConfigState(t, a)
 			require.Nil(t, served["refused_revision"], bad.name)
@@ -359,19 +372,17 @@ func TestMerchantConfigEdits(t *testing.T) {
 			eventuallyServed(t, a, func(state map[string]any) bool { return state["refused_revision"] == float64(refused) }, bad.name+": the refused revision is named")
 			state := merchantConfigState(t, a)
 			require.Equal(t, served["revision"], state["revision"], "%s: the served revision keeps serving", bad.name)
-			require.Equal(t, "ops@alpha.example", state["alert_email"], bad.name)
+			require.Equal(t, "calendar_month", state["billing_period_boundary"], bad.name)
 			eventuallyRefused(t, a, "merchant")
 
 			// An edit merged into the served revision, or naming it, never
-			// replaces the operator's newer one: neither does OpenRails'
-			// own merge of an alert webhook.
+			// replaces the operator's newer one.
 			for _, edit := range []struct {
 				method, path string
 				body         map[string]any
 			}{
 				{http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Merged"}},
 				{http.MethodPatch, "/v1/merchant/configuration", map[string]any{"expected_revision": served["revision"], "display_name": "Stale"}},
-				{http.MethodPost, "/v1/merchant/alert-webhooks", map[string]any{"name": "second", "url": "https://alerts.example/second"}},
 			} {
 				status, raw := a.request(t, edit.method, edit.path, a.alphaKey.Secret, edit.body)
 				require.Equal(t, http.StatusConflict, status, "%s: %s %s: %s", bad.name, edit.method, edit.path, raw)
@@ -386,19 +397,105 @@ func TestMerchantConfigEdits(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &replaced))
 			require.Equal(t, float64(refused+1), replaced["revision"], bad.name)
 			require.Nil(t, replaced["refused_revision"], bad.name)
-			require.Equal(t, "ops@alpha.example", replaced["alert_email"], "%s: the served document is what replaces it", bad.name)
+			require.Equal(t, "calendar_month", replaced["billing_period_boundary"], "%s: the served document is what replaces it", bad.name)
 			require.Equal(t, "Replaced "+bad.name, replaced["display_name"])
 			eventuallyRefused(t, a)
-			hooks, err := a.alphaRemote.ListAlertWebhooks(t.Context(), billing.AlertWebhookListParams{})
-			require.NoError(t, err)
-			require.Len(t, hooks.Items, 1)
-			require.Equal(t, hook.ID, hooks.Items[0].ID)
 		}
 		for _, e := range historyOf(t, a.alphaRemote, billing.LogListParams{ObjectType: billing.LogObjectMerchant, ObjectID: a.alpha.MerchantID().String()}) {
 			require.NotEqual(t, billing.LogActionDelete, e.Action, "a document that does not decode was never deleted")
 		}
 	})
 
+	t.Run("OR-J06-S155/a-document-with-an-unknown-field-and-a-retired-key-loads-without-them-and-names-each", func(t *testing.T) {
+		logs := &capturedLogs{}
+		a, _ := newPSPWorld(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		ignored := func() map[string]billing.Incident {
+			t.Helper()
+			out := map[string]billing.Incident{}
+			for _, f := range incidentsOf(t, a.alphaRemote, incidents.ConfigInvalid, merchantdocs.IgnoredField, "") {
+				out[strings.TrimPrefix(f.Subject, merchantdocs.IgnoredField)] = f
+			}
+			return out
+		}
+
+		// A stale field and a retired key on the merchant, a stale field on
+		// its PSP, none a near miss of a key: each document loads without them.
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["monthly_floor"] = "5000000"; doc["charge_psps"] = []any{"stripe"} })
+		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["legacy_note"] = "set by the old importer" })
+		want := []string{"merchant: charge_psps", "merchant: monthly_floor", "psps/stripe: legacy_note"}
+		eventually(t, func() bool { return slices.Equal(slices.Sorted(maps.Keys(ignored())), want) }, 10*time.Second, 50*time.Millisecond, "each ignored field is named")
+		eventuallyRefused(t, a)
+		require.Contains(t, *ignored()["merchant: charge_psps"].Action, "takes_new_payments", "a retired key names what replaced it")
+		require.Equal(t, "calendar_month", merchantConfigState(t, a)["billing_period_boundary"], "the rest of the merchant document serves")
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, psp.ID, psps.Items[0].ID, "the PSP serves")
+		require.Equal(t, "pk_test_critical", psps.Items[0].PublishableKey, "the rest of the PSP document serves")
+		require.True(t, psps.Items[0].Credentials["secret_key"].Configured)
+		eventually(t, func() bool {
+			text := logs.text()
+			return strings.Contains(text, "ignoring a field OpenRails does not read") && strings.Contains(text, "merchant: monthly_floor") && strings.Contains(text, "merchant: charge_psps") && strings.Contains(text, "psps/stripe: legacy_note")
+		}, 10*time.Second, 50*time.Millisecond, "a warning names each field")
+
+		// Removing them resolves the incidents.
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) { delete(doc, "monthly_floor"); delete(doc, "charge_psps") })
+		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { delete(doc, "legacy_note") })
+		eventually(t, func() bool { return len(ignored()) == 0 }, 10*time.Second, 50*time.Millisecond, "the incidents resolve")
+	})
+
+	t.Run("OR-J06-S158/a-document-with-a-field-that-looks-like-a-typo-is-refused-and-its-previous-revision-serves", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		notServed := func(name string) billing.Incident {
+			t.Helper()
+			for _, f := range incidentsOf(t, a.alphaRemote, incidents.ConfigInvalid, merchantdocs.RefusedDocument, "") {
+				if f.Subject == merchantdocs.RefusedDocument+name {
+					return f
+				}
+			}
+			t.Fatalf("no not-served incident for %s", name)
+			return billing.Incident{}
+		}
+
+		// The PSP takes new payments (CreatePSP starts it off); an operator
+		// meant to stop them, misspelled.
+		on, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+		require.NoError(t, err)
+		require.True(t, on.TakesNewPayments)
+		served := on.Revision
+		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["takes_new_payment"] = false })
+		eventuallyRefused(t, a, "psps/stripe")
+		incident := notServed("psps/stripe")
+		require.Equal(t, "high", incident.Severity)
+		require.Contains(t, *incident.Action, `did you mean "takes_new_payments"`)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, psp.ID, psps.Items[0].ID)
+		require.Equal(t, served, psps.Items[0].Revision, "the previous revision serves")
+		require.True(t, psps.Items[0].TakesNewPayments, "never one guessed from a typo")
+
+		// A routing rule whose only condition is a field OpenRails does not
+		// read would route every purchase: the merchant document is refused.
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) {
+			doc["billing_period_boundary"] = "anniversary"
+			doc["psp_routing"] = []any{map[string]any{"match": map[string]any{"region": "eu"}, "prefer": []any{"stripe"}}}
+		})
+		eventually(t, func() bool {
+			names, err := refusedDocuments(t.Context(), a)
+			return err == nil && slices.Contains(names, "merchant")
+		}, 10*time.Second, 50*time.Millisecond)
+		require.Contains(t, *notServed("merchant").Action, "psp_routing[0].match empty")
+		require.Equal(t, "calendar_month", merchantConfigState(t, a)["billing_period_boundary"], "the merchant's previous revision serves")
+	})
 	t.Run("OR-J06-S152/a-configuration-write-whose-reload-fails-spends-one-action-that-the-window-ends", func(t *testing.T) {
 		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
@@ -411,14 +508,14 @@ func TestMerchantConfigEdits(t *testing.T) {
 			}
 			return wrote.Load()
 		})
-		status, raw, _, _ := timedEdit(t, a, http.MethodPatch, "/v1/merchant/configuration", map[string]any{"alert_email": "ops@alpha.example"})
+		status, raw, _, _ := timedEdit(t, a, http.MethodPatch, "/v1/merchant/configuration", map[string]any{"billing_period_boundary": "calendar_month"})
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		gate.release()
 
 		require.Equal(t, int64(before["revision"].(float64))+1, vaultVersion(t, a, "merchant"))
 		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
 		require.NoError(t, err)
-		require.Equal(t, "ops@alpha.example", held.Data["data"].(map[string]any)["alert_email"])
+		require.Equal(t, "calendar_month", held.Data["data"].(map[string]any)["billing_period_boundary"])
 		rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id=$1 AND kind='configuration_change'", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -441,7 +538,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		}
 		patches := []map[string]any{
 			{"display_name": "Alpha Shop"},
-			{"alert_email": "alerts@alpha.example"},
+			{"billing_period_boundary": "calendar_month"},
 		}
 		for field, value := range profile {
 			patches = append(patches, map[string]any{"profile": map[string]any{field: value}})
@@ -468,7 +565,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		}
 		state := merchantConfigState(t, a)
 		require.Equal(t, "Alpha Shop", state["display_name"])
-		require.Equal(t, "alerts@alpha.example", state["alert_email"])
+		require.Equal(t, "calendar_month", state["billing_period_boundary"])
 		require.Equal(t, profile, state["profile"])
 
 		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": before["revision"], "display_name": "Stale"})

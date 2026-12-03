@@ -4,7 +4,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/eventnotice"
+	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/pspreads"
 
 	"github.com/riverqueue/river"
 
@@ -14,9 +18,9 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
@@ -44,30 +48,35 @@ var kinds = map[string]time.Duration{
 	usagedelivery.Kind:                   DefaultTimeout,
 	usageerasure.Kind:                    DefaultTimeout,
 	money.KindUsageInvoices:              DefaultTimeout,
+	money.KindUsageBalances:              DefaultTimeout,
 	KindSubscriptionConverge:             DefaultTimeout,
 	KindProviderObjectObserve:            DefaultTimeout,
 	convergejob.Kind:                     DefaultTimeout,
 	disputejob.MonitorKind:               DefaultTimeout,
 	disputejob.ProtectionKind:            DefaultTimeout,
 	merchantconfig.TierRefreshKind:       DefaultTimeout,
-	alerting.DeliveryKind:                DefaultTimeout,
+	incidents.NoticeKind:                 DefaultTimeout,
 	billingfact.SendKind:                 DefaultTimeout,
+	notice.JobKind:                       DefaultTimeout,
+	eventnotice.Kind:                     DefaultTimeout,
 	wake.Kind:                            DefaultTimeout,
 	paymentmethods.KindStoredCardRefresh: DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,
 	merchants.SecretCleanupArgs{}.Kind(): DefaultTimeout,
 	merchants.UsagePurgeArgs{}.Kind():    DefaultTimeout,
+	merchants.KindSettingsFollow:         time.Hour,
 	destructive.DrainErasuresKind:        DefaultTimeout,
 	KindCleanupExpiredData:               time.Hour,
 	KindProviderRefreshRequested:         time.Hour,
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,
-	KindFindingAlerts:                    DefaultTimeout,
-	KindBlockRecheck:                     DefaultTimeout,
-	blocks.DueKind:                       DefaultTimeout,
+	KindHoldRecheck:                      DefaultTimeout,
+	KindReplicaSet:                       DefaultTimeout,
+	controls.DueKind:                     DefaultTimeout,
+	blocks.PlaceKind:                     DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,
-	reconcile.KindPSPReads:               time.Hour,
+	pspreads.Kind:                        time.Hour,
 	reconcile.KindPSPHistory:             time.Hour,
 	reconcile.KindPSPTransactions:        time.Hour,
 	KindStripeWebhookReconcile:           DefaultTimeout,

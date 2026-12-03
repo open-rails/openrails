@@ -302,13 +302,13 @@ func CaseSQL(from, where, at string) string {
 // amount).
 func ScheduledChangesSQL(now, merchant string) string {
 	return `(SELECT x.subscription_id, x.customer_id, x.currency, x.product_id, x.effective_at, x.target - x.mrr AS amount
-  FROM (SELECT n.subscription_id, n.customer_id, n.currency, n.product_id, n.mrr, greatest(s.current_period_ends_at, c.effective_at) AS effective_at,
-               least(c.unit_mrr::numeric * greatest(COALESCE(c.quantity, s.quantity), 1), 1000000000000000)::bigint AS target
-        FROM billing.scheduled_changes c
-        JOIN ` + now + ` n ON n.subscription_id = c.subscription_id
-        JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
-        JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
-        WHERE c.merchant_id = ` + merchant + ` AND c.status = 'scheduled' AND n.mrr > 0 AND n.ends_at IS NULL AND p.currency = n.currency
+  FROM (SELECT n.subscription_id, n.customer_id, n.currency, n.product_id, n.mrr, greatest(s.current_period_ends_at, s.pending_effective_at) AS effective_at,
+               least(` + UnitMRRSQL("p", "cy") + ` * greatest(COALESCE(s.pending_quantity, s.quantity), 1), 1000000000000000)::bigint AS target
+        FROM billing.subscriptions s
+        JOIN ` + now + ` n ON n.subscription_id = s.id
+        JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.pending_price_id
+        CROSS JOIN LATERAL ` + PriceCycleSQL("p") + ` cy
+        WHERE s.merchant_id = ` + merchant + ` AND s.pending_price_id IS NOT NULL AND n.mrr > 0 AND n.ends_at IS NULL AND p.currency = n.currency
         UNION ALL
         SELECT n.subscription_id, n.customer_id, n.currency, n.product_id, n.mrr, greatest(s.current_period_ends_at, mv.effective_at),
                least(mv.unit_mrr::numeric * mv.quantity, 1000000000000000)::bigint

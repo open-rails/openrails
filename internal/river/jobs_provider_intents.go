@@ -14,18 +14,15 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-func workerNow(c clockwork.Clock) time.Time {
-	if c != nil {
-		return c.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func workerNow(c clockwork.Clock) time.Time { return timeutil.FirstClock(c).Now() }
 
 // ProviderOperationWorker keeps one durable River job alive until the accepted
 // financial operation is terminal. River owns waking/retrying; the ledger owns
@@ -101,21 +98,18 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 			return nil
 		}
 		if row.BlockedBy != nil {
-			// It waits on its cause: the cause's release wakes it.
-			done = true
+			// It waits on its hold, whose release wakes it; a wake that ran
+			// early keeps its window's end, when it expires.
+			delay, done = heldWake(row, now)
 			return nil
 		}
 		if job.Args.Released && intents.ManualPaymentMethodDelete(row) {
 			// A request the cause held runs on its release, as that request.
 			ctx = intents.AsReleased(ctx, row.ID)
 		}
-		wake := row.NextAttemptAt
-		if row.LeaseExpiresAt != nil && (row.Status == intents.StatusInFlight || row.LeaseExpiresAt.After(wake)) {
-			wake = *row.LeaseExpiresAt
-		}
-		if wake.After(now) {
-			delay = wake.Sub(now)
-			return nil
+		// The next attempt is on business time, a lease on the database's.
+		if delay, err = operationWait(ctx, store, row, now); err != nil || delay > 0 {
+			return err
 		}
 		switch row.Status {
 		case intents.StatusPending, intents.StatusFailedRetryable:
@@ -143,11 +137,9 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 			done = true
 			return nil
 		}
-		wake = row.NextAttemptAt
-		if row.LeaseExpiresAt != nil && (row.Status == intents.StatusInFlight || row.LeaseExpiresAt.After(wake)) {
-			wake = *row.LeaseExpiresAt
+		if delay, err = operationWait(ctx, store, row, workerNow(w.Clock)); err != nil {
+			return err
 		}
-		delay = wake.Sub(workerNow(w.Clock))
 		if delay <= 0 && row.Status == intents.StatusPending && row.ExpiresAt != nil && !row.ExpiresAt.After(now) {
 			// Expiry preserved a held/submitted operation whose financial gates
 			// refused a claim. Keep its existing hold cadence, not a busy loop.
@@ -177,4 +169,33 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 		delay = time.Second
 	}
 	return river.JobSnooze(delay)
+}
+
+// heldWake is how long a wake of row, held on an incident, sleeps: until its
+// window ends, on business time. Without a window, or request-only, it has
+// no wake of its own (intents.Store.Block): the hold's release wakes it, and
+// this wake is done.
+func heldWake(row gen.BillingProviderIntent, now time.Time) (time.Duration, bool) {
+	if row.ExpiresAt == nil || !row.ExpiresAt.After(now) || intents.ManualPaymentMethodDelete(row) {
+		return 0, true
+	}
+	return row.ExpiresAt.Sub(now), false
+}
+
+// operationWait is how long row's operation waits: until its next attempt,
+// on business time, and while a lease holds it (an executor's, or on a
+// pending one a producer's), on the database's clock.
+func operationWait(ctx context.Context, store *intents.Store, row gen.BillingProviderIntent, now time.Time) (time.Duration, error) {
+	wait := row.NextAttemptAt.Sub(now)
+	if row.Status == intents.StatusInFlight {
+		wait = 0
+	}
+	if row.LeaseExpiresAt == nil {
+		return max(wait, 0), nil
+	}
+	left, err := store.LeaseLeft(ctx, row.ID)
+	if err != nil {
+		return 0, err
+	}
+	return max(wait, left, 0), nil
 }

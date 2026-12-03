@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 // boundarySlack is how far apart two providers' day boundaries may fall and
@@ -70,18 +71,13 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
-func cycleSpan(hours, months int) time.Duration {
+// addCycle is the boundary n cycles from anchor: a calendar cadence keeps the
+// anchor's day, clamped in shorter months.
+func addCycle(anchor time.Time, n, hours, months int) time.Time {
 	if months > 0 {
-		return time.Duration(months) * 31 * 24 * time.Hour
+		return calendarutil.AddMonths(anchor, n*months)
 	}
-	return time.Duration(hours) * time.Hour
-}
-
-func addCycle(t time.Time, hours, months int) time.Time {
-	if months > 0 {
-		return t.AddDate(0, months, 0)
-	}
-	return t.Add(time.Duration(hours) * time.Hour)
+	return anchor.Add(time.Duration(n*hours) * time.Hour)
 }
 
 // ErrNothingPaid refuses a paid-through at or before the subscription's

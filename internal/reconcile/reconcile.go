@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -104,6 +106,10 @@ type RemoteSubscription struct {
 	// PlanID is the rail-side plan/price identifier (NMI plan_id, Stripe
 	// price id, Solana plan PDA). Maps to local prices via provider_links.
 	PlanID string `json:"plan_id,omitempty"`
+	// Items is how many prices the provider bills it as (Stripe's items), 0
+	// when it states none. A subscription is held on one price: one billed
+	// as several is placed on none.
+	Items int `json:"items,omitempty"`
 	// NextBillingAt / LastBilledAt are the rail's declared billing
 	// timestamps, nil when unknown.
 	NextBillingAt *time.Time `json:"next_billing_at,omitempty"`
@@ -149,7 +155,10 @@ type RemoteSubscription struct {
 
 // RemoteTransaction is one charge-level event as the rail declares it.
 type RemoteTransaction struct {
-	ObservedBill                   *observed.Bill            `json:"-"`
+	ObservedBill *observed.Bill `json:"-"`
+	// PlacedInvoice is the cycle invoice a backfill placed the receipt on:
+	// its attempt names it, so a replay binds it there.
+	PlacedInvoice                  *uuid.UUID                `json:"-"`
 	StripeBill                     *subscriptions.StripeBill `json:"stripe_bill,omitempty"`
 	NextBillingAt                  *time.Time                `json:"next_billing_at,omitempty"`
 	BillPeriodStart, BillPeriodEnd *time.Time                `json:"-"`
@@ -343,7 +352,7 @@ func fetchObservedAt(params FetchParams) time.Time {
 	if !params.ObservedAt.IsZero() {
 		return params.ObservedAt.UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock standalone default; reconcile passes the observation time
 }
 
 // RailFetcher pulls a provider's declared state into a RemoteSnapshot.

@@ -27,7 +27,7 @@ type EnrollService struct {
 
 // NewEnrollService builds an EnrollService.
 func NewEnrollService(chain solanaint.ChainReader, tokens Tokens) *EnrollService {
-	return &EnrollService{chain: chain, tokens: tokens, now: time.Now}
+	return &EnrollService{chain: chain, tokens: tokens, now: time.Now} //openrails:clock default when no clock is supplied
 }
 
 // EnrollInput is the attempt whose first payment activates a subscription.
@@ -127,7 +127,7 @@ func (s *EnrollService) Verify(ctx context.Context, in EnrollInput) (*Enrollment
 		return nil, fmt.Errorf("recurring: enroll: period hours overflow: %w", err)
 	}
 	// The period starts when the first payment landed.
-	start := s.now().UTC()
+	start := s.now()
 	if landedAt != nil {
 		start = landedAt.UTC()
 	}
@@ -145,8 +145,5 @@ func (s *EnrollService) Verify(ctx context.Context, in EnrollInput) (*Enrollment
 		AuthorityPDA:             saPDA.String(),
 		PlanCreatedAtFingerprint: in.PlanCreatedAt,
 		NextPullAt:               end,
-		LastPulledPeriodStartsAt: &start,
-		LastSignature:            &sig,
-		Status:                   models.SolanaSubscriptionActive,
 	}}, nil
 }

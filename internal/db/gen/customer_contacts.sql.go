@@ -12,121 +12,28 @@ import (
 	"github.com/google/uuid"
 )
 
-const countProvisionedContacts = `-- name: CountProvisionedContacts :one
-SELECT count(*) FROM billing.customers c
-WHERE c.merchant_id = $1::uuid AND c.contact_provisioned_at IS NOT NULL
-  AND ($2::uuid IS NULL OR c.id = $2::uuid)
-  AND ($3::text IS NULL OR lower(c.contact_user_name) = lower($3::text))
-  AND ($4::text IS NULL OR lower(c.contact_email) = lower($4::text))
+const eraseCustomerContact = `-- name: EraseCustomerContact :exec
+UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
+  contact_directory_updated_at = GREATEST(contact_directory_updated_at, $1::timestamptz), contact_updated_at = now()
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND contact_updated_at IS NOT NULL
 `
 
-type CountProvisionedContactsParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	UserName   *string
-	Email      *string
-}
-
-func (q *Queries) CountProvisionedContacts(ctx context.Context, arg CountProvisionedContactsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countProvisionedContacts,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.UserName,
-		arg.Email,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const getCustomerContactForUpdate = `-- name: GetCustomerContactForUpdate :one
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-FOR NO KEY UPDATE
-`
-
-type GetCustomerContactForUpdateParams struct {
+type EraseCustomerContactParams struct {
+	ErasedAt   time.Time
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 }
 
-// Lock the customer even before a directory contact has been recorded.
-func (q *Queries) GetCustomerContactForUpdate(ctx context.Context, arg GetCustomerContactForUpdateParams) (BillingCustomer, error) {
-	row := q.db.QueryRow(ctx, getCustomerContactForUpdate, arg.MerchantID, arg.CustomerID)
-	var i BillingCustomer
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Issuer,
-		&i.CreatedAt,
-		&i.LastSeenAt,
-		&i.BillingPolicy,
-		&i.SignedInAt,
-		&i.InvoiceNetTermsDays,
-		&i.InvoiceCollectionMethod,
-		&i.InvoicePoNumber,
-		&i.InvoiceTax,
-		&i.InvoiceBillingContacts,
-		&i.InvoiceMemo,
-		&i.LowBalanceAmounts,
-		&i.ContactEmail,
-		&i.ContactDisplayName,
-		&i.ContactUserName,
-		&i.ContactActive,
-		&i.ContactProvisionedAt,
-		&i.ContactDirectoryUpdatedAt,
-		&i.ContactUpdatedAt,
-		&i.DefaultPaymentMethodID,
-		&i.CollectionRevokedAt,
-	)
-	return i, err
-}
-
-const getProvisionedContact = `-- name: GetProvisionedContact :one
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-  AND contact_provisioned_at IS NOT NULL
-`
-
-type GetProvisionedContactParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-}
-
-func (q *Queries) GetProvisionedContact(ctx context.Context, arg GetProvisionedContactParams) (BillingCustomer, error) {
-	row := q.db.QueryRow(ctx, getProvisionedContact, arg.MerchantID, arg.CustomerID)
-	var i BillingCustomer
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Issuer,
-		&i.CreatedAt,
-		&i.LastSeenAt,
-		&i.BillingPolicy,
-		&i.SignedInAt,
-		&i.InvoiceNetTermsDays,
-		&i.InvoiceCollectionMethod,
-		&i.InvoicePoNumber,
-		&i.InvoiceTax,
-		&i.InvoiceBillingContacts,
-		&i.InvoiceMemo,
-		&i.LowBalanceAmounts,
-		&i.ContactEmail,
-		&i.ContactDisplayName,
-		&i.ContactUserName,
-		&i.ContactActive,
-		&i.ContactProvisionedAt,
-		&i.ContactDirectoryUpdatedAt,
-		&i.ContactUpdatedAt,
-		&i.DefaultPaymentMethodID,
-		&i.CollectionRevokedAt,
-	)
-	return i, err
+// Clear the kept contact, dated no earlier than its erasure so an older
+// report cannot restore it.
+func (q *Queries) EraseCustomerContact(ctx context.Context, arg EraseCustomerContactParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerContact, arg.ErasedAt, arg.MerchantID, arg.CustomerID)
+	return err
 }
 
 const listCustomerContacts = `-- name: ListCustomerContacts :many
 
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND contact_updated_at IS NOT NULL
 `
@@ -151,7 +58,6 @@ func (q *Queries) ListCustomerContacts(ctx context.Context, arg ListCustomerCont
 			&i.MerchantID,
 			&i.Issuer,
 			&i.CreatedAt,
-			&i.LastSeenAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
 			&i.InvoiceNetTermsDays,
@@ -164,8 +70,6 @@ func (q *Queries) ListCustomerContacts(ctx context.Context, arg ListCustomerCont
 			&i.ContactEmail,
 			&i.ContactDisplayName,
 			&i.ContactUserName,
-			&i.ContactActive,
-			&i.ContactProvisionedAt,
 			&i.ContactDirectoryUpdatedAt,
 			&i.ContactUpdatedAt,
 			&i.DefaultPaymentMethodID,
@@ -217,99 +121,6 @@ func (q *Queries) ListEmailSharers(ctx context.Context, arg ListEmailSharersPara
 	return items, nil
 }
 
-const listProvisionedContacts = `-- name: ListProvisionedContacts :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
-WHERE c.merchant_id = $1::uuid AND c.contact_provisioned_at IS NOT NULL
-  AND ($2::uuid IS NULL OR c.id = $2::uuid)
-  AND ($3::text IS NULL OR lower(c.contact_user_name) = lower($3::text))
-  AND ($4::text IS NULL OR lower(c.contact_email) = lower($4::text))
-ORDER BY c.contact_provisioned_at, c.id
-OFFSET $5::int
-LIMIT $6::int
-`
-
-type ListProvisionedContactsParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	UserName   *string
-	Email      *string
-	RowOffset  int32
-	RowLimit   int32
-}
-
-// A SCIM list: the Users a SCIM client holds, oldest first, by at most one
-// equality filter.
-func (q *Queries) ListProvisionedContacts(ctx context.Context, arg ListProvisionedContactsParams) ([]BillingCustomer, error) {
-	rows, err := q.db.Query(ctx, listProvisionedContacts,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.UserName,
-		arg.Email,
-		arg.RowOffset,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingCustomer
-	for rows.Next() {
-		var i BillingCustomer
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Issuer,
-			&i.CreatedAt,
-			&i.LastSeenAt,
-			&i.BillingPolicy,
-			&i.SignedInAt,
-			&i.InvoiceNetTermsDays,
-			&i.InvoiceCollectionMethod,
-			&i.InvoicePoNumber,
-			&i.InvoiceTax,
-			&i.InvoiceBillingContacts,
-			&i.InvoiceMemo,
-			&i.LowBalanceAmounts,
-			&i.ContactEmail,
-			&i.ContactDisplayName,
-			&i.ContactUserName,
-			&i.ContactActive,
-			&i.ContactProvisionedAt,
-			&i.ContactDirectoryUpdatedAt,
-			&i.ContactUpdatedAt,
-			&i.DefaultPaymentMethodID,
-			&i.CollectionRevokedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const provisionedContactsAtLeast = `-- name: ProvisionedContactsAtLeast :one
-SELECT count(*)::bigint AS contacts FROM (
- SELECT 1 FROM billing.customers WHERE merchant_id=$1::uuid AND contact_provisioned_at IS NOT NULL
- LIMIT $2::bigint
-) AS provisioned
-`
-
-type ProvisionedContactsAtLeastParams struct {
-	MerchantID uuid.UUID
-	Required   int64
-}
-
-// Only read enough to decide an erasure ceiling.
-func (q *Queries) ProvisionedContactsAtLeast(ctx context.Context, arg ProvisionedContactsAtLeastParams) (int64, error) {
-	row := q.db.QueryRow(ctx, provisionedContactsAtLeast, arg.MerchantID, arg.Required)
-	var contacts int64
-	err := row.Scan(&contacts)
-	return contacts, err
-}
-
 const recordCustomerContactClaims = `-- name: RecordCustomerContactClaims :exec
 UPDATE billing.customers c SET
   contact_email = COALESCE($1::text, c.contact_email),
@@ -349,7 +160,7 @@ func (q *Queries) RecordCustomerContactClaims(ctx context.Context, arg RecordCus
 }
 
 const searchCustomerContacts = `-- name: SearchCustomerContacts :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1::uuid
   AND (c.contact_email ILIKE $2::text OR c.contact_user_name ILIKE $2::text OR c.contact_display_name ILIKE $2::text)
 ORDER BY (lower(c.contact_user_name) = lower($3::text)) DESC NULLS LAST,
@@ -384,7 +195,6 @@ func (q *Queries) SearchCustomerContacts(ctx context.Context, arg SearchCustomer
 			&i.MerchantID,
 			&i.Issuer,
 			&i.CreatedAt,
-			&i.LastSeenAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
 			&i.InvoiceNetTermsDays,
@@ -397,8 +207,6 @@ func (q *Queries) SearchCustomerContacts(ctx context.Context, arg SearchCustomer
 			&i.ContactEmail,
 			&i.ContactDisplayName,
 			&i.ContactUserName,
-			&i.ContactActive,
-			&i.ContactProvisionedAt,
 			&i.ContactDirectoryUpdatedAt,
 			&i.ContactUpdatedAt,
 			&i.DefaultPaymentMethodID,
@@ -415,7 +223,7 @@ func (q *Queries) SearchCustomerContacts(ctx context.Context, arg SearchCustomer
 }
 
 const searchCustomerContactsOfCustomers = `-- name: SearchCustomerContactsOfCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1::uuid
   AND (c.contact_email ILIKE $2::text OR c.contact_user_name ILIKE $2::text OR c.contact_display_name ILIKE $2::text)
 ORDER BY (lower(c.contact_user_name) = lower($3::text) OR lower(c.contact_email) = lower($3::text)) DESC NULLS LAST,
@@ -450,7 +258,6 @@ func (q *Queries) SearchCustomerContactsOfCustomers(ctx context.Context, arg Sea
 			&i.MerchantID,
 			&i.Issuer,
 			&i.CreatedAt,
-			&i.LastSeenAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
 			&i.InvoiceNetTermsDays,
@@ -463,8 +270,6 @@ func (q *Queries) SearchCustomerContactsOfCustomers(ctx context.Context, arg Sea
 			&i.ContactEmail,
 			&i.ContactDisplayName,
 			&i.ContactUserName,
-			&i.ContactActive,
-			&i.ContactProvisionedAt,
 			&i.ContactDirectoryUpdatedAt,
 			&i.ContactUpdatedAt,
 			&i.DefaultPaymentMethodID,
@@ -478,64 +283,4 @@ func (q *Queries) SearchCustomerContactsOfCustomers(ctx context.Context, arg Sea
 		return nil, err
 	}
 	return items, nil
-}
-
-const updateCustomerContact = `-- name: UpdateCustomerContact :one
-UPDATE billing.customers SET
-  contact_email = $1, contact_display_name = $2, contact_user_name = $3,
-  contact_active = $4, contact_provisioned_at = $5,
-  contact_directory_updated_at = $6, contact_updated_at = now()
-WHERE merchant_id = $7::uuid AND id = $8::uuid
-RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, contact_email, contact_display_name, contact_user_name, contact_active, contact_provisioned_at, contact_directory_updated_at, contact_updated_at, default_payment_method_id, collection_revoked_at
-`
-
-type UpdateCustomerContactParams struct {
-	Email              *string
-	DisplayName        *string
-	UserName           *string
-	Active             *bool
-	ProvisionedAt      *time.Time
-	DirectoryUpdatedAt *time.Time
-	MerchantID         uuid.UUID
-	CustomerID         uuid.UUID
-}
-
-func (q *Queries) UpdateCustomerContact(ctx context.Context, arg UpdateCustomerContactParams) (BillingCustomer, error) {
-	row := q.db.QueryRow(ctx, updateCustomerContact,
-		arg.Email,
-		arg.DisplayName,
-		arg.UserName,
-		arg.Active,
-		arg.ProvisionedAt,
-		arg.DirectoryUpdatedAt,
-		arg.MerchantID,
-		arg.CustomerID,
-	)
-	var i BillingCustomer
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Issuer,
-		&i.CreatedAt,
-		&i.LastSeenAt,
-		&i.BillingPolicy,
-		&i.SignedInAt,
-		&i.InvoiceNetTermsDays,
-		&i.InvoiceCollectionMethod,
-		&i.InvoicePoNumber,
-		&i.InvoiceTax,
-		&i.InvoiceBillingContacts,
-		&i.InvoiceMemo,
-		&i.LowBalanceAmounts,
-		&i.ContactEmail,
-		&i.ContactDisplayName,
-		&i.ContactUserName,
-		&i.ContactActive,
-		&i.ContactProvisionedAt,
-		&i.ContactDirectoryUpdatedAt,
-		&i.ContactUpdatedAt,
-		&i.DefaultPaymentMethodID,
-		&i.CollectionRevokedAt,
-	)
-	return i, err
 }

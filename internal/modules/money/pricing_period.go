@@ -26,17 +26,11 @@ func (s *MoneyService) PricingPeriod(ctx context.Context, q *gen.Queries, mercha
 			return time.Time{}, time.Time{}, err
 		}
 		if cur != nil {
-			// The anchor ensureUsageBillingAccount would give a new account.
-			anchor := time.Date(2000, time.January, cfg.BillingDay, 0, 0, 0, 0, time.UTC)
 			row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
-			switch {
-			case err == nil && row.UsageBillingAnchor != nil:
-				anchor = *row.UsageBillingAnchor
-			case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return time.Time{}, time.Time{}, err
 			}
-			start, err := CurrentBillingPeriodStart(at, anchor, BillingBoundaryAnniversary)
-			return start, NextUsageBillingDate(at, anchor), err
+			return usageScheduleOf(ctx, q, row, cfg).period(at)
 		}
 	}
 	boundary, err := s.billingPeriodBoundary(ctx)

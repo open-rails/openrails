@@ -31,7 +31,7 @@ func (q *Queries) AdvanceEventLogFloor(ctx context.Context, arg AdvanceEventLogF
 const appendEventLogEvent = `-- name: AppendEventLogEvent :exec
 WITH bump AS (
     UPDATE billing.eventlog_streams
-       SET position = position + 1, head_id = $2::text, recorded_at = greatest(recorded_at, clock_timestamp())
+       SET position = position + 1, head_id = $2::text, recorded_at = greatest(recorded_at + interval '1 microsecond', clock_timestamp())
      WHERE merchant_id = $1::uuid
        AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = $1::uuid AND e.id = $2::text)
     RETURNING position, recorded_at
@@ -56,9 +56,11 @@ type AppendEventLogEventParams struct {
 }
 
 // Numbers one fact into its merchant's stream, whose row the caller holds
-// locked: the next position, recorded no earlier than the stream's last fact.
-// An id already retained, erased or not, appends nothing: the first fact
-// recorded under an id stands.
+// locked to commit: the next position, recorded at least a microsecond after
+// the stream's last fact, so recorded_at is strictly increasing in commit
+// order (a customer notice's sequence) and a restored stream resumes past it
+// by the clock. An id already retained, erased or not, appends nothing: the
+// first fact recorded under an id stands.
 func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEventParams) error {
 	_, err := q.db.Exec(ctx, appendEventLogEvent,
 		arg.MerchantID,

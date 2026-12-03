@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/sqlschema"
 )
 
-// Schema relocation (#471, #1123). OpenRails SQL is authored in
+// Schema relocation. OpenRails SQL is authored in
 // sqlschema.Authored and runs verbatim there. Embedded OpenRails shares the
 // host's pool and cannot repoint its search_path, so any other configured schema
 // is reached by rewriting each statement with sqlschema just before execution.
@@ -93,11 +93,15 @@ func (t schemaTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 }
 
 func (t schemaTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return schemaDBTX{t.Tx, t.rw}.Query(ctx, sql, args...)
+	rows, err := schemaDBTX{t.Tx, t.rw}.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return utcRows{rows}, nil
 }
 
 func (t schemaTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return schemaDBTX{t.Tx, t.rw}.QueryRow(ctx, sql, args...)
+	return utcRow{schemaDBTX{t.Tx, t.rw}.QueryRow(ctx, sql, args...)}
 }
 
 func (t schemaTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
@@ -121,8 +125,8 @@ func (t schemaTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	return schemaTx{Tx: inner, rw: t.rw, river: t.river, work: work}, nil
 }
 
-// Commit settles a transaction's commit work before it commits; a released
-// savepoint's moves to its parent.
+// Commit settles a transaction's commit work before it commits, and runs its
+// after-commit work once it has; a released savepoint's moves to its parent.
 func (t schemaTx) Commit(ctx context.Context) error {
 	if err := t.work.settle(ctx, t); err != nil {
 		return err
@@ -131,6 +135,7 @@ func (t schemaTx) Commit(ctx context.Context) error {
 		return err
 	}
 	t.work.release()
+	t.work.committed(context.WithoutCancel(ctx))
 	return nil
 }
 
@@ -204,7 +209,7 @@ func (p *Pool) Schema() string {
 }
 
 // Pool statements reuse the request's pinned connection when it is idle, and
-// otherwise wait a bounded time for a pooled one (#1105).
+// otherwise wait a bounded time for a pooled one.
 func (p *Pool) handle() pooledDBTX { return pooledDBTX{pool: p.raw, schema: p.rw.schema()} }
 
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

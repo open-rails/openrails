@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -32,6 +33,9 @@ type Event struct {
 	SubjectType string
 	SubjectID   string
 	Data        []byte
+
+	// notice: the merchant's host is told of it (eventnotice.Wanted).
+	notice bool
 }
 
 // AccountIssuer is the issuer an event's account snapshot names for a
@@ -64,6 +68,8 @@ func Append(ctx context.Context, q *gen.Queries, e Event) error {
 	if len(e.Data) == 0 {
 		e.Data = []byte("{}")
 	}
+	// Looked up now, not at commit, where the stream is held.
+	e.notice = eventnotice.Wanted(ctx, q, e.MerchantID)
 	if w, ok := db.CommitWork(q, db.StageEventLog, func() *pending { return &pending{} }); ok {
 		w.events = append(w.events, e)
 		return nil
@@ -86,12 +92,15 @@ func (p *pending) Settle(ctx context.Context, tx pgx.Tx) error {
 	return write(ctx, gen.New(tx), events)
 }
 
-// write locks every stream the facts touch, in merchant order, then numbers
-// the facts in the order they were appended.
+// write locks every stream the facts touch, in merchant order, numbers the
+// facts in the order they were appended and, holding the locks, queues each
+// told merchant's event notice.
 func write(ctx context.Context, q *gen.Queries, events []Event) error {
 	merchants := make([]uuid.UUID, 0, len(events))
+	told := map[uuid.UUID]bool{}
 	for _, e := range events {
 		merchants = append(merchants, e.MerchantID)
+		told[e.MerchantID] = told[e.MerchantID] || e.notice
 	}
 	slices.SortFunc(merchants, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	merchants = slices.Compact(merchants)
@@ -112,6 +121,13 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 			OccurredAt: e.OccurredAt, SubjectType: e.SubjectType, SubjectID: e.SubjectID, Data: e.Data,
 		}); err != nil {
 			return fmt.Errorf("event log: append %s: %w", e.ID, err)
+		}
+	}
+	for _, m := range merchants {
+		if told[m] {
+			if err := eventnotice.Queue(ctx, q, m); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

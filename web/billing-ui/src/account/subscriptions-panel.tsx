@@ -437,11 +437,10 @@ export function SubscriptionsPanel({
         onChain={onChain && !!sendSolanaTransaction}
         appearance={appearance}
         pending={canceling ? state.pending[canceling.id] : undefined}
-        onConfirm={async (reason, revokeOnChain) => {
+        onConfirm={async (revokeOnChain) => {
           if (!canceling) return null
           const error = await state.cancel(
             canceling.id,
-            reason,
             sendSolanaTransaction,
             revokeOnChain
           )

@@ -103,6 +103,7 @@ func (c *Charger) Charge(ctx context.Context, req charge.Request) (charge.Result
 			code := FailureCode(pmErr)
 			message := pmErr.Error()
 			return charge.Result{
+				TransactionID:  pmErr.TransactionID,
 				TokenType:      charge.TokenTypePSPToken,
 				Declined:       true,
 				FailureCode:    &code,

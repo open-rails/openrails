@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
@@ -114,13 +115,13 @@ func (s *PurchaseService) nmiCalendarAnchor(ctx context.Context, sub *models.Sub
 	if target.BillingIntervalMonths == nil {
 		return nil, nil
 	}
-	schedules, err := s.SubscriptionService.Database().Gen(ctx).ListProviderSchedules(ctx, gen.ListProviderSchedulesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, ProviderReference: sub.RailSubscriptionID})
+	versions, err := s.SubscriptionRepo.Database().Gen(ctx).ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return nil, err
 	}
-	for i := len(schedules) - 1; i >= 0; i-- {
-		accepted := schedules[i]
-		if accepted.PspID != sub.PspID || accepted.CustomerID != sub.CustomerID || int(accepted.CadenceMonths) != *target.BillingIntervalMonths {
+	for i := len(versions) - 1; i >= 0; i-- {
+		accepted := versions[i]
+		if int(accepted.CadenceMonths) != *target.BillingIntervalMonths {
 			continue
 		}
 		if anchor, err := observed.CalendarScheduleAnchor(accepted, *sub.CurrentPeriodEndsAt); err == nil {
@@ -131,13 +132,11 @@ func (s *PurchaseService) nmiCalendarAnchor(ctx context.Context, sub *models.Sub
 }
 
 func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp *TierChangePreviewResponse, sub *models.Subscription, current, target *models.Price, product *models.Product, downgrade bool) (*TierChangePreviewResponse, error) {
-	now := s.now().UTC()
+	now := s.now()
 	if err := providerNMITierAdmissible(sub, current, target, now); err != nil {
 		return nil, err
 	}
-	if pending, err := subscriptions.PendingChange(ctx, s.SubscriptionService.Database(), sub.ID); err != nil {
-		return nil, err
-	} else if pending != nil {
+	if sub.Pending != nil {
 		return nil, errTierChangeScheduled
 	}
 	if _, err := s.scheduleTargetPlan(ctx, sub, target); err != nil {
@@ -153,7 +152,7 @@ func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp
 		resp.Message = fmt.Sprintf("No charge now. The plan changes to %s on %s, then renews at %s.", product.DisplayName, end.UTC().Format("January 2, 2006"), formatMinorAmount(target.Amount, target.Currency))
 		return resp, nil
 	}
-	paid, err := periodKept(ctx, s.SubscriptionService.Database(), sub, current.Currency)
+	paid, err := periodKept(ctx, s.SubscriptionRepo.Database(), sub, current.Currency)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +174,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	if s.Intents == nil || s.Lifecycle == nil || s.SubscriptionService == nil {
+	if s.Intents == nil || s.Lifecycle == nil || s.SubscriptionRepo == nil {
 		return nil, errors.New("durable tier change service unavailable")
 	}
 	if strings.TrimSpace(req.IdempotencyKey) == "" {
@@ -187,7 +186,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	}
 	ctx = db.WithPSPID(ctx, sub.PspID)
 	key := tierChangeIdempotencyKey(tierChangeCustomer(user), req.IdempotencyKey)
-	database := s.SubscriptionService.Database()
+	database := s.SubscriptionRepo.Database()
 	if prior, err := intents.NewStore(database).GetByIdempotencyKey(ctx, key); err == nil {
 		return s.replayTierChangeOperation(ctx, prior, &SubscriptionChangeRequest{SubscriptionID: sub.ID, PriceID: newPrice.PublicID.String()}, user)
 	} else if !db.IsNotFound(err) {
@@ -206,7 +205,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if sub.CustomerID != customerID {
 		return nil, errors.New("tier change subscription belongs to another customer")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	downgrade := action == "downgrade"
 	if err := providerNMITierAdmissible(sub, current, newPrice, now); err != nil {
 		return nil, err
@@ -219,14 +218,12 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	if pending, err := subscriptions.PendingChange(ctx, database, sub.ID); err != nil {
-		return nil, err
-	} else if pending != nil {
+	if sub.Pending != nil {
 		return nil, errTierChangeScheduled
 	}
 	amount := int64(0)
 	if !downgrade {
-		paid, err := periodKept(ctx, s.SubscriptionService.Database(), sub, current.Currency)
+		paid, err := periodKept(ctx, s.SubscriptionRepo.Database(), sub, current.Currency)
 		if err != nil {
 			return nil, err
 		}
@@ -255,8 +252,13 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	if methodRow.CustomerID != customerID || !charge.ChargeableOn(methodRow, sub.PspID) || methodRow.Custodian != models.CustodianPSP || methodRow.RailCustomerRef == nil || !paymentmethods.Chargeable(methodRow) {
+	if methodRow.CustomerID != customerID || methodRow.Custodian != models.CustodianNMI || methodRow.RailCustomerRef == nil || !paymentmethods.Chargeable(methodRow) {
 		return nil, ErrPaymentMethodStale
+	}
+	if err := charge.MayCharge(ctx, database.Gen(ctx), methodRow, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
+		return nil, ErrPaymentMethodStale
+	} else if err != nil {
+		return nil, err
 	}
 	instrument := charge.FreezeInstrument(methodRow, sub.PspID)
 	if instrument.Mandate, err = mandates.Citable(ctx, database.Gen(ctx), mid.UUID(), customerID, methodRow.ID, sub.PspID, methodRow.Rail, charge.AgreementCardOnFile); err != nil {

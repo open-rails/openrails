@@ -30,7 +30,13 @@ func TestStandaloneMetaRoutesLogThroughTheServer(t *testing.T) {
 	s.draining.Store(true)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(out.String(), `"code":"service_unavailable"`) {
-		t.Fatalf("draining /health/ready = %d, logged %q", rec.Code, out.String())
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"service_unavailable"`) || out.Len() != 0 {
+		t.Fatalf("draining /health/ready = %d, body %s, logged %q", rec.Code, rec.Body.String(), out.String())
+	}
+	s.draining.Store(false)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(out.String(), `"msg":"not ready"`) {
+		t.Fatalf("not ready /health/ready = %d, logged %q", rec.Code, out.String())
 	}
 }

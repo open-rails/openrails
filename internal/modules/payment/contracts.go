@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 )
 
 type CustomerIdentity struct {
@@ -22,7 +22,7 @@ type CustomerIdentity struct {
 // zero derivation means a broken boundary: the write must not attribute money
 // rows to uuid.Nil or another subject.
 func customerIDFromUser(userID string) (uuid.UUID, error) {
-	id := identity.CustomerIDFromString(userID)
+	id, _ := billing.ParseCustomerID(userID)
 	if id.IsZero() {
 		return uuid.Nil, fmt.Errorf("customer subject %q is not a UUID: payable identities are UUID-only", userID)
 	}

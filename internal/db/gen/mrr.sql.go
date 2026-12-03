@@ -219,7 +219,7 @@ func (q *Queries) LatestMRRLog(ctx context.Context, arg LatestMRRLogParams) ([]L
 }
 
 const listMRRPrices = `-- name: ListMRRPrices :many
-SELECT id, product_id, kind, amount, currency, archived, created_at, updated_at, merchant_id, access_duration_hours, trial_unit_amount, trial_duration_hours, key, revision, customer_amount, billing_interval_hours, quantity, deleted_at, public_id, provider_owned, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, sell_via, meter_key, metered_terms, edits FROM billing.prices
+SELECT id, product_id, kind, amount, currency, archived, created_at, updated_at, merchant_id, access_duration_hours, key, revision, customer_amount, billing_interval_hours, quantity, deleted_at, public_id, provider_owned, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, sell_via, meter_key, metered_terms, edits FROM billing.prices
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 `
 
@@ -249,8 +249,6 @@ func (q *Queries) ListMRRPrices(ctx context.Context, arg ListMRRPricesParams) ([
 			&i.UpdatedAt,
 			&i.MerchantID,
 			&i.AccessDurationHours,
-			&i.TrialUnitAmount,
-			&i.TrialDurationHours,
 			&i.Key,
 			&i.Revision,
 			&i.CustomerAmount,

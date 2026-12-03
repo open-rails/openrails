@@ -5,7 +5,7 @@
 // services; a restore queues only the wakes of the operations it moves.
 //
 // Export streams a repeatable-read snapshot; Restore verifies the whole
-// bounded JSONL stream (internal/archivewire: format Version 4, a header,
+// bounded JSONL stream (internal/archivewire: format archivewire.Version, a header,
 // ordered rows and a footer with the row count and a SHA-256 digest; 1 GiB
 // total, 8 MiB per line) and inserts it in one transaction. Merchant UUID,
 // record IDs, customer subjects, money, balance history, catalog identities,
@@ -41,6 +41,6 @@
 // omitted columns a row needs derived as their writers derive them
 // (derivedColumns); an identical retry returns already_imported and a
 // different archive is refused. New OpenRails tables and columns need an
-// explicit decision: `go run ./scripts/contracts` checks them against
+// explicit decision: `go -C tools run ./contracts` checks them against
 // api/schema.txt.
 package merchantarchive

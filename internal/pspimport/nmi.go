@@ -10,7 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -138,10 +138,9 @@ func (s *nmiSource) subscription(sub nmi.V5Subscription, row nmi.RecurringReport
 	if data.Decimal == "" {
 		return staged{}, fmt.Errorf("nmi subscription %s states no amount", ref)
 	}
-	var stated *providerobjects.Object
 	if sub.Plan != nil {
-		if plan := providerobjects.NMIPlan(*sub.Plan); plan.Ref != "" {
-			stated = &plan
+		if plan := providercatalog.NMIPlan(*sub.Plan); plan.Ref != "" {
+			data.PlanTerms = &plan
 		}
 		data.Plan = strings.TrimSpace(sub.Plan.ID)
 		days, _ := strconv.Atoi(strings.TrimSpace(sub.Plan.DayFrequency))
@@ -161,7 +160,7 @@ func (s *nmiSource) subscription(sub nmi.V5Subscription, row nmi.RecurringReport
 	}
 	remote.Email, remote.Raw = strings.TrimSpace(row.Email), nil
 	data.Remote = &remote
-	return staged{kind: billing.PSPImportSubscription, ref: ref, customerRef: vault, occurredAt: data.StartedAt, facts: f, data: data, stated: stated}, nil
+	return staged{kind: billing.PSPImportSubscription, ref: ref, customerRef: vault, occurredAt: data.StartedAt, facts: f, data: data}, nil
 }
 
 // history reads the transactions NMI last changed in the window, as NMI

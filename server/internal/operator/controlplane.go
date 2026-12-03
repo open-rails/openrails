@@ -4,19 +4,13 @@
 package operator
 
 import (
-	"fmt"
-
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/server/internal/controlplane"
 )
 
-// Join makes a the engine of a standalone server with control plane cp: its
-// AuthKit jobs join the engine's River fleet and the embedded mount refuses.
-// Join before the engine's River is bound.
+// Join makes a the engine of a standalone server with control plane cp: the
+// embedded mount refuses. AuthKit runs its jobs on its own River.
 func Join(a *app.App, cp *controlplane.ControlPlane) error {
-	if err := a.Runtime.AddRiverContribution(cp.RiverJobs()); err != nil {
-		return fmt.Errorf("control plane: register AuthKit jobs: %w", err)
-	}
 	cp.BindMerchants(a.Runtime.Merchants)
 	a.Standalone = true
 	return nil

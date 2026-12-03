@@ -4,21 +4,24 @@ package critical_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -83,13 +86,9 @@ func TestNMIPacing(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMI, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		b := importNMIBookAttributing(t, a, p, "nmi", 150, 3*24*time.Hour, 10*24*time.Hour)
 		fleet := quietFleet(t, a.world)
-		reads := func(state rivertype.JobState) int {
-			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").States(state))
-			require.NoError(t, err)
-			return len(jobs.Jobs)
-		}
-		require.Eventually(t, func() bool { return reads(rivertype.JobStateScheduled) == 1 }, 20*time.Second, 20*time.Millisecond,
-			"the import's reads wait for credentials")
+		psp := pspIDOf(t, a.alpha, "nmi")
+		eventually(t, func() bool { return blockedReads(t, a.world, psp) == len(b.subs) && len(recoveryJobs(t, fleet)) == 0 }, 20*time.Second, 20*time.Millisecond,
+			"the import's reads wait for credentials, with no job polling them")
 		a.clock.Advance(24 * 24 * time.Hour)
 		p.core.RunDue()
 		require.NoError(t, p.persist(t.Context()))
@@ -99,21 +98,24 @@ func TestNMIPacing(t *testing.T) {
 		fleet = connectNMI(t, a, fleet)
 		mark := len(p.core.Arrivals())
 		a.clock.Advance(time.Hour)
+		// Restarted with its key, the PSP holds no longer: the recheck of
+		// the open holds releases the reads.
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := func() int {
 			var n int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND reason <> 'unverified'",
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND reasons <> '{unverified}'",
 				a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return pspFreshness(t, a.alpha, "nmi").Current && waiting() == 0
 		}, 60*time.Second, 50*time.Millisecond, "the catch-up and the import's reads both finish")
 		catchUpsSettled(t, fleet)
 		require.EqualValues(t, 2, pspFreshness(t, a.alpha, "nmi").CatchUp.Renewed, "the gap hid two renewals")
 		for i, id := range b.subs {
-			sub, err := a.alpha.GetSubscription(t.Context(), id)
+			sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
 			require.NoError(t, err)
 			require.True(t, sub.CurrentPeriodEndsAt.Equal(b.dues[i].Add(720*time.Hour)))
 		}
@@ -135,7 +137,7 @@ func TestNMIPacing(t *testing.T) {
 		mark := len(p.core.Arrivals())
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond,
 			"the catch-up's read waits out the 429 and the PSP is current in the same pass")
 		catchUpsSettled(t, fleet)
 		f := pspFreshness(t, a.alpha, "nmi")
@@ -166,7 +168,7 @@ func TestNMIPacing(t *testing.T) {
 		_, declined, err := intents.LoadRecurringDecline(row)
 		require.NoError(t, err)
 		require.False(t, declined, "never a decline")
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 		require.Nil(t, current.Dunning, "a rate limit opens no dunning")
@@ -175,8 +177,8 @@ func TestNMIPacing(t *testing.T) {
 		// The renewal is sent again at once: NMI hears nothing until the
 		// account's backoff ends.
 		executeEngineRenewal(t, a, sub)
-		require.Eventually(t, func() bool {
-			s, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			s, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the second sale renews the subscription")
 		p.money(t, 2, 2000)
@@ -184,12 +186,47 @@ func TestNMIPacing(t *testing.T) {
 		require.Equal(t, "direct", limited.API)
 		require.GreaterOrEqual(t, next.At.Sub(limited.At), time.Second, "no request reaches the account before its backoff ends")
 
-		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.NotEmpty(t, renewals.Items)
-		cycle, err := a.alpha.GetRenewal(t.Context(), renewals.Items[0].ID)
+		cycle, err := invoke[*billing.Renewal](t.Context(), a.alpha, "GetRenewal", renewals.Items[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, "approved", cycle.FirstOutcome, "the rate-limited send is no attempt")
 		require.Len(t, cycle.Attempts, 1)
+	})
+
+	t.Run("OR-J26-S78/a-renewal-whose-order-read-fails-before-any-sale-is-no-submitted-charge-and-is-collected-once-nmi-answers", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		var down atomic.Bool
+		down.Store(true)
+		p.core.FailRequests(func(r *http.Request) bool {
+			if !down.Load() || !strings.HasSuffix(r.URL.Path, "/query.php") {
+				return false
+			}
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, _ := url.ParseQuery(string(body))
+			return form.Get("order_id") != ""
+		}, http.StatusServiceUnavailable, 1_000_000)
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusFailedRetryable, row.Status, "the read sent nothing: it is retried")
+		require.Empty(t, intents.EvidenceString(row, "submitted_at"), "no sale was fenced")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""), "no sale was sent, so no charge is in doubt")
+		p.money(t, 1, 1000)
+
+		// NMI answers again: the next attempt reads the order and sends once.
+		down.Store(false)
+		rt := embedded.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			var err error
+			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+			return err
+		}))
+		eventually(t, func() bool {
+			s, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
+		}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")
+		p.money(t, 2, 2000)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""))
 	})
 }

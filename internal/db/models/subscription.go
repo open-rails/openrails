@@ -1,7 +1,6 @@
 package models
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -85,8 +84,8 @@ func (c CancelType) TerminalUnder(CollectionPolicy) bool {
 	return c.Terminal()
 }
 
-// ProviderConfirmedNote begins the note an end its provider confirmed leaves
-// in cancel_feedback: OpenRails' words, never the customer's feedback.
+// ProviderConfirmedNote begins the cancel reason an end its provider
+// confirmed records.
 const ProviderConfirmedNote = "provider-confirmed: "
 
 // Reasoned reports a cancel that says why: every kind but an end its
@@ -112,8 +111,10 @@ type Subscription struct {
 	// PriceID is uuid.Nil on a provider-run subscription whose source did
 	// not know its price: it adds no MRR until the price is known.
 	PriceID uuid.UUID `json:"price_id"`
-	// ScheduledChange is the pending change, loaded only by the readers that
-	// serve the subscription on the wire; it is not a column.
+	// Pending is its own pending change; nil without.
+	Pending *ScheduledChange `json:"-"`
+	// ScheduledChange is the change served on the wire: Pending, else a price
+	// migration's move; loaded only by the readers that serve it.
 	ScheduledChange *ScheduledChange `json:"-"`
 
 	// Quantity is the seats each period bills: set only for a per-seat price,
@@ -147,23 +148,9 @@ type Subscription struct {
 	// subscription follows the customer's default (subscriptions.PaymentMethodOf).
 	PaymentMethodID *uuid.UUID `json:"payment_method_id"`
 
-	// Manual rebill attempt fields for NMI
-	LastRetryAt   *time.Time `json:"last_retry_at"`  // Date of last rebill attempt
-	RetryAttempts *int       `json:"retry_attempts"` // Number of retry attempts (nullable for new subscriptions)
-	// TransientRetries counts quick retries after processor try-again answers
-	// in the current dunning case; they are not dunning failures.
-	TransientRetries int        `json:"transient_retries"`
-	NextRetryAt      *time.Time `json:"next_retry_at"` // When to try next rebill
-	GraceEndsAt      *time.Time `json:"grace_ends_at"` // Optional grace window end during dunning (rail-specific)
-	// RetryAdvisedAt is the earliest retry the network's advice allowed, when
-	// that advice set the scheduled retry. At or past the next renewal it
-	// deferred every retry: none is scheduled and the case ends at GraceEndsAt.
-	RetryAdvisedAt *time.Time `json:"retry_advised_at"`
-
 	// Cancellation information
-	CancelFeedback *string     `json:"cancel_feedback"` // User's cancellation message
-	CancelType     *CancelType `json:"cancel_type"`     // Who/what caused cancellation
-	CanceledAt     *time.Time  `json:"canceled_at"`
+	CancelType *CancelType `json:"cancel_type"` // Who/what caused cancellation
+	CanceledAt *time.Time  `json:"canceled_at"`
 	// UnverifiedReason is why an unverified row is (awaiting_provider or
 	// unconfirmed), kept by the database; nil otherwise.
 	UnverifiedReason *string `json:"unverified_reason"`
@@ -177,31 +164,19 @@ type Subscription struct {
 	// ahead of its paid period's end: set, the cancel is final. Written only by
 	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
 	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
-	// ProviderTerms are its provider terms now (the version of its provider
-	// schedule in force, on its price), set by subscriptions.LoadProviderTerms;
-	// nil without. Read only here.
+	// ProviderTerms are the terms its provider last stated; nil without.
 	ProviderTerms *ProviderTerms `json:"-"`
 
-	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle
-	// decision advances it by one against this value.
-	LifecycleRev int64 `json:"-"`
-	// RowVersion is the row version the image was read at; every update
-	// advances it, and a write from an older image is refused.
+	// RowVersion is the row version the image was read at (row_version): a
+	// write of a column UpdateSubscriptionAt writes back advances it, and a
+	// write from an older image is refused.
 	RowVersion int64 `json:"-"`
-	// DunningPolicy is the merchant's policy recorded when the current
-	// dunning case opened; nil outside a case.
-	DunningPolicy []byte `json:"-"`
-	// ResumedAt marks a resumed dunning case (a renewal missed while
-	// OpenRails was not collecting): its window runs from here, the case's
-	// first own attempt once it is admitted. nil for a case opened on time.
-	ResumedAt *time.Time `json:"-"`
 	// loaded is the lifecycle state as read; decision names what changed it.
-	loaded          lifecycleFields
+	loaded          Lifecycle
 	decision        string
 	historyDecision string
 	// cancelReason is a staff member's or the system's reason for the cancel
-	// being saved: its cancel decision keeps it (mrr_log), never
-	// CancelFeedback, which is the customer's own words.
+	// being saved: its cancel decision keeps it (mrr_log).
 	cancelReason string
 
 	// Relationships
@@ -211,7 +186,12 @@ type Subscription struct {
 	// Product relation for description
 	Product *Product `json:"product,omitempty"`
 
-	Metadata json.RawMessage `json:"gateway_response,omitempty"` // arbitrary subscription metadata
+	// ProviderOrderRef is the order the first sale of an NMI schedule
+	// OpenRails enrolled carried; "" for any other subscription.
+	ProviderOrderRef string `json:"-"`
+	// TierChangeReceipt is the confirmed Solana plan change that replaced it,
+	// answered again to a retried confirmation; nil otherwise.
+	TierChangeReceipt *SolanaTierChangeReceipt `json:"-"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -242,32 +222,10 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	s.ProviderEndedAt = nil
 	s.PriceID = price.ID
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
-	s.CancelFeedback = nil
 	s.Status = StatusActive
 	s.decision = "paid_upgrade"
 
 	return nil
-}
-
-func (s *Subscription) ClearRetrySchedule() {
-	s.LastRetryAt = nil
-	s.RetryAttempts = nil
-	s.TransientRetries = 0
-	s.NextRetryAt = nil
-	s.GraceEndsAt = nil
-	s.RetryAdvisedAt = nil
-	s.ResumedAt = nil
-}
-
-// AdviceDeferred reports a dunning case the network's advice deferred to the
-// next renewal: no retry runs, and the case ends at GraceEndsAt.
-func (s *Subscription) AdviceDeferred() bool {
-	return s.Status == StatusPastDue && s.NextRetryAt == nil && s.RetryAdvisedAt != nil && s.GraceEndsAt != nil
-}
-
-// TerminalHeld reports an engine case whose grace ended when its terminal outcome was held.
-func (s *Subscription) TerminalHeld() bool {
-	return s.CollectionPolicy == CollectionPolicyEngine && s.Status == StatusPastDue && s.NextRetryAt == nil && s.RetryAdvisedAt == nil && s.GraceEndsAt != nil
 }
 
 // Validate checks activation preconditions. amountCents is integer minor
@@ -283,25 +241,22 @@ func (s *Subscription) Validate(amountCents int64, now time.Time) error {
 		return fmt.Errorf("cannot activate subscription with invalid amount: %d cents", amountCents)
 	}
 
-	if s.Status == StatusPastDue {
-		if s.RetryAttempts != nil && *s.RetryAttempts >= 5 {
-			return fmt.Errorf("subscription has exceeded maximum dunning attempts, should be canceled")
-		}
-	}
-
 	return nil
 }
 
-// lifecycleFields are the columns only a lifecycle decision may change.
-type lifecycleFields struct {
+// Lifecycle is the state only a lifecycle decision may change. A decision is
+// detected by comparing it, not by a counter: a routine write leaves it as
+// it was, so it never makes a staff cancel decided on it stale.
+type Lifecycle struct {
 	status                 SubscriptionStatus
 	periodStart, periodEnd time.Time
 	cancelType             CancelType
 	canceledAt, endedAt    time.Time
 }
 
-func (s *Subscription) lifecycle() lifecycleFields {
-	f := lifecycleFields{status: s.Status}
+// Lifecycle is s's lifecycle state.
+func (s *Subscription) Lifecycle() Lifecycle {
+	f := Lifecycle{status: s.Status}
 	if s.CurrentPeriodStartsAt != nil {
 		f.periodStart = s.CurrentPeriodStartsAt.UTC()
 	}
@@ -323,23 +278,26 @@ func (s *Subscription) lifecycle() lifecycleFields {
 // RememberLifecycle records the lifecycle state as persisted: after a read,
 // an insert or a saved decision.
 func (s *Subscription) RememberLifecycle() {
-	s.loaded, s.decision, s.historyDecision, s.cancelReason = s.lifecycle(), "", "", ""
+	s.loaded, s.decision, s.historyDecision, s.cancelReason = s.Lifecycle(), "", "", ""
 }
 
 // StoppedBilling reports whether the lifecycle being saved ends a
 // subscription that was live and not canceling when read: it left the live
 // statuses or began canceling.
 func (s *Subscription) StoppedBilling() bool {
-	billing := func(f lifecycleFields) bool { return f.status.Live() && f.canceledAt.IsZero() }
-	return billing(s.loaded) && !billing(s.lifecycle())
+	billing := func(f Lifecycle) bool { return f.status.Live() && f.canceledAt.IsZero() }
+	return billing(s.loaded) && !billing(s.Lifecycle())
 }
 
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
 
+// LoadedPeriodEnd is the paid-through the row was read at.
+func (s *Subscription) LoadedPeriodEnd() time.Time { return s.loaded.periodEnd }
+
 // LifecycleChanged reports whether status, paid period or cancellation
 // differ from what was read.
-func (s *Subscription) LifecycleChanged() bool { return s.lifecycle() != s.loaded }
+func (s *Subscription) LifecycleChanged() bool { return s.Lifecycle() != s.loaded }
 
 // MarkLifecycleDecision names the decision that changed the lifecycle
 // fields. Only the lifecycle state machine and a short allowlist of explicit
@@ -367,11 +325,12 @@ func (s *Subscription) HistoryDecision() string {
 }
 
 // ProviderTerms are what a provider charges each cycle for all a
-// subscription's seats: Amount in Currency's native units, over exactly one
-// of IntervalMonths and IntervalHours.
+// subscription's seats on PriceID: Amount in Currency's native units, every
+// Hours or Months, accepted under Source.
 type ProviderTerms struct {
-	Amount         int64
-	Currency       string
-	IntervalMonths *int
-	IntervalHours  *int
+	Source        string
+	PriceID       uuid.UUID
+	Amount        int64
+	Currency      string
+	Hours, Months int
 }

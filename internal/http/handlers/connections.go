@@ -15,20 +15,21 @@ import (
 // carrying work, with how its webhooks arrive and what waits for a read of
 // it.
 func ListConnections(r *httprequest.Request) {
-	svc, id, ok := pspContext(r)
+	_, id, ok := pspContext(r)
+	if !ok {
+		return
+	}
+	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
 	ctx := r.Request.Context()
-	psps, err := svc.ListPSPs(ctx, id, billing.PSPListParams{PageRequest: billing.PageRequest{Limit: 500}})
-	if err == nil {
-		err = markArmed(r, svc, id, psps.Items)
-	}
+	psps, err := svc.ListPSPs(ctx, billing.PSPListParams{PageRequest: billing.PageRequest{Limit: 500}})
 	if err != nil {
-		writePSPError(r, err)
+		writeRefusal(r, err, "PSP operation failed")
 		return
 	}
-	since := r.Clock.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	since := r.Clock.Now().Truncate(24 * time.Hour).Add(-24 * time.Hour)
 	rows, err := r.State.DB.Gen(ctx).ListPSPConnections(ctx, gen.ListPSPConnectionsParams{MerchantID: id.UUID(), ErrorsSince: since})
 	if err != nil {
 		r.InternalError("list connections", err)

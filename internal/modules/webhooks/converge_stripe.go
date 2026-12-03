@@ -14,21 +14,22 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // StripeConvergeService fetch-and-converges one Stripe subscription: it GETs
@@ -47,23 +48,16 @@ type StripeConvergeService struct {
 	Prober                       *subscriptions.HTTPStripeLivenessProber
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
 	RailCustomerService          *payments.RailCustomerService
-	CollectionAttemptService     *payment.CollectionAttemptService
-	// Objects records the Stripe price a parked subscription bills.
-	Objects *providerobjects.Observer
-	Log     *slog.Logger
+	CollectionService            *payment.CollectionService
+	Log                          *slog.Logger
 }
 
-func (s *StripeConvergeService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *StripeConvergeService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 // Converge fetches provider truth for one Stripe subscription and converges
 // the local row to it. Idempotent; any error is retryable (the job backs off
@@ -77,7 +71,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 	if s.Prober == nil {
 		return uuid.Nil, fmt.Errorf("stripe converge: prober not configured")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	reader := s.Prober
 
 	// Only Stripe's resource_missing is Found=false; any other refusal (a
@@ -87,20 +81,20 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		return uuid.Nil, fmt.Errorf("stripe converge: fetch %s: %w", railSubID, err)
 	}
 
-	sub, err := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
+	sub, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
 	if err != nil {
 		if !db.IsNotFound(err) {
 			return uuid.Nil, fmt.Errorf("stripe converge: load local subscription: %w", err)
 		}
 		if !rec.Found {
 			s.Log.InfoContext(ctx, "stripe converge: subscription unknown locally and gone at Stripe; nothing to do", "rail_subscription_id", railSubID)
-			return uuid.Nil, closePark(ctx, s.DB, railSubID, billing.ParkGone, now)
+			return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
 		}
 		return s.createFromFetchedRecord(ctx, railSubID, rec, reader, now)
 	}
 
 	if !rec.Found {
-		if err := closePark(ctx, s.DB, railSubID, billing.ParkGone, now); err != nil {
+		if err := forget(ctx, s.DB, string(models.RailStripe), railSubID); err != nil {
 			return sub.CustomerID, err
 		}
 	} else {
@@ -112,7 +106,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 			return sub.CustomerID, err
 		}
 		// Reload: the mirror facts may have moved price/cancel marks.
-		if reloaded, rerr := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
+		if reloaded, rerr := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
 			sub = reloaded
 		}
 		// A charge Stripe made after a final cancel is a refund proposal,
@@ -135,16 +129,20 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 // createFromFetchedRecord is the signup/first-invoice leg: a Stripe checkout
 // subscription has no local row until its first paid invoice. All facts come
 // from the FETCHED record (metadata stamped by purchase, latest invoice). A
-// live subscription it cannot land parks: price first (one mapping wakes many
-// parks), then the customer, never guessed and never by email.
+// live subscription it cannot land is kept as an orphan of its cause: price
+// first (one mapping places many), then the customer, never guessed and never
+// by email. One billing several prices is unattributed: no mapping places it.
+// One canceled after its first invoice was paid lands too when it can, its
+// bills recorded, then ends as Stripe says; one that cannot is forgotten, as
+// an ended subscription raises nothing.
 func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, railSubID string, rec subscriptions.StripeLivenessRecord, reader *subscriptions.HTTPStripeLivenessProber, now time.Time) (uuid.UUID, error) {
 	status := strings.ToLower(strings.TrimSpace(rec.Status))
-	if !rec.LatestInvoicePaid || (status != "active" && status != "trialing") {
+	if !rec.LatestInvoicePaid || (status != "active" && status != "trialing" && status != "canceled") {
 		// Nothing settled yet (incomplete signup, unpaid first invoice) — the
 		// row stays uncreated; the next event/pull re-wakes us.
 		s.Log.InfoContext(ctx, "stripe converge: fetched subscription has no settled paid invoice; not creating membership", "rail_subscription_id", railSubID, "status", rec.Status, "invoice_paid", rec.LatestInvoicePaid)
 		if status == "canceled" || status == "incomplete_expired" {
-			return uuid.Nil, closePark(ctx, s.DB, railSubID, billing.ParkGone, now)
+			return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
 		}
 		return uuid.Nil, nil
 	}
@@ -152,19 +150,31 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	if err != nil {
 		return uuid.Nil, err
 	}
-	subject := parking.Subject{PSPID: pspID, Rail: string(models.RailStripe), SubscriptionRef: railSubID, PriceRef: rec.PriceID, CustomerRef: rec.CustomerID,
-		Unheld: true, Evidence: map[string]any{"status": rec.Status, "customer": rec.CustomerID, "price": rec.PriceID, "latest_invoice": rec.LatestInvoiceID}}
+	u := unplaced{psp: pspID, rail: string(models.RailStripe), ref: railSubID, price: rec.PriceID, customer: rec.CustomerID, unheld: true,
+		facts: map[string]any{"status": rec.Status, "latest_invoice": rec.LatestInvoiceID}}
+	// A subscription is held on one price: one billing several lands on none.
+	if rec.Items > 1 {
+		if status == "canceled" {
+			return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
+		}
+		u.facts["prices"] = rec.Items
+		return uuid.Nil, u.unattributed(ctx, s.DB, "several_prices")
+	}
 
 	priceID, _, unmapped, err := s.resolveFetchedPrice(ctx, rec)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("stripe converge: %s: %w", railSubID, err)
 	}
+	ended := status == "canceled"
+	if unmapped && ended {
+		return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
+	}
 	if unmapped {
-		if err := observePrice(ctx, s.Objects, rec.PriceID, nil); err != nil {
-			return uuid.Nil, fmt.Errorf("stripe converge: observe price %s: %w", rec.PriceID, err)
+		// The subscription's item states its price: its record keeps it.
+		if terms, err := providercatalog.StripePrice(rec.Price); err == nil {
+			u.facts["terms"] = terms.Stated()
 		}
-		subject.Reason = billing.ParkPriceUnmapped
-		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
+		return uuid.Nil, u.keep(ctx, s.DB, blocks.PriceUnmapped(pspID, rec.PriceID))
 	}
 
 	userID := normalize.FirstNonEmpty(rec.Metadata["user_id"], rec.Metadata["userId"], rec.Metadata["uid"])
@@ -177,9 +187,13 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 			return uuid.Nil, fmt.Errorf("stripe converge: attribute %s: %w", railSubID, err)
 		}
 	}
-	if userID == "" {
-		subject.Reason = billing.ParkCustomerUnlinked
-		return uuid.Nil, parkSubscription(ctx, s.DB, subject, now)
+	switch {
+	case userID == "" && ended:
+		return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
+	case userID == "" && rec.CustomerID == "":
+		return uuid.Nil, u.unattributed(ctx, s.DB, "customer_missing")
+	case userID == "":
+		return uuid.Nil, u.keep(ctx, s.DB, blocks.CustomerUnlinked(pspID, rec.CustomerID))
 	}
 	if s.RailCustomerService != nil && rec.CustomerID != "" {
 		_ = s.RailCustomerService.Upsert(ctx, userID, string(models.RailStripe), rec.CustomerID)
@@ -233,7 +247,17 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	}
 	s.Log.InfoContext(ctx, "stripe converge: membership created from fetched record", "rail_subscription_id", railSubID, "subscription_id", sub.ID, "user_id", userID)
 	if price := firstDeferred(deferred); price != "" {
-		return sub.CustomerID, s.parkDeferred(ctx, sub, rec, price, deferred[price], now)
+		return sub.CustomerID, s.keepDeferred(ctx, sub, rec, price, deferred[price], now)
+	}
+	if ended {
+		landed, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
+		if err != nil {
+			return sub.CustomerID, fmt.Errorf("stripe converge: reload %s: %w", railSubID, err)
+		}
+		snap := reconcile.StripeSnapshotFromLiveness(railSubID, rec, now)
+		if _, err := reconcile.ConvergeSubscriptionFromSnapshot(ctx, s.Log, s.DB, s.SubscriptionLifecycleService, landed, snap, now, 0); err != nil {
+			return sub.CustomerID, fmt.Errorf("stripe converge: %w", err)
+		}
 	}
 
 	return sub.CustomerID, nil
@@ -270,7 +294,7 @@ func (s *StripeConvergeService) resolveFetchedPrice(ctx context.Context, rec sub
 // specific invoice. Replayed or unordered webhooks cannot replace an earlier
 // bill with latest_invoice. Each callback owns one local transaction. A bill
 // with a line on a price no price of ours binds is deferred, and returned by
-// that price: the subscription parks on it until it is mapped.
+// that price: the subscription waits on it until it is mapped.
 func (s *StripeConvergeService) recordFetchedBills(ctx context.Context, sub *models.Subscription, rec subscriptions.StripeLivenessRecord, reader *subscriptions.HTTPStripeLivenessProber, now time.Time) (map[string][]string, error) {
 	deferred := map[string][]string{}
 	err := reader.VisitSubscriptionBills(ctx, sub.RailSubscriptionID, func(invoice subscriptions.StripeBill) error {
@@ -307,7 +331,7 @@ func (s *StripeConvergeService) recordFetchedBills(ctx context.Context, sub *mod
 	return deferred, err
 }
 
-// firstDeferred is the price a subscription with deferred bills parks on.
+// firstDeferred is the price a subscription with deferred bills waits on.
 func firstDeferred(deferred map[string][]string) string {
 	if len(deferred) == 0 {
 		return ""
@@ -315,15 +339,12 @@ func firstDeferred(deferred map[string][]string) string {
 	return slices.Sorted(maps.Keys(deferred))[0]
 }
 
-// parkDeferred parks a held subscription on the unmapped price its deferred
-// bills name.
-func (s *StripeConvergeService) parkDeferred(ctx context.Context, sub *models.Subscription, rec subscriptions.StripeLivenessRecord, price string, invoices []string, now time.Time) error {
-	if err := observePrice(ctx, s.Objects, price, nil); err != nil {
-		return fmt.Errorf("stripe converge: observe price %s: %w", price, err)
-	}
-	return parkSubscription(ctx, s.DB, parking.Subject{PSPID: sub.PspID, Rail: string(models.RailStripe), SubscriptionRef: sub.RailSubscriptionID,
-		Reason: billing.ParkPriceUnmapped, PriceRef: price, CustomerRef: rec.CustomerID,
-		Evidence: map[string]any{"subscription_id": sub.ID, "held_price_id": sub.PriceID, "price": price, "deferred_invoices": invoices}}, now)
+// keepDeferred keeps a held subscription as an orphan of the unmapped price
+// its deferred bills name.
+func (s *StripeConvergeService) keepDeferred(ctx context.Context, sub *models.Subscription, rec subscriptions.StripeLivenessRecord, price string, invoices []string, now time.Time) error {
+	u := unplaced{psp: sub.PspID, rail: string(models.RailStripe), ref: sub.RailSubscriptionID, price: price, customer: rec.CustomerID,
+		facts: map[string]any{"subscription_id": sub.ID, "held_price_id": sub.PriceID, "deferred_invoices": invoices}}
+	return u.keep(ctx, s.DB, blocks.PriceUnmapped(sub.PspID, price))
 }
 
 // applyFetchedMirrorFacts mirrors the Stripe facts outside the decider's
@@ -331,15 +352,14 @@ func (s *StripeConvergeService) parkDeferred(ctx context.Context, sub *models.Su
 //   - a portal cancel at period end is the user's period-end cancel;
 //   - a portal resume undoes only that user cancel, inside the paid period;
 //   - a price move takes effect only with a paid invoice for the new price;
-//     a move onto an unmapped price keeps the paid tier and parks until the
-//     price is mapped.
+//     a move onto an unmapped price keeps the paid tier and waits as an
+//     orphan of the price until it is mapped.
 //
-// A park closes only once no bill waits on an unmapped price: as gone when
-// Stripe ended the subscription, else as converged.
+// Its orphan record clears only once no bill waits on an unmapped price.
 func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, railSubID string, rec subscriptions.StripeLivenessRecord, deferred map[string][]string, now time.Time) error {
 	var (
-		parked *models.Subscription
-		parkOn string
+		waiting *models.Subscription
+		waitOn  string
 	)
 	status := strings.ToLower(strings.TrimSpace(rec.Status))
 	remoteAlive := status == "active" || status == "trialing"
@@ -395,15 +415,11 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 		}
 		switch {
 		case len(deferred) > 0:
-			parked, parkOn = sub, firstDeferred(deferred)
+			waiting, waitOn = sub, firstDeferred(deferred)
 		case unmapped:
-			parked, parkOn = sub, rec.PriceID
-		case ended:
-			if err := parking.Close(ctx, gen.New(tx), sub.PspID, railSubID, billing.ParkGone, now); err != nil {
-				return err
-			}
+			waiting, waitOn = sub, rec.PriceID
 		default:
-			if err := parking.Close(ctx, gen.New(tx), sub.PspID, railSubID, billing.ParkConverged, now); err != nil {
+			if err := forgetIn(ctx, gen.New(tx), sub.MerchantID, sub.PspID, blocks.OrphanSubject(blocks.OrphanSubscription, rails.SubscriptionKey(string(models.RailStripe), railSubID))); err != nil {
 				return err
 			}
 		}
@@ -417,8 +433,8 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 	}); err != nil {
 		return err
 	}
-	if parked != nil {
-		return s.parkDeferred(ctx, parked, rec, parkOn, deferred[parkOn], now)
+	if waiting != nil {
+		return s.keepDeferred(ctx, waiting, rec, waitOn, deferred[waitOn], now)
 	}
 	return nil
 }
@@ -450,7 +466,6 @@ func (s *StripeConvergeService) mirrorPortalResume(ctx context.Context, txdb *db
 	if err != nil || len(effects) == 0 {
 		return err
 	}
-	sub.CancelFeedback = nil
 	if err := subscriptions.NewSubscriptionRepo(txdb).UpdateAt(ctx, sub, now); err != nil {
 		return fmt.Errorf("stripe converge: write resume: %w", err)
 	}

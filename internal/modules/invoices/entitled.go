@@ -58,6 +58,16 @@ func refuseUnentitled(ctx context.Context, q *gen.Queries, merchantID, customerI
 	return nil
 }
 
+// MissingEntitlements are the required entitlements of product the customer
+// does not hold at at: what refuses a purchase of it, and a change into it.
+func MissingEntitlements(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, product *models.Product, at time.Time) ([]string, error) {
+	lines := []QuotedLine{{Product: product}}
+	if err := refuseUnentitled(ctx, q, merchantID, customerID, lines, at); err != nil || lines[0].Refusal == nil {
+		return nil, err
+	}
+	return lines[0].Refusal.Missing, nil
+}
+
 // entitled refuses a sale's line whose product requires keys the customer no
 // longer holds at at.
 func entitled(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, lines []gen.BillingInvoiceLine, at time.Time) error {

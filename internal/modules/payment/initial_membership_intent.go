@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	hscharge "github.com/open-rails/openrails/internal/modules/payments/rails/hyperswitch"
 	"github.com/open-rails/openrails/internal/modules/payments/rails/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -66,10 +67,10 @@ func (h *InitialMembershipIntentHandler) CheckRelevance(context.Context, gen.Bil
 	return intents.StillRelevant(), nil
 }
 func (h *InitialMembershipIntentHandler) database() *db.DB {
-	if h.Purchases == nil || h.Purchases.SubscriptionService == nil {
+	if h.Purchases == nil || h.Purchases.SubscriptionRepo == nil {
 		return nil
 	}
-	return h.Purchases.SubscriptionService.Database()
+	return h.Purchases.SubscriptionRepo.Database()
 }
 func (h *InitialMembershipIntentHandler) client(ctx context.Context, in gen.BillingProviderIntent, p InitialMembershipPayload) (*nmi.NMIClient, error) {
 	var client *nmi.NMIClient
@@ -286,7 +287,7 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	if !scheduled {
 		refs := []string{intents.EvidenceString(in, "provider_subscription_id")}
 		if refs[0] == "" {
-			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Purchases.SubscriptionService, client, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
+			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Purchases.SubscriptionRepo, client, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
 			if err != nil {
 				return intents.Ambiguous(err.Error())
 			}
@@ -514,7 +515,11 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			if paid {
 				transaction = receipt.TransactionID()
 			}
-			metadata := p.Staff.Metadata(map[string]any{"order_id": intents.NMIEnrollmentOrder(in), "provider_transaction_id": transaction})
+			order := intents.NMIEnrollmentOrder(in)
+			metadata := p.Staff.Metadata(map[string]any{"order_id": order, "provider_transaction_id": transaction})
+			if !rails.IsNMI(models.Rail(in.Rail)) || providerSub == "" {
+				order = "" // only an NMI schedule's first sale names its order before its schedule
+			}
 			if reversal := receipt.ReversalKind(); reversal != "" {
 				metadata["initial_payment_reversal"] = reversal
 			}
@@ -526,7 +531,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				}
 				canonicalPriceID = &id
 			}
-			created, _, err := h.Purchases.Lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, CanonicalPriceID: canonicalPriceID, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), RailSubscriptionID: &providerSub, TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata})
+			created, _, err := h.Purchases.Lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, CanonicalPriceID: canonicalPriceID, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), RailSubscriptionID: &providerSub, TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata, ProviderOrderRef: order})
 			if err != nil {
 				return err
 			}
@@ -571,7 +576,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			return err
 		}
 		reason := outcome.Reason
-		n, err := d.Gen(ctx).CompleteInitialEnrollmentOutcome(ctx, gen.CompleteInitialEnrollmentOutcomeParams{MerchantID: in.MerchantID, ID: in.ID, Status: status, Evidence: raw, Reason: &reason, Now: h.Purchases.now().UTC()})
+		n, err := d.Gen(ctx).CompleteInitialEnrollmentOutcome(ctx, gen.CompleteInitialEnrollmentOutcomeParams{MerchantID: in.MerchantID, ID: in.ID, Status: status, Evidence: raw, Reason: &reason, Now: h.Purchases.now()})
 		if err != nil {
 			return err
 		}
@@ -621,17 +626,11 @@ func nativeEnrollmentCanonicalPrice(ctx context.Context, d *db.DB, p InitialMemb
 		return uuid.Nil, errors.New("native provider price contradicts its accepted account or plan")
 	}
 	if canonical.ProductID != original.ProductID || !reflect.DeepEqual(
-		[]any{canonical.Amount, canonical.Currency, canonical.AccessDurationHours, canonical.BillingIntervalHours, canonical.TrialUnitAmount, canonical.TrialDurationHours, canonical.CustomerAmount, canonical.Quantity},
-		[]any{original.Amount, original.Currency, original.AccessDurationHours, original.BillingIntervalHours, original.TrialUnitAmount, original.TrialDurationHours, original.CustomerAmount, original.Quantity}) {
+		[]any{canonical.Amount, canonical.Currency, canonical.AccessDurationHours, canonical.BillingIntervalHours, canonical.CustomerAmount, canonical.Quantity},
+		[]any{original.Amount, original.Currency, original.AccessDurationHours, original.BillingIntervalHours, original.CustomerAmount, original.Quantity}) {
 		return uuid.Nil, errors.New("migrated native provider price contradicts its original financial terms")
 	}
 	return canonical.ID, nil
-}
-
-// railSubscriptionReader is the local-lookup surface the roster scan needs
-// (satisfied by *subscriptions.SubscriptionService).
-type railSubscriptionReader interface {
-	GetByPSPSubscriptionID(ctx context.Context, provider, railSubscriptionID string) (*models.Subscription, error)
 }
 
 type rosterMatches struct {
@@ -643,7 +642,7 @@ type rosterMatches struct {
 
 // scanRemoteSubscriptions scans the NMI recurring roster for subscriptions on
 // (vault, plan) and classifies them by local evidence.
-func scanRemoteSubscriptions(ctx context.Context, subs railSubscriptionReader, client *nmi.NMIClient, provider, railCustomerRef, planID, orderID string) (rosterMatches, error) {
+func scanRemoteSubscriptions(ctx context.Context, subs *subscriptions.SubscriptionRepo, client *nmi.NMIClient, provider, railCustomerRef, planID, orderID string) (rosterMatches, error) {
 	var out rosterMatches
 	cursor := ""
 	for {
@@ -666,7 +665,7 @@ func scanRemoteSubscriptions(ctx context.Context, subs railSubscriptionReader, c
 				out.unregistered = append(out.unregistered, sub.ID)
 				continue
 			}
-			if orderID != "" && subscriptionMetadataString(local.Metadata, "order_id") == orderID {
+			if orderID != "" && local.ProviderOrderRef == orderID {
 				out.registered = append(out.registered, sub.ID)
 			}
 		}
@@ -686,22 +685,6 @@ func nmiIntentClientName(psp, rail string) string {
 		return name
 	}
 	return strings.ToLower(strings.TrimSpace(rail))
-}
-
-// subscriptionMetadataString reads one string key off a subscription's raw
-// JSON metadata.
-func subscriptionMetadataString(raw json.RawMessage, key string) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return ""
-	}
-	if v, ok := m[key].(string); ok {
-		return strings.TrimSpace(v)
-	}
-	return ""
 }
 
 // finalize registers the confirmed remote subscription locally through the
@@ -752,7 +735,7 @@ func (h *InitialMembershipIntentHandler) completeInitialNonexecution(ctx context
 	return h.Verify(ctx, in)
 }
 
-// recordInitialAttempt records the enrollment charge's answer (#1110) in its
+// recordInitialAttempt records the enrollment charge's answer in its
 // completion transaction.
 func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p InitialMembershipPayload, a attempts.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Terms.CustomerID, *in.PspID, in.Rail
@@ -763,7 +746,7 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 	a.Amount, a.Currency = p.Terms.Amount, p.Terms.Currency
 	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &p.Terms.SubscriptionID, &p.Terms.PaymentMethodID, &in.ID
 	a.TokenType = charge.TokenTypePSPToken
-	if p.Instrument.CustodianHeld() {
+	if p.Instrument.Proxied() {
 		a.TokenType = charge.TokenTypePANViaProxy
 	}
 	a.Sent = p.Instrument.Mandate
@@ -772,8 +755,8 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 
 // recordEnrollmentMandate records the new subscription's recurring mandate.
 // It cites the card's lineage the enrollment charge used, or that charge when
-// it stored the card; without a charge (a trial or a later start) it waits for
-// its first storing transaction.
+// it stored the card; without a charge (a later start) it waits for its first
+// storing transaction.
 func recordEnrollmentMandate(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string) error {
 	lineage := p.Instrument.Mandate
 	if lineage == nil && paid {

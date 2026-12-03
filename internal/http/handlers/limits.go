@@ -6,7 +6,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 )
@@ -23,7 +22,7 @@ func ListLimits(r *httprequest.Request) {
 	}
 	out, err := svc.ListLimits(r.Request.Context(), page)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -37,7 +36,7 @@ func GetLimit(r *httprequest.Request) {
 	}
 	out, err := svc.GetLimit(r.Request.Context(), r.Param("key"))
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -55,7 +54,7 @@ func SetLimit(r *httprequest.Request) {
 	}
 	out, err := svc.SetLimit(r.Request.Context(), r.Param("key"), params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -75,7 +74,7 @@ func ListCustomerLimits(r *httprequest.Request) {
 	if !requireServiceCustomerScope(r, id) {
 		return
 	}
-	listCustomerLimits(r, identity.CustomerID(id))
+	listCustomerLimits(r, billing.CustomerID(id))
 }
 
 // ListMyLimits is where the signed-in customer stands on every limit.
@@ -87,7 +86,7 @@ func ListMyLimits(r *httprequest.Request) {
 	listCustomerLimits(r, customer)
 }
 
-func listCustomerLimits(r *httprequest.Request, customer identity.CustomerID) {
+func listCustomerLimits(r *httprequest.Request, customer billing.CustomerID) {
 	svc, ok := billingService(r)
 	if !ok {
 		return
@@ -115,7 +114,7 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, reset, err := svc.ResetCustomerLimit(r.Request.Context(), identity.CustomerID(customer), params)
+	out, reset, err := svc.ResetCustomerLimit(r.Request.Context(), billing.CustomerID(customer), params)
 	if err != nil {
 		writeRefusal(r, err, "limit reset failed")
 		return
@@ -130,11 +129,11 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// SyncLeases is a gate's lease sync: its usage settles in order, its
+// SyncUsage is a gate's usage sync: its usage settles in order, its
 // usage holds are replaced and each view it names is answered. The sync answers 200; each refused item
 // carries its own error.
-func SyncLeases(r *httprequest.Request) {
-	var params billing.SyncLeasesParams
+func SyncUsage(r *httprequest.Request) {
+	var params billing.SyncUsageParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -145,9 +144,9 @@ func SyncLeases(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.SyncLeases(r.Request.Context(), params, func(c billing.CustomerID) bool { return serviceCustomerScopeAllows(r, c) })
+	out, err := svc.SyncUsage(r.Request.Context(), params, func(c billing.CustomerID) bool { return serviceCustomerScopeAllows(r, c) })
 	if err != nil {
-		writeRefusal(r, err, "lease sync failed")
+		writeRefusal(r, err, "usage sync failed")
 		return
 	}
 	for i := range out.Usage.Refused {
@@ -158,30 +157,18 @@ func SyncLeases(r *httprequest.Request) {
 	r.JSON(http.StatusOK, out)
 }
 
-// Consume takes units of a meter from a customer's limits exactly: 201 with
-// the consumption, 200 with a replay or a refusal.
+// Consume decides a strict admission exactly: 201 with the consumption, 200
+// with a replay, a refusal, or nothing taken.
 func Consume(r *httprequest.Request) {
-	var params billing.ConsumeParams
+	var params billing.AdmitParams
 	if !r.BindJSON(&params) {
-		return
-	}
-	key := strings.TrimSpace(r.Header("Idempotency-Key"))
-	switch {
-	case key == "":
-		r.ErrorCode(billing.CodeIdempotencyKeyRequired, "")
-		return
-	case len(key) > 255:
-		r.ErrorCode(billing.CodeInvalidParam, "Idempotency-Key is at most 255 bytes")
-		return
-	}
-	if !requireServiceCustomerScope(r, params.CustomerID) {
 		return
 	}
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	out, created, err := svc.Consume(r.Request.Context(), key, params)
+	out, created, err := svc.Consume(r.Request.Context(), r.Header("Idempotency-Key"), params)
 	if err != nil {
 		writeRefusal(r, err, "consumption failed")
 		return
@@ -193,23 +180,20 @@ func Consume(r *httprequest.Request) {
 	r.JSON(status, out)
 }
 
-// ReleaseConsumption gives a consumption's units back.
-func ReleaseConsumption(r *httprequest.Request) {
+// ReverseConsumption reverses a consumption: its units count no more.
+func ReverseConsumption(r *httprequest.Request) {
 	id, err := billing.ParseConsumptionID(r.Param("id"))
 	if err != nil || id.IsZero() {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "id must be a consumption id (csm_…)").WithParam("id"))
-		return
-	}
-	if !requireMerchantRoutePrincipal(r) {
 		return
 	}
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
-	out, err := svc.ReleaseConsumption(r.Request.Context(), id)
+	out, err := svc.ReverseConsumption(r.Request.Context(), id)
 	if err != nil {
-		writeRefusal(r, err, "consumption release failed")
+		writeRefusal(r, err, "consumption reversal failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)

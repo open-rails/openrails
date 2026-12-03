@@ -37,7 +37,6 @@ const firstOutcome: Record<string, string> = {
 
 const renewalOutcome: Record<string, string> = {
   collected: "Collected",
-  unobserved: "Collected by its provider",
   lost: "Lost",
   open: "Open",
 }
@@ -72,7 +71,10 @@ export function SubscriptionRenewals({
   )
   const tries = new Map<string, number>()
   for (const a of attempts?.data ?? [])
-    if (a.cycle_id) tries.set(a.cycle_id, (tries.get(a.cycle_id) ?? 0) + 1)
+    if (a.renewal_due_at) {
+      const due = new Date(a.renewal_due_at).getTime().toString()
+      tries.set(due, (tries.get(due) ?? 0) + 1)
+    }
   const renewals = data?.data ?? []
   return (
     <Card data-section="renewals">
@@ -117,7 +119,11 @@ export function SubscriptionRenewals({
                     {text(firstOutcome[r.first_outcome] ?? statusLabel(r.first_outcome))}
                   </TableCell>
                   <TableCell className="tabular-nums">
-                    {Math.max((tries.get(r.id) ?? 0) - 1, 0)}
+                    {Math.max(
+                      (tries.get(new Date(r.due_at).getTime().toString()) ??
+                        0) - 1,
+                      0
+                    )}
                   </TableCell>
                   <TableCell>
                     {text(renewalOutcome[r.outcome] ?? statusLabel(r.outcome))}
@@ -180,13 +186,19 @@ function historyLine(
       what: text(statusLabel(e.change.kind)),
       detail: e.change.decision ? text(statusLabel(e.change.decision)) : "",
     }
-  if (e.operation)
+  if (e.operation) {
+    const o = e.operation
     return {
-      what: text(statusLabel(e.operation.kind)),
-      detail: [statusLabel(e.operation.phase), e.operation.reason]
+      what: text(statusLabel(o.kind)),
+      detail: [
+        text(statusLabel(o.status)),
+        o.executed_at && `${text("executed")} ${formatDate(o.executed_at)}`,
+        o.reason,
+      ]
         .filter(Boolean)
         .join(" · "),
     }
+  }
   return { what: text(statusLabel(e.kind)), detail: "" }
 }
 

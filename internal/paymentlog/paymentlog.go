@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
@@ -28,6 +29,12 @@ import (
 func Changed(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayment) error {
 	if err := refreshEarnedTiers(ctx, q, old, updated); err != nil {
 		return err
+	}
+	// A charge recorded places the provider events kept waiting for it.
+	if p := updated; old == nil && p != nil && p.ReversalKind == nil && p.Channel == "rail" && p.PspID != nil {
+		if err := blocks.Charged(ctx, q, p.MerchantID, *p.PspID, p.TransactionID); err != nil {
+			return fmt.Errorf("paymentlog: %w", err)
+		}
 	}
 	// The host's feed: a charge at a rail, once, as it is written. A charge is
 	// written only when its money moved.

@@ -56,6 +56,11 @@ type MetricsResult struct {
 	Rows         [][]any             `json:"rows"`
 	CompareRange *MetricsResultRange `json:"compare_range,omitempty"`
 	CompareRows  [][]any             `json:"compare_rows,omitempty"`
+	// Truncated reports that the query held more rows than its limit (1000
+	// at most), in rows or compare_rows: they hold the first limit in the
+	// query's order. Narrow the range, coarsen the grain or filter to read
+	// the rest.
+	Truncated bool `json:"truncated"`
 	// Freshness is each PSP's known-through at the read. A figure or a
 	// series point summing several PSPs is known only through the earliest
 	// known-through of the stale PSPs holding records in the range that it
@@ -115,9 +120,10 @@ type MetricsBatchAnswer struct {
 
 // MetricsPageAnswer is a page as the server settled it: its range as
 // resolved in the merchant's timezone, the currencies with activity there,
-// the most cash first, the one applied (null when none has activity), the
-// products its product picker offers and each PSP's known-through at the
-// read.
+// the most cash first (with the event store out of reach, also the one
+// asked, whose activity may be usage alone), the one applied (null when none
+// has activity), the products its product picker offers and each PSP's
+// known-through at the read.
 type MetricsPageAnswer struct {
 	Range      MetricsResultRange   `json:"range"`
 	Timezone   string               `json:"timezone"`

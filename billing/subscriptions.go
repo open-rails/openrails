@@ -167,7 +167,6 @@ type Subscription struct {
 	CurrentPeriodEndsAt   *time.Time      `json:"current_period_ends_at"`
 	CanceledAt            *time.Time      `json:"canceled_at"`
 	CancelType            *CancelType     `json:"cancel_type"`
-	CancelFeedback        *string         `json:"cancel_feedback"`
 	Resumable             bool            `json:"resumable"`
 	CancelScheduled       bool            `json:"cancel_scheduled"`
 	CancelMode            string          `json:"cancel_mode"`
@@ -218,8 +217,8 @@ const (
 
 // SubscriptionMRR is a subscription's monthly recurring revenue: its price's
 // list amount normalised to a month, times its seats, in the price's
-// currency. A pending subscription, one in a trial and one that has ended add
-// zero; one canceled at period end adds its MRR until the end.
+// currency. A pending subscription and one that has ended add zero; one
+// canceled at period end adds its MRR until the end.
 type SubscriptionMRR struct {
 	Amount   int64            `json:"amount,string"`
 	Currency catalog.Currency `json:"currency"`
@@ -302,7 +301,10 @@ type SubscriptionDunning struct {
 	// PauseReason is automatic_collection_paused (a limited write posture) or
 	// provider_writes_disabled (readonly). A full posture clears this hold; a
 	// provider-owned retry schedule is not paused by OpenRails' posture.
-	PauseReason       string         `json:"pause_reason,omitempty"`
+	PauseReason string `json:"pause_reason,omitempty"`
+	// InvoiceID is the renewal invoice the case runs on: its dunning state
+	// lives there, not on the subscription.
+	InvoiceID         *InvoiceID     `json:"invoice_id"`
 	Attempts          int            `json:"attempts"`
 	RetriesLeft       *int           `json:"retries_left"`
 	NextRetryAt       *time.Time     `json:"next_retry_at"`

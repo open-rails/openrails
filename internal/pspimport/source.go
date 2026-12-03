@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -19,9 +19,6 @@ type staged struct {
 	occurredAt      time.Time
 	facts           facts
 	data            any
-	// stated is the plan a subscription carries a copy of (NMI): what the
-	// pull records when the provider no longer has the plan itself.
-	stated *providerobjects.Object
 	// merge fills a record other reads also fill: its data and facts replace
 	// only their own keys (data is then a partial object).
 	merge bool
@@ -56,9 +53,16 @@ type cardData struct {
 // subscriptionData is a provider subscription's terms and, once it ended, its
 // end. Amount is in the currency's native units.
 type subscriptionData struct {
-	Plan     string `json:"plan,omitempty"`
-	Amount   int64  `json:"amount,string"`
-	Currency string `json:"currency"`
+	Plan string `json:"plan,omitempty"`
+	// Items is how many prices the provider bills it as (Stripe's items);
+	// one billing several lands on none.
+	Items int `json:"items,omitempty"`
+	// PlanTerms are the plan's terms as the subscription's read states them
+	// (NMI's copy of its plan, Stripe's item price): the import's plans list
+	// them, and they price a plan its provider no longer has.
+	PlanTerms *providercatalog.Price `json:"plan_terms,omitempty"`
+	Amount    int64                  `json:"amount,string"`
+	Currency  string                 `json:"currency"`
 	// Decimal is a major-unit amount a provider states without a currency
 	// (NMI); the subscription's price denominates it.
 	Decimal        string     `json:"decimal,omitempty"`

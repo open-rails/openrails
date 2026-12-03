@@ -64,38 +64,3 @@ func PolicyOf(declared *billing.DunningPolicy) (Policy, error) {
 	}
 	return p, nil
 }
-
-// RecordedPolicyOf reads the policy a dunning case recorded (DeclaredOf). A
-// record lists its transient retries: one without the list, written before
-// an empty list was recorded, has none, never the built-in ladder.
-func RecordedPolicyOf(recorded billing.DunningPolicy) (Policy, error) {
-	if recorded.TransientRetryMinutes == nil {
-		recorded.TransientRetryMinutes = &[]int{}
-	}
-	return PolicyOf(&recorded)
-}
-
-// DeclaredOf is the declared form of a resolved policy: what a dunning case
-// records, so it reads back exactly as it was (#1102). Every default is
-// written out.
-func DeclaredOf(p Policy) billing.DunningPolicy {
-	retries, ladder := p.CustomerRetries, make([]int, 0, len(p.Transient))
-	for _, d := range p.Transient {
-		ladder = append(ladder, int(d/time.Minute))
-	}
-	out := billing.DunningPolicy{TransientRetryMinutes: &ladder, CustomerRetries: &retries, AccessDuringDunning: billing.DunningAccessKeep, AccessWhileRenewalHeld: billing.DunningAccessKeep}
-	for _, t := range p.Tiers {
-		tier := billing.DunningTier{MaxCycleHours: int(t.MaxCycle / time.Hour)}
-		for _, o := range t.Offsets {
-			tier.RetryAfterHours = append(tier.RetryAfterHours, int(o/time.Hour))
-		}
-		out.Tiers = append(out.Tiers, tier)
-	}
-	if p.SuspendAccess {
-		out.AccessDuringDunning = billing.DunningAccessSuspend
-	}
-	if p.SuspendWhenHeld {
-		out.AccessWhileRenewalHeld = billing.DunningAccessSuspend
-	}
-	return out
-}

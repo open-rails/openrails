@@ -18,16 +18,19 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
 
 // SyncConfig reconciles a freshly loaded configuration with the identities
 // Postgres records, the cache's SyncFunc: it registers each document's PSP and
-// custodian identity, refuses changes to an existing PSP's identity, releases
-// an archived PSP's fingerprint and fingerprints the rest. A document it
-// cannot serve moves into Rejected and its previously served version keeps
-// serving. Unchanged Vault versions skip the work.
+// custodian identity. A label that now declares another account moves to it
+// (a new PSP is registered); the account it held keeps its records, and stays
+// superseded until a document declares it again (moveLabels). It refuses an
+// account another merchant or another label holds and a Solana network
+// change, releases an archived PSP's fingerprint and fingerprints the rest. A
+// document it cannot serve moves into Rejected and its previously served
+// version keeps serving. Unchanged Vault versions skip the work.
 func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previous, loaded merchantdocs.Set) (merchantdocs.Set, error) {
 	if s == nil || s.pool == nil {
 		return loaded, nil
@@ -360,14 +363,18 @@ func inSavepoint(ctx context.Context, tx pgx.Tx, fn func(*gen.Queries) error) er
 	return sp.Commit(ctx)
 }
 
-// registerPSP records a PSP document's identity, current under its key.
+// registerPSP records a PSP document's identity, current under its key, with
+// its own card vault.
 func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.MerchantID, key string, p merchantdocs.PSP) (gen.BillingPsp, string, error) {
 	pspID, rail, environment, account := PSPNaturalKey(p.Rail, p.Environment, p.AccountID)
 	var row gen.BillingPsp
 	err := inSavepoint(ctx, tx, func(q *gen.Queries) error {
 		var err error
 		row, err = q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: pspID, MerchantID: id.UUID(), Key: key, Rail: rail, Environment: environment, AccountID: account})
-		return err
+		if err != nil {
+			return err
+		}
+		return q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: id.UUID(), PspID: row.ID})
 	})
 	var pgErr *pgconn.PgError
 	switch {
@@ -404,7 +411,7 @@ func (s *Service) fingerprint(ctx context.Context, tx pgx.Tx, id billing.Merchan
 		if err := q.ClearPSPCredentialFingerprint(ctx, gen.ClearPSPCredentialFingerprintParams{MerchantID: id.UUID(), ID: row.ID}); err != nil {
 			return err
 		}
-		_, err := findings.Clear(ctx, q, id.UUID(), DuplicateAccountFindingType, row.ID.String())
+		_, err := incidents.ClearSubject(ctx, q, id.UUID(), incidents.ConfigInvalid, DuplicateAccount, row.ID.String())
 		return err
 	}
 	if s.fingerprints == nil {

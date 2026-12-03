@@ -39,14 +39,12 @@ func EnsureCustomerID(ctx context.Context, qx gen.DBTX, tenantID uuid.UUID, user
 		}
 		tenantID = tid.UUID()
 	}
-	row, err := gen.New(qx).EnsureCustomer(ctx, gen.EnsureCustomerParams{
-		ID:         uid,
-		MerchantID: tenantID,
-	})
-	if err != nil {
+	// A new row is the host's own user's (NULL issuer); an existing row keeps
+	// its issuer, which is identity.
+	if err := gen.New(qx).EnsureCustomerRow(ctx, gen.EnsureCustomerRowParams{ID: uid, MerchantID: tenantID}); err != nil {
 		return uuid.Nil, err
 	}
-	return row.ID, nil
+	return uid, nil
 }
 
 // ResolveCustomerID derives a customer id without touching the database: a

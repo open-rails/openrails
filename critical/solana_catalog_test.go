@@ -26,7 +26,7 @@ func TestSolanaCatalog(t *testing.T) {
 		}
 		done := make(chan created, 1)
 		go func() {
-			price, err := s.alpha.CreatePrice(context.Background(), billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
+			price, err := invoke[*billing.Price](context.Background(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
 				Key: "chain-inline-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 			done <- created{price, err}
 		}()
@@ -40,7 +40,7 @@ func TestSolanaCatalog(t *testing.T) {
 		// neither a transaction nor the catalog lock is held across it.
 		edited := make(chan error, 1)
 		go func() {
-			_, err := s.alpha.CreateProduct(context.Background(), billing.CreateProductParams{Key: "chain-other", DisplayName: "Chain other"})
+			_, err := invoke[*billing.Product](context.Background(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-other", DisplayName: "Chain other"})
 			edited <- err
 		}()
 		select {
@@ -58,10 +58,10 @@ func TestSolanaCatalog(t *testing.T) {
 		}
 		require.NoError(t, result.err)
 		require.NotNil(t, result.price.SolanaPlan, "the published plan is bound to the price")
-		product, err := s.alpha.GetProduct(t.Context(), result.price.ProductID)
+		product, err := invoke[*billing.Product](t.Context(), s.alpha, "GetProduct", result.price.ProductID)
 		require.NoError(t, err)
 		require.Equal(t, "chain-inline", product.Key)
-		again, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
+		again, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
 			Key: "chain-inline-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		require.Equal(t, result.price.ID, again.ID)

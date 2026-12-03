@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/helpers/deps"
@@ -25,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/pgsession"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
@@ -148,24 +150,32 @@ func (o *Opened) degrade(field string, err error) {
 	o.Degraded = append(o.Degraded, config.Degradation{Field: field, Err: err})
 }
 
-// Report reports to rt's readiness what Open left out and the Vault
-// session's health, which a supervisor probes until Close.
+// Report reports to rt's readiness what Open left out and the optional
+// Vault session and ClickHouse health, which a supervisor probes until Close.
 func (o *Opened) Report(ctx context.Context, rt *app.Runtime) {
 	rt.RefuseDegraded(o.Degraded)
-	if o.vault == nil {
+	if o.vault == nil && o.Deps.ClickHouse == nil {
 		return
 	}
 	ctx, stop := context.WithCancel(ctx)
 	o.closes = append(o.closes, stop)
 	sup := deps.New()
-	dep := sup.Add("vault_login", deps.Optional, o.vault.Probe, nil)
+	report := func(name string, probe deps.Probe) {
+		dep := sup.Add(name, deps.Optional, probe, nil)
+		rt.ReportDependency(name, func() error {
+			if st := dep.Status(); !st.Up {
+				return errors.New(st.LastError)
+			}
+			return nil
+		})
+	}
+	if o.vault != nil {
+		report("vault_login", o.vault.Probe)
+	}
+	if o.Deps.ClickHouse != nil {
+		report("clickhouse", o.Deps.ClickHouse.Ping)
+	}
 	sup.Start(ctx)
-	rt.ReportDependency("vault_login", func() error {
-		if st := dep.Status(); !st.Up {
-			return errors.New(st.LastError)
-		}
-		return nil
-	})
 }
 
 // Close closes what Open opened, the pool last.
@@ -176,9 +186,9 @@ func (o *Opened) Close() {
 }
 
 // Pool opens the database section's pool for a serving process. retry
-// waits for the database until ctx ends; otherwise it tries once. Beside a
-// session_url, url is a transaction pooler's, so its statements keep no
-// server-side prepared statement.
+// waits for the database until ctx ends, but refused credentials or a missing
+// database fail at once; otherwise it tries once. Beside a session_url, url is
+// a transaction pooler's, so its statements keep no server-side prepared statement.
 func Pool(ctx context.Context, logger *slog.Logger, cfg *hostconfig.Config, retry bool) (*pgxpool.Pool, error) {
 	pooled := strings.TrimSpace(cfg.Database.SessionURL) != ""
 	return openPool(ctx, logger, cfg.Database.DSN(os.Getenv), pooled, retry)
@@ -199,6 +209,7 @@ func openPool(ctx context.Context, logger *slog.Logger, dsn string, pooled, retr
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
+	pgsession.InUTC(pc)
 	pc.MaxConns, pc.MaxConnLifetime, pc.MaxConnIdleTime = maxConns, maxConnLifetime, maxConnIdleTime
 	if pooled {
 		pc.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
@@ -229,13 +240,14 @@ func Session(cfg *hostconfig.Config) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse database.session_url: %w", err)
 	}
+	pgsession.InUTC(pc)
 	pc.MaxConns, pc.MaxConnLifetime, pc.MaxConnIdleTime = maxConns, maxConnLifetime, maxConnIdleTime
 	return pc, nil
 }
 
-// pingUntil pings until what (database, clickhouse) answers or ctx ends: one
-// that is failing over is waited for, never a boot failure. The first failed
-// ping warns; the retries are debug.
+// pingUntil pings until what (database, clickhouse) answers or ctx ends.
+// PostgreSQL refusing credentials or naming a missing database fails at once;
+// other errors are waited for. The first failed ping warns; retries are debug.
 func pingUntil(ctx context.Context, logger *slog.Logger, what string, ping func(context.Context) error) error {
 	started, delay := time.Now(), connectBaseDelay
 	for attempt := 0; ; attempt++ {
@@ -244,6 +256,13 @@ func pingUntil(ctx context.Context, logger *slog.Logger, what string, ping func(
 		cancel()
 		if err == nil {
 			return nil
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			switch pgErr.Code {
+			case "28P01", "28000", "3D000":
+				return err
+			}
 		}
 		waited := time.Since(started).Round(time.Second)
 		level := slog.LevelDebug

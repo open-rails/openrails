@@ -146,10 +146,11 @@ func (r DataLinkExportRow) Signup() (Signup, bool) {
 }
 
 // TransactionID returns the per-charge transaction id for REBILL rows
-// (column 5). Empty for other types, which don't carry one.
+// (column 5), spelled as TransactionID spells it. Empty for other types,
+// which don't carry one.
 func (r DataLinkExportRow) TransactionID() string {
 	if r.TransactionType == DataLinkTxnRebill {
-		return r.field(5)
+		return TransactionID(r.field(5))
 	}
 	return ""
 }

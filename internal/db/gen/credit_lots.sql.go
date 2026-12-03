@@ -591,56 +591,6 @@ func (q *Queries) ListLapsedCreditLots(ctx context.Context, arg ListLapsedCredit
 	return items, nil
 }
 
-const listLotLapses = `-- name: ListLotLapses :many
-SELECT customer_id, expires_at::timestamptz AS expires_at
-FROM billing.credit_lots
-WHERE merchant_id = $1::uuid AND unit = $2::text
-  AND customer_id = ANY($3::uuid[])
-  AND units_remaining > 0
-  AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
-ORDER BY customer_id, expires_at
-`
-
-type ListLotLapsesParams struct {
-	MerchantID  uuid.UUID
-	Currency    string
-	CustomerIds []uuid.UUID
-	Through     time.Time
-}
-
-type ListLotLapsesRow struct {
-	CustomerID uuid.UUID
-	ExpiresAt  time.Time
-}
-
-// When customers' lots in a unit that hold units lapse, through an instant:
-// intake segments usage at each, so a posting before a lapse takes only the
-// usage before it.
-func (q *Queries) ListLotLapses(ctx context.Context, arg ListLotLapsesParams) ([]ListLotLapsesRow, error) {
-	rows, err := q.db.Query(ctx, listLotLapses,
-		arg.MerchantID,
-		arg.Currency,
-		arg.CustomerIds,
-		arg.Through,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListLotLapsesRow
-	for rows.Next() {
-		var i ListLotLapsesRow
-		if err := rows.Scan(&i.CustomerID, &i.ExpiresAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSpendableCreditLots = `-- name: ListSpendableCreditLots :many
 SELECT id, units, expires_at, units_remaining AS available
 FROM billing.credit_lots

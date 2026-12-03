@@ -91,11 +91,14 @@ type PaymentParams struct {
 }
 
 // PayParams pays an open checkout session or invoice; Reusable sets the
-// customer's choice to keep a new card.
+// customer's choice to keep a new card. The card paid with becomes the
+// customer's default card unless KeepDefault keeps the one they have; the
+// subscriptions it pays then keep it as their own card.
 type PayParams struct {
 	Payment       PaymentParams `json:"payment"`
 	ExpectedTotal int64         `json:"expected_total,string"`
 	Reusable      *bool         `json:"reusable,omitempty"`
+	KeepDefault   bool          `json:"keep_default,omitempty"`
 }
 
 // ConfirmParams confirms a payment awaiting its customer. Signature is

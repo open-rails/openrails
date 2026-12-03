@@ -26,7 +26,7 @@ func checkManifestEntry(slug string, t MerchantConfig) error {
 }
 
 // validateManifestRemoteApplication checks the per-merchant host-app
-// remote_application (#527). It is registered as OWNER of the merchant's
+// remote_application. It is registered as OWNER of the merchant's
 // permission-group, so its delegated tokens administer that one merchant.
 func validateManifestRemoteApplication(merchantSlug string, app *RemoteApplicationConfig) error {
 	issuer := strings.TrimSpace(app.Issuer)

@@ -15,10 +15,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
 // One rule for a provider's charge after a subscription ended, on every rail
@@ -28,26 +26,6 @@ import (
 // schedule is stopped. Any other end (no recorded reason, a failed payment,
 // a lapse) is refuted by an approved charge on that same provider
 // subscription, which restores it (lifecycle RenewalPaid, a claim's revival).
-
-// chargedAfterMemberCancel handles the provider's approved charges on a
-// schedule its member canceled: each is recorded on the canceled
-// subscription, its refund proposed, and the schedule stopped.
-func chargedAfterMemberCancel(ctx context.Context, database *db.DB, sub *models.Subscription, paid []RemoteTransaction, now time.Time) error {
-	if err := retainingUnresolved(ctx, database, sub, paid, func(kept []RemoteTransaction) error {
-		return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := backfillSubscriptionPayments(ctx, database.NewWithPgxTx(tx), sub, kept, now, defaultBackfillLookback)
-			return err
-		})
-	}); err != nil {
-		return err
-	}
-	for _, t := range paid {
-		if err := ProposeRefundAfterCancel(ctx, database, sub, t.TransactionID, now); err != nil {
-			return err
-		}
-	}
-	return StopMemberCanceled(ctx, database, sub, now)
-}
 
 // ProposeRefundAfterCancel raises the refund of the recorded charge
 // transactionID, collected on sub after it was canceled for good, as a
@@ -80,21 +58,13 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 			billing.SubscriptionID(sub.ID), cancelType)}
 	rv := sub.RowVersion
 	customer := billing.CustomerID(sub.CustomerID)
-	f.Change = &Change{FindingChange: billing.FindingChange{Kind: billing.ChangeRefundChargeAfterCancel, Subject: transactionSubject(transactionID), CustomerID: &customer,
+	f.Change = &Change{ProposalChange: billing.ProposalChange{Kind: billing.ChangeRefundChargeAfterCancel, Subject: transactionSubject(transactionID), CustomerID: &customer,
 		From:    map[string]any{"status": string(sub.Status), "cancel_type": cancelType, "canceled_at": timeOrNil(sub.CanceledAt)},
 		To:      map[string]any{"refund": map[string]any{"transaction_id": transactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency}},
 		Effects: billing.ChangeEffects{MovesMoney: true}, Basis: billing.ChangeBasis{RowVersion: &rv}, ObservedAt: now.UTC(),
 		Evidence: billing.ChangeEvidence{Read: "by_id", Provider: remote}},
 		Apply: ChangeApply{RefundCharge: &RefundChargeAction{SubscriptionID: sub.ID, Rail: rail, TransactionID: transactionID}}}
-	cols, err := proposalColumns(f)
-	if err != nil {
-		return err
-	}
-	action := f.RecommendedAction
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
-		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
-	return err
+	return raiseProposal(ctx, q, sub.MerchantID, f)
 }
 
 // ProposeRefundsAfterCancel raises the refund proposal of every charge
@@ -157,45 +127,11 @@ func proposeScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscr
 		RecommendedAction: "the member canceled this subscription and its provider charged it since; approving stops the schedule at the provider."}
 	rv := sub.RowVersion
 	customer := billing.CustomerID(sub.CustomerID)
-	f.Change = &Change{FindingChange: billing.FindingChange{Kind: billing.ChangeCancelProviderSchedule, Subject: subscriptionSubject(sub.ID), CustomerID: &customer,
+	f.Change = &Change{ProposalChange: billing.ProposalChange{Kind: billing.ChangeCancelProviderSchedule, Subject: subscriptionSubject(sub.ID), CustomerID: &customer,
 		From:    map[string]any{"status": string(sub.Status), "current_period_ends_at": timeOrNil(sub.CurrentPeriodEndsAt)},
 		To:      map[string]any{"provider_schedule": "canceled"},
 		Effects: billing.ChangeEffects{ProviderWrite: true}, Basis: billing.ChangeBasis{RowVersion: &rv}, ObservedAt: now.UTC(),
 		Evidence: billing.ChangeEvidence{Read: "by_id", Provider: remote}},
 		Apply: ChangeApply{CancelSchedule: &CancelScheduleAction{SubscriptionID: sub.ID}}}
-	cols, err := proposalColumns(f)
-	if err != nil {
-		return err
-	}
-	action := f.RecommendedAction
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
-		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
-	return err
-}
-
-// retainingUnresolved runs one subscription's backfill, setting aside each
-// receipt no accepted bill can hold: it stays a durable finding and the rest
-// land. A failed attempt rolls back before the next.
-func retainingUnresolved(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, run func([]RemoteTransaction) error) error {
-	for {
-		err := run(txns)
-		var unresolved *UnresolvedReceiptError
-		if !errors.As(err, &unresolved) {
-			return err
-		}
-		kept := make([]RemoteTransaction, 0, len(txns))
-		for _, t := range txns {
-			if (t.TransactionID != unresolved.TransactionID && (sub.Rail != models.RailNMI || t.OriginalTransactionID != unresolved.TransactionID)) || !rails.SameSubscription(string(sub.Rail), t.SubscriptionID, sub.RailSubscriptionID) {
-				kept = append(kept, t)
-			}
-		}
-		if len(kept) == len(txns) {
-			return err
-		}
-		if err := recordUnresolvedReceipt(ctx, database.Gen(ctx), sub, unresolved); err != nil {
-			return err
-		}
-		txns = kept
-	}
+	return raiseProposal(ctx, q, sub.MerchantID, f)
 }

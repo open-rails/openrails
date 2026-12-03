@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -27,24 +28,24 @@ var saleRails = map[string]bool{"nmi": true, "stripe": true}
 // NMISalePayload is an invoice's accepted card sale: its money, instrument
 // and binding. Paying settles the invoice's own frozen lines.
 type NMISalePayload struct {
-	// InvoiceCaptchaSubjects preserves the initiating HTTP address for worker completion.
+	// InvoiceCaptchaSubjects preserves the initiating request's captcha subjects
+	// (no address: a keyed hash of it) for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`
 
-	CollectionAttemptID uuid.UUID               `json:"order_attempt_id,omitempty"`
-	RequestFingerprint  string                  `json:"request_fingerprint"`
-	Provider            string                  `json:"provider"`
-	PSP                 string                  `json:"psp"`
-	Amount              int64                   `json:"amount,string"`
-	Currency            string                  `json:"currency"`
-	Description         string                  `json:"description"`
-	UserID              string                  `json:"user_id"`
-	E2ERunID            string                  `json:"e2e_run_id,omitempty"`
-	PaymentMethodID     uuid.UUID               `json:"payment_method_id"`
-	Instrument          charge.FrozenInstrument `json:"instrument"`
-	PaymentID           uuid.UUID               `json:"payment_id"`
-	AcceptedAt          time.Time               `json:"accepted_at"`
-	// InvoiceID is the invoice the sale pays, through its collection attempt
-	// CollectionAttemptID.
+	RequestFingerprint string                  `json:"request_fingerprint"`
+	Provider           string                  `json:"provider"`
+	PSP                string                  `json:"psp"`
+	Amount             int64                   `json:"amount,string"`
+	Currency           string                  `json:"currency"`
+	Description        string                  `json:"description"`
+	UserID             string                  `json:"user_id"`
+	E2ERunID           string                  `json:"e2e_run_id,omitempty"`
+	PaymentMethodID    uuid.UUID               `json:"payment_method_id"`
+	Instrument         charge.FrozenInstrument `json:"instrument"`
+	PaymentID          uuid.UUID               `json:"payment_id"`
+	AcceptedAt         time.Time               `json:"accepted_at"`
+	// InvoiceID or CheckoutSessionID is what the sale pays: the operation is
+	// its collection.
 	InvoiceID         uuid.UUID `json:"order_id,omitzero"`
 	CheckoutSessionID uuid.UUID `json:"checkout_session_id,omitzero"`
 	// Recurring: the invoice has a recurring line, so the charge stores the
@@ -75,6 +76,9 @@ type NMISalePayload struct {
 	// no Reuse): no stored-credential agreement, and nothing is saved.
 	Reuse          bool `json:"reuse,omitempty"`
 	PurchaseScoped bool `json:"purchase_scoped,omitempty"`
+	// KeepDefault: the customer keeps their default card; the card pays the
+	// subscriptions this sale buys as their own.
+	KeepDefault bool `json:"keep_default,omitempty"`
 	// HyperSwitch binds an invoice's HyperSwitch-held card to the custodian
 	// account that holds it: the sale goes through its NMI proxy.
 	HyperSwitch *charge.HyperSwitchBinding `json:"hyperswitch,omitempty"`
@@ -124,10 +128,20 @@ func DecodeNMISalePayload(in gen.BillingProviderIntent) (NMISalePayload, error) 
 	return p, validateInvoiceSale(in, p, customer, err)
 }
 
+// boundTo reports a sale operation that is the collection of exactly the
+// payable, customer and terms its payload froze.
+func boundTo(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID) bool {
+	same := func(column *uuid.UUID, frozen uuid.UUID) bool {
+		return column == nil && frozen == uuid.Nil || column != nil && *column == frozen
+	}
+	return same(in.InvoiceID, p.InvoiceID) && same(in.CheckoutSessionID, p.CheckoutSessionID) && same(in.CustomerID, customer) &&
+		in.Amount != nil && *in.Amount == p.Amount && in.Currency != nil && *in.Currency == p.Currency
+}
+
 // validateInvoiceSale checks an invoice sale: money, instrument and binding.
 func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID, parseErr error) error {
 	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeNMISale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
-		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || p.CollectionAttemptID == uuid.Nil ||
+		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || !boundTo(in, p, customer) ||
 		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
 		return errors.New("card sale contradicts its payable")
 	}
@@ -143,13 +157,14 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 	// recurring storing charge. A merchant Basis Theory card pays one-time lines as
 	// its token intent presents it: a new card, or one the customer holds.
 	custody := true
-	switch p.Instrument.Custodian {
-	case models.CustodianPSP:
+	protocol := custodians.ProtocolOf(p.Instrument.Custodian)
+	switch protocol {
+	case custodians.ProtocolPSP:
 		custody = p.HyperSwitch == nil
-	case models.CustodianHyperSwitch:
+	case custodians.ProtocolHyperSwitch:
 		hs := p.HyperSwitch
 		custody = hs != nil && hs.Validate() == nil && in.Rail == "nmi" && p.Recurring && !p.NewCard
-	case models.CustodianBasisTheory, models.CustodianPlatform:
+	case custodians.ProtocolBasisTheory:
 		source := p.Token != ""
 		if !p.NewCard && p.Token == "" {
 			consent := p.Instrument.Mandate
@@ -160,13 +175,13 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 		}
 		custody = p.HyperSwitch == nil && in.Rail == "nmi" && source && p.Instrument.RailCustomerRef == "" && p.NewCard == (p.Instrument.RailMethodRef == "")
 	}
-	if p.ReuseConsent != nil && (!p.Recurring || p.NewCard || p.Token != "" || !models.BasisTheoryCustody(p.Instrument.Custodian) || p.Instrument.Mandate != nil) {
+	bt := protocol == custodians.ProtocolBasisTheory
+	if p.ReuseConsent != nil && (!p.Recurring || p.NewCard || p.Token != "" || !bt || p.Instrument.Mandate != nil) {
 		return errors.New("reuse consent is only for a saved platform card opening a recurring agreement")
 	}
 	if !custody {
 		return errors.New("invoice sale custody contradicts its invoice")
 	}
-	bt := p.Instrument.Custodian == models.CustodianBasisTheory || p.Instrument.Custodian == models.CustodianPlatform
 	if p.Provider != in.Rail || !bt && ((p.Instrument.RailCustomerRef == "") != nmiToken || (p.Token != "") != nmiToken) || in.Rail == "stripe" && p.Instrument.RailMethodRef == "" ||
 		p.PurchaseScoped != (p.NewCard && !p.Recurring && !p.Reuse) || p.Reuse && !p.NewCard || p.NewCard && p.Instrument.Mandate != nil {
 		return errors.New("invoice sale instrument contradicts its invoice")
@@ -186,8 +201,8 @@ func NMISaleOrderReference(id uuid.UUID, runID string) string {
 // invalidInvoiceCustodianAddress: a sale of a Basis Theory or platform-held
 // card is addressed to exactly its custodian, any other sale to none.
 func invalidInvoiceCustodianAddress(in gen.BillingProviderIntent, instrument charge.FrozenInstrument) bool {
-	if !models.BasisTheoryCustody(instrument.Custodian) {
+	if custodians.ProtocolOf(instrument.Custodian) != custodians.ProtocolBasisTheory {
 		return in.CustodianID != nil
 	}
-	return in.CustodianID == nil || instrument.CustodianID == nil || *in.CustodianID != *instrument.CustodianID
+	return in.CustodianID == nil || *in.CustodianID != instrument.CustodianID
 }

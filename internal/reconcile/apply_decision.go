@@ -285,9 +285,9 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		TerminalCertainty: certainty,
 		TerminalBlocked:   blocked,
 		GraceEndsAt:       d.GraceEndsAt,
-		Expect: func(cur *models.Subscription) bool {
+		Expect: func(cur *models.Subscription, c collection.Case) bool {
 			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) &&
-				cur.NextRetryAt == nil && (cur.LastRetryAt == nil || d.Decline.OccurredAt.After(*cur.LastRetryAt))
+				c.NextAttemptAt == nil && (c.DeclinedAt == nil || d.Decline.OccurredAt.After(*c.DeclinedAt))
 			return applied
 		},
 	})
@@ -312,8 +312,8 @@ func applyAdvisedCard(ctx context.Context, lc *subscriptions.SubscriptionLifecyc
 		FailureReason:  &reason,
 		DeclinedAt:     due,
 		Decline:        decline.FixPaymentMethod,
-		Expect: func(cur *models.Subscription) bool {
-			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) && cur.NextRetryAt == nil
+		Expect: func(cur *models.Subscription, c collection.Case) bool {
+			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) && c.NextAttemptAt == nil
 			return applied
 		},
 	})
@@ -366,16 +366,12 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		if _, err = lc.ApplyEffects(ctx, txdb, cur, notices, now, opts); err != nil {
 			return err
 		}
-		if cur.Status == models.StatusPastDue && cur.GraceEndsAt == nil && !d.GraceEndsAt.IsZero() {
-			grace := d.GraceEndsAt // dunning's pacing marker
-			cur.GraceEndsAt = &grace
-		}
 		if cur.Status == models.StatusCanceled && before.Status != lifecycle.Canceled {
-			feedback := models.ProviderConfirmedNote + d.Reason
+			reason := models.ProviderConfirmedNote + d.Reason
 			if d.Certainty == collection.CertaintyResumeCutoff {
-				feedback = subscriptions.CancelResumeCutoff
+				reason = subscriptions.CancelResumeCutoff
 			}
-			cur.SetCancelReason(feedback)
+			cur.SetCancelReason(reason)
 			// The cancel was decided when the provider says, not when it was read.
 			if at := d.ProviderCanceledAt; at != nil && cur.CanceledAt != nil && at.Before(*cur.CanceledAt) {
 				decided := at.UTC()

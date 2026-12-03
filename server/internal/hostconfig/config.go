@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"strings"
@@ -45,6 +46,21 @@ type Config struct {
 	Logger LoggerConfig `yaml:"logger"`
 	// EnvFile is the .env file the load consumed; empty when none.
 	EnvFile string `yaml:"-"`
+	// Ignored are the keys the load did not read, unknown or misplaced,
+	// each with why; the binary warns of each (WarnIgnored).
+	Ignored []IgnoredKey `yaml:"-"`
+}
+
+// IgnoredKey is a configuration key the load ignored, and why.
+type IgnoredKey struct {
+	Key, Why string
+}
+
+// WarnIgnored logs each key the load ignored at WARN.
+func (c *Config) WarnIgnored(log *slog.Logger) {
+	for _, ignored := range c.Ignored {
+		log.Warn("config: ignoring a key OpenRails does not read", "key", ignored.Key, "reason", ignored.Why)
+	}
 }
 
 // AuthConfig is the auth section.
@@ -174,6 +190,9 @@ type ClickHouseConnection struct {
 	// default; empty declares no event store. A secret: CLICKHOUSE_URL, from
 	// the environment or a mounted secret file.
 	URL string `yaml:"url"`
+	// EventsKeptDays is how long raw usage events are kept after ingestion;
+	// 0 keeps them 7 days.
+	EventsKeptDays int `yaml:"events_kept_days"`
 	// Default reports that no source named URL: it is Compose's ClickHouse,
 	// and the server runs without usage when it does not answer at boot. A
 	// URL a source names is waited for.
@@ -252,6 +271,7 @@ func (c *Config) finish(secretsDir string) error {
 		if name := strings.Trim(u.Path, "/"); name != "" {
 			s.Engine.ClickHouse.Database = name
 		}
+		s.Engine.ClickHouse.EventsKeptDays = c.ClickHouse.EventsKeptDays
 	}
 	if c.SMTP != nil && strings.TrimSpace(c.SMTP.Host) == "" {
 		c.SMTP = nil

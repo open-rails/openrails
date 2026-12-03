@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/inprocess"
@@ -28,6 +27,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 type billingArchiveOptions struct {
@@ -97,7 +97,7 @@ func newBillingExportCmd() *cobra.Command {
 				}
 				defer close()
 				counter := &archiveCountingWriter{Writer: w}
-				if err := client.ExportBillingArchive(ctx, counter); err != nil {
+				if err := engine.ExportArchive(ctx, client, counter); err != nil {
 					return err
 				}
 				bytes = counter.n
@@ -149,7 +149,7 @@ func newBillingImportCmd() *cobra.Command {
 				return err
 			}
 			defer close()
-			result, err := client.ImportBillingArchive(ctx, f)
+			result, err := engine.ImportArchive(ctx, client, f)
 			if err != nil {
 				return fmt.Errorf("import billing: %w", err)
 			}
@@ -213,7 +213,7 @@ func openBillingArchiveClient(ctx context.Context, cfg *billing.Config, opts bil
 	}
 	// A minimal runtime shares the real handlers and merchant gate without
 	// initializing credentials, providers, workers, FX refresh or control plane.
-	rt := &app.Runtime{DB: database, Config: cfg, Clock: clockwork.NewRealClock(), Log: slog.Default()}
+	rt := &app.Runtime{DB: database, Config: cfg, Clock: timeutil.FirstClock(), Log: slog.Default()}
 	mux := http.NewServeMux()
 	httproutes.RegisterStaffRoutesUnder(router.NewMux(mux, "/v1", rt), rt,
 		httproutes.HostOptions(), "/v1/merchant/billing-archive")

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -71,7 +72,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &settled))
 		require.Equal(t, billing.CheckoutSessionComplete, settled.Status)
 		require.NotNil(t, settled.InvoiceID)
-		invoice, err := a.alphaRemote.GetInvoice(t.Context(), *settled.InvoiceID)
+		invoice, err := a.alphaRemote.Invoices().Get(t.Context(), *settled.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.NotNil(t, invoice.Number)
@@ -88,7 +89,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		}))
 		require.Equal(t, "newsletter", recorded["attribution_source"])
 		require.EqualValues(t, 1, whole(t, recorded["sales"]))
-		host, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 10})
+		host, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, host.Events, 2)
 	})
@@ -106,11 +107,11 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 			input := billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{Token: token}}
 			return a.request(t, http.MethodPost, base+"/pay", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 		}
-		receipt := func(key string) billing.CollectionAttempt {
+		receipt := func(key string) billing.Collection {
 			t.Helper()
-			status, raw := a.request(t, http.MethodGet, base+"/collection-attempt", a.aliceToken, nil, map[string]string{"Idempotency-Key": key})
+			status, raw := a.request(t, http.MethodGet, base+"/collection", a.aliceToken, nil, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusOK, status, string(raw))
-			var result billing.CollectionAttempt
+			var result billing.Collection
 			require.NoError(t, json.Unmarshal(raw, &result))
 			require.Equal(t, &session.ID, result.CheckoutSessionID)
 			require.Nil(t, result.InvoiceID)
@@ -129,7 +130,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionOpen, failure.Error.CheckoutSession.Status)
 		require.NotNil(t, failure.Error.CheckoutSession.Payment.LastPaymentError)
 		declined := receipt("checkout-declined")
-		require.Equal(t, "failed", declined.State)
+		require.Equal(t, billing.CollectionFailed, declined.Status)
 		require.Empty(t, provider.effects(t))
 
 		success := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
@@ -149,7 +150,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodeIdempotencyKeyReused))
 		paid := receipt("checkout-succeeded")
-		require.Equal(t, "succeeded", paid.State)
+		require.Equal(t, billing.CollectionSucceeded, paid.Status)
 		require.Equal(t, session.Payment.PaymentID, paid.PaymentID)
 	})
 
@@ -194,9 +195,9 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 				require.Equal(t, http.StatusOK, status, string(raw))
 				require.NoError(t, json.Unmarshal(raw, &session))
 				require.NotNil(t, session.Payment.PaymentID)
-				retried, err := a.alpha.GetPayment(t.Context(), *session.Payment.PaymentID)
+				retried, err := a.alpha.Payments().Get(t.Context(), *session.Payment.PaymentID)
 				require.NoError(t, err)
-				require.Equal(t, sale["transactionId"], retried.TransactionID)
+				require.Equal(t, "812233445566778831", retried.TransactionID, "its sale, as CCBill numbers it")
 				subscription := onlySubscription(t, a.alpha, customerOf(a.alice))
 				if held {
 					require.Equal(t, billing.CheckoutSessionExpired, session.Status)
@@ -204,9 +205,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 					require.Equal(t, &session.ID, retried.CheckoutSessionID)
 					require.Nil(t, retried.InvoiceID)
 					require.Equal(t, billing.RailStripe, subscription.Rail)
-					late, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.checkout_session.late_payment"})
-					require.NoError(t, err)
-					require.Len(t, late.Items, 1)
+					require.Len(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeLateCheckout, ""), 1)
 				} else {
 					require.Equal(t, billing.CheckoutSessionComplete, session.Status)
 					require.NotNil(t, session.InvoiceID)
@@ -226,7 +225,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		var session billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &session))
 		path := "/v1/me/checkout-sessions/" + session.ID.String()
-		advanceTo(a.world, session.ExpiresAt.Add(time.Minute))
+		a.clock.advanceTo(session.ExpiresAt.Add(time.Minute))
 		bill := billFor(t, a, "bill-after-session-expiry", price)
 		require.Equal(t, billing.InvoiceOpen, bill.Status, "a bill opens beside the expired session before the pass")
 		require.False(t, runPass(t, fleet))
@@ -235,7 +234,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &session))
 		require.Equal(t, billing.CheckoutSessionExpired, session.Status)
 		require.Nil(t, session.InvoiceID)
-		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
+		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 1, "the worker persisted the expiry")
 	})

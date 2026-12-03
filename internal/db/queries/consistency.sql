@@ -129,7 +129,7 @@ WITH charges AS (
       AND p.subscription_id IS NOT NULL AND p.reversal_kind IS NULL
       AND p.channel = 'rail' AND p.amount>0 AND p.refunded_payment_id IS NULL
       AND o.period_ends_at IS NOT NULL
-      AND EXISTS (SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id=o.merchant_id AND b.invoice_id=o.id AND b.source_kind='provider_pre_schedule')
+      AND o.source_kind='provider_pre_schedule'
       AND (sqlc.narg(customer_id)::uuid IS NULL OR p.customer_id=sqlc.narg(customer_id)::uuid)
 ), overlapping AS (
     SELECT DISTINCT subscription_id FROM charges
@@ -168,30 +168,15 @@ WITH scope AS (
     WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.id = sqlc.narg(customer_id)::uuid AND me.contact_email IS NOT NULL
 ), live AS (
     SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
-           CASE WHEN t.price_id IS NOT NULL THEN t.amount END AS provider_amount, CASE WHEN t.price_id IS NOT NULL THEN t.currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.contact_email), '') AS email,
+           CASE WHEN s.terms_price_id = s.price_id THEN s.terms_amount END AS provider_amount, CASE WHEN s.terms_price_id = s.price_id THEN s.terms_currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.contact_email), '') AS email,
            COALESCE((SELECT p.entitlements FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id), '{}')::text[] AS entitlements
     FROM billing.subscriptions s
     JOIN scope ON scope.customer_id = s.customer_id
     JOIN billing.customers cc ON cc.merchant_id = s.merchant_id AND cc.id = s.customer_id
-    -- Its terms at at: the version of its provider schedule in force then.
-    LEFT JOIN LATERAL (
-        (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
-                (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 0 AS pick
-         FROM billing.provider_schedules ps
-         WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id AND ps.first_due_at <= sqlc.arg(at)::timestamptz
-         ORDER BY ps.first_due_at DESC, ps.accepted_version DESC LIMIT 1)
-        UNION ALL
-        (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
-                (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 1 AS pick
-         FROM billing.provider_schedules ps
-         WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id
-         ORDER BY ps.first_due_at, ps.accepted_version LIMIT 1)
-        ORDER BY pick LIMIT 1
-    ) t ON t.price_id = s.price_id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                      AND r.reason IN ('import', 'resolve_schedule', 'roster'))
+                      AND r.reasons && '{import,resolve_schedule,roster}')
 )
 SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
        l.provider_amount, l.provider_currency, l.started_at::timestamptz AS started_at, l.email, l.entitlements, p.key AS product_key,

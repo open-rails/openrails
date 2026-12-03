@@ -29,7 +29,7 @@ func (s *SubscriptionLifecycleService) CorrectPaidThrough(ctx context.Context, d
 	}
 	q := d.Gen(ctx)
 	rows, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.CorrectPaidThrough(ctx, gen.CorrectPaidThroughParams{PeriodStartsAt: start, PeriodEndsAt: end, EndsAt: cut, MerchantID: sub.MerchantID, ID: sub.ID})
+		return q.CorrectPaidThrough(ctx, gen.CorrectPaidThroughParams{PeriodStartsAt: start, PeriodEndsAt: end, EndsAt: cut, MerchantID: sub.MerchantID, ID: sub.ID, Now: now})
 	})
 	if err != nil || len(rows) == 0 {
 		return nil, err

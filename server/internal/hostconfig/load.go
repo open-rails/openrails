@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,10 +21,11 @@ import (
 	"github.com/knadh/koanf/v2"
 
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/server"
 )
 
-func loadConfigIfExists(k *koanf.Koanf, path string) error {
+func loadConfigIfExists(k *koanf.Koanf, path string, required bool) error {
 	if path == "" {
 		return nil
 	}
@@ -45,12 +47,19 @@ func loadConfigIfExists(k *koanf.Koanf, path string) error {
 		// operator-supplied (CLI flag / env var / built-in default), but cleaning
 		// it removes any "../" traversal segments defensively.
 		cleaned := filepath.Clean(candidate)
-		if _, err := os.Stat(cleaned); err == nil {
-			if err := k.Load(file.Provider(cleaned), yaml.Parser()); err != nil {
-				return fmt.Errorf("loading config file %s: %w", cleaned, err)
+		if _, err := os.Stat(cleaned); err != nil { // #nosec G703 -- operator-supplied, above
+			if errors.Is(err, os.ErrNotExist) {
+				continue
 			}
-			return nil
+			return fmt.Errorf("loading config file %s: %w", cleaned, err)
 		}
+		if err := k.Load(file.Provider(cleaned), yaml.Parser()); err != nil {
+			return fmt.Errorf("loading config file %s: %w", cleaned, err)
+		}
+		return nil
+	}
+	if required {
+		return fmt.Errorf("loading config file %s: %w", path, os.ErrNotExist)
 	}
 	return nil
 }
@@ -117,7 +126,7 @@ func fileOnlySection(key string) string {
 // database.url. A name that routes to no section is "" and never loaded (the
 // process environment is full of names that are not ours: PATH, HOME,
 // Compose's interpolation); a name inside a section that hits no key
-// (DATABASE_TYPO) refuses boot like any unknown key.
+// (DATABASE_TYPO) is an unknown key like any other.
 func envKeyToConfigKey(s string) string {
 	s = strings.ToLower(s)
 
@@ -139,7 +148,9 @@ func envKeyToConfigKey(s string) string {
 // Load reads the binary's configuration: the file at configPath
 // (OPENRAILS_CONFIG, else config.yaml), mounted secret files, then the
 // environment, each over the last, onto the defaults. A key that neither
-// the server nor the binary reads refuses the load.
+// the server nor the binary reads is ignored and named in Config.Ignored,
+// unless it nearly spells a key of a guarded section (GuardedSections),
+// which refuses the load.
 func Load(configPath string) (*Config, error) {
 	k := koanf.New(".")
 	cfg := defaults()
@@ -157,9 +168,10 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	if configPath == "" {
-		configPath = cmp.Or(strings.TrimSpace(os.Getenv("OPENRAILS_CONFIG")), "config.yaml")
+		configPath = strings.TrimSpace(os.Getenv("OPENRAILS_CONFIG"))
 	}
-	if err := loadConfigIfExists(k, configPath); err != nil {
+	required := configPath != ""
+	if err := loadConfigIfExists(k, cmp.Or(configPath, "config.yaml"), required); err != nil {
 		return nil, err
 	}
 
@@ -186,13 +198,6 @@ func Load(configPath string) (*Config, error) {
 		}
 
 		v := strings.TrimSpace(value)
-
-		// signing_key.public_keys is a JSON STRING field ({kid: PEM}),
-		// not structured config: decoding it here would hand the strict
-		// unmarshal a map for a string field and refuse boot.
-		if mapped == "signing_key.public_keys" {
-			return mapped, v
-		}
 
 		// Allow JSON for arrays/objects where the remaining infrastructure config
 		// uses structured values.
@@ -237,9 +242,9 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	// One tree, two targets: a key either reads is known, and one neither
-	// reads refuses boot ("config I set is silently ignored" is the failure
-	// this kills). envKeyToConfigKey already drops names outside our
-	// sections, so the ambient environment cannot trip it.
+	// reads is ignored and named, never silently ("config I set is silently
+	// ignored" is the failure this kills). envKeyToConfigKey already drops
+	// names outside our sections, so the ambient environment cannot trip it.
 	var unused [][]string
 	for _, target := range []any{&cfg.Server, cfg} {
 		var meta mapstructure.Metadata
@@ -259,8 +264,28 @@ func Load(configPath string) (*Config, error) {
 		}
 		unused = append(unused, meta.Unused)
 	}
-	if unknown := unknownKeys(unused...); len(unknown) > 0 {
-		return nil, fmt.Errorf("unknown configuration keys refuse boot: %s", strings.Join(unknown, ", "))
+	var refused []string
+	for _, key := range unknownKeys(unused...) {
+		parent, name := "", key
+		if i := strings.LastIndex(key, "."); i >= 0 {
+			parent, name = key[:i], key[i+1:]
+		}
+		meant := configdocument.NearMiss(name, knownKeys(parent))
+		if meant == "" {
+			cfg.Ignored = append(cfg.Ignored, IgnoredKey{Key: key, Why: "unknown key"})
+			continue
+		}
+		if parent != "" {
+			meant = parent + "." + meant
+		}
+		if guarded(meant) {
+			refused = append(refused, key+": did you mean "+meant+"?")
+			continue
+		}
+		cfg.Ignored = append(cfg.Ignored, IgnoredKey{Key: key, Why: "unknown key; did you mean " + meant + "?"})
+	}
+	if len(refused) > 0 {
+		return nil, fmt.Errorf("unknown configuration keys refuse boot: %s", strings.Join(refused, "; "))
 	}
 	// A clickhouse.url any source names, empty included, is the operator's.
 	if cfg.ClickHouse != nil && k.Exists("clickhouse.url") {
@@ -273,6 +298,69 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
 	return cfg, nil
+}
+
+// GuardedSections are the sections a typo must not silently weaken: a key
+// that nearly spells one of theirs refuses boot instead of being ignored.
+var GuardedSections = []string{"auth", "admin_console", "captcha"}
+
+func guarded(key string) bool {
+	for _, section := range GuardedSections {
+		if key == section || strings.HasPrefix(key, section+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// knownKeys are the keys either decode target reads under parent, a dotted
+// path ("" is the top level); none under a map, whose keys are free.
+func knownKeys(parent string) []string {
+	var out []string
+	for _, t := range []reflect.Type{reflect.TypeFor[server.Config](), reflect.TypeFor[Config]()} {
+		out = append(out, keysAt(t, parent)...)
+	}
+	return out
+}
+
+func keysAt(t reflect.Type, path string) []string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	fields := map[string]reflect.Type{}
+	var collect func(t reflect.Type)
+	collect = func(t reflect.Type) {
+		for i := range t.NumField() {
+			f := t.Field(i)
+			name, opts, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+			ft := f.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			switch {
+			case opts == "inline" && ft.Kind() == reflect.Struct:
+				collect(ft)
+			case name == "-" || !f.IsExported():
+			case name == "":
+				fields[f.Name] = f.Type
+			default:
+				fields[name] = f.Type
+			}
+		}
+	}
+	collect(t)
+	if path == "" {
+		return slices.Collect(maps.Keys(fields))
+	}
+	head, rest, _ := strings.Cut(path, ".")
+	field, ok := fields[head]
+	if !ok {
+		return nil
+	}
+	return keysAt(field, rest)
 }
 
 // unknownKeys are the keys every decode left unused: a key, or one of its

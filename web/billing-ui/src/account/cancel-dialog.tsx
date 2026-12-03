@@ -2,11 +2,7 @@ import * as React from "react"
 
 import type { BillingAppearance } from "#orck/appearance"
 
-import {
-  CANCEL_REASON_MAX,
-  CANCEL_REASON_MIN,
-  isWalletRejection,
-} from "#orck/client/client"
+import { isWalletRejection } from "#orck/client/client"
 import type { BillingError } from "#orck/client/errors"
 import {
   AlertDialog,
@@ -18,15 +14,15 @@ import {
   AlertDialogTitle,
 } from "#orck/components/ui/alert-dialog"
 import { Button } from "#orck/components/ui/button"
-import { Label } from "#orck/components/ui/label"
 import { Spinner } from "#orck/components/ui/spinner"
-import { Textarea } from "#orck/components/ui/textarea"
 import { useMessages } from "#orck/i18n/context"
 import type { SubscriptionAction } from "#orck/react/hooks"
 import { useScopeProps } from "#orck/scope-props"
 import { RESET } from "./format"
 
-// Key it per subscription so each opening starts blank.
+// Key it per subscription so each opening starts afresh. It asks no reason: a
+// host that wants the customer's words asks for them itself, on
+// BillingProvider's onChange.
 export interface CancelSubscriptionDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -37,7 +33,7 @@ export interface CancelSubscriptionDialogProps {
   /** In-flight stage, when canceling. */
   pending?: SubscriptionAction
   /** Resolves null on success; the dialog then closes. */
-  onConfirm: (reason: string, revokeOnChain: boolean) => Promise<BillingError | null>
+  onConfirm: (revokeOnChain: boolean) => Promise<BillingError | null>
   appearance?: BillingAppearance
 }
 
@@ -53,21 +49,14 @@ export function CancelSubscriptionDialog({
   const m = useMessages()
   const { t } = m
   const scope = useScopeProps(appearance)
-  const reasonId = React.useId()
-  const hintId = React.useId()
-  const [reason, setReason] = React.useState("")
   const [revokeOnChain, setRevokeOnChain] = React.useState(false)
-  const [touched, setTouched] = React.useState(false)
   const [error, setError] = React.useState<BillingError | null>(null)
   const busy = pending !== undefined
 
-  const length = reason.trim().length
-  const tooShort = length < CANCEL_REASON_MIN
   const confirm = async () => {
-    setTouched(true)
-    if (tooShort || busy) return
+    if (busy) return
     setError(null)
-    const result = await onConfirm(reason, revokeOnChain)
+    const result = await onConfirm(revokeOnChain)
     if (!result) onOpenChange(false)
     else if (!isWalletRejection(result)) setError(result)
   }
@@ -112,39 +101,6 @@ export function CancelSubscriptionDialog({
               {t("cancel.description")}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="grid gap-2">
-            <Label htmlFor={reasonId}>{t("cancel.reasonLabel")}</Label>
-            <Textarea
-              id={reasonId}
-              value={reason}
-              maxLength={CANCEL_REASON_MAX}
-              placeholder={t("cancel.reasonPlaceholder")}
-              aria-describedby={hintId}
-              aria-invalid={touched && tooShort ? true : undefined}
-              disabled={busy}
-              required
-              rows={3}
-              className="[font:inherit]"
-              onChange={(event) => setReason(event.target.value)}
-              onBlur={() => length > 0 && setTouched(true)}
-            />
-            <div
-              id={hintId}
-              className="flex justify-between gap-3 text-xs text-muted-foreground"
-            >
-              <span className={touched && tooShort ? "text-destructive" : ""}>
-                {touched && tooShort
-                  ? t("cancel.reasonTooShort", { min: CANCEL_REASON_MIN })
-                  : ""}
-              </span>
-              <span className="tabular-nums">
-                {t("cancel.reasonHint", {
-                  count: reason.length,
-                  max: CANCEL_REASON_MAX,
-                })}
-              </span>
-            </div>
-          </div>
           {onChain ? (
             <label className="flex items-start gap-2 text-sm">
               <input

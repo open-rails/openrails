@@ -1,6 +1,6 @@
 # One merchant's document, with every key: a reference, read by nothing.
 # Generated from billing.MerchantDocument; regenerate with
-# `go run ./internal/examplegen -write` in server/. A key left out keeps
+# `go -C server test ./internal/hostconfig -run TestExamples -update`. A key left out keeps
 # its default, which its description names; values here are empty. A file
 # document names its slug; a merchant manifest keys each document by it under
 # merchants.<slug>, and with vault.kv_mount Vault holds them. Secrets belong
@@ -190,8 +190,6 @@ profile:
   statement_descriptor: ""
 # BillingPeriodBoundary cuts usage statement periods: fixed_interval (default), calendar_month or anniversary.
 billing_period_boundary: ""
-# AlertEmail is the one mailbox critical alerts and test messages go to.
-alert_email: ""
 # RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
 reprice_notice_window_days: 0
 # ProviderRefundAccess decides what a refund made in the provider's own dashboard does to access, on every rail: ProviderRefundRevokeOnFull (default), ProviderRefundRevokeOnAny or ProviderRefundKeep.
@@ -272,7 +270,7 @@ billing_policies:
     delinquency_amount_floor: "0"
     # CollectionCycleBoundary is declarable and REFUSED: statement periods must tile a customer's lifetime, and rebinding is a live lever, so the boundary stays merchant-wide.
     collection_cycle_boundary: ""
-    # BadSpendWindows are the #497 per-CUSTOMER direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
+    # BadSpendWindows are the per-CUSTOMER direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
     bad_spend_windows:
         # Key names the window.
       - key: ""
@@ -322,42 +320,30 @@ currencies:
     symbol: ""
     # Scale is its decimal places: 0 counts whole units, at most 6.
     scale: 0
-# AlertWebhooks are where the merchant's operational alerts are posted.
-alert_webhooks:
-    # Name labels the webhook in the merchant's configuration.
-  - name: ""
-    # URL is where alerts are posted; it is a credential.
-    url: ""
-    # Format is generic (the default), discord or slack.
-    format: ""
-    # Enabled defaults to true.
-    enabled: false
-# Messages is the merchant's messages document: which event types send its customers a message, and its own templates.
+# Messages is the merchant's messages document: which event types send its customers a message.
 messages:
-  # DefaultLanguage is the language messages are written in, a BCP 47 tag; empty is en.
-  default_language: ""
   # Events are the settings of each event type, by event type.
   events:
     <key>:
       # Enabled sends the event type's message; nil keeps its default.
       enabled: false
-      # Templates replace the built-in message, by language.
-      templates:
-        <key>:
-          # Subject is the subject line's template.
-          subject: ""
-          # HTML is the HTML body's template.
-          html: ""
-          # Text is the plain-text body's template.
-          text: ""
-  # Layouts wrap every message's body, by language.
-  layouts:
-    <key>:
-      # HTML is the HTML layout template.
-      html: ""
-      # Text is the plain-text layout template.
-      text: ""
-# Secrets are the merchant's own credentials.
-secrets:
-  # SCIMToken is a provisioning token (at least 32 characters) the merchant's directory presents at /v1/app/scim/v2, served only to an embedded host without Deps.UserInfo.
-  scim_token: ""
+# Notifications is where the merchant's customers' account-inbox notices go: an inbox reached over HTTP.
+notifications:
+  # URL is where the receiving host mounts its inbox handler: https, or http on a loopback host.
+  url: ""
+  # Producer is OpenRails' producer name in that inbox.
+  producer: ""
+  # Secrets are the destination's credentials.
+  secrets:
+    # SigningSecret is shared with the receiving inbox: whsec_ and the base64 of 24-64 random bytes.
+    signing_secret: ""
+  # Operators are the inbox user IDs (UUIDs) told of the merchant's incidents; none tells no one.
+  operators: []
+# EventNotices is where the merchant's host is told its event log has new facts.
+event_notices:
+  # URL receives the notices: https, or http on a loopback host.
+  url: ""
+  # Secrets are the destination's credentials.
+  secrets:
+    # SigningSecret is shared with the receiving inbox: whsec_ and the base64 of 24-64 random bytes.
+    signing_secret: ""

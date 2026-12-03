@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
@@ -19,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TypeNMIDeleteSubscription is the deferred NMI delete_subscription intent.
@@ -87,12 +89,7 @@ func (h *NMIDeleteHandler) Type() string { return TypeNMIDeleteSubscription }
 
 func (h *NMIDeleteHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
 
-func (h *NMIDeleteHandler) now() time.Time {
-	if h.Clock != nil {
-		return h.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (h *NMIDeleteHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 // CheckRelevance: the deferred delete applies while the subscription is still
 // canceled with a pending deferred delete. This execution-time re-check is the
@@ -153,13 +150,24 @@ func (h *NMIDeleteHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	}
 
 	// Readback may have waited while the local binding or undo state changed.
-	// Revalidate before the destructive request, still using the captured target.
-	current, err := h.loadSubscription(ctx, intent)
-	if err != nil {
+	// Revalidate before the destructive request, still using the captured
+	// target, under the subscription lock a resume takes: a resume committed
+	// first parks this delete, and one after it sees the delete underway
+	// (this claim) and refuses.
+	if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		current, err := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *intent.SubscriptionID)
+		if err != nil {
+			return err
+		}
+		if current.MerchantID != intent.MerchantID || current.PspID != *intent.PspID || current.RailSubscriptionID != psid {
+			return errNMIDeleteTargetChanged
+		}
+		if current.Status != models.StatusCanceled || current.DeletionScheduledAt == nil {
+			return errors.New("subscription is no longer awaiting this deletion")
+		}
+		return nil
+	}); err != nil {
 		return parkedBeforeEffect(err.Error())
-	}
-	if current.Status != models.StatusCanceled || current.DeletionScheduledAt == nil {
-		return parkedBeforeEffect("subscription is no longer awaiting this deletion")
 	}
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {

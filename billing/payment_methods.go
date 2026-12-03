@@ -32,9 +32,9 @@ const (
 
 // PaymentMethod is the card account a customer chose. Its issuer may reissue
 // it (a new number, expiry or brand) under the same payment method; a card
-// the customer enters is a new one. PSPID names the PSP holding it, null for
-// a card a third-party custodian holds (any PSP of its rail that reaches the
-// custodian charges it).
+// the customer enters is a new one. PSPID names the PSP whose own vault holds
+// it, the only PSP that charges it; null for a neutral vault's card (any PSP
+// of the merchant its vault reaches charges it).
 type PaymentMethod struct {
 	ID         PaymentMethodID     `json:"id"`
 	CustomerID CustomerID          `json:"customer_id"`

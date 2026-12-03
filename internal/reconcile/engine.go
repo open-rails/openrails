@@ -224,7 +224,7 @@ func (e *Engine) now() time.Time {
 	if e.Now != nil {
 		return e.Now().UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
 func (e *Engine) actor() string {
@@ -601,6 +601,18 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	capExceeded, capReason := e.CancelBudget.Exceeded(plannedCancels, endable)
 	if params.Mutations != nil && !params.Mutations.Overwrite {
 		capExceeded = false
+	} else if !capExceeded && params.Mode == ModeEnforce && plannedCancels > 0 {
+		// Within the pass's budget, its cancellations are counted against the
+		// merchant's hour with every other pass's.
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return rep, nil, nil, nil, err
+		}
+		admitted, reason, err := AdmitCancels(ctx, e.Local.DB, mid.UUID(), plannedCancels)
+		if err != nil {
+			return rep, nil, nil, nil, fmt.Errorf("admit the pass's cancellations: %w", err)
+		}
+		capExceeded, capReason = !admitted, reason
 	}
 	opsmetric.Emit(ctx, e.Log, opsmetric.MetricCancellationsPerPass, []any{"provider", string(provider), "planned_cancellations", plannedCancels, "local_live", localLive, "local_endable", endable, "allowed", e.CancelBudget.Limit(endable), "capped", capExceeded, "path", "pull"})
 	if capExceeded {

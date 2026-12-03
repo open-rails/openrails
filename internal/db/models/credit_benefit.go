@@ -72,16 +72,3 @@ func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, pr
 	out := &CreditGrantSnapshot{Amount: amount, Currency: code, ExpiresAfterDays: days}
 	return out, out.Validate()
 }
-
-// CloneCreditGrantSnapshot copies an optional agreement without sharing dates.
-func CloneCreditGrantSnapshot(s *CreditGrantSnapshot) *CreditGrantSnapshot {
-	if s == nil {
-		return nil
-	}
-	out := *s
-	if s.ExpiresAt != nil {
-		end := *s.ExpiresAt
-		out.ExpiresAt = &end
-	}
-	return &out
-}

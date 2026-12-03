@@ -382,9 +382,8 @@ func SupportsPSPs(rail models.Rail) bool {
 }
 
 // CanSellNew reports whether purchase can make a NEW sale of this kind on the
-// rail: a one-time purchase, or a new subscription. Trial first phases are
-// sold by no new-subscription path. Unknown rails: false.
-func CanSellNew(rail models.Rail, recurring, trial bool) bool {
+// rail: a one-time purchase, or a new subscription. Unknown rails: false.
+func CanSellNew(rail models.Rail, recurring bool) bool {
 	d, ok := Lookup(rail)
 	if !ok {
 		return false
@@ -392,7 +391,7 @@ func CanSellNew(rail models.Rail, recurring, trial bool) bool {
 	if !recurring {
 		return d.OneOffSale
 	}
-	return d.NewSubscription != NewSubscriptionNone && !trial
+	return d.NewSubscription != NewSubscriptionNone
 }
 
 // SellsOnLocalTerms reports whether the rail charges OpenRails' own price

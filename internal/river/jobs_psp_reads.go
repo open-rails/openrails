@@ -12,30 +12,32 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // PSPReadsWorker reads one PSP's due psp_reads rows in its rail's batches
 // (reconcile.Verifier.ReadQueued) and sleeps until its next row is due. A
-// held PSP (psphold) parks it a day; a change of the PSP's configuration
-// wakes it.
+// held PSP's (psphold) rows wait on its credentials and the job ends: the
+// cause's release wakes it.
 type PSPReadsWorker struct {
-	WorkerDefaults[reconcile.PSPReadsArgs]
+	WorkerDefaults[pspreads.Args]
 	Verifier *reconcile.Verifier
 	// NMIResolver tells a held NMI PSP.
 	NMIResolver railresolve.NMIClientResolver
 }
 
-func (PSPReadsWorker) Kind() string { return reconcile.KindPSPReads }
+func (PSPReadsWorker) Kind() string { return pspreads.Kind }
 
-func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[reconcile.PSPReadsArgs]) error {
+func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[pspreads.Args]) error {
 	if w.Verifier == nil {
 		return river.JobCancel(errors.New("psp reads: verifier not wired"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	if readingPSP(ctx, job.JobRow, reconcile.KindPSPReads, reconcile.KindPSPCatchUp) {
+	if readingPSP(ctx, job.JobRow, pspreads.Kind, reconcile.KindPSPCatchUp) {
 		// One run reads a PSP at a time: a run that began while another run
 		// of the job, or the PSP's catch-up, was reading waits, whichever
 		// job was queued first.
@@ -60,12 +62,8 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[reconcile.PSPR
 			return err
 		}
 		if held != nil {
-			// The PSP's catch-up reports the hold; this sleeps until a
-			// change of its configuration wakes it.
-			if job.Args.Again {
-				return sleep(psphold.Recheck)
-			}
-			return psphold.Sleep(ctx, job.JobRow)
+			psphold.Note(ctx, w.Verifier.Log, held)
+			return w.Verifier.BlockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, held.Error()))
 		}
 	}
 	wait, err := w.Verifier.ReadQueued(ctx, mid, psp)
@@ -76,38 +74,44 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[reconcile.PSPR
 }
 
 // pspJobs reports another job of job's kind for its merchant and PSP in
-// states.
+// states; one it cannot list is none.
 func pspJobs(ctx context.Context, job *rivertype.JobRow, states ...rivertype.JobState) bool {
-	return pspJobOf(ctx, job, []string{job.Kind}, "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND id <> @id", nil, states...)
+	found, err := pspJobOf(ctx, job, []string{job.Kind}, "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND id <> @id", nil, states...)
+	return found && err == nil
 }
 
 // readingPSP reports a running job of kinds for job's PSP whose run began
 // before job's: the later run waits, so a PSP's rows are never read twice at
-// once. The run that began first reads, not the job queued first.
+// once. The run that began first reads, not the job queued first. It fails
+// closed: a run that cannot tell waits.
 func readingPSP(ctx context.Context, job *rivertype.JobRow, kinds ...string) bool {
 	if job.AttemptedAt == nil {
-		return false
+		return true
 	}
 	where := "args->>'merchant_id' = @merchant_id AND args->>'psp_id' = @psp_id AND (attempted_at < @attempted_at OR (attempted_at = @attempted_at AND id < @id))"
-	return pspJobOf(ctx, job, kinds, where, river.NamedArgs{"attempted_at": *job.AttemptedAt}, rivertype.JobStateRunning)
+	found, err := pspJobOf(ctx, job, kinds, where, river.NamedArgs{"attempted_at": *job.AttemptedAt}, rivertype.JobStateRunning)
+	return found || err != nil
 }
 
 // pspJobOf reports a job of kinds for job's merchant and PSP in states that
 // where (with job's merchant_id, psp_id and id, and extra) selects.
-func pspJobOf(ctx context.Context, job *rivertype.JobRow, kinds []string, where string, extra river.NamedArgs, states ...rivertype.JobState) bool {
+func pspJobOf(ctx context.Context, job *rivertype.JobRow, kinds []string, where string, extra river.NamedArgs, states ...rivertype.JobState) (bool, error) {
 	client, err := river.ClientFromContextSafely[pgx.Tx](ctx)
 	if err != nil {
-		return false
+		return false, err
 	}
 	var args struct {
 		MerchantID string `json:"merchant_id"`
 		PSPID      string `json:"psp_id"`
 	}
-	if json.Unmarshal(job.EncodedArgs, &args) != nil {
-		return false
+	if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
+		return false, err
 	}
 	named := river.NamedArgs{"merchant_id": args.MerchantID, "psp_id": args.PSPID, "id": job.ID}
 	maps.Copy(named, extra)
 	found, err := client.JobList(ctx, river.NewJobListParams().Kinds(kinds...).States(states...).Where(where, named).First(1))
-	return err == nil && len(found.Jobs) > 0
+	if err != nil {
+		return false, err
+	}
+	return len(found.Jobs) > 0, nil
 }

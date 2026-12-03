@@ -36,12 +36,12 @@ import (
 // solanaSubscribeFlow marks a Solana attempt that subscribes.
 const solanaSubscribeFlow = "subscribe"
 
-func solanaSubscribes(attempt *models.CollectionAttempt) bool {
+func solanaSubscribes(attempt *models.Collection) bool {
 	return getStringField(attempt.RailState, "flow") == solanaSubscribeFlow
 }
 
 // startSolanaSubscribe opens an attempt for one recurring line at the plan's terms.
-func (s *CollectionAttemptService) startSolanaSubscribe(ctx context.Context, target payable, attemptID, psp uuid.UUID, token string, price *models.Price, replaces uuid.UUID) error {
+func (s *CollectionService) startSolanaSubscribe(ctx context.Context, target payable, attemptID, psp uuid.UUID, token string, price *models.Price, replaces uuid.UUID) error {
 	ctx = db.WithPSPID(ctx, psp)
 	if err := s.requireProviderWrites(ctx); err != nil {
 		return err
@@ -50,7 +50,7 @@ func (s *CollectionAttemptService) startSolanaSubscribe(ctx context.Context, tar
 		return err
 	}
 	if s.solanaPrepareSubscribe == nil || s.solanaEnroll == nil {
-		return fmt.Errorf("%w: %v", ErrCollectionAttemptValidation, recurring.ErrNoCranker)
+		return fmt.Errorf("%w: %v", ErrCollectionValidation, recurring.ErrNoCranker)
 	}
 	var quantity *int32
 	var lines int
@@ -66,7 +66,7 @@ func (s *CollectionAttemptService) startSolanaSubscribe(ctx context.Context, tar
 		}
 	}
 	if lines != 1 || quantity != nil && *quantity != 1 || price == nil || target.total != price.Amount {
-		return fmt.Errorf("%w: a Solana subscription is one seat of its plan", ErrCollectionAttemptValidation)
+		return fmt.Errorf("%w: a Solana subscription is one seat of its plan", ErrCollectionValidation)
 	}
 	linked := *price
 	if err := s.db.LoadPricePSPBindings(ctx, []*models.Price{&linked}, nil); err != nil {
@@ -80,14 +80,14 @@ func (s *CollectionAttemptService) startSolanaSubscribe(ctx context.Context, tar
 		return err
 	}
 	if token = strings.ToUpper(strings.TrimSpace(token)); token != "" && token != strings.ToUpper(terms.mintSymbol) {
-		return fmt.Errorf("%w: the plan is paid in %s", ErrCollectionAttemptValidation, terms.mintSymbol)
+		return fmt.Errorf("%w: the plan is paid in %s", ErrCollectionValidation, terms.mintSymbol)
 	}
 	rail, err := solanamodule.RequireSolanaRailConfig(ctx, s.rails)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrCollectionAttemptValidation, err)
+		return fmt.Errorf("%w: %w", ErrCollectionValidation, err)
 	}
 	if rail.Solana == nil {
-		return fmt.Errorf("%w: solana rail is not configured", ErrCollectionAttemptValidation)
+		return fmt.Errorf("%w: solana rail is not configured", ErrCollectionValidation)
 	}
 	// The plan pays the treasury it was published with.
 	treasury := terms.treasury
@@ -96,13 +96,13 @@ func (s *CollectionAttemptService) startSolanaSubscribe(ctx context.Context, tar
 	}
 	cfg, ok := rail.Solana.Tokens[strings.ToUpper(terms.mintSymbol)]
 	if !ok {
-		return fmt.Errorf("%w: unsupported token %s", ErrCollectionAttemptValidation, terms.mintSymbol)
+		return fmt.Errorf("%w: unsupported token %s", ErrCollectionValidation, terms.mintSymbol)
 	}
 	decimals, err := solanamodule.RequireMintDecimals(ctx, s.solanaMints, cfg.Mint)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrCollectionAttemptValidation, err)
+		return fmt.Errorf("%w: %v", ErrCollectionValidation, err)
 	}
-	validUntil := s.now().UTC().Add(defaultCollectionAttemptTTL)
+	validUntil := s.now().Add(defaultCollectionTTL)
 	state := map[string]any{
 		"flow": solanaSubscribeFlow, "token_symbol": strings.ToUpper(terms.mintSymbol), "token_mint": cfg.Mint, "token_decimals": strconv.Itoa(decimals),
 		"token_amount": strconv.FormatUint(terms.amount, 10), "quote_expires_at": validUntil.Format(time.RFC3339),
@@ -114,9 +114,9 @@ func (s *CollectionAttemptService) startSolanaSubscribe(ctx context.Context, tar
 }
 
 // reofferSolanaSubscribe refreshes a quote once its previous wallet can no longer use it.
-func (s *CollectionAttemptService) reofferSolanaSubscribe(ctx context.Context, target payable, expired *models.CollectionAttempt) error {
+func (s *CollectionService) reofferSolanaSubscribe(ctx context.Context, target payable, expired *models.Collection) error {
 	if getStringField(expired.RailState, "subscriber_wallet") != "" && expired.ExpiresAt != nil && !s.now().After(*expired.ExpiresAt) {
-		return fmt.Errorf("%w: a subscription payment for this invoice may be in flight; try again shortly", ErrCollectionAttemptConflict)
+		return fmt.Errorf("%w: a subscription payment for this invoice may be in flight; try again shortly", ErrCollectionConflict)
 	}
 	var priceID uuid.UUID
 	if target.session != nil && len(target.session.Lines) == 1 {
@@ -135,7 +135,7 @@ func (s *CollectionAttemptService) reofferSolanaSubscribe(ctx context.Context, t
 	if err != nil {
 		return err
 	}
-	next := CollectionAttemptID(mid.UUID(), target.id, "requote:"+expired.ID.String())
+	next := CollectionID(mid.UUID(), target.id, "requote:"+expired.ID.String())
 	err = s.startSolanaSubscribe(ctx, target, next, expired.PspID, getStringField(expired.RailState, "token_symbol"), price, expired.ID)
 	if errors.Is(err, invoices.ErrInProgress) {
 		return nil
@@ -147,9 +147,9 @@ func (s *CollectionAttemptService) reofferSolanaSubscribe(ctx context.Context, t
 // opened and completes the invoice, in one transaction. A first payment landing
 // late, for an invoice no longer taking it, or for a slot another membership
 // took, is recorded for review.
-func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, attempt *models.CollectionAttempt, signature string) error {
+func (s *CollectionService) enrollSolanaInvoice(ctx context.Context, attempt *models.Collection, signature string) error {
 	if s.solanaEnroll == nil || s.invoices == nil || (attempt.InvoiceID == nil && attempt.CheckoutSessionID == nil) || attempt.Reference == nil {
-		return fmt.Errorf("%w: solana recurring billing is not configured", ErrCollectionAttemptValidation)
+		return fmt.Errorf("%w: solana recurring billing is not configured", ErrCollectionValidation)
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -194,7 +194,7 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 			if _, err := checkoutTakesSolana(ctx, d, attempt); err != nil {
 				return err
 			}
-			prior, err := q.GetCollectionAttempt(ctx, gen.GetCollectionAttemptParams{MerchantID: mid.UUID(), ID: attempt.ID})
+			prior, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: attempt.ID})
 			if err != nil {
 				return err
 			}
@@ -206,7 +206,7 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 			if err != nil {
 				return err
 			}
-			if invoice.Status == string(billing.InvoicePaid) && invoice.AttemptID != nil && *invoice.AttemptID == attempt.ID {
+			if invoice.Status == string(billing.InvoicePaid) && invoice.OperationID != nil && *invoice.OperationID == attempt.ID {
 				return nil
 			}
 			if live, err := solanaInvoiceLive(ctx, d, attempt); err != nil || !live {
@@ -221,7 +221,7 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 		}
 		sub := enrolled.Subscription
 		payment := uuidutil.NewV7()
-		charge := invoices.Charge{PaymentID: payment, AttemptID: attempt.ID, PSPID: attempt.PspID, Rail: string(models.RailSolana),
+		charge := invoices.Charge{PaymentID: payment, OperationID: attempt.ID, PSPID: attempt.PspID, Rail: string(models.RailSolana),
 			TransactionID: enrolled.Signature, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: enrolled.PeriodStart,
 			// The enrollment's validation reads the subscription it opened.
 			Metadata: map[string]any{"solana_subscription_pda": sub.SubscriptionPDA},
@@ -230,32 +230,31 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 		if attempt.CheckoutSessionID != nil {
 			outcome, err = s.checkouts.Settle(ctx, d, *attempt.CheckoutSessionID, &charge)
 			if err == nil && outcome == invoices.OutcomeRefunded {
-				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now().UTC(), enrolled.Signature, review)
+				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now(), enrolled.Signature, review)
 			}
 		} else {
 			outcome, err = s.invoices.Paid(ctx, d, *attempt.InvoiceID, charge)
 			if err == nil && outcome == invoices.OutcomeRefunded {
-				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now().UTC(), enrolled.Signature, review)
+				return solanamodule.RecordOrphanedFirstPull(ctx, d, s.now(), enrolled.Signature, review)
 			}
 		}
 		if err != nil {
 			return err
 		}
 		if outcome != invoices.OutcomePaid {
-			return fmt.Errorf("collection attempt %s did not settle its Solana subscription: %s", attempt.ID, outcome)
+			return fmt.Errorf("collection %s did not settle its Solana subscription: %s", attempt.ID, outcome)
 		}
 		paid, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: payment})
 		if err != nil {
 			return err
 		}
 		if paid.SubscriptionID == nil {
-			return fmt.Errorf("collection attempt %s names no subscription", attempt.ID)
+			return fmt.Errorf("collection %s names no subscription", attempt.ID)
 		}
-		sub.SubscriptionID = *paid.SubscriptionID
-		return solanasubs.NewSolanaSubscriptionRepo(d).Upsert(ctx, &sub)
+		return solanasubs.Enroll(ctx, d, *paid.SubscriptionID, sub.SubscriberWallet, sub.PlanCreatedAtFingerprint, s.now())
 	})
 	if subscriptions.IsMembershipSlotTaken(err) || errors.Is(err, errSolanaInvoiceClosed) {
-		return errors.Join(err, solanamodule.RecordOrphanedFirstPull(ctx, s.db, s.now().UTC(), enrolled.Signature, review))
+		return errors.Join(err, solanamodule.RecordOrphanedFirstPull(ctx, s.db, s.now(), enrolled.Signature, review))
 	}
 	return err
 }
@@ -263,8 +262,8 @@ func (s *CollectionAttemptService) enrollSolanaInvoice(ctx context.Context, atte
 // confirmInvoiceSolana reads the chain for the invoice's Solana attempt now. A
 // subscription's first payment named by signature enrolls at once; anything
 // else is the poller's next read.
-func (s *CollectionAttemptService) confirmInvoiceSolana(ctx context.Context, row gen.BillingCollectionAttempt, signature string) error {
-	attempt, err := models.CollectionAttemptFromGen(row)
+func (s *CollectionService) confirmInvoiceSolana(ctx context.Context, row gen.BillingProviderIntent, signature string) error {
+	attempt, err := models.CollectionFromGen(row)
 	if err != nil {
 		return err
 	}

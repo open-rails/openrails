@@ -5,13 +5,14 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
@@ -39,8 +40,10 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 	if len(customers) == 0 {
 		return out, nil
 	}
-	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		q := s.db.Gen(ctx)
+	// One snapshot: a posting between the balance and the pending usage would
+	// count its usage in neither.
+	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		s, q := s.WithDatabase(s.db.NewWithPgxTx(tx)), gen.New(tx)
 		type key struct {
 			customer uuid.UUID
 			currency string
@@ -67,12 +70,12 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 		for _, row := range settings {
 			settingsByKey[key{row.CustomerID, row.Currency}] = row
 		}
-		now := instant(s.now())
+		now := s.now()
 		for _, c := range currencies {
 			k := key{c.CustomerID, c.Currency}
 			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], AsOf: now}
 			if hasBalance[k] {
-				row, err := balance.ReadUnposted(ctx, q, mid.UUID(), k.customer, k.currency, now, nil)
+				row, err := balance.ReadUnposted(ctx, q, s, mid.UUID(), k.customer, k.currency, now, nil)
 				if err != nil {
 					return err
 				}
@@ -103,9 +106,10 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 
 // BalanceLimits are the customer's built-in limit balance in each currency
 // it holds a balance in, as admission sees it: capacity is the balance plus
-// the credit line usage billing gives (none when prepaid), used what it owes,
-// and held its pending usage and running charges' accrual. Display values: a
-// billing policy's own cap is not applied.
+// the credit line usage billing gives (none when prepaid), used what is spent
+// for sure (what it owes, its pending usage and running charges' accrual),
+// and held what live gates' usage holds claim. Display values: a billing
+// policy's own cap is not applied.
 func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, customer uuid.UUID) ([]billing.CustomerLimit, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -116,6 +120,14 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		return nil, err
 	}
 	now := s.now()
+	heldRows, err := q.ListBalanceHeld(ctx, gen.ListBalanceHeldParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, StreamLiveSince: limits.StreamLiveSince(now)})
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]int64{}
+	for _, h := range heldRows {
+		held[h.Currency] = h.Held
+	}
 	out := []billing.CustomerLimit{}
 	for _, a := range accounts {
 		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency})
@@ -126,16 +138,20 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		if err != nil {
 			return nil, err
 		}
-		capacity, err := s.usageAdmissionCapacity(ctx, q, identity.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, accrued[customer]))
+		pending, err := s.PendingUsage(ctx, q, mid.UUID(), customer, a.Currency)
+		if err != nil {
+			return nil, err
+		}
+		capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, pending, accrued[customer]))
 		if err != nil {
 			return nil, err
 		}
 		line := billing.CustomerLimit{CustomerID: billing.CustomerID(customer), Limit: catalog.BalanceLimit, Unit: a.Currency,
-			Capacity: capacity.Balance, Used: capacity.OutstandingOwed, Held: capacity.Unposted()}
+			Capacity: capacity.Balance, Used: satAdd(capacity.OutstandingOwed, capacity.Unposted()), Held: held[a.Currency]}
 		if capacity.BillingMode == BillingModeArrears && capacity.CreditLimit > 0 {
 			line.Capacity += capacity.CreditLimit
 		}
-		line.Remaining = line.Capacity - line.Used - line.Held
+		line.Remaining = satAdd(satAdd(line.Capacity, -line.Used), -line.Held)
 		out = append(out, line)
 	}
 	return out, nil

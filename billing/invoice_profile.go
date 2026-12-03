@@ -1,7 +1,7 @@
 package billing
 
-// InvoiceCollectionMethod is how a customer's usage invoices are paid:
-// charged to their collection card, or sent for them to remit.
+// InvoiceCollectionMethod is how an invoice is paid: charged to the
+// customer's card when due and retried on a decline, or sent for them to pay.
 type InvoiceCollectionMethod string
 
 const (

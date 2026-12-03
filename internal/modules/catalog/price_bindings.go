@@ -11,12 +11,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails/billing"
+
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/parking"
 )
 
 // UpdatePSPLinks resolves input labels once and atomically replaces normalized
@@ -31,9 +31,16 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 		if _, err := q.LockPriceForBindingUpdate(ctx, gen.LockPriceForBindingUpdateParams{MerchantID: mid.UUID(), PriceID: priceID}); err != nil {
 			return err
 		}
-		written, err := q.DeletePricePSPBindings(ctx, gen.DeletePricePSPBindingsParams{MerchantID: mid.UUID(), PriceID: priceID})
+		removed, err := q.DeletePricePSPBindings(ctx, gen.DeletePricePSPBindingsParams{MerchantID: mid.UUID(), PriceID: priceID})
 		if err != nil {
 			return err
+		}
+		written := int64(len(removed))
+		// A rewritten link to the same object keeps what its provider was
+		// last seen saying of it.
+		last := map[boundRef]gen.DeletePricePSPBindingsRow{}
+		for _, r := range removed {
+			last[boundRef{r.PspID, r.Ref}] = r
 		}
 		seen := map[uuid.UUID]bool{}
 		var bound []boundRef
@@ -81,6 +88,10 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 				RecurringBillingOptionID: pop(models.RailKeyCCBillRecurringBillingOption), PlanPda: pop("plan_pda"), FlexID: pop(models.RailKeyCCBillFlexID)}
 			delete(cfg, models.RailKeyPSPID)
 			delete(cfg, models.RailKeyRail)
+			if ref := cmp.Or(params.PlanID, params.PriceRef); ref != nil {
+				was := last[boundRef{account.ID, *ref}]
+				params.ProviderRetiredAt, params.ProviderSeenAt = was.ProviderRetiredAt, was.ProviderSeenAt
+			}
 			params.Configuration, err = models.ToJSONB(cfg)
 			if err != nil {
 				return err
@@ -109,17 +120,13 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 				return err
 			}
 		}
-		// The subscriptions parked on a ref this binds converge again; the
-		// finding resolves with the mapping. Sorted: one lock order.
+		// A ref this binds is mapped: its orphans are placed again and its
+		// finding closes with the last. Sorted: one lock order.
 		slices.SortFunc(bound, func(a, b boundRef) int {
 			return cmp.Or(bytes.Compare(a.psp[:], b.psp[:]), strings.Compare(a.ref, b.ref))
 		})
-		txdb := s.db.NewWithPgxTx(tx)
-		for _, b := range bound {
-			if _, err := parking.Wake(ctx, txdb, b.psp, billing.ParkPriceUnmapped, b.ref); err != nil {
-				return err
-			}
-			if _, err := parking.SyncPriceFinding(ctx, q, mid.UUID(), b.psp, b.ref, false); err != nil {
+		for _, b := range slices.Compact(bound) {
+			if err := blocks.ReleaseOrphans(ctx, q, mid.UUID(), blocks.PriceUnmapped(b.psp, b.ref)); err != nil {
 				return err
 			}
 		}

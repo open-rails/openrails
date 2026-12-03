@@ -1,11 +1,9 @@
 package handlers
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/railresolve"
+	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 // publicConfigMaxAge is how long a browser may reuse GET /v1/config. The
@@ -102,7 +100,7 @@ func PublicConfigDocument(rt *app.Runtime, capabilities billing.Capabilities) bi
 // loadPaymentConfig projects the merchant's armed PSPs and Solana acceptance
 // onto the browser-safe payment setup.
 func loadPaymentConfig(r *httprequest.Request, mid billing.MerchantID) (billing.PaymentConfig, bool) {
-	psps, err := r.State.Merchants.PublicPSPs(r.Request.Context(), mid, pspArmed(r.State.RailConfigs))
+	psps, err := r.State.Merchants.PublicPSPs(r.Request.Context(), mid, billingservice.PSPArmed(r.State.RailConfigs))
 	if err != nil {
 		r.Log.ErrorContext(r.Request.Context(), "payment config: PSPs could not be loaded", logx.Err(err), "merchant_id", mid.String())
 		r.ErrorCode(billing.CodeInternalError, "failed to load payment configuration")
@@ -149,24 +147,6 @@ func httpsURL(raw string) *string {
 	}
 	out := u.String()
 	return &out
-}
-
-// pspArmed reports whether a declared account resolves with its full credential
-// shape — the same question PSP routing asks before charging. Resolution
-// errors fail closed.
-func pspArmed(rails railresolve.Source) func(context.Context, merchants.PSPScope) (bool, error) {
-	return func(ctx context.Context, scope merchants.PSPScope) (bool, error) {
-		if rails == nil {
-			return false, nil
-		}
-		if _, err := rails.RailConfig(ctx, scope.Rail, scope.AccountID); err != nil {
-			if errors.Is(err, railresolve.ErrRailNotArmed) {
-				return false, nil
-			}
-			return false, err
-		}
-		return true, nil
-	}
 }
 
 func degraded(cfg billing.PaymentConfig) bool {

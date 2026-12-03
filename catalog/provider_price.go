@@ -36,8 +36,6 @@ type ApplyProviderPrice struct {
 	UnitAmount           *int64     `json:"unit_amount,omitempty,string"`
 	BillingIntervalHours *int       `json:"billing_interval_hours,omitempty"`
 	AccessDurationHours  Field[int] `json:"access_duration_hours,omitzero"`
-	TrialUnitAmount      *int64     `json:"trial_unit_amount,omitempty,string"`
-	TrialDurationHours   *int       `json:"trial_duration_hours,omitempty"`
 	// OneOff is a provider price that does not renew: its billing interval is
 	// the access it sells.
 	OneOff   bool        `json:"one_off,omitempty"`
@@ -57,7 +55,7 @@ func (p ApplyProviderPrice) References() map[string]string {
 
 // DeclaresTerms reports a declaration that states its own money terms.
 func (p ApplyProviderPrice) DeclaresTerms() bool {
-	return p.UnitAmount != nil || p.BillingIntervalHours != nil || p.TrialUnitAmount != nil || p.TrialDurationHours != nil
+	return p.UnitAmount != nil || p.BillingIntervalHours != nil
 }
 
 // UnmarshalJSON accepts the readable money and duration aliases prices take.
@@ -66,11 +64,9 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 	var decoded struct {
 		provider
 		UnitAmount      Field[int64]  `json:"unit_amount,omitzero"`
-		TrialUnitAmount Field[int64]  `json:"trial_unit_amount,omitzero"`
 		Amount          *string       `json:"amount,omitempty"`
 		AccessDuration  Field[string] `json:"access_duration,omitempty"`
 		BillingInterval *string       `json:"billing_interval,omitempty"`
-		TrialDuration   *string       `json:"trial_duration,omitempty"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -78,17 +74,11 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	// Money reads as a number or a decimal string.
-	for _, money := range []struct {
-		field Field[int64]
-		into  **int64
-	}{{decoded.UnitAmount, &decoded.provider.UnitAmount}, {decoded.TrialUnitAmount, &decoded.provider.TrialUnitAmount}} {
-		if money.field.Null {
-			return fmt.Errorf("money cannot be null")
-		}
-		if money.field.Set {
-			value := money.field.Value
-			*money.into = &value
-		}
+	if decoded.UnitAmount.Null {
+		return fmt.Errorf("money cannot be null")
+	}
+	if decoded.UnitAmount.Set {
+		decoded.provider.UnitAmount = new(decoded.UnitAmount.Value)
 	}
 	if decoded.Amount != nil {
 		if decoded.provider.UnitAmount != nil || decoded.Currency != "" {
@@ -100,25 +90,15 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 		}
 		decoded.provider.UnitAmount, decoded.Currency = &amount, code
 	}
-	for _, field := range []struct {
-		name  string
-		text  *string
-		hours **int
-	}{
-		{"billing_interval", decoded.BillingInterval, &decoded.BillingIntervalHours},
-		{"trial_duration", decoded.TrialDuration, &decoded.TrialDurationHours},
-	} {
-		if field.text == nil {
-			continue
+	if decoded.BillingInterval != nil {
+		if decoded.BillingIntervalHours != nil {
+			return fmt.Errorf("billing_interval and billing_interval_hours cannot both be set")
 		}
-		if *field.hours != nil {
-			return fmt.Errorf("%s and %s_hours cannot both be set", field.name, field.name)
-		}
-		hours, err := syntax.ParseDurationHours(*field.text)
+		hours, err := syntax.ParseDurationHours(*decoded.BillingInterval)
 		if err != nil {
-			return fmt.Errorf("%s: %w", field.name, err)
+			return fmt.Errorf("billing_interval: %w", err)
 		}
-		*field.hours = &hours
+		decoded.BillingIntervalHours = &hours
 	}
 	if decoded.AccessDuration.Set {
 		if decoded.AccessDurationHours.Set {
@@ -163,16 +143,11 @@ func (p ApplyProviderPrice) Validate() error {
 	if (p.UnitAmount != nil) != (p.BillingIntervalHours != nil) || p.UnitAmount != nil && p.Currency == "" {
 		return fmt.Errorf("declared terms take amount and billing_interval together")
 	}
-	if p.UnitAmount != nil && *p.UnitAmount < 0 || p.TrialUnitAmount != nil && *p.TrialUnitAmount < 0 {
+	if p.UnitAmount != nil && *p.UnitAmount < 0 {
 		return fmt.Errorf("money cannot be negative")
 	}
-	if (p.TrialUnitAmount != nil) != (p.TrialDurationHours != nil) || p.TrialUnitAmount != nil && (p.OneOff || p.UnitAmount == nil) {
-		return fmt.Errorf("a trial takes trial_unit_amount and trial_duration on recurring declared terms")
-	}
-	for _, hours := range []*int{p.BillingIntervalHours, p.TrialDurationHours} {
-		if hours != nil && (*hours <= 0 || *hours > syntax.MaxDurationHours) {
-			return fmt.Errorf("duration must be between 1 and %d hours", syntax.MaxDurationHours)
-		}
+	if hours := p.BillingIntervalHours; hours != nil && (*hours <= 0 || *hours > syntax.MaxDurationHours) {
+		return fmt.Errorf("duration must be between 1 and %d hours", syntax.MaxDurationHours)
 	}
 	if p.AccessDurationHours.Set && !p.AccessDurationHours.Null && (p.AccessDurationHours.Value <= 0 || p.AccessDurationHours.Value > syntax.MaxDurationHours) {
 		return fmt.Errorf("access duration must be positive supported hours, or %s", AccessForever)

@@ -9,7 +9,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -77,7 +76,7 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 			return nil, apperr.Invalidf("customer %s names source_id %q twice", item.CustomerID, item.SourceID).WithParam(param("source_id"))
 		}
 		seen[[2]string{item.CustomerID.String(), sourceID}] = true
-		customer := identity.CustomerID(item.CustomerID)
+		customer := billing.CustomerID(item.CustomerID)
 		invoker := strings.TrimSpace(item.Invoker)
 		if invoker == "" {
 			invoker = customer.String()
@@ -142,7 +141,7 @@ func (s *Service) GetCreditGrant(ctx context.Context, id billing.CreditGrantID) 
 
 // ListBalanceTransactions lists a customer's ledger in one currency, newest
 // first.
-func (s *Service) ListBalanceTransactions(ctx context.Context, customer identity.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
+func (s *Service) ListBalanceTransactions(ctx context.Context, customer billing.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return billing.ListPage[billing.BalanceTransaction]{}, err

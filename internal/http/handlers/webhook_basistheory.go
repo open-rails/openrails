@@ -3,7 +3,6 @@ package handlers
 import (
 	"encoding/json"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
@@ -17,31 +16,18 @@ import (
 // Basis Theory webhooks: the event source is basis_theory, a custodian, not a
 // rail. The signature is RSA-PSS SHA-256 against BT's CDN-published public key
 // (BT-SIGNATURE / BT-SIGNATURE-VERSION), with no per-merchant secret, so one
-// process-wide verifier per key URL serves every merchant.
+// verifier per money class serves every merchant; its key is fetched over the
+// Basis Theory wire.
 
-var (
-	btVerifierMu       sync.Mutex
-	btVerifiers        = map[string]*basistheory.WebhookVerifier{}
-	btKeyURLOverride   string
-	btKeyURLOverrideMu sync.RWMutex
-)
-
-func basisTheoryVerifier(environment string) *basistheory.WebhookVerifier {
-	btKeyURLOverrideMu.RLock()
-	keyURL := btKeyURLOverride
-	btKeyURLOverrideMu.RUnlock()
-	if keyURL == "" {
-		keyURL = webhooks.BasisTheoryWebhookKeyURL(environment)
+func basisTheoryVerifier(r *httprequest.Request, environment string) *basistheory.WebhookVerifier {
+	verifiers := r.State.BasisTheoryWebhooks
+	if verifiers == nil {
+		verifiers = &defaultBasisTheoryVerifiers
 	}
-	btVerifierMu.Lock()
-	defer btVerifierMu.Unlock()
-	v, ok := btVerifiers[keyURL]
-	if !ok {
-		v = basistheory.NewWebhookVerifier(keyURL)
-		btVerifiers[keyURL] = v
-	}
-	return v
+	return verifiers.For(webhooks.BasisTheoryWebhookKeyURL(environment))
 }
+
+var defaultBasisTheoryVerifiers basistheory.WebhookVerifiers
 
 // basisTheoryWebhookTenantID extracts the tenant identity the payload-derived
 // surface routes by: the custodian's own account_id.
@@ -57,7 +43,7 @@ func processMerchantBasisTheoryWebhookBody(r *httprequest.Request, merchantID bi
 	rail := string(models.EventSourceBasisTheory)
 	sig := r.Header(basistheory.SignatureHeader)
 	sigVersion := r.Header(basistheory.SignatureVersionHeader)
-	if err := basisTheoryVerifier(environment).Verify(r.Request.Context(), body, sig, sigVersion); err != nil {
+	if err := basisTheoryVerifier(r, environment).Verify(r.Request.Context(), body, sig, sigVersion); err != nil {
 		r.State.WebhookHealth.Rejected(r.Request.Context())
 		r.Log.WarnContext(r.Request.Context(), "basistheory webhook signature verification failed")
 		r.ErrorCode(billing.CodeAuthenticationRequired, "Invalid webhook signature")
@@ -82,7 +68,7 @@ func processMerchantBasisTheoryWebhookBody(r *httprequest.Request, merchantID bi
 		IPAddress:      r.ClientIP(),
 		Signature:      sig,
 		SignatureValid: &verified,
-		ReceivedAt:     time.Now(),
+		ReceivedAt:     time.Now(), //openrails:clock webhook receipt time
 		// A custodian event carries the custodian's identity, never a PSP's: a
 		// tenant id in a field named PspID would be a category error.
 		CustodianAccountID: tenantID,

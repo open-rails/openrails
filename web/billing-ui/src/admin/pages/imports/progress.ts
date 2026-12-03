@@ -1,7 +1,7 @@
 import type { PSPImport } from "#orck/client/generated/wire"
 
 // ImportProgress is where an import's job is, read from the fields it keeps:
-// the catalog and roster first, then history windows, then linking; Apply
+// the roster first, then history windows, then linking; Apply
 // lands while its imported count grows.
 export type ImportProgress =
   | { phase: "reading" }

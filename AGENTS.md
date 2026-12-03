@@ -12,7 +12,7 @@ The rules below are the ones agent pull requests have broken most often.
 
 ## Finish the change
 
-- A change to a route, the Go API, a job's arguments or a table changes a generated contract: run `go run ./scripts/contracts -write` and commit everything it rewrites, `compatibility/contract.json` included. Never edit those files by hand.
+- A change to a route, the Go API, a job's arguments or a table changes a generated contract: run `go -C tools run ./contracts -write` and commit everything it rewrites. Never edit those files by hand.
 - Sweep `critical/` for everything the change renamed or removed: error codes, statuses, constants, job arguments, and the test helpers that match on them. A helper still matching the old shape fails scenarios you never touched.
 - A behaviour change gets a critical scenario that fails before the fix ("Tests"). Prefer end-to-end scenarios over real services to unit tests with mocks.
 - Locally, run only the packages and scenarios you touched; CI runs the rest. Never start the whole critical suite.

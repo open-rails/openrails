@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/requestauth"
 )
@@ -32,8 +31,7 @@ const (
 	MarkUncollectible   Kind = "mark_uncollectible"
 	CatalogChange       Kind = "catalog_change"
 	ConfigurationChange Kind = "configuration_change"
-	// EraseContact is a directory's erasure of a customer's contact (SCIM
-	// DELETE).
+	// EraseContact erases a customer's personal data (EraseCustomer).
 	EraseContact Kind = "erase_contact"
 )
 
@@ -92,7 +90,7 @@ func Digest(terms any) string {
 }
 
 // Command is a validated logical action. Key binds its existing idempotency
-// key or target lifecycle revision; a re-cancel after resume uses a new key.
+// key or its target's row version; a re-cancel after resume uses a new key.
 type Command struct {
 	origin     string
 	MerchantID uuid.UUID
@@ -177,47 +175,25 @@ type Action struct {
 	Replayed   bool
 }
 
-type Scope string
-
-const (
-	ScopeMerchant   Scope = "merchant"
-	ScopeDeployment Scope = "deployment"
-)
-
-// Hold is a breaker trip or an erasure hold. MerchantID is the triggering
-// merchant, not the authority boundary of a deployment trip. ClearedBy is
-// the person who reset it; a trip released a day after it opened ended with
-// none. EndsAt is when an open trip releases (endsAt).
-type Hold struct {
-	ID           uuid.UUID
-	MerchantID   uuid.UUID
-	Scope        Scope
-	ScopeKey     string
-	TriggerActor Actor
-	ActionKind   Kind
-	Target       string
-	Window       string
-	Observed     int64
-	Requested    int64
-	Limit        int64
-	OpenedAt     time.Time
-	ClearedAt    *time.Time
-	ClearedBy    *Actor
-	ClearReason  string
-	EndsAt       *time.Time
+// Trip is an open breaker trip or erasure hold: its holding incident, the
+// merchant's or the deployment's, and the quota it crossed.
+type Trip struct {
+	Incident   uuid.UUID
+	Deployment bool
+	Window     string
+	Observed   int64
+	Limit      int64
+	// ExpiresAt is when a breaker trip ends by itself; nil for an erasure
+	// hold, which holds until a person resolves it.
+	ExpiresAt *time.Time
 }
-
-// HoldProjector MUST commit the finding, typed event and durable delivery job
-// through tx. Returning an error aborts the incident; no external I/O here.
-// ClearedAt is nil when opening, set when clearing an episode.
-type HoldProjector func(context.Context, pgx.Tx, Hold) error
 
 var (
 	ErrHeld        = errors.New("too many destructive actions; try again later")
-	ErrHoldEnded   = errors.New("the breaker trip already ended")
+	ErrHoldEnded   = errors.New("the hold already ended")
 	ErrConflict    = errors.New("destructive action key already names another command")
 	ErrActionFinal = errors.New("destructive action is final")
-	ErrSelfClear   = errors.New("the triggering actor cannot clear a destructive hold")
+	ErrSelfClear   = errors.New("the person whose action opened a hold cannot resolve it")
 )
 
 // HeldRetryAfter is the Retry-After of a refused action's 429: when to look
@@ -227,7 +203,7 @@ const HeldRetryAfter = time.Hour
 // HeldError refuses a destructive action while its scope is tripped. It is
 // returned only once the trip is durably committed (or by AdmitTx to a caller
 // that commits it). HTTP maps it to 429 with HeldRetryAfter.
-type HeldError struct{ Hold Hold }
+type HeldError struct{ Trip Trip }
 
 func (e *HeldError) Error() string        { return ErrHeld.Error() }
 func (e *HeldError) Is(target error) bool { return target == ErrHeld }

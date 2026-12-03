@@ -23,6 +23,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/http/wireform"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 // transport is how a handle reaches OpenRails, which sets what a read costs.
@@ -40,19 +42,108 @@ const (
 var readPolicies = map[transport]billing.ReadCache{
 	inProcess: {
 		billing.ReadCatalog: {RefreshAfter: time.Minute, MaxStale: 10 * time.Minute},
-		billing.ReadMeters:  {RefreshAfter: time.Minute, MaxStale: 10 * time.Minute},
-		// The engine already serves public and merchant configuration from memory.
+		// The engine already serves merchant configuration from memory.
 	},
 	overHTTP: {
 		billing.ReadCatalog:               {RefreshAfter: 10 * time.Minute, MaxStale: time.Hour},
-		billing.ReadMeters:                {RefreshAfter: 10 * time.Minute, MaxStale: time.Hour},
-		billing.ReadPublicConfig:          {RefreshAfter: 10 * time.Minute, MaxStale: time.Hour},
 		billing.ReadMerchantConfiguration: {RefreshAfter: 30 * time.Second, MaxStale: 10 * time.Minute},
 	},
 }
 
-// readChanges are the writes that change cached reads: a handle's own write
-// at one of these paths drops what its transport holds for the merchant.
+// readOp is a read a policy may answer from memory: its route, and in
+// process its service call from the encoded query, which is all a cache
+// load knows of it.
+type readOp struct {
+	read   billing.Read
+	route  string
+	direct func(context.Context, *service.Service, url.Values) (any, error)
+}
+
+var (
+	readProducts = &readOp{billing.ReadCatalog, routeProducts, func(ctx context.Context, s *service.Service, q url.Values) (any, error) {
+		var p billing.ProductListParams
+		if err := wireform.Decode(q, &p); err != nil {
+			return nil, err
+		}
+		return s.ListProducts(ctx, p)
+	}}
+	readPrices = &readOp{billing.ReadCatalog, routePrices, func(ctx context.Context, s *service.Service, q url.Values) (any, error) {
+		var p billing.PriceListParams
+		if err := wireform.Decode(q, &p); err != nil {
+			return nil, err
+		}
+		return s.ListPrices(ctx, p)
+	}}
+	readConfiguration = &readOp{billing.ReadMerchantConfiguration, routeConfiguration, func(ctx context.Context, s *service.Service, _ url.Values) (any, error) {
+		return s.GetMerchantConfigurationState(ctx)
+	}}
+	readOps = map[string]*readOp{routeProducts: readProducts, routePrices: readPrices, routeConfiguration: readConfiguration}
+)
+
+// fetch reads op live: its encoded answer, or the refusal as the call
+// answers it.
+func (c *Client) fetch(ctx context.Context, op *readOp, q url.Values) ([]byte, error) {
+	var out json.RawMessage
+	if c.engine == nil {
+		err := c.remote(ctx, op.route, nil, "", q, &out)
+		return out, err
+	}
+	answer, err := call(ctx, c, op.route, nil, "", nil, func(ctx context.Context, s *service.Service) (any, error) { return op.direct(ctx, s, q) })
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(answer)
+}
+
+// cachedRead is op read with params, from memory when its policy allows. In
+// process an uncached read is a direct call; a cached answer is decoded from
+// its encoding, so callers never share it.
+func cachedRead[T any](ctx context.Context, c *Client, op *readOp, params any) (T, error) {
+	var out T
+	if c != nil && c.tx != nil {
+		return out, errOutsideTx
+	}
+	q := url.Values{}
+	if params != nil {
+		var err error
+		if q, err = wireform.Encode(params); err != nil {
+			return out, fmt.Errorf("openrails: encode query: %w", err)
+		}
+	}
+	answers := c.reads.cacheOf(op.read)
+	if answers == nil || c.uncached || ctx.Err() != nil {
+		if c.engine == nil {
+			return out, c.remote(ctx, op.route, nil, "", q, &out)
+		}
+		return call(ctx, c, op.route, nil, "", nil, func(ctx context.Context, s *service.Service) (T, error) {
+			answer, err := op.direct(ctx, s, q)
+			if err != nil {
+				return out, err
+			}
+			return answer.(T), nil
+		})
+	}
+	if c.engine != nil {
+		if err := c.engine.CheckOpen(); err != nil {
+			return out, err
+		}
+	}
+	key := readKey{merchant: c.merchantID, gen: c.reads.gen(c.merchantID), route: op.route, query: q.Encode()}
+	got, err := answers.Get(ctx, []readKey{key})
+	a, ok := got[key]
+	switch {
+	case !ok:
+		return out, readFailure(ctx, err)
+	case a.refusal != nil:
+		refusal := *a.refusal
+		return out, &refusal
+	}
+	return out, decodeJSON(a.body, &out)
+}
+
+// readChanges are the writes that change cached reads: a handle's own HTTP
+// write at one of these paths drops what its transport holds for the
+// merchant; in process the engine announces each change (OnMerchantChange).
 var readChanges = []string{"/v1/catalog/", "/v1/merchant/configuration", "/v1/merchant/billing-archive"}
 
 // reads serves one transport's cached reads for each merchant it reaches.
@@ -68,9 +159,9 @@ type reads struct {
 }
 
 type readKey struct {
-	merchant billing.MerchantID
-	gen      uint64
-	path     string
+	merchant     billing.MerchantID
+	gen          uint64
+	route, query string
 }
 
 // itemKey is one item of a list read: by is its batch parameter (keys or
@@ -182,30 +273,6 @@ func (r *reads) cacheOf(read billing.Read) *cache.Cache[readKey, answer] {
 	return r.answers[read]
 }
 
-// read is a GET of path that read's policy may answer from memory.
-func (c *Client) read(ctx context.Context, read billing.Read, path string, out any) error {
-	if c.engine != nil {
-		if err := c.engine.CheckOpen(); err != nil {
-			return err
-		}
-	}
-	answers := c.reads.cacheOf(read)
-	if answers == nil || c.uncached || ctx.Err() != nil {
-		return c.do(ctx, http.MethodGet, path, nil, out)
-	}
-	key := readKey{merchant: c.merchantID, gen: c.reads.gen(c.merchantID), path: path}
-	got, err := answers.Get(ctx, []readKey{key})
-	a, ok := got[key]
-	switch {
-	case !ok:
-		return readFailure(ctx, err)
-	case a.refusal != nil:
-		refusal := *a.refusal
-		return &refusal
-	}
-	return decodeJSON(a.body, out)
-}
-
 // readFailure is the error a load returned, as the uncached call returns it.
 func readFailure(ctx context.Context, err error) error {
 	var failed loadError
@@ -238,14 +305,14 @@ func (r *reads) loadAnswers(ctx context.Context, keys []readKey) (map[readKey]an
 	out := make(map[readKey]answer, len(keys))
 	var errs []error
 	for _, key := range keys {
-		resp, err := r.handle(key.merchant).doResponse(ctx, http.MethodGet, key.path, nil, nil)
+		q, err := url.ParseQuery(key.query)
+		var body []byte
 		if err == nil {
-			// A body the read cannot decode is the transport failing, not an answer.
-			err = decodeJSON(resp.body, new(json.RawMessage))
+			body, err = r.handle(key.merchant).fetch(ctx, readOps[key.route], q)
 		}
 		switch status := refusal(err); {
 		case err == nil:
-			out[key] = answer{body: resp.body}
+			out[key] = answer{body: body}
 		case status != nil:
 			out[key] = answer{refusal: status}
 		default:
@@ -285,9 +352,32 @@ func productBatch(params billing.ProductListParams) (by string, values []string,
 	return by, values, true
 }
 
-// readProducts answers ListProducts from its items, loading the ones not
+// products is one page of ListProducts. A read of named products that fits
+// on one page is answered from memory product by product.
+func (c *Client) products(ctx context.Context, params billing.ProductListParams) (billing.ListPage[billing.Product], error) {
+	if c != nil && c.tx != nil {
+		return billing.ListPage[billing.Product]{}, errOutsideTx
+	}
+	by, values, ok := productBatch(params)
+	if !ok || c.reads == nil || c.reads.products == nil || c.uncached || ctx.Err() != nil {
+		return cachedRead[billing.ListPage[billing.Product]](ctx, c, readProducts, params)
+	}
+	filter := params
+	filter.PageRequest, filter.IDs, filter.Keys = billing.PageRequest{}, nil, nil
+	q, err := wireform.Encode(filter)
+	if err != nil {
+		return billing.ListPage[billing.Product]{}, fmt.Errorf("openrails: encode query: %w", err)
+	}
+	out, err := c.namedProducts(ctx, q.Encode(), by, values)
+	if err != nil {
+		return billing.ListPage[billing.Product]{}, err
+	}
+	return *out, nil
+}
+
+// namedProducts answers ListProducts from its items, loading the ones not
 // cached in one request, in the server's order: newest first, then by id.
-func (c *Client) readProducts(ctx context.Context, query, by string, values []string) (*billing.ListPage[billing.Product], error) {
+func (c *Client) namedProducts(ctx context.Context, query, by string, values []string) (*billing.ListPage[billing.Product], error) {
 	if c.engine != nil {
 		if err := c.engine.CheckOpen(); err != nil {
 			return nil, err
@@ -359,9 +449,9 @@ func (r *reads) loadProducts(ctx context.Context, keys []itemKey) (map[itemKey]a
 		var page struct {
 			Data []json.RawMessage `json:"data"`
 		}
-		resp, err := r.handle(l.merchant).doResponse(ctx, http.MethodGet, "/v1/catalog/products?"+q.Encode(), nil, nil)
+		body, err := r.handle(l.merchant).fetch(ctx, readProducts, q)
 		if err == nil {
-			err = decodeJSON(resp.body, &page)
+			err = decodeJSON(body, &page)
 		}
 		if status := refusal(err); status != nil {
 			for _, item := range items {

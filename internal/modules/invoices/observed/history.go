@@ -2,7 +2,6 @@ package observed
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -29,8 +28,8 @@ type History struct {
 }
 
 // HistoricalBill places an NMI or CCBill receipt made before the
-// subscription's first accepted schedule cycle, or on a terminal subscription
-// that has no accepted schedule. A recurring charge pays the cycle it starts,
+// subscription's first accepted terms, or on a terminal subscription that has
+// none. A recurring charge pays the cycle it starts,
 // so the bill covers one accepted cadence from the charge (the price's,
 // without a schedule) on the subscription's price, at the provider's amount.
 // It binds no cycle, so it renews nothing, grants nothing and infers no
@@ -44,19 +43,18 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{}, nil
 	}
 	q := d.Gen(ctx)
-	if _, err := q.GetProviderCycleReceipt(ctx, gen.GetProviderCycleReceiptParams{MerchantID: sub.MerchantID, PspID: sub.PspID, TransactionID: receipt.TransactionID}); err == nil {
-		return History{}, nil
-	} else if !db.IsNotFound(err) {
-		return History{}, err
-	}
-	// A recorded history bill replays as it was accepted.
-	if accepted, err := q.GetProviderBill(ctx, gen.GetProviderBillParams{MerchantID: sub.MerchantID, PspID: sub.PspID, SourceKind: SourceHistory, SourceKey: receipt.TransactionID}); err == nil {
-		var bill Bill
-		if err := json.Unmarshal(accepted.Snapshot, &bill); err != nil {
+	// A recorded history bill replays as its invoice records it; a charge a
+	// cycle's invoice holds is ScheduleBill's.
+	if receipt.Approved {
+		invoice, ok, err := receiptInvoice(ctx, q, sub, receipt.TransactionID)
+		switch source := models.DerefStr(invoice.SourceKind); {
+		case err != nil || ok && source == SourceCycle:
 			return History{}, err
+		case ok && source == SourceHistory:
+			bill, err := recorded(ctx, q, invoice)
+			return History{Bill: &bill}, err
 		}
-		return History{Bill: &bill}, nil
-	} else if !db.IsNotFound(err) {
+	} else if _, ok, err := declineInvoice(ctx, q, sub, receipt.TransactionID); err != nil || ok {
 		return History{}, err
 	}
 	if sub.PriceID == uuid.Nil {
@@ -71,15 +69,15 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 	if err != nil {
 		return History{}, err
 	}
-	schedules, err := q.ListProviderSchedules(ctx, gen.ListProviderSchedulesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, ProviderReference: sub.RailSubscriptionID})
+	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return History{}, err
 	}
 	var hours, months int
 	switch {
-	case len(schedules) > 0:
-		first := schedules[0]
-		if !at.Truncate(24 * time.Hour).Before(first.FirstDueAt.UTC().Truncate(24 * time.Hour)) {
+	case len(versions) > 0:
+		first := versions[0]
+		if !at.Truncate(24 * time.Hour).Before(first.FromDueAt.UTC().Truncate(24 * time.Hour)) {
 			return History{}, nil
 		}
 		hours, months = int(first.CadenceHours), int(first.CadenceMonths)

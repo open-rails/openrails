@@ -44,7 +44,7 @@ func probeObservedAt(subj ProbeSubject) time.Time {
 	if !subj.ObservedAt.IsZero() {
 		return subj.ObservedAt.UTC()
 	}
-	return time.Now().UTC()
+	return time.Now().UTC() //openrails:clock standalone default; reconcile passes the observation time
 }
 
 // SubscriptionProber resolves provider truth for ONE subscription when the

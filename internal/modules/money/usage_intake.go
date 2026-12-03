@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,11 +19,9 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -36,25 +32,24 @@ import (
 	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
-// Usage is taken in, not posted: intake adds each item's quantities and
-// provisional price (the marginal price at the period position PostgreSQL's
-// running totals hold: what limits count) to its lease's running totals
-// (usage_totals), which the balance deducts as pending until a posting takes
-// them, and makes it one event in the event store, carrying its priced meter
-// cells (under the card print in force, in its pricing period) and the limit
-// windows that count it, located when it was admitted. A failed item is not
-// priced: what its grace leaves is charged at once, with its own balance transactions.
+// Usage is taken in, not priced: intake stamps each item with its meter
+// cells and quantities under the price version in force, its pricing period
+// and the limit windows that count it (located when it was admitted), and
+// makes it one event in the event store. The event store's running totals
+// (usage_periods) are the record: pending usage is their price less what
+// postings took, and a posting takes the total less that. A failed item is
+// not priced either: what its grace leaves is charged at once, with its own
+// balance transactions.
 //
 // Intake is two steps per batch in the caller's transaction, gathered in its
-// UsageSettlement: PrepareUsageTx validates, prices and locates, writing
-// nothing; then CommitUsageTx writes the PostgreSQL side. The event store
+// UsageSettlement: PrepareUsageTx validates, stamps and locates, writing
+// nothing; then CommitUsageTx writes what PostgreSQL keeps. The event store
 // takes the settlement's events only once the transaction committed, so a
-// resend inserts nothing again. It is append-only and takes no customer's
-// lock, except to change what that lock guards: to open a session or
-// first-use window (two first uses in different seconds would open two), or
-// to charge a failed item's grace (a balance movement). Concurrent intakes of
-// one customer may price from the same period position; postings price the
-// period's total, so only provisional amounts can differ.
+// resend inserts nothing again; the transaction that sees it take them
+// queues their posting (UsageStored). Intake takes no customer's lock,
+// except to change what that lock guards: to open a session or first-use
+// window (two first uses in different seconds would open two), or to charge
+// a failed item's grace (a balance movement).
 
 // ErrUsageOutsideIngestWindow refuses usage dated before the ingest window or
 // ahead of the clock.
@@ -85,13 +80,13 @@ func usageMetadata(m map[string]any) (string, error) {
 
 // UsageItem is one usage report to take in.
 type UsageItem struct {
-	// EventID is the item's intake identity (eventstore.LeaseEventID or
-	// RequestEventID); LeaseID and N number a lease's item.
+	// EventID is the item's intake identity (eventstore.StreamEventID or
+	// RequestEventID); StreamID and N number a stream's item.
 	EventID          uuid.UUID
-	LeaseID          uuid.UUID
+	StreamID         uuid.UUID
 	N                int64
 	Source, SourceID string
-	Customer         identity.CustomerID
+	Customer         billing.CustomerID
 	Invoker          string
 	Delegated        bool
 	Currency         string
@@ -115,34 +110,27 @@ type UsageItem struct {
 }
 
 // UsageResult is what taking in one item did. Err refuses the item, which
-// wrote nothing. Units are what it took from each limit, by key: the amount
-// for balance or a rated-spend limit, counted units for a named
-// one.
+// wrote nothing.
 type UsageResult struct {
-	Err      error
-	Amount   int64
-	Forgiven int64
-	Charges  []billing.UsageCharge
-	Units    map[string]int64
+	Err error
 }
 
 // UsageIntake is a prepared batch of usage, ready to commit.
 type UsageIntake struct {
 	settled  *UsageSettlement
-	fx       *fx.Rates
-	quotes   map[[2]string]float64
 	tiers    map[uuid.UUID]map[string]string
 	merchant uuid.UUID
 	items    []UsageItem
 	Results  []UsageResult
 	events   []*eventstore.UsageEvent
-	priced   []pricedItem
-	prints   map[string]ratingCard
+	stamped  []stampedItem
 	opens    map[uuid.UUID][]limitOpening
 	// opened are the customers whose items open a window.
 	opened map[uuid.UUID]bool
 	failed []failedCharge
-	now    time.Time
+	// charged and forgiven split each failed item's stated amount.
+	charged, forgiven []int64
+	now               time.Time
 }
 
 // limitOpening is a session or first-use window a batch opens, or the next
@@ -175,12 +163,12 @@ func settleRefusal(err error) error {
 	return apperr.Invalidf("%s", err.Error())
 }
 
-// PrepareUsageTx validates and prices a batch of the settlement's
+// PrepareUsageTx validates and stamps a batch of the settlement's
 // transaction, locates its limit windows and reads its failed items' grace.
 // It locks only the customers whose items open a window or charge a failure,
 // in id order, and locates their items again under the lock. It writes
-// nothing. An item that cannot be priced is refused alone.
-func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *UsageSettlement, items []UsageItem, rates *fx.Rates) (*UsageIntake, error) {
+// nothing. An item no price version or meter can stamp is refused alone.
+func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *UsageSettlement, items []UsageItem) (*UsageIntake, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -189,9 +177,10 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		return nil, eventstore.Required("usage")
 	}
 	merchantID := mid.UUID()
-	now := instant(s.now())
-	b := &UsageIntake{fx: rates, quotes: map[[2]string]float64{}, settled: settled, merchant: merchantID, items: items, Results: make([]UsageResult, len(items)),
-		events: make([]*eventstore.UsageEvent, len(items)), prints: map[string]ratingCard{}, opens: map[uuid.UUID][]limitOpening{}, opened: map[uuid.UUID]bool{}, now: now}
+	now := s.now()
+	b := &UsageIntake{settled: settled, merchant: merchantID, items: items, Results: make([]UsageResult, len(items)),
+		events: make([]*eventstore.UsageEvent, len(items)), opens: map[uuid.UUID][]limitOpening{}, opened: map[uuid.UUID]bool{}, now: now,
+		charged: make([]int64, len(items)), forgiven: make([]int64, len(items))}
 	from, to := now.Add(-retention.UsageIngestWindow), now.Add(retention.UsageClockSkew)
 	var eventTypes []string
 	currencies := s.UsageCurrencies()
@@ -277,10 +266,6 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err != nil {
 		return nil, err
 	}
-	lapses, err := lotLapses(ctx, q, merchantID, accounts, to)
-	if err != nil {
-		return nil, err
-	}
 	defs, err := limits.Definitions(ctx, q, merchantID)
 	if err != nil {
 		return nil, err
@@ -308,15 +293,15 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		}
 	}
 
-	priced, err := s.priceItems(ctx, q, b, defs, meters, granted, anchors, lapses)
+	stamped, err := s.stampItems(ctx, q, b, defs, meters, granted, anchors)
 	if err != nil {
 		return nil, err
 	}
-	b.priced = priced
-	if err := s.locateItems(ctx, q, b, defs, priced, nil); err != nil {
+	b.stamped = stamped
+	if err := s.locateItems(ctx, q, b, defs, stamped, nil); err != nil {
 		return nil, err
 	}
-	if err := s.lockWhereGuarded(ctx, q, b, defs, priced); err != nil {
+	if err := s.lockWhereGuarded(ctx, q, b, defs, stamped); err != nil {
 		return nil, err
 	}
 	if err := b.chargeFailures(ctx, q, now); err != nil {
@@ -326,7 +311,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		if b.Results[i].Err != nil {
 			continue
 		}
-		b.events[i] = b.event(i, it, priced[i])
+		b.events[i] = b.event(i, it, stamped[i])
 	}
 	return b, nil
 }
@@ -377,50 +362,26 @@ func (b *UsageIntake) readLimitTiers(ctx context.Context, q *gen.Queries, defs [
 	return nil
 }
 
-// pricedItem is an item's pricing: its period and lapse segment, and what
-// each named-unit limit that reads it counts.
-type pricedItem struct {
+// stampedItem is an item as intake stamps it: its pricing period, what each
+// named-unit limit that reads it counts, its meter cells and its limit
+// windows.
+type stampedItem struct {
 	period  time.Time
 	end     time.Time
-	lapse   time.Time
 	units   map[string]int64
-	charges []itemCharge
+	charges []eventstore.UsageCharge
 	limits  []eventstore.UsageLimit
 }
 
-type itemCharge struct {
-	meter, cell, print string
-	model              catalog.Model
-	quantity, stated   int64
-	amount, discount   int64
-}
-
-// priceItems resolves each item's cards and quantities and prices them
-// provisionally: each group sharing a period, meter cell and print is
-// charged R(Q + Σq) - R(Q) at the period position Q the running totals hold,
-// never below zero, shared out by quantity. Where a volume tier's price
-// falls, the fall is the group's discount, shared the same way, for history:
-// amounts less discounts sum to the period's price.
-func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, meters map[string]limits.Meter,
-	granted map[uuid.UUID]map[string]bool, anchors map[account]periodAnchor, lapses map[account][]time.Time) ([]pricedItem, error) {
-	priced := make([]pricedItem, len(b.items))
-	type member struct {
-		item             int
-		quantity, stated int64
-	}
-	type group struct {
-		account
-		key     cellKey
-		print   string
-		card    ratingCard
-		members []member
-		total   int64
-	}
-	groups := map[string]*group{}
+// stampItems resolves each item's pricing period, the price versions in
+// force for its event type and currency, and its meter cells' quantities
+// (and stated amounts under a dynamic price). Nothing is priced: postings
+// and reads price the period's totals.
+func (s *MoneyService) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, meters map[string]limits.Meter,
+	granted map[uuid.UUID]map[string]bool, anchors map[account]periodAnchor) ([]stampedItem, error) {
+	stamped := make([]stampedItem, len(b.items))
 	current := map[string][]ratingCard{}
 	cardErr := map[string]error{}
-	earliest := time.Time{}
-	var customers []uuid.UUID
 	for i, it := range b.items {
 		if b.Results[i].Err != nil {
 			continue
@@ -430,7 +391,7 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 		if err != nil {
 			return nil, err
 		}
-		priced[i] = pricedItem{period: period, end: end, lapse: lapseSegment(lapses[a], period, it.OccurredAt), units: map[string]int64{}}
+		stamped[i] = stampedItem{period: period, end: end, units: map[string]int64{}}
 		if it.Failed {
 			continue
 		}
@@ -447,7 +408,7 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 				b.Results[i].Err = settleRefusal(err)
 				break
 			}
-			priced[i].units[def.Key] = units
+			stamped[i].units[def.Key] = units
 		}
 		if b.Results[i].Err != nil {
 			continue
@@ -464,144 +425,38 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 			b.Results[i].Err = cardErr[key]
 			continue
 		}
-		cards := current[key]
-		quantities, err := usageQuantities(cards, eventFields{Dimensions: it.Dimensions, Metadata: it.Metadata, Amount: it.Amount})
+		quantities, err := usageQuantities(current[key], eventFields{Dimensions: it.Dimensions, Metadata: it.Metadata, Amount: it.Amount})
 		if err != nil {
 			b.Results[i].Err = settleRefusal(err)
 			continue
 		}
+		var charges []eventstore.UsageCharge
 		for _, u := range quantities {
 			if err := u.priceable(); err != nil {
 				b.Results[i].Err = apperr.New(http.StatusUnprocessableEntity, billing.CodeUsageNotPriced, err.Error()).WithParam("event_type")
-				break
-			}
-			print, err := cardPrint(u.card)
-			if err != nil {
-				return nil, err
-			}
-			b.prints[print] = u.card
-			a := account{it.Customer.UUID(), it.Currency}
-			k := strings.Join([]string{a.customer.String(), a.currency, period.Format(time.RFC3339Nano), u.card.MeterKey, u.cell, print}, "\x00")
-			g := groups[k]
-			if g == nil {
-				g = &group{account: a, key: cellKey{period, u.card.MeterKey, u.cell}, print: print, card: u.card}
-				groups[k] = g
-			}
-			if g.total > maxQuantity-u.quantity {
-				b.Results[i].Err = apperr.Invalidf("meter %q quantity overflows", u.card.MeterKey)
 				break
 			}
 			stated := int64(0)
 			if u.card.Price.Model == catalog.ModelDynamic && u.stated != nil {
 				stated = *u.stated
 			}
-			g.members = append(g.members, member{item: i, quantity: u.quantity, stated: stated})
-			g.total += u.quantity
+			charges = append(charges, eventstore.UsageCharge{Meter: u.card.MeterKey, Cell: u.cell, PriceID: u.card.Version, Quantity: u.quantity, Stated: stated})
 		}
-		if b.Results[i].Err == nil && len(quantities) > 0 {
-			customers = append(customers, it.Customer.UUID())
-			if earliest.IsZero() || period.Before(earliest) {
-				earliest = period
-			}
-		}
-	}
-	// The period positions: what the running totals hold, posted or not.
-	position := map[account]map[cellKey]int64{}
-	if len(customers) > 0 {
-		slices.SortFunc(customers, compareUUID)
-		rows, err := q.ListUsagePositions(ctx, gen.ListUsagePositionsParams{MerchantID: b.merchant, CustomerIds: slices.Compact(customers), PeriodStartsAt: earliest})
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			a := account{r.CustomerID, r.Currency}
-			if position[a] == nil {
-				position[a] = map[cellKey]int64{}
-			}
-			k := cellKey{r.PeriodStartsAt.UTC(), r.MeterKey, r.Cell}
-			position[a][k] = addSat(position[a][k], r.Quantity)
-		}
-	}
-	// A refused item leaves every group it joined.
-	ordered := make([]*group, 0, len(groups))
-	for _, g := range groups {
-		kept := g.members[:0]
-		g.total = 0
-		for _, m := range g.members {
-			if b.Results[m.item].Err == nil {
-				kept = append(kept, m)
-				g.total += m.quantity
-			}
-		}
-		g.members = kept
-		if len(g.members) > 0 {
-			ordered = append(ordered, g)
-		}
-	}
-	slices.SortFunc(ordered, func(x, y *group) int {
-		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency), x.key.period.Compare(y.key.period),
-			strings.Compare(x.key.meter, y.key.meter), strings.Compare(x.key.cell, y.key.cell), strings.Compare(x.print, y.print))
-	})
-	for _, g := range ordered {
-		if position[g.account] == nil {
-			position[g.account] = map[cellKey]int64{}
-		}
-		before := position[g.account][g.key]
-		shares, discounts := make([]int64, len(g.members)), make([]int64, len(g.members))
-		if g.card.Price.Model == catalog.ModelDynamic {
-			for j, m := range g.members {
-				if m.quantity > 0 {
-					shares[j] = m.stated
-				}
-			}
-		} else {
-			amount, err := marginalPrice(g.card, g.key.cell, before, g.total)
-			if err != nil {
-				return nil, err
-			}
-			quantities := make([]int64, len(g.members))
-			for j, m := range g.members {
-				quantities[j] = m.quantity
-			}
-			shares, discounts = share(max(amount, 0), quantities), share(max(-amount, 0), quantities)
-		}
-		position[g.account][g.key] = addSat(before, g.total)
-		for j, m := range g.members {
-			p := &priced[m.item]
-			p.charges = append(p.charges, itemCharge{meter: g.key.meter, cell: g.key.cell, print: g.print, model: g.card.Price.Model,
-				quantity: m.quantity, stated: m.stated, amount: shares[j], discount: discounts[j]})
-		}
-	}
-	for i := range b.items {
-		if b.Results[i].Err != nil || b.items[i].Failed {
+		if b.Results[i].Err != nil {
 			continue
 		}
-		p := &priced[i]
-		slices.SortStableFunc(p.charges, func(x, y itemCharge) int {
-			return cmp.Or(strings.Compare(x.meter, y.meter), strings.Compare(x.cell, y.cell))
+		slices.SortStableFunc(charges, func(x, y eventstore.UsageCharge) int {
+			return cmp.Or(strings.Compare(x.Meter, y.Meter), strings.Compare(x.Cell, y.Cell))
 		})
-		r := &b.Results[i]
-		r.Charges = make([]billing.UsageCharge, 0, len(p.charges))
-		for _, c := range p.charges {
-			if r.Amount > maxQuantity-c.amount {
-				return nil, fmt.Errorf("usage amount overflows int64")
-			}
-			r.Amount += c.amount
-			out := billing.UsageCharge{MeterKey: c.meter, Model: c.model, Quantity: c.quantity, Amount: c.amount}
-			if c.cell != "" {
-				cell := c.cell
-				out.Cell = &cell
-			}
-			r.Charges = append(r.Charges, out)
-		}
+		stamped[i].charges = charges
 	}
-	return priced, nil
+	return stamped, nil
 }
 
 // lockWhereGuarded takes the customer lock for a window opening, a failed
 // charge, or usage counted in a resettable calendar window. It rereads the
 // affected windows after acquiring the lock.
-func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, priced []pricedItem) error {
+func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, stamped []stampedItem) error {
 	guarded, again := map[uuid.UUID]bool{}, map[uuid.UUID]bool{}
 	for customer := range b.opened {
 		guarded[customer], again[customer] = true, true
@@ -624,7 +479,7 @@ func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *
 			continue
 		}
 		for _, def := range calendar {
-			if priced[i].units[def.Key] != 0 || def.Restriction() && moneyutil.ValidateCurrency(it.Currency) == nil && b.Results[i].Amount != 0 {
+			if stamped[i].units[def.Key] != 0 {
 				guarded[customer], again[customer] = true, true
 				break
 			}
@@ -652,10 +507,10 @@ func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *
 	}
 	for i, it := range b.items {
 		if b.Results[i].Err == nil && again[it.Customer.UUID()] {
-			priced[i].limits, b.Results[i].Units = nil, nil
+			stamped[i].limits = nil
 		}
 	}
-	return s.locateItems(ctx, q, b, defs, priced, again)
+	return s.locateItems(ctx, q, b, defs, stamped, again)
 }
 
 // locateItems finds the limit windows each item counts in: its hold's for a
@@ -664,7 +519,7 @@ func (s *MoneyService) lockWhereGuarded(ctx context.Context, q *gen.Queries, b *
 // first-use window not yet open opens at the item's second; later items of
 // the batch inside it count there too. only narrows it to some customers'
 // items.
-func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, priced []pricedItem, only map[uuid.UUID]bool) error {
+func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, stamped []stampedItem, only map[uuid.UUID]bool) error {
 	type located struct {
 		customer uuid.UUID
 		currency string
@@ -699,7 +554,7 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 	members := limits.Members(defs)
 	windows := map[located]map[string]limits.Claim{}
 	for i := range b.items {
-		it, res, p := b.items[i], &b.Results[i], &priced[i]
+		it, res, p := b.items[i], &b.Results[i], &stamped[i]
 		if res.Err != nil || only != nil && !only[it.Customer.UUID()] {
 			continue
 		}
@@ -718,11 +573,8 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 				p.limits = append(p.limits, eventstore.UsageLimit{Key: failedLimitKey(it.Currency, fp.window.Key, it.Delegated, it.Invoker),
 					WindowStartsAt: fp.start, WindowEndsAt: &end, Units: *it.Amount})
 			}
-			res.Units = map[string]int64{}
 			continue
 		}
-		amount := res.Amount
-		res.Units = map[string]int64{catalog.BalanceLimit: amount}
 		// A window that ended before the intake is over: usage counts toward
 		// it no more (a late resend's included) and opens nothing; its rows
 		// are deleted a day after its end (retention.LimitWindows).
@@ -731,9 +583,9 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 				return
 			}
 			p.limits = append(p.limits, eventstore.UsageLimit{Key: key, WindowStartsAt: w.StartsAt.UTC(), WindowEndsAt: w.EndsAt, Units: units})
-			res.Units[key] = addSat(res.Units[key], units)
 		}
-		if len(defs) == 0 {
+		priced := len(p.charges) > 0 && moneyutil.ValidateCurrency(it.Currency) == nil
+		if len(defs) == 0 || len(p.units) == 0 && !priced {
 			continue
 		}
 		// Cache the customer's windows and grants by second. Calendar reset
@@ -755,22 +607,20 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			}
 			windows[k] = current
 		}
-		// Every limit Windows places takes the usage in its window.
+		// Every named-unit limit Windows places takes the usage in its
+		// window. Rated spend counts no units, its usage priced when read,
+		// but priced usage opens its session or first-use window.
 		for _, def := range defs {
 			c, ok := current[def.Key]
 			if !ok {
 				continue
 			}
-			units, counts := p.units[def.Key]
-			if def.Restriction() && amount != 0 && moneyutil.ValidateCurrency(it.Currency) == nil {
-				var err error
-				units, err = b.ratedSpend(ctx, it.Currency, def.Unit, amount)
-				if err != nil {
-					return fmt.Errorf("measure rated spend for limit %s: %w", def.Key, err)
+			units := p.units[def.Key]
+			if def.Restriction() {
+				if units = 0; !priced || !c.Opens && !limits.FirstUse(def.Reset) {
+					continue
 				}
-				counts = true
-			}
-			if !counts || units == 0 {
+			} else if units == 0 {
 				continue
 			}
 			if def.Reset.Kind.Calendar() {
@@ -805,27 +655,6 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 		}
 	}
 	return nil
-}
-
-// ratedSpend holds one quote per pair through the transaction. A missing quote
-// rolls back the intake, so a retry can settle the charge and its quota together.
-func (b *UsageIntake) ratedSpend(ctx context.Context, from, to string, amount int64) (int64, error) {
-	if from == to {
-		return amount, nil
-	}
-	key := [2]string{from, to}
-	rate, ok := b.quotes[key]
-	if !ok {
-		if b.fx == nil {
-			return 0, fmt.Errorf("FX conversion required for %s -> %s", from, to)
-		}
-		quote, err := b.fx.Quote(ctx, from, to)
-		if err != nil {
-			return 0, err
-		}
-		rate, b.quotes[key] = quote.Rate, quote.Rate
-	}
-	return fx.ConvertAtRate(from, to, amount, rate)
 }
 
 // opening is the session or first-use window an item admitted at opens, or
@@ -926,7 +755,6 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 			continue
 		}
 		stated := *it.Amount
-		res.Charges = []billing.UsageCharge{}
 		var charge int64
 		if !it.Delegated && len(it.FailedWindows) > 0 {
 			periods, err := failedUsagePeriods(it.FailedWindows, admittedAt(it, now))
@@ -952,7 +780,7 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 			}
 			b.failed = append(b.failed, failedCharge{item: i, amount: charge})
 		}
-		res.Amount, res.Forgiven = charge, stated-charge
+		b.charged[i], b.forgiven[i] = charge, stated-charge
 	}
 	return nil
 }
@@ -966,101 +794,33 @@ func admittedAt(it UsageItem, now time.Time) time.Time {
 }
 
 // event is an item as the event store keeps it.
-func (b *UsageIntake) event(i int, it UsageItem, p pricedItem) *eventstore.UsageEvent {
-	res := b.Results[i]
+func (b *UsageIntake) event(i int, it UsageItem, p stampedItem) *eventstore.UsageEvent {
 	outcome := eventstore.UsageSucceeded
 	charged, forgiven := int64(0), int64(0)
 	if it.Failed {
-		outcome, charged, forgiven = eventstore.UsageFailed, res.Amount, res.Forgiven
+		outcome, charged, forgiven = eventstore.UsageFailed, b.charged[i], b.forgiven[i]
 	}
 	admitted := admittedAt(it, b.now)
 	invokerType := string(billing.InvokerTypeCustomer)
 	if it.Delegated {
 		invokerType = string(billing.InvokerTypeDelegated)
 	}
-	e := &eventstore.UsageEvent{EventID: it.EventID, CustomerID: billing.CustomerID(it.Customer.UUID()), Currency: it.Currency, EventType: it.EventType,
-		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, SourceID: it.SourceID, LeaseID: it.LeaseID,
-		N: uint64(max(it.N, 0)), OccurredAt: it.OccurredAt, AdmittedAt: admitted, IngestedAt: b.now, PeriodStartsAt: p.period,
+	return &eventstore.UsageEvent{EventID: it.EventID, CustomerID: billing.CustomerID(it.Customer.UUID()), Currency: it.Currency, EventType: it.EventType,
+		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, SourceID: it.SourceID, StreamID: it.StreamID,
+		N: uint64(max(it.N, 0)), OccurredAt: it.OccurredAt, AdmittedAt: admitted, IngestedAt: b.now, PeriodStartsAt: p.period, PeriodEndsAt: p.end,
 		Dimensions: it.Dimensions, Metadata: it.metadata, Stated: it.Amount,
-		Charged: charged, Forgiven: forgiven, Limits: p.limits}
-	for _, c := range p.charges {
-		e.Charges = append(e.Charges, eventstore.UsageCharge{Meter: c.meter, Cell: c.cell, Print: c.print, Quantity: c.quantity, Stated: c.stated,
-			Amount: c.amount, Discount: c.discount})
-	}
-	return e
+		Charged: charged, Forgiven: forgiven, Charges: p.charges, Limits: p.limits}
 }
 
-// CommitUsageTx, in the caller's transaction: queues the customers' usage for
-// posting and holds its queued accounts, records the card prints, adds each item's
-// quantities and provisional price to its lease's running totals, opens the
-// session and first-use windows and posts what failed items charge. The
-// caller settles each lease number once, in this transaction, so each item is
-// in the totals once. The batch's events and the balances it moved join its
-// settlement, which the event store takes once the transaction commits.
+// CommitUsageTx, in the caller's transaction, opens the session and
+// first-use windows the batch opens and posts what failed items charge. The
+// caller settles each stream number once, in this transaction, so each item
+// is one event. The batch's events and the balances its failed items moved
+// join its settlement, which the event store takes once the transaction
+// committed.
 func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *UsageIntake) error {
 	if b == nil {
 		return nil
-	}
-	type mark struct {
-		due    time.Time
-		amount int64
-	}
-	marks := map[account]*mark{}
-	var accounts []account
-	var zone *time.Location
-	var lease uuid.UUID
-	var err error
-	for i, e := range b.events {
-		if e == nil {
-			continue
-		}
-		lease = e.LeaseID
-		a := account{e.CustomerID.UUID(), e.Currency}
-		m := marks[a]
-		if m == nil {
-			m = &mark{}
-			marks[a] = m
-			accounts = append(accounts, a)
-		}
-		m.amount = addSat(m.amount, b.Results[i].Amount)
-		if len(e.Charges) == 0 {
-			continue
-		}
-		// Priced usage is pending until a posting takes it; a failed item's
-		// charge posts below.
-		if zone == nil {
-			if zone, err = s.AccountingZone(ctx); err != nil {
-				return err
-			}
-		}
-		if due := dayAfter(zone, e.OccurredAt); m.due.IsZero() || due.Before(m.due) {
-			m.due = due
-		}
-	}
-	slices.SortFunc(accounts, func(x, y account) int {
-		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency))
-	})
-	// Before the usage: a posting either waits for this transaction or
-	// finished before any of it was settled.
-	if err := b.queueUsage(ctx, q, accounts, func(a account) time.Time { return marks[a].due }); err != nil {
-		return err
-	}
-	prints := make([]string, 0, len(b.prints))
-	for p := range b.prints {
-		prints = append(prints, p)
-	}
-	slices.Sort(prints)
-	for _, p := range prints {
-		raw, err := json.Marshal(b.prints[p])
-		if err != nil {
-			return err
-		}
-		if err := q.InsertUsageCardPrint(ctx, gen.InsertUsageCardPrintParams{MerchantID: b.merchant, Print: p, Card: raw, Now: b.now}); err != nil {
-			return err
-		}
-	}
-	if err := b.addTotals(ctx, q, lease); err != nil {
-		return err
 	}
 	customers := make([]uuid.UUID, 0, len(b.opens))
 	for c := range b.opens {
@@ -1084,154 +844,16 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 		if _, _, _, err := s.spendBalanceThenOwedTx(ctx, q, it.Customer, it.Invoker, it.Currency, it.FailedKey, f.amount, true); err != nil {
 			return err
 		}
+		if c := (UsageAccount{Customer: it.Customer.UUID(), Currency: it.Currency}); !slices.Contains(b.settled.changed, c) {
+			b.settled.changed = append(b.settled.changed, c)
+		}
 	}
 	for _, e := range b.events {
 		if e != nil {
 			b.settled.events = append(b.settled.events, *e)
 		}
 	}
-	for _, a := range accounts {
-		if c := (UsageAccount{Customer: a.customer, Currency: a.currency}); marks[a].amount > 0 && !slices.Contains(b.settled.changed, c) {
-			b.settled.changed = append(b.settled.changed, c)
-		}
-	}
 	return nil
-}
-
-// queueUsage queues each account's usage for posting, due when due says (a
-// zero due queues nothing). Most accounts are already queued due no
-// later: those are only held, by key share, so a posting (which locks the
-// row for update) waits for this transaction, and intakes never wait on each
-// other. The rest are written.
-func (b *UsageIntake) queueUsage(ctx context.Context, q *gen.Queries, accounts []account, due func(account) time.Time) error {
-	byCurrency := map[string][]uuid.UUID{}
-	var currencies []string
-	for _, a := range accounts {
-		if due(a).IsZero() {
-			continue
-		}
-		if _, ok := byCurrency[a.currency]; !ok {
-			currencies = append(currencies, a.currency)
-		}
-		byCurrency[a.currency] = append(byCurrency[a.currency], a.customer)
-	}
-	slices.Sort(currencies)
-	for _, currency := range currencies {
-		held, err := q.ShareUsagePosting(ctx, gen.ShareUsagePostingParams{MerchantID: b.merchant, Currency: currency, CustomerIds: byCurrency[currency]})
-		if err != nil {
-			return err
-		}
-		have := make(map[uuid.UUID]time.Time, len(held))
-		for _, h := range held {
-			have[h.CustomerID] = h.DueAt
-		}
-		write := gen.QueueUsagePostingParams{MerchantID: b.merchant, Currency: currency, Now: b.now}
-		for _, c := range byCurrency[currency] {
-			d := due(account{c, currency})
-			if h, ok := have[c]; ok && !d.Before(h) {
-				continue
-			}
-			write.CustomerIds, write.DueAts = append(write.CustomerIds, c), append(write.DueAts, d)
-		}
-		if len(write.CustomerIds) == 0 {
-			continue
-		}
-		if err := q.QueueUsagePosting(ctx, write); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// totalKey is a lease's running total: a customer's meter cell under one
-// card print in a pricing period's lapse segment.
-type totalKey struct {
-	account
-	period, end, lapse time.Time
-	meter, cell, print string
-}
-
-// addTotals adds each item's quantities and provisional price to the lease's
-// running totals, one row per key. Only the lease's syncs, which serialize
-// on it, write its rows.
-func (b *UsageIntake) addTotals(ctx context.Context, q *gen.Queries, lease uuid.UUID) error {
-	type total struct{ quantity, stated, requests, amount int64 }
-	sums := map[totalKey]*total{}
-	var keys []totalKey
-	for i, e := range b.events {
-		if e == nil || b.items[i].Failed {
-			continue
-		}
-		p := b.priced[i]
-		for _, c := range p.charges {
-			k := totalKey{account: account{e.CustomerID.UUID(), e.Currency}, period: p.period, end: p.end, lapse: p.lapse, meter: c.meter, cell: c.cell, print: c.print}
-			t := sums[k]
-			if t == nil {
-				t = &total{}
-				sums[k] = t
-				keys = append(keys, k)
-			}
-			t.quantity, t.stated = addSat(t.quantity, c.quantity), addSat(t.stated, c.stated)
-			t.requests, t.amount = t.requests+1, addSat(t.amount, c.amount)
-		}
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	slices.SortFunc(keys, func(x, y totalKey) int {
-		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency), x.period.Compare(y.period),
-			strings.Compare(x.meter, y.meter), strings.Compare(x.cell, y.cell), strings.Compare(x.print, y.print), x.lapse.Compare(y.lapse))
-	})
-	arg := gen.AddUsageTotalsParams{MerchantID: b.merchant, LeaseID: lease, Now: b.now}
-	for _, k := range keys {
-		t := sums[k]
-		arg.CustomerIds, arg.Currencies = append(arg.CustomerIds, k.customer), append(arg.Currencies, k.currency)
-		arg.PeriodStartsAts, arg.PeriodEndsAts = append(arg.PeriodStartsAts, k.period), append(arg.PeriodEndsAts, k.end)
-		arg.MeterKeys, arg.Cells, arg.Prints = append(arg.MeterKeys, k.meter), append(arg.Cells, k.cell), append(arg.Prints, k.print)
-		arg.LapseAts = append(arg.LapseAts, k.lapse)
-		arg.Quantities, arg.Stateds = append(arg.Quantities, t.quantity), append(arg.Stateds, t.stated)
-		arg.Requests, arg.Amounts = append(arg.Requests, t.requests), append(arg.Amounts, t.amount)
-	}
-	return q.AddUsageTotals(ctx, arg)
-}
-
-// lotLapses are when each account's credit lots that hold units lapse, by
-// through: where intake segments its usage.
-func lotLapses(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, accounts []account, through time.Time) (map[account][]time.Time, error) {
-	byCurrency := map[string][]uuid.UUID{}
-	var currencies []string
-	for _, a := range accounts {
-		if _, ok := byCurrency[a.currency]; !ok {
-			currencies = append(currencies, a.currency)
-		}
-		byCurrency[a.currency] = append(byCurrency[a.currency], a.customer)
-	}
-	slices.Sort(currencies)
-	out := map[account][]time.Time{}
-	for _, currency := range currencies {
-		rows, err := q.ListLotLapses(ctx, gen.ListLotLapsesParams{MerchantID: merchantID, Currency: currency, CustomerIds: byCurrency[currency], Through: through})
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			a := account{r.CustomerID, currency}
-			out[a] = append(out[a], r.ExpiresAt.UTC())
-		}
-	}
-	return out, nil
-}
-
-// lapseSegment is where usage at occurred counts in its period: the latest
-// lapse at or before it, else the period's start. A posting before a lot's
-// lapse takes the segments before it, exactly the usage that occurred before.
-func lapseSegment(lapses []time.Time, period, occurred time.Time) time.Time {
-	at := period
-	for _, l := range lapses {
-		if !l.After(occurred) && l.After(at) {
-			at = l
-		}
-	}
-	return at
 }
 
 // share splits amount across weights exactly: each takes its cumulative
@@ -1260,17 +882,6 @@ func share(amount int64, weights []int64) []int64 {
 	return out
 }
 
-// cardPrint names a rate card's terms: usage priced under two revisions of a
-// card is priced card by card.
-func cardPrint(card ratingCard) (string, error) {
-	raw, err := json.Marshal(card)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:8]), nil
-}
-
 func compareUUID(a, b uuid.UUID) int { return strings.Compare(string(a[:]), string(b[:])) }
 
 func addSat(a, b int64) int64 {
@@ -1288,14 +899,23 @@ func addSat(a, b int64) int64 {
 type periodAnchor struct {
 	anchor   time.Time
 	boundary string
+	// usage cuts a usage-billed account's periods.
+	usage *usageSchedule
 }
 
 func (p periodAnchor) start(at time.Time) (time.Time, error) {
+	if p.usage != nil {
+		start, _, err := p.usage.period(at)
+		return start, err
+	}
 	return CurrentBillingPeriodStart(at, p.anchor, p.boundary)
 }
 
 // period is the period at falls in, as PricingPeriod cuts it.
 func (p periodAnchor) period(at time.Time) (time.Time, time.Time, error) {
+	if p.usage != nil {
+		return p.usage.period(at)
+	}
 	start, err := p.start(at)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
@@ -1353,12 +973,13 @@ func (s *MoneyService) periodAnchors(ctx context.Context, q *gen.Queries, mercha
 			}
 			for _, c := range customers {
 				row, ok := have[c]
-				if !ok || row.UsageBillingAnchor == nil || row.UsageNextBillAt == nil {
+				if !ok || row.UsageNextBillAt == nil {
 					if row, err = s.ensureUsageBillingAccount(ctx, q, c, currency, cfg); err != nil {
 						return nil, err
 					}
 				}
-				out[account{c, currency}] = periodAnchor{anchor: *row.UsageBillingAnchor, boundary: BillingBoundaryAnniversary}
+				schedule := usageScheduleOf(ctx, q, row, cfg)
+				out[account{c, currency}] = periodAnchor{anchor: schedule.anchor, boundary: BillingBoundaryAnniversary, usage: &schedule}
 			}
 			continue
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/attempts"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -116,7 +117,7 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 		if EvidenceString(stored, confirmationSubmitted) != "" {
 			return nil
 		}
-		if err := NewStore(h.DB).RequireClaim(ctx, in.ID, h.Clock.Now()); err != nil {
+		if err := NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
 			return err
 		}
 		current, eligible, err := confirmationSnapshot(ctx, d, sub)
@@ -126,12 +127,12 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 		if !eligible || !reflect.DeepEqual(current, p.confirmationTerms) {
 			out := TerminalWithEvidence(errConfirmationChanged.Error(), map[string]any{"not_executed": true})
 			refused = &out
-			return NewStore(d).MarkFailedTerminal(ctx, in.ID, out.Reason, out.Evidence)
+			return NewStore(d).MarkFailedTerminal(ctx, in, out.Reason, out.Evidence)
 		}
 		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 			return err
 		}
-		first, err = NewStore(d).RecordProgressIfAbsent(ctx, in.ID, confirmationSubmitted, h.Clock.Now().UTC().Format(time.RFC3339Nano))
+		first, err = NewStore(d).RecordProgressIfAbsent(ctx, in.ID, confirmationSubmitted, h.Clock.Now().Format(time.RFC3339Nano))
 		return err
 	})
 	if err != nil {
@@ -143,7 +144,7 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 	if !first {
 		return h.Verify(ctx, in)
 	}
-	if err := NewStore(h.DB).RequireClaim(ctx, in.ID, h.Clock.Now()); err != nil {
+	if err := NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
 		return Ambiguous(err.Error())
 	}
 	ref, err := client.VerifyStoredCredential(ctx, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef, p.OrderReference, true)
@@ -233,7 +234,7 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 			out = TerminalWithEvidence("confirmation refused", out.Evidence)
 			return nil
 		}
-		now := h.Clock.Now().UTC()
+		now := h.Clock.Now()
 		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{
 			MerchantID: in.MerchantID, CustomerID: p.CustomerID, PSPID: p.Instrument.PSPID, Rail: p.Rail,
 			Kind: attempts.Verify, Owner: attempts.OwnerNMISchedule, Approved: approved,
@@ -253,7 +254,7 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 				reason = errConfirmationChanged.Error()
 			}
 			out = TerminalWithEvidence(reason, out.Evidence)
-			return NewStore(d).MarkFailedTerminal(ctx, in.ID, reason, out.Evidence)
+			return NewStore(d).MarkFailedTerminal(ctx, in, reason, out.Evidence)
 		}
 		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 			return err
@@ -265,13 +266,21 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 		if _, err := subscriptions.Transition(sub, lifecycle.RecurringAgreementRestored{}, now); err != nil {
 			return err
 		}
-		sub.NextRetryAt = &now
 		sub.PaymentMethodID = &p.PaymentMethodID
 		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.RecurringAgreementRestored{}))
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
-		return NewStore(d).MarkSucceeded(ctx, in.ID, now, out.Evidence)
+		// The restored agreement ends the wait for a card: retried now.
+		if c, ok, err := subscriptions.LockCase(ctx, d, sub); err != nil {
+			return err
+		} else if ok {
+			c.Wait, c.EndsAt, c.NextAttemptAt = collection.WaitNone, nil, &now
+			if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
+				return err
+			}
+		}
+		return NewStore(d).MarkSucceeded(ctx, in, now, out.Evidence)
 	})
 	if err != nil {
 		return Ambiguous("confirmation retained; local completion pending: " + err.Error())

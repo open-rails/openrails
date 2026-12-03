@@ -1,9 +1,8 @@
 // Package identity is who a merchant's customers are: their contacts, read
 // live from the host's directory (Deps.UserInfo) and, for every customer it
 // does not name, from the copy OpenRails keeps for the merchant (Kept): what
-// its book declared, and where no live directory exists, what its directory
-// pushed over SCIM and what the access tokens of the customers it admits
-// claimed (Kept.Record).
+// its book declared, and where no live directory exists, what the access
+// tokens of the customers it admits claimed (Kept.Record).
 package identity
 
 import (
@@ -23,14 +22,13 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// Contact is how to reach a customer. Active and SyncedAt describe the kept
-// copy; a live directory has neither.
+// Contact is how to reach a customer. SyncedAt describes the kept copy; a
+// live directory has none.
 type Contact struct {
 	CustomerID uuid.UUID
 	Email      string
 	Name       string
 	Username   string
-	Active     *bool
 	SyncedAt   *time.Time
 }
 
@@ -42,7 +40,7 @@ func (c Contact) Customer() *billing.CustomerContact {
 		}
 		return &v
 	}
-	return &billing.CustomerContact{Email: text(c.Email), Name: text(c.Name), Username: text(c.Username), Active: c.Active, SyncedAt: c.SyncedAt}
+	return &billing.CustomerContact{Email: text(c.Email), Name: text(c.Name), Username: text(c.Username), SyncedAt: c.SyncedAt}
 }
 
 // Directory reads the merchant's customers' contacts. A customer it holds no
@@ -638,11 +636,11 @@ var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // KeptContact is a kept row as a contact; an erased one is none.
 func KeptContact(row gen.BillingCustomer) (Contact, bool) {
-	if row.ContactEmail == nil && row.ContactDisplayName == nil && row.ContactUserName == nil && row.ContactActive == nil {
+	if row.ContactEmail == nil && row.ContactDisplayName == nil && row.ContactUserName == nil {
 		return Contact{}, false
 	}
 	synced := row.ContactUpdatedAt.UTC()
-	return Contact{CustomerID: row.ID, Email: deref(row.ContactEmail), Name: deref(row.ContactDisplayName), Username: deref(row.ContactUserName), Active: row.ContactActive, SyncedAt: &synced}, true
+	return Contact{CustomerID: row.ID, Email: deref(row.ContactEmail), Name: deref(row.ContactDisplayName), Username: deref(row.ContactUserName), SyncedAt: &synced}, true
 }
 
 func deref(s *string) string {
@@ -667,8 +665,7 @@ type Claims struct {
 // Record keeps the contact a verified token claims for customer: a new
 // contact at once, a kept one only when the claims are dated no earlier than
 // it and differ, so a repeated token writes nothing. Undated claims replace
-// only an undated contact: never a directory's dated push, nor an erasure. A
-// username another provisioned contact holds is left out.
+// only an undated contact: never an import's dated report, nor an erasure.
 func (k Kept) Record(ctx context.Context, merchantID billing.MerchantID, customer uuid.UUID, c Claims) error {
 	params := gen.RecordCustomerContactClaimsParams{
 		MerchantID: merchantID.UUID(), CustomerID: customer,
@@ -677,16 +674,10 @@ func (k Kept) Record(ctx context.Context, merchantID billing.MerchantID, custome
 	if email := bounded(c.Email, 320); c.EmailVerified && email != nil && strings.Contains(*email, "@") {
 		params.Email = email
 	}
-	for {
-		if params.Email == nil && params.DisplayName == nil && params.UserName == nil {
-			return nil
-		}
-		err := k.DB.Gen(ctx).RecordCustomerContactClaims(ctx, params)
-		if params.UserName == nil || !db.IsUniqueViolation(err) {
-			return err
-		}
-		params.UserName = nil
+	if params.Email == nil && params.DisplayName == nil && params.UserName == nil {
+		return nil
 	}
+	return k.DB.Gen(ctx).RecordCustomerContactClaims(ctx, params)
 }
 
 // bounded is a claim the kept copy can hold: trimmed, nil when empty or

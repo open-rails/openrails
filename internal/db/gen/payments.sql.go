@@ -58,7 +58,7 @@ INSERT INTO billing.payments (
     $5::text, $6::bigint, $7,
     $8::text, $9, $10,
     $11,
-    COALESCE(NULLIF($12::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    $12::timestamptz,
     COALESCE(NULLIF($13::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     $14, $15, $16,
     $17::uuid, $18, $19,
@@ -93,8 +93,7 @@ type CreatePaymentParams struct {
 }
 
 // billing.payments: money that moved. A charge is written once it settled
-// (status NULL); a reversal names its status. A zero occurred_at or created_at
-// means now.
+// (status NULL); a reversal names its status. A zero created_at means now.
 func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createPayment,
 		arg.ID,
@@ -138,7 +137,7 @@ INSERT INTO billing.payments (
     $5::text, $6::bigint, $7,
     $8::text, $9, $10,
     $11,
-    COALESCE(NULLIF($12::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    $12::timestamptz,
     COALESCE(NULLIF($13::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     $14, $15, $16,
     $17::uuid, $18, $19,
@@ -920,7 +919,7 @@ func (q *Queries) MarkRefundFailed(ctx context.Context, arg MarkRefundFailedPara
 const matchChargebackPayments = `-- name: MatchChargebackPayments :many
 SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
        user_id, amount, currency, occurred_at, card_last4,
-       day_distance, unreversed, candidates, customer_candidates
+       day_distance, unreversed, candidates, customer_candidates, same_day, one_subscription
 FROM (
   SELECT p.id AS payment_id,
          p.transaction_id AS payment_transaction_id,
@@ -941,7 +940,11 @@ FROM (
                       WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
                         AND r.deleted_at IS NULL AND r.status <> 'failed') > 0)::boolean AS unreversed,
          count(*) OVER () AS candidates,
-         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates
+         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates,
+         count(*) FILTER (WHERE p.occurred_at >= $1::timestamptz
+                            AND p.occurred_at < $2::timestamptz) OVER () AS same_day,
+         (count(p.subscription_id) OVER () = count(*) OVER ()
+          AND min(p.subscription_id::text) OVER () = max(p.subscription_id::text) OVER ())::boolean AS one_subscription
   FROM billing.payments p
   -- The charge's card snapshot takes precedence over the customer's current cards.
   CROSS JOIN LATERAL (
@@ -950,8 +953,9 @@ FROM (
   LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
     AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
     AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
+  LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
   LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sub.merchant_id
-    AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)
+    AND pm.id = COALESCE(sub.payment_method_id, cu.default_payment_method_id)
   -- A lateral probe, not EXISTS under OR, which plans as a hash of every merchant's cards.
   LEFT JOIN LATERAL (
     SELECT cpm.id FROM billing.payment_methods cpm
@@ -968,7 +972,7 @@ FROM (
     AND p.amount > 0
     AND (p.currency, p.amount) IN (
       SELECT reading.currency, reading.amount
-      FROM unnest($7::text[], $8::bigint[]) AS reading(currency, amount))
+      FROM ROWS FROM (unnest($7::text[]), unnest($8::bigint[])) AS reading(currency, amount))
     AND (charged_card.last4 = $3::text
       OR (charged_card.last4 IS NULL AND (pm.card_last4 = $3::text OR customer_card.id IS NOT NULL)))
     AND p.occurred_at >= $9::timestamptz
@@ -1005,12 +1009,15 @@ type MatchChargebackPaymentsRow struct {
 	Unreversed           bool
 	Candidates           int64
 	CustomerCandidates   int64
+	SameDay              int64
+	OneSubscription      bool
 }
 
 // NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 // (subscription or one-time) matched by amount + card last4 within ±7d of the
-// chargeback date, preferring unreversed charges nearest its calendar day.
-// Match only one customer's unique best unreversed charge, or a sole reversed charge.
+// chargeback date, unreversed charges nearest its calendar day first.
+// same_day counts the candidates inside that day; one_subscription is whether
+// every candidate is one subscription's charge.
 // The batch names no currency: (currencies, amounts) is every registered
 // reading of its amount, and a charge matches in its own currency.
 func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargebackPaymentsParams) ([]MatchChargebackPaymentsRow, error) {
@@ -1047,6 +1054,8 @@ func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargeba
 			&i.Unreversed,
 			&i.Candidates,
 			&i.CustomerCandidates,
+			&i.SameDay,
+			&i.OneSubscription,
 		); err != nil {
 			return nil, err
 		}
@@ -1104,6 +1113,47 @@ type RecordRefundProviderReceiptParams struct {
 func (q *Queries) RecordRefundProviderReceipt(ctx context.Context, arg RecordRefundProviderReceiptParams) error {
 	_, err := q.db.Exec(ctx, recordRefundProviderReceipt, arg.ProviderRefundID, arg.MerchantID, arg.ReservationID)
 	return err
+}
+
+const releaseUnsentRefundReservations = `-- name: ReleaseUnsentRefundReservations :many
+UPDATE billing.payments r SET status = 'failed'
+WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
+  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+  AND EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
+      AND i.intent_type IN ('nmi_refund', 'stripe_refund')
+      AND i.payload->>'reservation_id' = r.id::text
+      AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
+RETURNING r.id
+`
+
+type ReleaseUnsentRefundReservationsParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// A chargeback decides its charge: OpenRails' refunds of it that never left
+// for their provider (no refund_sent_at fence) are released, so the
+// chargeback books and they are never sent. Call under LockPaymentForRefund.
+func (q *Queries) ReleaseUnsentRefundReservations(ctx context.Context, arg ReleaseUnsentRefundReservationsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, releaseUnsentRefundReservations, arg.MerchantID, arg.PaymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const snapshotPaymentCards = `-- name: SnapshotPaymentCards :many

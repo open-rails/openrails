@@ -24,7 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -49,7 +49,7 @@ func New(database *db.DB, cfg *billing.Config, clock clockwork.Clock, admissions
 // Request is one approve or dismiss call. Actor is who decided: the staff
 // subject, "cli:<os user>" or "host".
 type Request struct {
-	IDs   []billing.FindingID
+	IDs   []billing.IncidentID
 	Notes string
 	Actor string
 	// AdmissionActor is set only by trusted internal entry points that do
@@ -61,7 +61,7 @@ type Request struct {
 	Authorize func(billing.ChangeKind) error
 }
 
-func (e *Executor) now() time.Time { return timeutil.FirstClock(e.Clock).Now().UTC() }
+func (e *Executor) now() time.Time { return timeutil.FirstClock(e.Clock).Now() }
 
 // Approve applies each listed proposal whose basis still holds and that
 // nothing holds. An unknown id or one that is not a pull.* finding refuses the
@@ -103,11 +103,11 @@ func (e *Executor) Dismiss(ctx context.Context, req Request) (billing.ProposalRe
 			if err != nil {
 				return err
 			}
-			if !findings.Open(row) {
+			if row.State != incidents.StateOpen {
 				result.Outcome = billing.ProposalAlreadyResolved
 				return nil
 			}
-			if err := resolve(ctx, q, mid, id.UUID(), "dismissed", notes, req.Actor, nil, nil, e.now()); err != nil {
+			if err := resolve(ctx, q, mid, id.UUID(), incidents.StateDismissed, notes, req.Actor, nil, nil, e.now()); err != nil {
 				return err
 			}
 			result.Outcome = billing.ProposalDismissed
@@ -116,7 +116,7 @@ func (e *Executor) Dismiss(ctx context.Context, req Request) (billing.ProposalRe
 		if err != nil {
 			return out, fmt.Errorf("dismiss %s: %w", id, err)
 		}
-		e.attachFinding(ctx, mid, &result)
+		e.attachIncident(ctx, mid, &result)
 		out.Data = append(out.Data, result)
 	}
 	return out, nil
@@ -144,25 +144,25 @@ func (e *Executor) Foreign(ctx context.Context, req Request) (billing.ProposalRe
 			if err != nil {
 				return err
 			}
-			dismissed := deref(row.Resolution) == "dismissed"
-			if !findings.Open(row) && !dismissed {
+			dismissed := row.State == incidents.StateDismissed && row.ResolvedBy != nil
+			if row.State != incidents.StateOpen && !dismissed {
 				result.Outcome = billing.ProposalAlreadyResolved
 				return nil
 			}
 			if reason, err := notForeign(ctx, q, mid, row); err != nil || reason != "" {
 				if err == nil {
 					result.Outcome = billing.ProposalFailed
-					result.Error = &billing.ProposalError{Code: billing.CodeFindingNotActionable, Message: reason}
+					result.Error = &billing.ProposalError{Code: billing.CodeIncidentNotActionable, Message: reason}
 				}
 				return err
 			}
 			var evidence map[string]any
 			if dismissed {
 				evidence = map[string]any{"previous": map[string]any{
-					"resolution": "dismissed", "notes": deref(row.OperatorNotes), "resolved_by": deref(row.ResolvedBy), "resolved_at": row.ResolvedAt,
+					"state": incidents.StateDismissed, "reason": deref(row.Reason), "resolved_by": deref(row.ResolvedBy), "resolved_at": row.ResolvedAt,
 				}}
 			}
-			if err := resolveFrom(ctx, q, mid, id.UUID(), "foreign", notes, req.Actor, nil, evidence, e.now(), dismissed); err != nil {
+			if err := resolveFrom(ctx, q, mid, id.UUID(), foreign, notes, req.Actor, nil, evidence, e.now(), dismissed); err != nil {
 				return err
 			}
 			result.Outcome = billing.ProposalForeign
@@ -171,15 +171,15 @@ func (e *Executor) Foreign(ctx context.Context, req Request) (billing.ProposalRe
 		if err != nil {
 			return out, fmt.Errorf("resolve %s as foreign: %w", id, err)
 		}
-		e.attachFinding(ctx, mid, &result)
+		e.attachIncident(ctx, mid, &result)
 		out.Data = append(out.Data, result)
 	}
 	return out, nil
 }
 
 // notForeign is why row cannot be foreign, or "" when it can.
-func notForeign(ctx context.Context, q *gen.Queries, mid uuid.UUID, row gen.BillingOperatorFinding) (string, error) {
-	if row.FindingType != string(reconcile.FindingRemoteSubMissingLocal) || row.PspID == nil {
+func notForeign(ctx context.Context, q *gen.Queries, mid uuid.UUID, row gen.BillingIncident) (string, error) {
+	if row.Type != string(reconcile.FindingRemoteSubMissingLocal) || row.PspID == nil {
 		return "only a provider schedule unknown locally (" + string(reconcile.FindingRemoteSubMissingLocal) + ") can be foreign; dismiss this one", nil
 	}
 	local, err := q.ProposalSubjectIsLocal(ctx, gen.ProposalSubjectIsLocalParams{MerchantID: mid, ID: row.ID})
@@ -196,7 +196,7 @@ func notForeign(ctx context.Context, q *gen.Queries, mid uuid.UUID, row gen.Bill
 	}
 	if len(row.Evidence) > 0 {
 		if err := json.Unmarshal(row.Evidence, &evidence); err != nil {
-			return "", fmt.Errorf("read finding evidence: %w", err)
+			return "", fmt.Errorf("read proposal evidence: %w", err)
 		}
 	}
 	if len(evidence.Local.EmailCandidates) > 0 {
@@ -205,57 +205,47 @@ func notForeign(ctx context.Context, q *gen.Queries, mid uuid.UUID, row gen.Bill
 	return "", nil
 }
 
-// List pages proposals: open pull.* findings unless Status is set, most
+// List pages proposals: open pull.* incidents unless State is set, most
 // severe first, then oldest.
-func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (billing.ListPage[billing.Finding], error) {
+func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (billing.ListPage[billing.Incident], error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return billing.ListPage[billing.Finding]{}, err
+		return billing.ListPage[billing.Incident]{}, err
 	}
 	q := e.DB.Gen(ctx)
 	if p.IDs != nil {
 		if len(p.IDs) == 0 || len(p.IDs) > billing.MaxBatchItems {
-			return billing.ListPage[billing.Finding]{}, api.Coded(billing.CodeInvalidParam, fmt.Sprintf("ids names 1 to %d proposals", billing.MaxBatchItems)).WithParam("ids")
+			return billing.ListPage[billing.Incident]{}, api.Coded(billing.CodeInvalidParam, fmt.Sprintf("ids names 1 to %d proposals", billing.MaxBatchItems)).WithParam("ids")
 		}
 		ids := make([]uuid.UUID, len(p.IDs))
 		for i, id := range p.IDs {
 			ids[i] = id.UUID()
 		}
-		rows, err := q.ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid.UUID(), Ids: ids})
+		m := mid.UUID()
+		rows, err := q.ListIncidentsByIDs(ctx, gen.ListIncidentsByIDsParams{MerchantID: &m, Ids: ids})
 		if err != nil {
-			return billing.ListPage[billing.Finding]{}, err
+			return billing.ListPage[billing.Incident]{}, err
 		}
-		var records []reconcile.FindingRecord
-		for _, row := range rows {
-			if strings.HasPrefix(row.FindingType, "pull.") {
-				records = append(records, reconcile.FindingRecordFromRow(row, e.now()))
-			}
-		}
-		if err := reconcile.Tally(ctx, q, mid.UUID(), records); err != nil {
-			return billing.ListPage[billing.Finding]{}, err
-		}
-		var page billing.ListPage[billing.Finding]
-		for _, rec := range records {
-			page.Items = append(page.Items, rec.View())
-		}
-		return page, nil
+		rows = slices.DeleteFunc(rows, func(r gen.BillingIncident) bool { return !strings.HasPrefix(r.Type, "pull.") })
+		views, err := incidents.Views(ctx, q, rows, e.now())
+		return billing.ListPage[billing.Incident]{Items: views}, err
 	}
 	limit, err := pagination.Limit(p.PageRequest)
 	if err != nil {
-		return billing.ListPage[billing.Finding]{}, err
+		return billing.ListPage[billing.Incident]{}, err
 	}
 	var after position
 	present, err := pagination.Decode(p.Cursor, &after)
 	if err != nil {
-		return billing.ListPage[billing.Finding]{}, err
+		return billing.ListPage[billing.Incident]{}, err
 	}
 	params := gen.ListProposalsParams{MerchantID: mid.UUID(), RowLimit: pagination.Fetch(limit)}
 	if present {
 		params.AfterRank, params.AfterAt, params.AfterID = &after.Rank, &after.At, &after.ID
 	}
-	if p.Status != "" {
-		status := string(p.Status)
-		params.Status = &status
+	if p.State != "" {
+		state := string(p.State)
+		params.State = &state
 	}
 	if !p.PSPID.IsZero() {
 		psp := p.PSPID.UUID()
@@ -271,19 +261,13 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 	}
 	rows, err := q.ListProposals(ctx, params)
 	if err != nil {
-		return billing.ListPage[billing.Finding]{}, err
+		return billing.ListPage[billing.Incident]{}, err
 	}
-	records := make([]reconcile.FindingRecord, len(rows))
-	for i, row := range rows {
-		records[i] = reconcile.FindingRecordFromRow(row, e.now())
-	}
-	cut := pagination.Cut(records, limit, func(f reconcile.FindingRecord) any {
-		return position{Rank: severityRank(f.Severity), At: f.CreatedAt, ID: f.ID}
+	cut := pagination.Cut(rows, limit, func(f gen.BillingIncident) any {
+		return position{Rank: incidents.Severity(f.Severity).Rank(), At: f.CreatedAt, ID: f.ID}
 	})
-	if err := reconcile.Tally(ctx, q, mid.UUID(), cut.Items); err != nil {
-		return billing.ListPage[billing.Finding]{}, err
-	}
-	return pagination.Map(cut, reconcile.FindingRecord.View), nil
+	views, err := incidents.Views(ctx, q, cut.Items, e.now())
+	return billing.ListPage[billing.Incident]{Items: views, Next: cut.Next}, err
 }
 
 // position is the list's keyset: severity rank, then age.
@@ -293,21 +277,8 @@ type position struct {
 	ID   uuid.UUID `json:"i"`
 }
 
-// severityRank orders the list as its query does: critical first.
-func severityRank(s reconcile.Severity) int32 {
-	switch s {
-	case reconcile.SeverityCritical:
-		return 0
-	case reconcile.SeverityHigh:
-		return 1
-	case reconcile.SeverityMedium:
-		return 2
-	}
-	return 3
-}
-
 // validate refuses a call that names no ids, more than MaxBatchItems, an id
-// twice, an unknown id or a finding outside the pull.* plane, and answers the
+// twice, an unknown id or an incident outside the pull.* plane, and answers the
 // change kinds an approval may approve: those Authorize allowed, nil without
 // it.
 func (e *Executor) validate(ctx context.Context, req Request, dismiss bool) (uuid.UUID, []billing.ChangeKind, error) {
@@ -328,19 +299,20 @@ func (e *Executor) validate(ctx context.Context, req Request, dismiss bool) (uui
 	ids := make([]uuid.UUID, 0, len(req.IDs))
 	for _, id := range req.IDs {
 		if id.IsZero() || seen[id.UUID()] {
-			return uuid.Nil, nil, api.Coded(billing.CodeInvalidParam, "ids must be distinct finding ids").WithParam("ids")
+			return uuid.Nil, nil, api.Coded(billing.CodeInvalidParam, "ids must be distinct incident ids").WithParam("ids")
 		}
 		seen[id.UUID()] = true
 		ids = append(ids, id.UUID())
 	}
-	rows, err := e.DB.Gen(ctx).ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid.UUID(), Ids: ids})
+	m := mid.UUID()
+	rows, err := e.DB.Gen(ctx).ListIncidentsByIDs(ctx, gen.ListIncidentsByIDsParams{MerchantID: &m, Ids: ids})
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
 	found := make(map[uuid.UUID]bool, len(rows))
 	var kinds []billing.ChangeKind
 	for _, row := range rows {
-		if !strings.HasPrefix(row.FindingType, "pull.") {
+		if !strings.HasPrefix(row.Type, "pull.") {
 			continue
 		}
 		found[row.ID] = true
@@ -364,7 +336,7 @@ func (e *Executor) validate(ctx context.Context, req Request, dismiss bool) (uui
 	}
 	for _, id := range req.IDs {
 		if !found[id.UUID()] {
-			return uuid.Nil, nil, api.Coded(billing.CodeInvalidParam, id.String()+" is not a proposal (an open or resolved pull.* finding of this merchant)").WithParam("ids")
+			return uuid.Nil, nil, api.Coded(billing.CodeInvalidParam, id.String()+" is not a proposal (an open or closed pull.* incident of this merchant)").WithParam("ids")
 		}
 	}
 	return mid.UUID(), allowed, nil
@@ -377,45 +349,67 @@ func deref(s *string) string {
 	return *s
 }
 
-// resolve closes an open proposal as approved, superseded or dismissed.
-func resolve(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, resolution, notes, actor string, run *uuid.UUID, evidence map[string]any, now time.Time) error {
-	return resolveFrom(ctx, q, mid, id, resolution, notes, actor, run, evidence, now, false)
+// foreign closes a proposal as dismissed by no one: a provider record that
+// is not this merchant's obligation.
+const foreign = "foreign"
+
+// resolve closes an open proposal: resolved (approved or superseded) or
+// dismissed by actor.
+func resolve(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, state, notes, actor string, run *uuid.UUID, evidence map[string]any, now time.Time) error {
+	return resolveFrom(ctx, q, mid, id, state, notes, actor, run, evidence, now, false)
 }
 
-func resolveFrom(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, resolution, notes, actor string, run *uuid.UUID, evidence map[string]any, now time.Time, fromDismissed bool) error {
+func resolveFrom(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, state, notes, actor string, run *uuid.UUID, evidence map[string]any, now time.Time, fromDismissed bool) error {
 	var notesPtr, actorPtr *string
 	if notes != "" {
 		notesPtr = &notes
 	}
-	if actor != "" {
+	if actor != "" && state != foreign {
 		actorPtr = &actor
 	}
-	n, err := findings.CloseWith(ctx, q, mid, func(q *gen.Queries) ([]uuid.UUID, error) {
-		return q.ResolveProposal(ctx, gen.ResolveProposalParams{
-			MerchantID: mid, ID: id, Resolution: resolution, OperatorNotes: notesPtr, ResolvedBy: actorPtr,
+	if state == foreign {
+		state = incidents.StateDismissed
+		evidence = withForeign(evidence, actor)
+	}
+	return db.Atomic(ctx, q, func(q *gen.Queries) error {
+		row, err := q.ResolveProposal(ctx, gen.ResolveProposalParams{
+			MerchantID: mid, ID: id, State: state, Reason: notesPtr, ResolvedBy: actorPtr,
 			ApprovalRunID: run, ResolutionEvidence: marshal(evidence), Now: now, FromDismissed: fromDismissed,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("proposal %s is no longer open", id)
+		}
+		if err != nil {
+			return err
+		}
+		closed := incidents.Closed{Incident: row.BillingIncident, Before: row.PreviousState}
+		if state == incidents.StateDismissed {
+			// A dismissed proposal keeps its item while a read still lists it.
+			return incidents.Dismissed(ctx, q, closed)
+		}
+		return incidents.Closing(ctx, q, []incidents.Closed{closed})
 	})
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return fmt.Errorf("proposal %s is no longer open", id)
-	}
-	return nil
 }
 
-// attachFinding reloads the finding a result reports.
-func (e *Executor) attachFinding(ctx context.Context, mid uuid.UUID, r *billing.ProposalResult) {
+// withForeign records who closed a proposal as foreign: no one is its
+// resolver, so a later raise never reopens it.
+func withForeign(evidence map[string]any, actor string) map[string]any {
+	if evidence == nil {
+		evidence = map[string]any{}
+	}
+	evidence["foreign_by"] = actor
+	return evidence
+}
+
+// attachIncident reloads the incident a result reports.
+func (e *Executor) attachIncident(ctx context.Context, mid uuid.UUID, r *billing.ProposalResult) {
 	q := e.DB.Gen(ctx)
-	rows, err := q.ListReconciliationFindingsByIDs(ctx, gen.ListReconciliationFindingsByIDsParams{MerchantID: mid, Ids: []uuid.UUID{r.ID.UUID()}})
+	rows, err := q.ListIncidentsByIDs(ctx, gen.ListIncidentsByIDsParams{MerchantID: &mid, Ids: []uuid.UUID{r.ID.UUID()}})
 	if err != nil || len(rows) != 1 {
 		return
 	}
-	recs := []reconcile.FindingRecord{reconcile.FindingRecordFromRow(rows[0], e.now())}
-	if reconcile.Tally(ctx, q, mid, recs) == nil {
-		f := recs[0].View()
-		r.Finding = &f
+	if views, err := incidents.Views(ctx, q, rows, e.now()); err == nil {
+		r.Incident = &views[0]
 	}
 }
 

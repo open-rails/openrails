@@ -102,8 +102,8 @@ func NewConfirmCancelService(rpcClient solanaint.ChainReader, canceller *submod.
 
 // Confirm verifies the wallet's cancel transaction landed and succeeded, then
 // applies the period-end cancellation; a cancel that did not land never
-// touches the DB. reason is recorded with the cancel.
-func (s *ConfirmCancelService) Confirm(ctx context.Context, subscriptionID uuid.UUID, signature, reason string) error {
+// touches the DB.
+func (s *ConfirmCancelService) Confirm(ctx context.Context, subscriptionID uuid.UUID, signature string) error {
 	if subscriptionID == uuid.Nil {
 		return fmt.Errorf("recurring: subscription id is required")
 	}
@@ -144,9 +144,6 @@ func (s *ConfirmCancelService) Confirm(ctx context.Context, subscriptionID uuid.
 		CancelType:         models.CancelTypeUser,
 		Requested:          true,
 		RefuseOwnedRenewal: true,
-	}
-	if reason != "" {
-		params.CancelFeedback = &reason
 	}
 	if err := s.canceller.CancelMembership(ctx, params); err != nil {
 		return fmt.Errorf("recurring: cancel membership: %w", err)

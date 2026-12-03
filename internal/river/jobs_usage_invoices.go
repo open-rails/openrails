@@ -12,13 +12,13 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // usagePage bounds one job's due accounts, and its due collections; a full
@@ -28,7 +28,7 @@ const usagePage = 200
 // UsageInvoiceWorker is the usage pass across merchants: it bills the usage
 // accounts that are due (money_accounts.usage_due_at), then queues the usage
 // invoices whose next charge is due (invoices.next_collection_attempt_at) as
-// order_collection operations, which their own jobs charge. Both reads are
+// invoice_collection operations, which their own jobs charge. Both reads are
 // indexed on the due instant, so an idle pass reads no row. A merchant's
 // collection waits while its write posture is below full. A failed account or invoice stays due and fails the
 // job once the others are done.
@@ -43,12 +43,7 @@ type UsageInvoiceWorker struct {
 
 func (UsageInvoiceWorker) Kind() string { return money.KindUsageInvoices }
 
-func (w UsageInvoiceWorker) now() time.Time {
-	if w.Clock != nil {
-		return w.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (w UsageInvoiceWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
 // DueBy reports a usage account the pass would bill, or a collection it would
 // queue, at at.
@@ -158,7 +153,7 @@ func (w UsageInvoiceWorker) collect(ctx context.Context, now time.Time, after *m
 			if limited {
 				return nil
 			}
-			return w.Money.CollectDueUsageInvoice(ctx, identity.CustomerID(row.CustomerID), row.ID)
+			return w.Money.CollectDueUsageInvoice(ctx, billing.CustomerID(row.CustomerID), row.ID)
 		})
 		failed.Add(fmt.Sprintf("%s/%s", row.MerchantID, row.ID), err)
 		if ctx.Err() != nil {

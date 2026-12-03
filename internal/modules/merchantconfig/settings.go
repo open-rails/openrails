@@ -162,15 +162,6 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 		cfg.BillingPeriodBoundary = in.BillingPeriodBoundary
 	}
-	if in.AlertEmail != nil {
-		if alert := strings.TrimSpace(*in.AlertEmail); alert != "" {
-			address, ok := mailbox(alert)
-			if !ok {
-				return Settings{}, fmt.Errorf("alert_email must be one email address")
-			}
-			cfg.AlertEmail = address
-		}
-	}
 	if in.ProviderRefundAccess != nil {
 		policy, err := NormalizeProviderRefundAccess(billing.ProviderRefundAccess(strings.TrimSpace(string(*in.ProviderRefundAccess))))
 		if err != nil {

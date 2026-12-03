@@ -41,6 +41,10 @@ type ManagedStripeWebhookParams struct {
 	AllowRetire bool
 	// RetireOverlap overrides WebhookRolloverOverlap.
 	RetireOverlap time.Duration
+	// ReplicaPublicURLs are the live replicas' public URLs: an endpoint
+	// registered at any of their callbacks is kept, so replicas of hosts with
+	// different public URLs never move it back and forth.
+	ReplicaPublicURLs []string
 }
 
 type ManagedStripeWebhookResult struct {
@@ -93,6 +97,17 @@ func PublicStripeWebhookURL(cfg *billing.Config, accountID string) (string, bool
 		return "", false, err
 	}
 	return out, true, nil
+}
+
+// replicaWebhookURLs are the Stripe callbacks of accountID at each public URL.
+func replicaWebhookURLs(publicURLs []string, accountID string) []string {
+	var out []string
+	for _, base := range publicURLs {
+		if u, ok, err := PublicStripeWebhookURL(&billing.Config{PublicURL: base}, accountID); err == nil && ok {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p ManagedStripeWebhookParams) (ManagedStripeWebhookResult, error) {
@@ -172,6 +187,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		PublishSecret:            publish,
 
 		URL:           webhookURL,
+		AcceptURLs:    replicaWebhookURLs(p.ReplicaPublicURLs, p.PspID),
 		EnabledEvents: p.EnabledEvents,
 		HaveSecret:    haveSecret,
 		ForbidCreate:  cannotPersist || previousSecret != "",

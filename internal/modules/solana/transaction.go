@@ -34,12 +34,7 @@ type SolanaTransactionService struct {
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *SolanaTransactionService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now()
-}
+func (s *SolanaTransactionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // NewSolanaTransactionService creates a new transaction service.
 func NewSolanaTransactionService(db *db.DB, rpc *solanarpc.RPCClient, cfg *billing.Config, price *catalog.PriceService, fxProvider *fx.Rates, clocks ...clockwork.Clock) *SolanaTransactionService {
@@ -91,7 +86,7 @@ func (s *SolanaTransactionService) Clock() clockwork.Clock {
 	return s.clock
 }
 
-// BuildPaymentTransactionFromQuote creates a payment transaction from the quote already bound to a collection attempt.
+// BuildPaymentTransactionFromQuote creates a payment transaction from the quote already bound to a collection.
 func (s *SolanaTransactionService) BuildPaymentTransactionFromQuote(ctx context.Context, req *PaymentTransactionBuildRequest) (*TransactionBuildResponse, error) {
 	rpc := s.rpcClient(ctx)
 	if rpc == nil {
@@ -117,7 +112,7 @@ func (s *SolanaTransactionService) BuildPaymentTransactionFromQuote(ctx context.
 	}
 	if req.SessionID == uuid.Nil {
 		// Every purchase tx carries the memo stamp; refuse to build unstamped.
-		return nil, fmt.Errorf("collection attempt id is required (purchase memo local-id)")
+		return nil, fmt.Errorf("collection id is required (purchase memo local-id)")
 	}
 
 	referenceStr := ""
@@ -170,14 +165,14 @@ func (s *SolanaTransactionService) ObserveTransfer(ctx context.Context, req sola
 	return rpc.ObserveTransfer(ctx, req)
 }
 
-// BlockHeight is the cluster's confirmed block height: a built transaction can
-// land only while it is at most the blockhash's last valid height.
-func (s *SolanaTransactionService) BlockHeight(ctx context.Context) (uint64, error) {
+// FinalizedBlockHeight is the finalized block height: a transaction whose
+// last valid block height it passed can never land.
+func (s *SolanaTransactionService) FinalizedBlockHeight(ctx context.Context) (uint64, error) {
 	rpc := s.rpcClient(ctx)
 	if rpc == nil {
 		return 0, fmt.Errorf("solana rpc client unavailable")
 	}
-	return rpc.GetBlockHeight(ctx, chainrpc.CommitmentConfirmed)
+	return rpc.GetBlockHeight(ctx, chainrpc.CommitmentFinalized)
 }
 
 // referenceCheckLimit and referenceCheckTimeout bound the rebuild check.

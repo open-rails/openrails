@@ -2,6 +2,7 @@ package destructive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -9,24 +10,25 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // TripHold is how long a trip holds its scope: from the trip, whatever its
 // windows do since, unless a person resets it sooner.
 const TripHold = 24 * time.Hour
 
-// Class is the quota a spend draws on.
+// Class is the quota a spend draws on, and the subject of a trip of it.
 type Class string
 
 const (
 	// Actions is every destructive action but a decline cleanup.
-	Actions Class = "actions"
+	Actions Class = holds.BreakerActions
 	// DeclineCleanup removes the vault a declined card left: a larger
 	// allowance of its own, so a card-testing flood cannot spend the actions'.
-	DeclineCleanup Class = "decline_cleanup"
+	DeclineCleanup Class = holds.BreakerCleanup
 )
 
 // ProviderOperations are the provider operation types the breaker counts once
@@ -62,43 +64,12 @@ type breakerScope struct {
 	merchant uuid.UUID // Nil for the deployment
 }
 
-func (s breakerScope) key() string {
-	k := "deployment"
-	if s.merchant != uuid.Nil {
-		k = "merchant:" + s.merchant.String()
-	}
-	if s.class == DeclineCleanup {
-		k = "cleanup:" + k
-	}
-	return k
-}
-
-func (s breakerScope) scope() Scope {
+// scope is the merchant of a merchant's scope, nil for the deployment's.
+func (s breakerScope) scope() *uuid.UUID {
 	if s.merchant == uuid.Nil {
-		return ScopeDeployment
+		return nil
 	}
-	return ScopeMerchant
-}
-
-func scopeOfHold(h gen.BillingDestructiveHold) breakerScope {
-	s := breakerScope{class: Actions}
-	if len(h.ScopeKey) > len("cleanup:") && h.ScopeKey[:len("cleanup:")] == "cleanup:" {
-		s.class = DeclineCleanup
-	}
-	if h.Scope == string(ScopeMerchant) {
-		s.merchant = h.MerchantID
-	}
-	return s
-}
-
-// holding are the scopes whose trip holds a spend: its own class's, and for
-// a decline cleanup the actions' too.
-func holding(s Spend) []string {
-	keys := []string{breakerScope{Actions, s.MerchantID}.key(), breakerScope{Actions, uuid.Nil}.key()}
-	if s.Class == DeclineCleanup {
-		keys = append(keys, breakerScope{DeclineCleanup, s.MerchantID}.key(), breakerScope{DeclineCleanup, uuid.Nil}.key())
-	}
-	return keys
+	return &s.merchant
 }
 
 // AdmitTx admits s in tx under the breaker's lock, which tx holds until it
@@ -107,17 +78,17 @@ func holding(s Spend) []string {
 // in tx: the caller commits tx with nothing else written, then returns the
 // refusal.
 func (a *Admissions) AdmitTx(ctx context.Context, tx pgx.Tx, s Spend) error {
-	if a == nil || a.db == nil || a.project == nil {
+	if a == nil || a.db == nil {
 		return errors.New("destructive breaker is not configured")
 	}
 	if err := s.validate(); err != nil {
 		return err
 	}
-	q := gen.New(tx)
+	q := a.db.NewWithPgxTx(tx).Gen(ctx)
 	if err := q.LockDestructiveAdmissions(ctx); err != nil {
 		return err
 	}
-	held, err := a.spend(ctx, q, tx, s, false)
+	held, err := a.spend(ctx, q, s, false)
 	if err != nil {
 		return err
 	}
@@ -131,7 +102,7 @@ func (a *Admissions) AdmitTx(ctx context.Context, tx pgx.Tx, s Spend) error {
 // wrote in tx, after AdmitTx admitted it, with the breaker's clock: the
 // breaker counts the removal by it, on the same clock as its windows.
 func (a *Admissions) StampAdmission(ctx context.Context, tx pgx.Tx, merchantID, operationID uuid.UUID) error {
-	return gen.New(tx).StampProviderIntentAdmission(ctx, gen.StampProviderIntentAdmissionParams{MerchantID: merchantID, ID: operationID, At: a.clock.Now().UTC()})
+	return gen.New(tx).StampProviderIntentAdmission(ctx, gen.StampProviderIntentAdmissionParams{MerchantID: merchantID, ID: operationID, At: a.clock.Now()})
 }
 
 // AdmitWrite decides a queued irreversible provider write at execution, in
@@ -145,7 +116,7 @@ func (a *Admissions) AdmitWrite(ctx context.Context, s Spend, spent bool, mark f
 	var held *HeldError
 	err := a.transaction(ctx, s.MerchantID, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
 		var err error
-		if held, err = a.spend(ctx, q, tx, s, spent); err != nil || held != nil {
+		if held, err = a.spend(ctx, q, s, spent); err != nil || held != nil {
 			return err
 		}
 		return mark(ctx, a.db.NewWithPgxTx(tx))
@@ -160,21 +131,21 @@ func (a *Admissions) AdmitWrite(ctx context.Context, s Spend, spent bool, mark f
 }
 
 // spend decides s under the breaker's lock, which the caller holds. An open
-// trip holding s refuses it for TripHold from the trip, whatever its windows
-// do since, and past that ends with no person. Unless already spent, s then
-// counts against its class's merchant and deployment quotas, and the first it
-// would cross trips.
-func (a *Admissions) spend(ctx context.Context, q *gen.Queries, tx pgx.Tx, s Spend, spent bool) (*HeldError, error) {
-	now := a.clock.Now().UTC()
-	open, err := q.ListOpenDestructiveHolds(ctx, holding(s))
+// trip holding s (holds.Open) refuses it for TripHold from the trip, whatever
+// its windows do since, and past that ends with no person. Unless already
+// spent, s then counts against its class's merchant and deployment quotas,
+// and the first it would cross trips: a hold.breaker incident of that scope.
+func (a *Admissions) spend(ctx context.Context, q *gen.Queries, s Spend, spent bool) (*HeldError, error) {
+	now := a.clock.Now()
+	open, err := holds.Open(ctx, q, holds.Work{Merchant: s.MerchantID, Breaker: string(s.Class)})
 	if err != nil {
 		return nil, err
 	}
-	for _, h := range open {
-		if now.Before(h.OpenedAt.Add(TripHold)) {
-			return &HeldError{Hold: holdOf(h)}, nil
+	for _, f := range open {
+		if f.ExpiresAt == nil || now.Before(*f.ExpiresAt) {
+			return &HeldError{Trip: tripOf(f)}, nil
 		}
-		if err := a.endLapsed(ctx, q, tx, h); err != nil {
+		if err := holds.EndTrip(ctx, q, f); err != nil {
 			return nil, err
 		}
 	}
@@ -189,62 +160,47 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, tx pgx.Tx, s Spe
 		if !m.over {
 			continue
 		}
-		id, err := uuid.NewV7()
+		f, err := a.trip(ctx, q, sc, s, m, now)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("trip the breaker: %w", err)
 		}
-		row, err := q.CreateDestructiveHold(ctx, gen.CreateDestructiveHoldParams{MerchantID: s.MerchantID, ID: id, Scope: string(sc.scope()), ScopeKey: sc.key(),
-			ActorIssuer: s.Actor.Issuer, ActorID: s.Actor.ID, Credential: optional(s.Actor.Credential), ActionKind: s.Kind, Target: s.Target,
-			WindowName: m.window, Observed: m.observed, Requested: s.Units, Ceiling: m.limit, OpenedAt: now})
-		if err != nil {
-			return nil, err
-		}
-		h := readHolds(row)[0]
-		if err := a.project(ctx, tx, h); err != nil {
-			return nil, fmt.Errorf("project the breaker's trip: %w", err)
-		}
-		return &HeldError{Hold: h}, nil
+		return &HeldError{Trip: tripOf(f)}, nil
 	}
 	return nil, nil
 }
 
-// endLapsed ends a trip at its release, TripHold after it opened, with no
-// person, in tx: its end is projected and what it held released.
-func (a *Admissions) endLapsed(ctx context.Context, q *gen.Queries, tx pgx.Tx, h gen.BillingDestructiveHold) error {
-	release := h.OpenedAt.Add(TripHold)
-	ended, err := q.EndElapsedDestructiveHold(ctx, gen.EndElapsedDestructiveHoldParams{MerchantID: h.MerchantID, ID: h.ID, At: release})
+// trip opens sc's hold.breaker incident for TripHold from now, its evidence
+// the quota s crossed and the actor whose action crossed it, who cannot
+// resolve it.
+func (a *Admissions) trip(ctx context.Context, q *gen.Queries, sc breakerScope, s Spend, m measurement, now time.Time) (gen.BillingIncident, error) {
+	release := now.Add(TripHold)
+	scope := "merchant"
+	if sc.merchant == uuid.Nil {
+		scope = "deployment"
+	}
+	evidence, err := json.Marshal(map[string]any{"scope": scope, "class": sc.class, "window": m.window, "observed": m.observed, "requested": s.Units,
+		"limit": m.limit, "tripped_at": now.UTC(), "kind": s.Kind, "target": s.Target, "trigger": triggerOf(s.Actor)})
 	if err != nil {
-		return err
+		return gen.BillingIncident{}, err
 	}
-	if err := a.project(ctx, tx, holdOf(ended)); err != nil {
-		return fmt.Errorf("project the breaker's release: %w", err)
-	}
-	if _, err := blocks.Release(ctx, a.db.NewWithPgxTx(tx).Gen(ctx), h.MerchantID, blocks.Breaker(h.ScopeKey), release); err != nil {
-		return fmt.Errorf("release what the trip held: %w", err)
-	}
-	return nil
+	return incidents.Raise(ctx, q, incidents.Incident{Merchant: sc.merchant, Type: incidents.HoldBreaker, Subject: string(sc.class), Expires: &release,
+		Action:   "Review the destructive actions that tripped the breaker: a compromised route, credential or job, or a real wave. New ones are refused and irreversible provider writes held for a day from the trip, unless another authorized person resolves it sooner.",
+		Evidence: evidence})
 }
 
-// EndLapsed ends the open trips of scopeKey past their hold, as the next
-// destructive action would, so a lapsed trip releases what it held and
-// closes its finding without waiting for one.
-func (a *Admissions) EndLapsed(ctx context.Context, merchantID uuid.UUID, scopeKey string) error {
-	return a.transaction(ctx, merchantID, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
-		open, err := q.ListOpenDestructiveHolds(ctx, []string{scopeKey})
-		if err != nil {
-			return err
-		}
-		now := a.clock.Now().UTC()
-		for _, h := range open {
-			if h.Scope == string(ScopeErasure) || now.Before(h.OpenedAt.Add(TripHold)) {
-				continue
-			}
-			if err := a.endLapsed(ctx, q, tx, h); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+// triggerOf is the actor a hold's evidence names as the one who opened it.
+func triggerOf(a Actor) map[string]string { return map[string]string{"issuer": a.Issuer, "id": a.ID} }
+
+// tripOf is an open breaker trip's or erasure hold's incident as a refusal
+// names it.
+func tripOf(f gen.BillingIncident) Trip {
+	var e struct {
+		Window   string `json:"window"`
+		Observed int64  `json:"observed"`
+		Limit    int64  `json:"limit"`
+	}
+	_ = json.Unmarshal(f.Evidence, &e)
+	return Trip{Incident: f.ID, Deployment: f.MerchantID == nil, Window: e.Window, Observed: e.Observed, Limit: e.Limit, ExpiresAt: f.ExpiresAt}
 }
 
 // measurement is a scope's verdict on units more: over when they cross the
@@ -259,7 +215,7 @@ type measurement struct {
 // ago, or a person's later reset) and decides units more. A quota above its
 // floor reads only as many active customers as it needs.
 func (a *Admissions) measure(ctx context.Context, q *gen.Queries, sc breakerScope, now time.Time, units int64) (measurement, error) {
-	reset, err := q.BreakerResetAt(ctx, sc.key())
+	reset, err := q.HoldResetAt(ctx, gen.HoldResetAtParams{Type: incidents.HoldBreaker, Subject: string(sc.class), MerchantID: sc.scope()})
 	if err != nil {
 		return measurement{}, err
 	}
@@ -286,17 +242,6 @@ func (a *Admissions) measure(ctx context.Context, q *gen.Queries, sc breakerScop
 		}
 	}
 	return measurement{}, nil
-}
-
-// endsAt is when an open trip releases by itself, TripHold after it opened:
-// the next destructive action then ends it. Nil for an ended trip, and for an
-// erasure hold, which holds until a person clears it.
-func endsAt(h gen.BillingDestructiveHold) *time.Time {
-	if h.ClearedAt != nil || h.Scope == string(ScopeErasure) {
-		return nil
-	}
-	release := h.OpenedAt.Add(TripHold)
-	return &release
 }
 
 func (a *Admissions) counts(ctx context.Context, q *gen.Queries, sc breakerScope, now, hourSince, daySince time.Time) (int64, int64, error) {

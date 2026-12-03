@@ -206,7 +206,7 @@ var merchantCols = map[Family]string{
 	FamBuyers:         "a.merchant_id",
 	FamCardTesting:    "a.merchant_id",
 	FamRebillCycles:   "cy.merchant_id",
-	FamFindings:       "f.merchant_id",
+	FamIncidents:      "f.merchant_id",
 	FamCheckouts:      "o.merchant_id",
 	FamSales:          "o.merchant_id",
 	FamDisputes:       "d.merchant_id",

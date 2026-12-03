@@ -118,7 +118,7 @@ func dispatchStripeWebhook(r *httprequest.Request, signed stripeSigned, accountI
 	if hydrated, herr := hydrateThinStripeEvent(r.Request.Context(), strings.TrimSpace(creds.SecretKey), creds.AccountID, prepared.Body, r.State.StripeClients); herr != nil {
 		if errors.Is(herr, errStripeWebhookAccountMismatch) {
 			r.State.WebhookHealth.Rejected(r.Request.Context())
-			r.APIError(api.NewAPIError(http.StatusBadRequest, api.ErrorTypeInvalidRequest, billing.CodeWebhookAccountMismatch, "Webhook account does not match payload"))
+			r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeWebhookAccountMismatch, "Webhook account does not match payload"))
 			return
 		}
 		r.Log.ErrorContext(r.Request.Context(), "failed to hydrate thin stripe event", logx.Err(herr))
@@ -147,7 +147,7 @@ func dispatchStripeWebhook(r *httprequest.Request, signed stripeSigned, accountI
 		IPAddress:      r.ClientIP(),
 		Signature:      prepared.Signature,
 		SignatureValid: &signatureVerified,
-		ReceivedAt:     time.Now(),
+		ReceivedAt:     time.Now(), //openrails:clock webhook receipt time
 		PspID:          accountID,
 	}
 	if err := r.State.WebhookDispatcher.Process(r.Request.Context(), msg); err != nil {
@@ -427,7 +427,7 @@ func resolveWebhookCustodianAccount(r *httprequest.Request, kind, tenantID strin
 		sig, version := r.Header(basistheory.SignatureHeader), r.Header(basistheory.SignatureVersionHeader)
 		var won []merchants.CustodianIdentity
 		for _, c := range candidates {
-			if basisTheoryVerifier(c.Environment).Verify(ctx, body, sig, version) == nil {
+			if basisTheoryVerifier(r, c.Environment).Verify(ctx, body, sig, version) == nil {
 				won = append(won, c)
 			}
 		}
@@ -570,7 +570,7 @@ func dispatchNMIWebhook(r *httprequest.Request, signed nmiSigned, accountID stri
 		Signature:      prepared.Signature,
 		SigningSecret:  signed.key,
 		SignatureValid: &signatureVerified,
-		ReceivedAt:     time.Now(),
+		ReceivedAt:     time.Now(), //openrails:clock webhook receipt time
 		PspID:          accountID,
 	}
 	if err := r.State.WebhookDispatcher.Process(r.Request.Context(), msg); err != nil {
@@ -728,7 +728,7 @@ func ccbillWebhookMessage(clientIP string, prepared webhookutil.Prepared, accoun
 		Payload:    prepared.Body,
 		IPAddress:  clientIP,
 		Signature:  prepared.Signature,
-		ReceivedAt: time.Now(),
+		ReceivedAt: time.Now(), //openrails:clock webhook receipt time
 	}
 	if accountID != "" {
 		msg.PspID = accountID

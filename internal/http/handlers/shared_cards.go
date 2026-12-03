@@ -69,7 +69,7 @@ func ListSharedCards(r *httprequest.Request) {
 	for _, row := range cut.Items {
 		ids = append(ids, row.CustomerIds[:min(len(row.CustomerIds), billing.MaxSharedCardCustomers)]...)
 	}
-	subs, err := q.ListSharedCardSubscriptions(ctx, gen.ListSharedCardSubscriptionsParams{MerchantID: mid.UUID(), CustomerIds: ids, At: r.Clock.Now()})
+	subs, err := q.ListSharedCardSubscriptions(ctx, gen.ListSharedCardSubscriptionsParams{MerchantID: mid.UUID(), CustomerIds: ids})
 	if err != nil {
 		r.InternalError("list shared card subscriptions", err)
 		return

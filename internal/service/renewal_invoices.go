@@ -12,8 +12,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
@@ -24,8 +27,9 @@ import (
 
 // An engine-owned renewal invoice (origin subscription) is paid by its customer
 // with a saved card: a customer-present collection of the subscription's period, which is
-// the invoice's next attempt. Paying with another card makes it the
-// subscription's; a card whose brand changed is verified first.
+// the invoice's next attempt. Paying with another card makes it what the
+// subscription charges (useForRenewal); a card whose brand changed is
+// verified first.
 
 var (
 	errRenewalSavedCard     = apperr.Invalidf("a renewal is paid with a saved card: payment.payment_method_id").WithParam("payment")
@@ -55,7 +59,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		return payment.InvoiceCharge{}, false, err
 	}
 	user := &payment.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
-	if err := rt.CollectionAttemptService.GuardCardAttempt(ctx, user, true); err != nil {
+	if err := rt.CollectionService.GuardCardAttempt(ctx, user, true); err != nil {
 		return payment.InvoiceCharge{}, false, err
 	}
 	customer := actor.Customer.UUID()
@@ -72,7 +76,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		return payment.InvoiceCharge{}, false, err
 	}
 	if charged == nil || *charged != pay.method {
-		if err := rt.SubscriptionLifecycleService.UpdateEnginePaymentMethod(ctx, sub.ID, customer, &pay.method, rt.RecurringVerifier(sub.MerchantID, intents.OriginUser)); err != nil {
+		if err := s.useForRenewal(ctx, rt, sub, customer, pay); err != nil {
 			return payment.InvoiceCharge{}, false, err
 		}
 	}
@@ -97,9 +101,26 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 	}
 	_ = json.Unmarshal(result.ResultEvidence, &evidence)
 	if evidence.Declined && !replayed {
-		rt.CollectionAttemptService.NoteCardAttempt(ctx, user)
+		rt.CollectionService.NoteCardAttempt(ctx, user)
 	}
 	return payment.InvoiceCharge{Failed: true, Declined: evidence.Declined}, replayed, nil
+}
+
+// useForRenewal makes the card a renewal is paid with what its subscription
+// charges: the customer's default, which the subscription follows, unless the
+// customer keeps theirs or the card cannot become it; else the subscription's
+// own card, which a subscription with its own card always takes.
+func (s *Service) useForRenewal(ctx context.Context, rt *app.Runtime, sub *models.Subscription, customer uuid.UUID, pay invoicePayment) error {
+	verify := rt.RecurringVerifier(sub.MerchantID, intents.OriginUser)
+	if sub.PaymentMethodID == nil && !pay.keepDefault {
+		err := rt.SubscriptionLifecycleService.SetDefaultPaymentMethod(ctx, subscriptions.DefaultPaymentMethodChange{Customer: customer, PaymentMethodID: pay.method, Verify: verify, Swaps: rt.PaymentSourceUpdateIntents, ByPayment: true})
+		// A refused schedule swap leaves another subscription behind; this one moved.
+		if err == nil || errors.Is(err, subscriptions.ErrSubscriptionNotMoved) || errors.Is(err, subscriptions.ErrSubscriptionMoveFailed) {
+			return nil
+		}
+		s.Log.InfoContext(ctx, "the card paying a renewal stays its subscription's own: the default cannot move to it", logx.Err(err), "subscription_id", sub.ID)
+	}
+	return rt.SubscriptionLifecycleService.UpdateEnginePaymentMethod(ctx, sub.ID, customer, &pay.method, verify)
 }
 
 // invoicePayKey is the collection key of one /pay request on a renewal or

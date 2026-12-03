@@ -1,5 +1,4 @@
-// Package controlplane implements OpenRails' AuthKit control plane (issue
-// #224).
+// Package controlplane implements OpenRails' AuthKit control plane.
 //
 // OpenRails owns an AuthKit control plane rather than acting only as an external
 // JWT verifier. In self-hosted / locked-down mode OpenRails mounts only the
@@ -52,7 +51,7 @@ var (
 		return out
 	}()
 
-	// Bounded platform-operator roles (#721) for the cross-merchant directory.
+	// Bounded platform-operator roles for the cross-merchant directory.
 	// The root owner holds root:* and covers both.
 	RootMerchantDirectoryViewer = Roles.Root.Role("merchant-directory-viewer", declared(billing.RootMerchantsRead))
 	RootMerchantDirectoryAdmin  = Roles.Root.Role("merchant-directory-admin",

@@ -13,9 +13,9 @@ import (
 )
 
 const countCheckoutDeclines = `-- name: CountCheckoutDeclines :one
-SELECT count(*) FROM billing.collection_attempts
+SELECT count(*) FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
-  AND status = 'failed' AND deleted_at IS NULL
+  AND status = 'failed_terminal'
 `
 
 type CountCheckoutDeclinesParams struct {
@@ -31,9 +31,8 @@ func (q *Queries) CountCheckoutDeclines(ctx context.Context, arg CountCheckoutDe
 }
 
 const countInvoiceDeclines = `-- name: CountInvoiceDeclines :one
-SELECT count(*) FROM billing.collection_attempts
-WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid AND status = 'failed'
-  AND deleted_at IS NULL
+SELECT count(*) FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid AND status = 'failed_terminal'
 `
 
 type CountInvoiceDeclinesParams struct {
@@ -41,7 +40,7 @@ type CountInvoiceDeclinesParams struct {
 	InvoiceID  uuid.UUID
 }
 
-// Card attempts on an invoice the provider declined.
+// Collections of an invoice that failed.
 func (q *Queries) CountInvoiceDeclines(ctx context.Context, arg CountInvoiceDeclinesParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countInvoiceDeclines, arg.MerchantID, arg.InvoiceID)
 	var count int64

@@ -1,5 +1,6 @@
-// Package renewals voids the renewal invoices a subscription's end leaves
-// open. It imports no module, so the subscription writer can call it.
+// Package renewals keeps a subscription's open renewal invoices with it: void
+// when it ends, on its PSP when it moves. It imports no module, so the
+// subscription writer can call it.
 package renewals
 
 import (
@@ -35,6 +36,20 @@ func VoidEnded(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) e
 			SubjectID: v.ID, Amount: &v.Total, Currency: &v.Currency, OccurredAt: *v.VoidedAt, Data: data, DedupeKey: "invoice.voided:" + v.ID.String()}); err != nil {
 			return fmt.Errorf("renewals: invoice.voided %s: %w", v.ID, err)
 		}
+	}
+	return nil
+}
+
+// Repoint moves a subscription's open engine renewal invoices on the PSP old
+// was on to the one s is on, in the write's transaction. One whose collection
+// is live stays: its attempt finishes where it runs. A moved invoice keeps
+// its last_payment_error: the decline happened on the old PSP.
+func Repoint(ctx context.Context, q *gen.Queries, old, s gen.BillingSubscription) error {
+	if old.PspID == s.PspID {
+		return nil
+	}
+	if err := q.RepointRenewalInvoices(ctx, gen.RepointRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, FromPspID: old.PspID, ToPspID: s.PspID}); err != nil {
+		return fmt.Errorf("renewals: move subscription %s's renewals to PSP %s: %w", s.ID, s.PspID, err)
 	}
 	return nil
 }

@@ -18,13 +18,13 @@ import (
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// ListPaymentAttempts lists the merchant's payment attempts, newest first
-// (#1116).
+// ListPaymentAttempts lists the merchant's payment attempts, newest first.
 //
-//	GET /admin/payment-attempts?kind&owner&outcome&decline_cause&reason&response_code&card_entry&source&observed_via&avs_result&cvv_result&psp_id&customer_id&payment_id&invoice_id&invoice_id&subscription_id&cycle_id&since&until&limit&offset
+//	GET /admin/payment-attempts?kind&owner&outcome&decline_cause&reason&response_code&card_entry&source&observed_via&avs_result&cvv_result&psp_id&customer_id&payment_id&invoice_id&subscription_id&renewal_due_at&since&until&limit&offset
 //
 // A text filter takes one value or a comma-separated list.
 func ListPaymentAttempts(r *httprequest.Request) {
@@ -53,8 +53,8 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		MerchantID: mid, Kinds: filled(query.Kind), Owners: filled(query.Owner), Outcomes: filled(query.Outcome), DeclineCauses: filled(query.DeclineCause), Reasons: filled(query.Reason),
 		ResponseCodes: filled(query.ResponseCode), CardEntries: filled(query.CardEntry), Sources: filled(query.Source), ObservedVias: filled(query.ObservedVia),
 		AvsResults: filled(query.AVSResult), CvvResults: filled(query.CVVResult), PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID),
-		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), CycleID: idOf(query.CycleID),
-		TransactionIds: filled(query.TransactionID), Since: instant(query.Since), Until: instant(query.Until),
+		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), RenewalDueAt: timeutil.Instant(query.RenewalDueAt),
+		TransactionIds: filled(query.TransactionID), Since: timeutil.Instant(query.Since), Until: timeutil.Instant(query.Until),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
@@ -134,43 +134,58 @@ func ListRenewals(r *httprequest.Request) {
 		return
 	}
 	if ids != nil {
-		now := r.Clock.Now()
-		rows, err := r.State.DB.Gen(r.Request.Context()).ListRebillCyclesByIDs(r.Request.Context(), gen.ListRebillCyclesByIDsParams{
-			MerchantID: mid, Ids: uuidutil.Of(ids), Now: now, EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline,
+		// A renewal is named by its subscription and due: read those
+		// subscriptions' renewals at those dues, then keep the named.
+		named := make(map[string]bool, len(ids))
+		subs, dues := make([]uuid.UUID, 0, len(ids)), make([]time.Time, 0, len(ids))
+		for _, id := range ids {
+			named[id.String()] = true
+			subs, dues = append(subs, id.Subscription.UUID()), append(dues, id.DueAt)
+		}
+		rows, err := r.State.DB.Gen(r.Request.Context()).ListRenewals(r.Request.Context(), gen.ListRenewalsParams{
+			MerchantID: mid, SubscriptionIds: subs, Dues: dues, Now: r.Clock.Now(), EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline,
+			RowLimit: billing.MaxBatchItems * billing.MaxBatchItems,
 		})
 		if err != nil {
 			r.InternalError("renewals could not be listed", err)
 			return
 		}
-		r.SuccessJSON(pagination.Map(billing.ListPage[gen.ListRebillCyclesByIDsRow]{Items: rows}, func(c gen.ListRebillCyclesByIDsRow) billing.Renewal {
-			return rebillCycleToAPI(gen.ListRebillCyclesRow(c))
-		}))
+		page := billing.ListPage[billing.Renewal]{Items: []billing.Renewal{}}
+		for _, row := range rows {
+			if renewal := renewalToAPI(row); named[renewal.ID.String()] {
+				page.Items = append(page.Items, renewal)
+			}
+		}
+		r.SuccessJSON(page)
 		return
 	}
 	outcomes := filled(query.Outcome)
 	for _, o := range outcomes {
-		if o != "collected" && o != "unobserved" && o != "lost" && o != "open" {
-			r.APIError(api.Coded(billing.CodeInvalidQuery, `outcome must be "collected", "unobserved", "lost" or "open"`).WithParam("outcome"))
+		if o != "collected" && o != "lost" && o != "open" {
+			r.APIError(api.Coded(billing.CodeInvalidQuery, `outcome must be "collected", "lost" or "open"`).WithParam("outcome"))
 			return
 		}
 	}
 	now := r.Clock.Now()
-	params := gen.ListRebillCyclesParams{
+	params := gen.ListRenewalsParams{
 		MerchantID: mid, Now: now, EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline, Owners: filled(query.Owner), FirstOutcomes: filled(query.FirstOutcome), MissReasons: filled(query.MissReason), Outcomes: outcomes,
-		PspID: idOf(query.PSPID), SubscriptionID: idOf(query.SubscriptionID), DueSince: instant(query.DueSince), DueUntil: instant(query.DueUntil),
+		PspID: idOf(query.PSPID), DueSince: timeutil.Instant(query.DueSince), DueUntil: timeutil.Instant(query.DueUntil),
+	}
+	if !query.SubscriptionID.IsZero() {
+		params.SubscriptionIds = []uuid.UUID{query.SubscriptionID.UUID()}
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
 		return
 	}
 	params.RowLimit = pagination.Fetch(limit)
-	rows, err := r.State.DB.Gen(r.Request.Context()).ListRebillCycles(r.Request.Context(), params)
+	rows, err := r.State.DB.Gen(r.Request.Context()).ListRenewals(r.Request.Context(), params)
 	if err != nil {
 		r.InternalError("renewals could not be listed", err)
 		return
 	}
-	page := pagination.Cut(rows, limit, func(c gen.ListRebillCyclesRow) any { return pagination.TimeID{At: c.DueAt, ID: c.ID} })
-	r.SuccessJSON(pagination.Map(page, func(c gen.ListRebillCyclesRow) billing.Renewal { return rebillCycleToAPI(c) }))
+	page := pagination.Cut(rows, limit, func(c gen.ListRenewalsRow) any { return pagination.TimeID{At: c.DueAt, ID: c.SubscriptionID} })
+	r.SuccessJSON(pagination.Map(page, renewalToAPI))
 }
 
 // GetRenewal reads one renewal with its attempts, oldest first.
@@ -189,8 +204,9 @@ func GetRenewal(r *httprequest.Request) {
 	ctx := r.Request.Context()
 	q := r.State.DB.Gen(ctx)
 	now := r.Clock.Now()
-	rows, err := q.ListRebillCyclesByIDs(ctx, gen.ListRebillCyclesByIDsParams{
-		MerchantID: mid, Ids: []uuid.UUID{id.UUID()}, Now: now, EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline,
+	rows, err := q.ListRenewals(ctx, gen.ListRenewalsParams{
+		MerchantID: mid, SubscriptionIds: []uuid.UUID{id.Subscription.UUID()}, Dues: []time.Time{id.DueAt}, Now: now,
+		EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline, RowLimit: 1,
 	})
 	if err != nil {
 		r.InternalError("renewal could not be read", err)
@@ -200,12 +216,12 @@ func GetRenewal(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeResourceNotFound, "renewal not found")
 		return
 	}
-	attempts, err := q.ListCycleAttempts(ctx, gen.ListCycleAttemptsParams{MerchantID: mid, CycleID: id.UUID()})
+	attempts, err := q.ListRenewalAttempts(ctx, gen.ListRenewalAttemptsParams{MerchantID: mid, SubscriptionID: rows[0].SubscriptionID, DueAt: rows[0].DueAt})
 	if err != nil {
 		r.InternalError("renewal attempts could not be read", err)
 		return
 	}
-	out := rebillCycleToAPI(gen.ListRebillCyclesRow(rows[0]))
+	out := renewalToAPI(rows[0])
 	out.Attempts = make([]billing.PaymentAttempt, 0, len(attempts))
 	for _, a := range attempts {
 		out.Attempts = append(out.Attempts, paymentAttemptToAPI(a))
@@ -241,10 +257,7 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 		id := billing.InvoiceID(*a.InvoiceID)
 		out.InvoiceID = &id
 	}
-	if a.CycleID != nil {
-		id := billing.RenewalID(*a.CycleID)
-		out.CycleID = &id
-	}
+	out.RenewalDueAt = a.RenewalDueAt
 	if a.SubscriptionID != nil {
 		id := billing.SubscriptionID(*a.SubscriptionID)
 		out.SubscriptionID = &id
@@ -265,9 +278,9 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 	return out
 }
 
-func rebillCycleToAPI(c gen.ListRebillCyclesRow) billing.Renewal {
+func renewalToAPI(c gen.ListRenewalsRow) billing.Renewal {
 	out := billing.Renewal{
-		ID: billing.RenewalID(c.ID), SubscriptionID: billing.SubscriptionID(c.SubscriptionID),
+		ID: billing.NewRenewalID(billing.SubscriptionID(c.SubscriptionID), c.DueAt), SubscriptionID: billing.SubscriptionID(c.SubscriptionID),
 		CustomerID: billing.CustomerID(c.CustomerID), PSPID: billing.PSPID(c.PspID), Rail: billing.Rail(c.Rail), Owner: c.Owner, DueAt: c.DueAt, Amount: c.Amount,
 		Currency: catalog.Currency(c.Currency), FirstOutcome: c.FirstOutcome, MissedAt: c.MissedAt, MissReason: normalize.FromPtr(c.MissReason),
 		CollectedAt: c.WonAt, RecoveredBy: c.RecoveredBy, ClosesAt: c.ClosedAt, Outcome: c.Outcome,

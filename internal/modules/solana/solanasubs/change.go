@@ -98,3 +98,34 @@ func PendingChanges(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) ([]
 		}
 	}
 }
+
+// ErrChangeRefused: a plan change cannot be prepared now: the subscription's
+// renewal pull is due or signed and unresolved, or another change is pending.
+// Only one of them takes money for a period; the change is tried again once
+// it settles.
+var ErrChangeRefused = errors.New("solana: the subscription's renewal or another plan change is in progress; try again once it settles")
+
+// ChangeAdmissible refuses a plan change while the subscription's renewal
+// pull is due by now or signed and unresolved, or another change is pending.
+// The caller holds the subscription's lock.
+func ChangeAdmissible(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, now time.Time) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	live, err := d.Gen(ctx).SolanaPullLive(ctx, gen.SolanaPullLiveParams{MerchantID: mid.UUID(), SubscriptionID: subscriptionID, Now: now})
+	if err != nil {
+		return err
+	}
+	if live {
+		return fmt.Errorf("%w: its renewal pull is due or unresolved", ErrChangeRefused)
+	}
+	pending, err := PendingChanges(ctx, d, subscriptionID)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("%w: another plan change awaits its chain outcome", ErrChangeRefused)
+	}
+	return nil
+}

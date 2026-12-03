@@ -5,8 +5,7 @@ import (
 )
 
 // Ready is the standalone /readyz check: Postgres, the merchants service and
-// River (the host's fleet bound to RiverJobs, or OpenRails' own running since
-// Start). Optional providers never fail it; see
+// OpenRails' own River, running since Start. Optional providers never fail it; see
 // Probes.
 func (e *Engine) Ready(ctx context.Context) error {
 	_, err := e.App.Runtime.Ready(ctx)
@@ -27,5 +26,6 @@ func (e *Engine) Probes() []Probe {
 		Probe{Name: "openrails_psp_posture", Check: func(context.Context) error { return rt.PostureState() }},
 		Probe{Name: "openrails_configuration", Check: func(context.Context) error { return rt.RefusalState() }},
 		Probe{Name: "openrails_solana_crankers", Check: rt.SolanaCrankersCheck},
-		Probe{Name: "openrails_job_progress", Check: rt.JobProgress})
+		Probe{Name: "openrails_job_progress", Check: rt.JobProgress},
+		Probe{Name: "openrails_replicas", Check: rt.ReplicaSetCheck})
 }

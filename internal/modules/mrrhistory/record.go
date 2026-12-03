@@ -195,7 +195,7 @@ func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, a
 	}
 	t := termsAt(versions[s.ID], p.ID, truncate(at))
 	l := level{currency: TermsCurrency(p, t), product: s.ProductID, price: *s.PriceID}
-	if adds(s, p) {
+	if adds(s) {
 		l.mrr = TermsMRR(s, p, t)
 	}
 	return l, true, nil
@@ -207,21 +207,17 @@ func endAhead(s *gen.BillingSubscription, at time.Time) bool {
 	return s.EndedAt != nil && s.EndedAt.After(at) && (s.CancelType == nil || *s.CancelType != "upgrade")
 }
 
-// adds reports a subscription adding MRR while live: started, not pruned,
-// in a status that bills (canceled, its end ahead, included), and past a
-// trial. A price with a trial phase counts from the first renewal; only one
-// known to be in its first period (or before any) is in its trial.
-func adds(s *gen.BillingSubscription, p *gen.BillingPrice) bool {
+// adds reports a subscription adding MRR while live: started, not pruned and
+// in a status that bills (canceled, its end ahead, included).
+func adds(s *gen.BillingSubscription) bool {
 	if s.DeletedAt != nil || s.StartedAt == nil {
 		return false
 	}
 	switch s.Status {
 	case "active", "past_due", "awaiting_method", "unverified", "canceled":
-	default:
-		return false
+		return true
 	}
-	return p.TrialDurationHours == nil ||
-		!(s.CurrentPeriodStartsAt == nil && s.CurrentPeriodEndsAt == nil || s.CurrentPeriodStartsAt != nil && !s.CurrentPeriodStartsAt.After(*s.StartedAt))
+	return false
 }
 
 // causeOf is why a write moved a subscription's level.
@@ -464,13 +460,13 @@ func termsAt(vs []version, price uuid.UUID, at time.Time) *Terms {
 // loadVersions reads every version of the named subscriptions' provider
 // terms, in the order they govern.
 func loadVersions(ctx context.Context, q *gen.Queries, merchant uuid.UUID, ids []uuid.UUID) (map[uuid.UUID][]version, error) {
-	rows, err := q.ListProviderTermVersions(ctx, gen.ListProviderTermVersionsParams{MerchantID: merchant, SubscriptionIds: sortedUnique(ids)})
+	rows, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: merchant, SubscriptionIds: sortedUnique(ids)})
 	if err != nil {
 		return nil, fmt.Errorf("mrr: read provider terms: %w", err)
 	}
 	out := map[uuid.UUID][]version{}
 	for _, v := range rows {
-		out[v.SubscriptionID] = append(out[v.SubscriptionID], version{from: v.FirstDueAt, price: v.PriceID,
+		out[v.SubscriptionID] = append(out[v.SubscriptionID], version{from: v.FromDueAt, price: v.PriceID,
 			terms: termsOf(v.Amount, v.Currency, v.CadenceMonths, v.CadenceHours)})
 	}
 	return out, nil

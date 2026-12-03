@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -26,7 +25,7 @@ import (
 // Params contains the accepted payment's immutable benefit and
 // cash funding. Expiry is frozen by the purchase, never recomputed on replay.
 type Params struct {
-	CustomerID identity.CustomerID
+	CustomerID billing.CustomerID
 	PaymentID  uuid.UUID
 	ProductID  uuid.UUID
 	// InvoiceLineID is the accepted invoice line that funded the credit.
@@ -149,7 +148,7 @@ type Service struct {
 func New(d *db.DB, clocks ...clockwork.Clock) *Service {
 	return &Service{db: d, clock: timeutil.FirstClock(clocks...)}
 }
-func (s *Service) now() time.Time { return s.clock.Now().UTC() }
+func (s *Service) now() time.Time { return s.clock.Now() }
 func intValue(p *int64) int64 {
 	if p == nil {
 		return 0
@@ -175,7 +174,7 @@ func (s *Service) lockBalance(ctx context.Context, q *gen.Queries, mid, customer
 	if err != nil || !found {
 		return 0, 0, err
 	}
-	unposted, err := balance.ReadUnposted(ctx, q, mid, customer, currency, s.now(), nil)
+	unposted, err := balance.ReadUnposted(ctx, q, balance.Ledger(q), mid, customer, currency, s.now(), nil)
 	if err != nil {
 		return 0, 0, err
 	}

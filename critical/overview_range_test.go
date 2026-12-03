@@ -51,7 +51,7 @@ func dayOf(at time.Time) string { return at.UTC().Truncate(24 * time.Hour).Forma
 // read.
 func voluntaryCancelsByDay(t *testing.T) {
 	day := 24 * time.Hour
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-22 * day) })
+	a, p := newPaymentWorld(t)
 	plan := mrrPlan(t, a.alpha, "cancels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 	alice := buyCard(t, a, p, a.aliceToken, plan, "cancels-alice", "4242")
@@ -60,18 +60,18 @@ func voluntaryCancelsByDay(t *testing.T) {
 	a.clock.Advance(2 * day)
 	customerCancel(t, a, alice.ID)
 	aliceDay := a.clock.Now()
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+bob.ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+bob.ID.String()+"/cancel", a.bobToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	a.clock.Advance(time.Hour)
-	_, err := a.alpha.ResumeSubscription(t.Context(), bob.ID)
+	_, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", bob.ID)
 	require.NoError(t, err)
 	a.clock.Advance(12 * day)
-	_, err = a.alpha.CancelSubscription(t.Context(), carol.ID, billing.CancelSubscriptionParams{Reason: "The merchant ends it"})
+	_, err = a.alpha.Subscriptions().Cancel(t.Context(), carol.ID, billing.CancelSubscriptionParams{Reason: "The merchant ends it"})
 	require.NoError(t, err)
 	carolDay := a.clock.Now()
 	a.clock.Advance(8*day - 2*time.Hour)
 
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	tile := widget(t, board.Widgets, "kpi-voluntary-churn")
 	require.NotNil(t, tile.Chart, "the tile draws its cancellations each day")
@@ -95,7 +95,7 @@ func voluntaryCancelsByDay(t *testing.T) {
 	}
 	res := c.post(t, book)
 	require.Len(t, res.Imported, 2, "%v", res.Reasons)
-	board, err = c.a.alpha.GetDashboard(t.Context())
+	board, err = invoke[*billing.Dashboard](t.Context(), c.a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	tile = widget(t, board.Widgets, "kpi-voluntary-churn")
 	// Until NMI is read, the book's PSP is known through no instant: each
@@ -137,7 +137,7 @@ func failedPaymentEndsByDay(t *testing.T) {
 	require.Len(t, res.Imported, 3, "%v", res.Reasons)
 	readNMI(t, c)
 
-	board, err := c.a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), c.a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	tile := widget(t, board.Widgets, "kpi-involuntary-churn")
 	require.NotNil(t, tile.Chart, "the tile draws its failed-payment ends each day")
@@ -155,7 +155,7 @@ var forecastMeasures = []string{"expected_renewal_revenue", "renewals_due", "sch
 // window before holds nothing.
 func compared(t *testing.T, client *openrails.Client, q billing.QueryMetricsParams) (now, before map[string]any) {
 	t.Helper()
-	result, err := client.QueryMetrics(t.Context(), q)
+	result, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", q)
 	require.NoError(t, err, "%+v", q)
 	require.Len(t, result.Rows, 1, "%+v", q)
 	require.LessOrEqual(t, len(result.CompareRows), 1, "%+v", q)
@@ -190,12 +190,12 @@ func widget(t *testing.T, widgets []billing.DashboardWidget, id string) billing.
 // change; and Members draws who joined and who came back each day.
 func rangeTiles(t *testing.T) {
 	day := 24 * time.Hour
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-50*day + 2*time.Hour) })
+	a, p := newPaymentWorld(t)
 	monthly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	plan, other := mrrPlan(t, a.alpha, "range-monthly", monthly), mrrPlan(t, a.alpha, "range-other", monthly)
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 	carol := buyCard(t, a, p, carolToken, plan, "range-carol", "4444")
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+carol.ID.String()+"/cancel", carolToken, map[string]any{"reason": "stops renewing"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+carol.ID.String()+"/cancel", carolToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	a.clock.Advance(30*day + time.Hour)
 	alice := buyCard(t, a, p, a.aliceToken, plan, "range-alice", "4242")
@@ -205,7 +205,7 @@ func rangeTiles(t *testing.T) {
 	bob := buyCard(t, a, p, a.bobToken, plan, "range-bob", "4343")
 	a.clock.Advance(3*day - 3*time.Hour)
 
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	titles := map[string]string{"kpi-mrr": "MRR", "kpi-members": "Members", "kpi-new-customers": "New customers", "kpi-reactivated-customers": "Reactivated customers",
 		"kpi-voluntary-churn": "Voluntary churn", "kpi-involuntary-churn": "Involuntary churn", "kpi-nrr": "Net revenue retention", "kpi-at-risk": "At-risk MRR",

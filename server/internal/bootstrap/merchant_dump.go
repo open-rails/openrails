@@ -17,7 +17,7 @@ import (
 
 // DumpMerchantConfig reads a merchant's configuration from Vault, through
 // directory, and returns it in the push-merchant-config YAML shape.
-// Credentials (PSP and custodian secrets, the SCIM token, alert webhook URLs)
+// Credentials (PSP and custodian secrets, alert webhook URLs)
 // are never exported, so alert webhooks are omitted; a redacted dump
 // re-applies without a placeholder standing in for a real value. With a
 // manifest as the configuration, the manifest is the dump.

@@ -23,8 +23,7 @@ import (
 // Options is what the handler mounts beside the public and webhook routes.
 type Options struct {
 	// Groups are the staff groups that are on and, with Programmatic, the
-	// programmatic routes (/v1/app) and SCIM, unless the runtime reads the
-	// host's directory.
+	// programmatic routes (/v1/app).
 	Groups         config.RouteGroups
 	ProviderRoutes *routesurface.ProviderRoutes
 	// Capabilities is what GET /v1/config reports; nil derives it.
@@ -72,7 +71,7 @@ func (s *Assembler) NewRoutes(opts Options) *router.Table {
 		capabilities = *opts.Capabilities
 	}
 	// browserTier tracks the configuration and purchase patterns mounted
-	// below (#765): the ONLY routes on this combined handler that belong to
+	// below: the ONLY routes on this combined handler that belong to
 	// the permissive-CORS browser tier.
 	browserRoutes := make(map[string]bool)
 	recordBrowser := func(pattern string) { browserRoutes[pattern] = true }
@@ -132,7 +131,7 @@ func (s *Assembler) chain(entry router.Entry, limiter middleware.HTTPMiddleware)
 		middleware.WithRoutePath(entry.Path),
 		middleware.RecoverHTTP(s.Log),
 		middleware.SecurityHeadersHTTP(),
-		// #765: static permissive CORS on exactly the purchase patterns
+		// Static permissive CORS on exactly the purchase patterns
 		// registered into browserTier above — `*` from any origin, no
 		// credentials, nothing on merchant-admin/catalog/psps/
 		// merchant-API/webhooks.

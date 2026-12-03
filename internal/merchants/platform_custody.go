@@ -151,8 +151,8 @@ func (s *Service) platformIdentityRefusal(ctx context.Context, q *gen.Queries, i
 	if err != nil {
 		return err
 	}
-	if row.Kind != models.CustodianPlatform || row.Environment != class || row.AccountID != config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
-		return fmt.Errorf("the merchant's hosted-vault identity is %s (%s); its cards stay in that vault: %w", row.AccountID, row.Environment, ErrPlatformVaultUnavailable)
+	if row.Kind != models.CustodianPlatform || models.DerefStr(row.Environment) != class || models.DerefStr(row.AccountID) != config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
+		return fmt.Errorf("the merchant's hosted-vault identity is %s (%s); its cards stay in that vault: %w", models.DerefStr(row.AccountID), models.DerefStr(row.Environment), ErrPlatformVaultUnavailable)
 	}
 	return nil
 }
@@ -186,7 +186,7 @@ func (s *Service) syncPlatformCustody(ctx context.Context, q *gen.Queries, id bi
 	case err != nil:
 		return err
 	default:
-		class = row.Environment
+		class = models.DerefStr(row.Environment)
 	}
 	identity := config.PlatformCustodianAccountID(s.platformVault, id.UUID())
 	for _, key := range slices.Sorted(maps.Keys(served)) {
@@ -194,8 +194,8 @@ func (s *Service) syncPlatformCustody(ctx context.Context, q *gen.Queries, id bi
 		if c := config.EnvironmentClass(p.Rail, p.Environment); c != class {
 			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the merchant's hosted vault holds %s cards; this PSP is %s: %s", class, c, ErrPlatformVaultMixedClass.Message))
 			delete(served, key)
-		} else if err == nil && (row.Kind != models.CustodianPlatform || row.AccountID != identity) {
-			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the merchant's hosted-vault identity is %s; its cards stay in that vault", row.AccountID))
+		} else if err == nil && (row.Kind != models.CustodianPlatform || models.DerefStr(row.AccountID) != identity) {
+			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the merchant's hosted-vault identity is %s; its cards stay in that vault", models.DerefStr(row.AccountID)))
 			delete(served, key)
 		}
 	}

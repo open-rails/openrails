@@ -39,7 +39,16 @@ type CardCapture struct {
 	AcceptedTokenHash  string    `json:"accepted_token_hash,omitempty"`
 }
 
-func DecodeCardCapture(raw []byte, merchantID, sessionCustomerID, pspID uuid.UUID, status CollectionAttemptStatus, expiry *time.Time) (CardCapture, error) {
+// CardCaptureStatus is where a custodian's card capture stands.
+type CardCaptureStatus string
+
+const (
+	CardCaptureRequiresAction CardCaptureStatus = "requires_action"
+	CardCaptureSucceeded      CardCaptureStatus = "succeeded"
+	CardCaptureExpired        CardCaptureStatus = "expired"
+)
+
+func DecodeCardCapture(raw []byte, merchantID, sessionCustomerID, pspID uuid.UUID, status CardCaptureStatus, expiry *time.Time) (CardCapture, error) {
 	var capture CardCapture
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -61,20 +70,16 @@ func DecodeCardCapture(raw []byte, merchantID, sessionCustomerID, pspID uuid.UUI
 		return capture, ErrCardCaptureBinding
 	}
 	switch status {
-	case CollectionAttemptStatusCreated:
-		if capture.VendorSessionID != "" || capture.SecretCiphertext != "" || capture.PaymentMethodID != uuid.Nil {
-			return capture, ErrCardCaptureBinding
-		}
-	case CollectionAttemptStatusRequiresAction:
+	case CardCaptureRequiresAction:
 		if capture.VendorSessionID == "" || capture.SecretCiphertext == "" || capture.PaymentMethodID != uuid.Nil {
 			return capture, ErrCardCaptureBinding
 		}
-	case CollectionAttemptStatusSucceeded:
+	case CardCaptureSucceeded:
 		decoded, err := hex.DecodeString(capture.AcceptedTokenHash)
 		if capture.SecretCiphertext != "" || capture.VendorSessionID == "" || capture.PaymentMethodID == uuid.Nil || capture.VendorMethodID == "" || err != nil || len(decoded) != 32 {
 			return capture, ErrCardCaptureBinding
 		}
-	case CollectionAttemptStatusExpired, CollectionAttemptStatusCanceled, CollectionAttemptStatusFailed:
+	case CardCaptureExpired:
 		if capture.SecretCiphertext != "" || capture.PaymentMethodID != uuid.Nil {
 			return capture, ErrCardCaptureBinding
 		}

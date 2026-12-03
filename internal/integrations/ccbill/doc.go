@@ -22,7 +22,13 @@
 // webhook timestamps and subscription-management dates are read as UTC
 // (ParseTime); a date-only field (a REBILL or EXPIRE row's timestamp, a
 // rebill, renewal or expiry date) is a day, and a paid-through date runs to
-// its end (DayEnd). DataLink's startTime and endTime are sent in MST.
+// its end (DayEnd). DataLink's startTime and endTime are sent in MST. A
+// renewal callback's cycle runs from its renewalDate to its nextRenewalDate;
+// without a renewalDate the charge's UTC day may be a day either side of
+// CCBill's own, so a cycle a day off its price's is that price's, due a
+// cycle before the next date but never after the charge's UTC day. Its next
+// date moved a cycle on re-anchors the accepted terms; a cycle of another
+// length raises life.schedule.off_cadence (observed.checkCadence).
 //
 // Sales: a price links a FlexForm (flex_id, recurring_billing_option_id)
 // whose pricing must equal the catalog's; renewals are checked within 2%. A
@@ -48,7 +54,8 @@
 // answering 1, only stops rebilling and keeps the paid period, through
 // CCBill's expire date when that is later; an EXPIRE row ends it.
 // Subscription ids match with leading zeros ignored; the first CCBill read
-// rewrites the stored id to CCBill's spelling.
+// rewrites the stored id to CCBill's spelling. Transaction ids are kept as
+// numbers (TransactionID): callbacks pad them with a zero, DataLink does not.
 //
 // Refunds are not automated (ErrRefundUnsupported, 400 refund_unsupported):
 // refundTransaction also cancels and takes no transaction id, and neither its

@@ -1,8 +1,9 @@
 package operator
 
 // A hosted product's merchant creation cost gate, from OpenRails' own state:
-// a verified email always and, past a free allowance of owned merchants, a
-// vaulted payment method on file (no charge).
+// past a free allowance of owned merchants, a vaulted payment method on file
+// (no charge). The control plane checks the verified email before it and
+// any lock, and holds the creator's lock across it and the creation.
 
 import (
 	"context"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/authkit/iam"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -53,13 +53,6 @@ func MerchantCreationAdmission(logger *slog.Logger, controlPlane func() *control
 			return errors.New("control plane unavailable")
 		}
 		ownerUserID = strings.TrimSpace(ownerUserID)
-		u, err := cp.Core().User(ctx, iam.UserByID(ownerUserID))
-		if err != nil {
-			return fmt.Errorf("resolve creating user: %w", err)
-		}
-		if !u.EmailVerified {
-			return billing.ErrMerchantCreationEmailUnverified
-		}
 		ownedGroups, err := cp.OwnedMerchantGroups(ctx, ownerUserID)
 		if err != nil {
 			return fmt.Errorf("list user's merchant memberships: %w", err)

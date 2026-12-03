@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/open-rails/authkit/iam"
-	riverhelpers "github.com/open-rails/helpers/river"
 )
 
 // IntentionalRouteGroups are the AuthKit route groups OpenRails exposes when
@@ -109,6 +108,3 @@ func (c *ControlPlane) AuthHandler() http.Handler {
 	}
 	return c.client.Handler()
 }
-
-// RiverJobs contributes AuthKit's jobs to OpenRails' River fleet.
-func (c *ControlPlane) RiverJobs() riverhelpers.Contribution { return c.client.RiverJobs() }

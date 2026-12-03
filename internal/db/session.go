@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,7 +18,7 @@ func (d *DB) SessionConfig() *pgxpool.Config {
 	if d == nil || d.direct == nil {
 		return nil
 	}
-	return d.direct.Copy()
+	return pgsession.InUTC(d.direct.Copy())
 }
 
 // ConnectSession dials a dedicated connection for a session-scoped operation
@@ -35,9 +36,9 @@ func (d *DB) ConnectSession(ctx context.Context) (*pgx.Conn, error) {
 // when the pool is a transaction pooler, else the pool's.
 func (d *DB) SessionDialConfig() *pgxpool.Config {
 	if d.direct != nil {
-		return d.direct.Copy()
+		return pgsession.InUTC(d.direct.Copy())
 	}
-	return d.pool.Config()
+	return pgsession.InUTC(d.pool.Config())
 }
 
 // MigrationPool supplies direct sessions to the migrator without changing
@@ -46,7 +47,7 @@ func (d *DB) MigrationPool(ctx context.Context) (*pgxpool.Pool, func(), error) {
 	if d.direct == nil {
 		return d.pool, func() {}, nil
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, d.direct.Copy())
+	pool, err := pgxpool.NewWithConfig(ctx, pgsession.InUTC(d.direct.Copy())) //openrails:connection the migrator's direct sessions, from the host's settings
 	if err != nil {
 		return nil, nil, err
 	}
@@ -55,4 +56,24 @@ func (d *DB) MigrationPool(ctx context.Context) (*pgxpool.Pool, func(), error) {
 		return nil, nil, fmt.Errorf("direct Postgres session database: %w", err)
 	}
 	return pool, pool.Close, nil
+}
+
+// WarnUnlessUTC warns when the pool's sessions are not in UTC. OpenRails' SQL
+// computes its days in UTC whatever the zone, so billing runs on; the zone is
+// a host's misconfiguration to fix. A zone at a zero offset in January and
+// July (UTC, Etc/UTC, GMT) is UTC.
+func (d *DB) WarnUnlessUTC(ctx context.Context, log *slog.Logger) {
+	if d == nil || d.pool == nil {
+		return
+	}
+	var zone string
+	var utc bool
+	err := d.pool.QueryRow(ctx, `SELECT current_setting('TimeZone'),
+		extract(timezone FROM timestamptz '2026-01-15 12:00Z') = 0 AND extract(timezone FROM timestamptz '2026-07-15 12:00Z') = 0`).Scan(&zone, &utc)
+	switch {
+	case err != nil:
+		log.WarnContext(ctx, "could not read the database pool's time zone; OpenRails expects UTC", "error", err)
+	case !utc:
+		log.WarnContext(ctx, "the database pool's sessions are not in UTC: set timezone=UTC in its connection string or as the database's default", "time_zone", zone)
+	}
 }

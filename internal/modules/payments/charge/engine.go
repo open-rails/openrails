@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
@@ -18,20 +19,21 @@ func ValidateEngineInstrument(rail string, instrument FrozenInstrument, binding 
 	if strings.TrimSpace(instrument.RailMethodRef) == "" {
 		return errors.New("engine collection requires an exact saved method")
 	}
-	if !models.BasisTheoryCustody(instrument.Custodian) && strings.TrimSpace(instrument.RailCustomerRef) == "" {
+	protocol := custodians.ProtocolOf(instrument.Custodian)
+	if protocol != custodians.ProtocolBasisTheory && strings.TrimSpace(instrument.RailCustomerRef) == "" {
 		return errors.New("engine collection requires an exact saved customer")
 	}
-	switch instrument.Custodian {
-	case models.CustodianPSP:
-		if binding != nil || (rail != string(models.RailNMI) && rail != string(models.RailStripe)) {
+	switch protocol {
+	case custodians.ProtocolPSP:
+		if binding != nil || instrument.Custodian != rail || (rail != string(models.RailNMI) && rail != string(models.RailStripe)) {
 			return errors.New("engine collection has an unsupported provider instrument")
 		}
-	case models.CustodianHyperSwitch:
+	case custodians.ProtocolHyperSwitch:
 		if rail != string(models.RailNMI) || binding == nil {
 			return errors.New("engine collection requires its accepted HyperSwitch binding")
 		}
 		return binding.Validate()
-	case models.CustodianPlatform, models.CustodianBasisTheory:
+	case custodians.ProtocolBasisTheory:
 		if rail != string(models.RailNMI) || binding != nil || instrument.RailCustomerRef != "" {
 			return errors.New("platform engine collection requires an NMI proxy token")
 		}

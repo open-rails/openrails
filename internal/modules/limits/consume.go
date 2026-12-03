@@ -12,25 +12,28 @@ import (
 )
 
 // Consumed is what an exact consumption decided: the customer's lines on
-// the meter after it, or as they refused it, and the refusal.
+// its meters after it, or as they refused it, and the refusal.
 type Consumed struct {
 	Lines   []billing.CustomerLimit
 	Refusal *billing.Refusal
 }
 
-// Consume takes units of a named meter from the customer's lines exactly.
-// The caller holds the customer's lock, which every consumption, capture and
-// reset of it takes, and reads Exact: each window's standing is whole (its
-// consumptions, settled and delivering usage, and live gates' reports). A
-// customer holding no line on the meter is refused allowance_not_granted, a
-// line the units do not fit limit_reached; otherwise every limit counting
-// the meter records a row of the consumption id under idempotencyKey.
-func (c Customer) Consume(ctx context.Context, defs []Definition, meter string, units int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
+// Consume takes units[meter] of each named meter from the customer's lines
+// exactly, all or none. The caller holds the customer's lock, which every
+// consumption, capture and reset of it takes, and reads Exact: each window's
+// standing is whole (its consumptions, settled and delivering usage, and
+// live gates' reports). A customer holding no line on the meters is refused
+// allowance_not_granted, a line its meter's units do not fit limit_reached;
+// otherwise every limit counting a meter records a row of the consumption id
+// under idempotencyKey.
+func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
 	var counting []Definition
+	meterOf := map[string]string{}
 	for _, def := range defs {
-		if !def.Restriction() && def.Meter == meter {
+		if !def.Restriction() && units[def.Meter] > 0 {
 			counting = append(counting, def)
+			meterOf[def.Key] = def.Meter
 		}
 	}
 	lines, err := c.Lines(ctx, counting)
@@ -48,7 +51,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, meter string, 
 	for i, line := range lines {
 		claim := claims[line.Limit]
 		awp := claim.Overrun == catalog.OverrunAdmitWhilePositive
-		if awp && line.Remaining > 0 || !awp && line.Remaining >= units {
+		if awp && line.Remaining > 0 || !awp && line.Remaining >= units[meterOf[line.Limit]] {
 			continue
 		}
 		s := Standing{Capacity: line.Capacity, Settled: line.Used, Held: line.Held}
@@ -78,7 +81,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, meter string, 
 		}
 		w = Bucketed(def.Reset, w, c.Now)
 		if err := c.Q.InsertConsumption(ctx, gen.InsertConsumptionParams{MerchantID: c.MerchantID, ID: id, LimitKey: def.Key, CustomerID: c.CustomerID,
-			MeterKey: meter, Units: units, IdempotencyKey: idempotencyKey, WindowStartsAt: w.StartsAt, WindowEndsAt: CountsUntil(def.Reset, w),
+			MeterKey: def.Meter, Units: units[def.Meter], IdempotencyKey: idempotencyKey, WindowStartsAt: w.StartsAt, WindowEndsAt: CountsUntil(def.Reset, w),
 			CreatedAt: c.Now}); err != nil {
 			return Consumed{}, err
 		}

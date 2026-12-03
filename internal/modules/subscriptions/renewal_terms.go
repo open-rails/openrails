@@ -2,6 +2,7 @@ package subscriptions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -20,8 +23,9 @@ import (
 
 // RenewalTerms is the accepted local effect of one recurring charge. It is
 // internal persisted intent data, not a caller-supplied catalog override.
-// Preparation reads catalog and scheduled changes before admission; settlement
-// consumes these facts without reinterpreting a subsequently edited catalog.
+// Preparation reads the subscription, its price version and its pending
+// change before admission; settlement consumes these facts without
+// reinterpreting a subsequently edited catalog.
 type RenewalTerms struct {
 	Rail                  models.Rail                 `json:"rail,omitempty"`
 	ProviderAccessDefault bool                        `json:"provider_access_default,omitempty"`
@@ -45,8 +49,9 @@ type RenewalTerms struct {
 	RecurringIntervalMonths *int       `json:"recurring_interval_months,omitempty"`
 	CalendarAnchor          *time.Time `json:"calendar_anchor,omitempty"`
 	CalendarAccessDefault   bool       `json:"calendar_access_default,omitempty"`
-	// ScheduledChangeID is the scheduled change this renewal applies.
-	ScheduledChangeID *uuid.UUID `json:"scheduled_change_id,omitempty"`
+	// ScheduledChangeAt names the pending change this renewal applies: when
+	// it was scheduled.
+	ScheduledChangeAt *time.Time `json:"scheduled_change_at,omitempty"`
 	// PriceMigrationID is the price migration whose move this renewal makes.
 	PriceMigrationID *uuid.UUID `json:"price_migration_id,omitempty"`
 }
@@ -104,84 +109,45 @@ func (t RenewalTerms) Validate() error {
 	} else if _, err := moneyutil.NativeToRailMinorExact(t.Currency, t.Amount); err != nil {
 		return fmt.Errorf("renewal amount: %w", err)
 	}
-	if t.ScheduledChangeID != nil && *t.ScheduledChangeID == uuid.Nil || t.PriceMigrationID != nil && *t.PriceMigrationID == uuid.Nil {
-		return errors.New("renewal names an empty scheduled change or price migration")
+	if t.PriceMigrationID != nil && *t.PriceMigrationID == uuid.Nil {
+		return errors.New("renewal names an empty price migration")
 	}
-	if t.ScheduledChangeID != nil && t.PriceMigrationID != nil {
+	if t.ScheduledChangeAt != nil && t.PriceMigrationID != nil {
 		return errors.New("renewal applies a scheduled change and a price migration")
 	}
 	return nil
 }
 
-// ErrEngineAgreementMismatch means retained paid terms do not own the current
-// obligation. It is distinct from storage failures while reading those terms.
-var ErrEngineAgreementMismatch = errors.New("engine paid agreement no longer matches the current obligation")
-
 // PrepareRenewalTerms must run under the admission transaction's subscription
 // lock. It does not mutate the subscription or mark a scheduled change applied:
 // those effects belong to settlement of the accepted charge.
-func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time, agreement *RenewalTerms) (RenewalTerms, error) {
+//
+// A renewal bills the subscription's price version (immutable: a terms edit
+// writes the next version) for its seats. An engine renewal on its own price
+// also keeps the name and credit promise its customer accepted, which every
+// paid period's invoice line carries forward, and a calendar cadence counts
+// from its start; a due plan change or price migration takes the new price's
+// as they stand.
+func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (RenewalTerms, error) {
 	var terms RenewalTerms
 	if d == nil || d.Pool() != nil || sub == nil || sub.CurrentPeriodEndsAt == nil {
 		return terms, errors.New("renewal preparation requires a locked subscription and transaction")
 	}
+	engine := sub.CollectionPolicy == models.CollectionPolicyEngine
 	terms = RenewalTerms{
 		PSPID: sub.PspID, SubscriptionID: sub.ID, CustomerID: sub.CustomerID, FromPriceID: sub.PriceID, FromProductID: sub.ProductID,
-		PriceID: sub.PriceID, ProductID: sub.ProductID, PeriodStart: sub.CurrentPeriodEndsAt.UTC(), AccessDurationHours: sub.AccessDurationHoursSnapshot, ProviderAccessDefault: sub.ProviderAccessDefaultSnapshot,
-		Quantity: CloneQuantity(sub.Quantity),
+		PriceID: sub.PriceID, ProductID: sub.ProductID, PeriodStart: sub.CurrentPeriodEndsAt.UTC(), Quantity: CloneQuantity(sub.Quantity),
 	}
-	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		if agreement == nil {
-			return terms, errors.New("engine renewal requires its qualified paid agreement")
-		}
-		if err := agreement.Validate(); err != nil {
-			return terms, err
-		}
-		duration := agreement.PeriodEnd.Sub(agreement.PeriodStart)
-		if agreement.SubscriptionID != sub.ID || agreement.CustomerID != sub.CustomerID || agreement.PSPID != sub.PspID || agreement.PriceID != sub.PriceID || agreement.ProductID != sub.ProductID || !agreement.PeriodEnd.Equal(*sub.CurrentPeriodEndsAt) || sub.CurrentPeriodStartsAt == nil || !agreement.PeriodStart.Equal(*sub.CurrentPeriodStartsAt) || !agreement.PeriodStart.Add(duration).Equal(agreement.PeriodEnd) {
-			return terms, ErrEngineAgreementMismatch
-		}
-		// The agreement fixes the unit price; seats are the subscription's.
-		amount, err := SeatAmount(agreement.UnitAmount(), terms.Quantity)
-		if err != nil {
-			return terms, err
-		}
-		terms.Amount, terms.Currency, terms.ProductName = amount, agreement.Currency, agreement.ProductName
-		terms.AccessDurationHours = agreement.AccessDurationHours
-		terms.ProviderAccessDefault = agreement.ProviderAccessDefault
-		terms.CreditGrant = models.CloneCreditGrantSnapshot(agreement.CreditGrant)
-		terms.PeriodEnd = terms.PeriodStart.Add(duration)
-		terms.RecurringIntervalMonths, terms.CalendarAnchor, terms.CalendarAccessDefault = agreement.RecurringIntervalMonths, agreement.CalendarAnchor, agreement.CalendarAccessDefault
-		if terms.RecurringIntervalMonths != nil {
-			terms.PeriodEnd, err = calendarutil.NextBoundary(*terms.CalendarAnchor, terms.PeriodStart, *terms.RecurringIntervalMonths)
-			if err != nil {
-				return terms, err
-			}
-			if terms.CalendarAccessDefault {
-				terms.AccessDurationHours = new(int(terms.PeriodEnd.Sub(terms.PeriodStart) / time.Hour))
-			}
-		}
-	} else if agreement != nil {
-		return terms, errors.New("native renewal cannot substitute an engine agreement")
-	}
-
-	change, err := PendingChange(ctx, d, sub.ID)
-	if err != nil {
-		return terms, fmt.Errorf("prepare renewal scheduled change: %w", err)
-	}
-	if change.IsDue(now) {
-		if agreement != nil && agreement.RecurringIntervalMonths != nil {
-			return terms, errors.New("calendar subscription plan changes are not supported")
-		}
+	if change := sub.Pending; change.IsDue(now) {
 		if change.FromPriceID != sub.PriceID {
 			return terms, errors.New("renewal scheduled change contradicts the current subscription")
 		}
-		terms.ScheduledChangeID = &change.ID
+		terms.ScheduledChangeAt = new(change.CreatedAt)
 		terms.PriceID = change.PriceID
 		if change.Quantity != nil {
 			terms.Quantity = CloneQuantity(change.Quantity)
 		}
-	} else if change == nil && sub.CollectionPolicy == models.CollectionPolicyEngine {
+	} else if change == nil && engine {
 		// No change of its own pending: a price migration moves it at its
 		// first renewal from the move's instant.
 		move, err := migrationMove(ctx, d, sub)
@@ -193,26 +159,47 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 			terms.PriceID = move.Migration.ToPriceID
 		}
 	}
-	if sub.CollectionPolicy == models.CollectionPolicyEngine && terms.ScheduledChangeID == nil && terms.PriceMigrationID == nil {
-		return terms, terms.Validate()
-	}
-	price, err := catalog.NewPriceService(d).GetByID(ctx, terms.PriceID)
+	prices := catalog.NewPriceService(d)
+	price, err := prices.GetByID(ctx, terms.PriceID)
 	if err != nil {
 		return terms, fmt.Errorf("prepare renewal price: %w", err)
 	}
-	cycle := price.RecurringCycleHours()
-	if cycle == nil || *cycle <= 0 || int64(*cycle) > math.MaxInt64/int64(time.Hour) {
-		return terms, errors.New("renewal price has no valid recurring cadence")
+	moved := terms.PriceID != sub.PriceID
+	if moved && engine {
+		current, err := prices.GetByID(ctx, sub.PriceID)
+		if err != nil {
+			return terms, fmt.Errorf("prepare renewal current price: %w", err)
+		}
+		if current.BillingIntervalMonths != nil || price.BillingIntervalMonths != nil {
+			return terms, errors.New("calendar subscription plan changes are not supported")
+		}
 	}
 	terms.Quantity = renewalQuantity(sub, price, terms.Quantity)
-	amount, err := SeatAmount(price.Amount, terms.Quantity)
-	if err != nil {
+	if terms.Amount, err = SeatAmount(price.Amount, terms.Quantity); err != nil {
 		return terms, err
 	}
-	terms.ProductID, terms.Amount, terms.Currency = price.ProductID, amount, price.Currency
-	terms.AccessDurationHours = price.AccessDurationHours
-	terms.ProviderAccessDefault = price.ProviderAccessDefault
-	terms.PeriodEnd = terms.PeriodStart.Add(time.Duration(*cycle) * time.Hour)
+	terms.ProductID, terms.Currency = price.ProductID, price.Currency
+	terms.AccessDurationHours, terms.ProviderAccessDefault = price.AccessDurationHours, price.ProviderAccessDefault
+	if months := price.BillingIntervalMonths; engine && !moved && months != nil {
+		if err := calendarRenewal(&terms, sub, *months, price.AccessDurationHours == nil); err != nil {
+			return terms, err
+		}
+	} else {
+		cycle := price.RecurringCycleHours()
+		if cycle == nil || *cycle <= 0 || int64(*cycle) > math.MaxInt64/int64(time.Hour) {
+			return terms, errors.New("renewal price has no valid recurring cadence")
+		}
+		terms.PeriodEnd = terms.PeriodStart.Add(time.Duration(*cycle) * time.Hour)
+	}
+	if engine && !moved {
+		if found, err := acceptedRenewalLine(ctx, d, sub, &terms); err != nil {
+			return terms, err
+		} else if found {
+			return terms, terms.Validate()
+		} else if sub.Rail != models.RailSolana {
+			return terms, errors.New("engine renewal has no accepted invoice line")
+		}
+	}
 	product, err := catalog.NewProductService(d).GetByID(ctx, terms.ProductID)
 	if err != nil {
 		return terms, fmt.Errorf("prepare renewal product: %w", err)
@@ -222,6 +209,52 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		return terms, fmt.Errorf("prepare renewal credit: %w", err)
 	}
 	return terms, terms.Validate()
+}
+
+// calendarRenewal dates an engine calendar renewal from the subscription's
+// start, its anchor (calendar plan changes are refused, so the start is the
+// one its first payment fixed). A current period off that calendar renews
+// nothing.
+func calendarRenewal(terms *RenewalTerms, sub *models.Subscription, months int, accessFollowsPeriod bool) error {
+	if sub.StartedAt == nil || sub.CurrentPeriodStartsAt == nil {
+		return errors.New("calendar renewal has no anchor")
+	}
+	anchor := sub.StartedAt.UTC()
+	if end, err := calendarutil.NextBoundary(anchor, sub.CurrentPeriodStartsAt.UTC(), months); err != nil || !end.Equal(terms.PeriodStart) {
+		return errors.New("calendar renewal contradicts its original anchor")
+	}
+	end, err := calendarutil.NextBoundary(anchor, terms.PeriodStart, months)
+	if err != nil {
+		return err
+	}
+	terms.PeriodEnd, terms.RecurringIntervalMonths, terms.CalendarAnchor, terms.CalendarAccessDefault = end, &months, &anchor, accessFollowsPeriod
+	if accessFollowsPeriod {
+		terms.AccessDurationHours = new(int(end.Sub(terms.PeriodStart) / time.Hour))
+	}
+	return nil
+}
+
+// acceptedRenewalLine takes the name and credit promise of an engine
+// renewal from the subscription's latest invoice line of its product: the
+// purchase's, then each renewal's, which carry what its customer accepted
+// forward (a credit subscription changes neither plan nor seats). A Solana
+// downgrade's successor, which nothing has charged yet, has none (false): it
+// takes its product's as they stand, as a plan change does.
+func acceptedRenewalLine(ctx context.Context, d *db.DB, sub *models.Subscription, terms *RenewalTerms) (bool, error) {
+	line, err := d.Gen(ctx).GetSubscriptionLastLine(ctx, gen.GetSubscriptionLastLineParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, ProductID: sub.ProductID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	terms.ProductName = line.Description
+	if len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null" {
+		if err := json.Unmarshal(line.CreditGrant, &terms.CreditGrant); err != nil {
+			return false, fmt.Errorf("engine renewal credit promise is unreadable: %w", err)
+		}
+	}
+	return true, nil
 }
 
 // renewalQuantity is the seats a renewal at price bills sub, which holds
@@ -238,50 +271,58 @@ func renewalQuantity(sub *models.Subscription, price *models.Price, held *int) *
 	return held
 }
 
-// applyRenewalTerms moves sub to the accepted terms and answers the scheduled
-// change they apply, if any.
-func applyRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, terms RenewalTerms, previousPeriodEnd *time.Time) (*models.ScheduledChange, bool, error) {
+// applyRenewalTerms moves sub to the accepted terms, applying its pending
+// change when they do, and answers whether sub already had them.
+func applyRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, terms RenewalTerms, previousPeriodEnd *time.Time) (bool, error) {
 	if err := terms.Validate(); err != nil {
-		return nil, false, err
+		return false, err
 	}
 	if sub.ID != terms.SubscriptionID || sub.CustomerID != terms.CustomerID || sub.PspID != terms.PSPID || sub.CurrentPeriodEndsAt == nil {
-		return nil, false, errors.New("subscription no longer matches the accepted renewal")
+		return false, errors.New("subscription no longer matches the accepted renewal")
 	}
 	previous := terms.PeriodStart
 	if previousPeriodEnd != nil {
 		if sub.CollectionPolicy != models.CollectionPolicyEngine || previousPeriodEnd.IsZero() || previousPeriodEnd.After(terms.PeriodStart) {
-			return nil, false, errors.New("accepted previous boundary is not an engine renewal")
+			return false, errors.New("accepted previous boundary is not an engine renewal")
 		}
 		previous = previousPeriodEnd.UTC()
 	} else if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		return nil, false, errors.New("engine renewal requires its accepted previous boundary")
+		return false, errors.New("engine renewal requires its accepted previous boundary")
 	}
 	alreadyAdvanced := sub.CurrentPeriodEndsAt.Equal(terms.PeriodEnd) && sub.PriceID == terms.PriceID && sub.ProductID == terms.ProductID && SameQuantity(sub.Quantity, terms.Quantity)
 	if !alreadyAdvanced && (!sub.CurrentPeriodEndsAt.Equal(previous) || sub.PriceID != terms.FromPriceID || sub.ProductID != terms.FromProductID) {
-		return nil, false, errors.New("subscription period no longer matches the accepted renewal")
+		return false, errors.New("subscription period no longer matches the accepted renewal")
 	}
-
-	var applied *models.ScheduledChange
-	if terms.ScheduledChangeID != nil {
-		row, err := d.Gen(ctx).GetScheduledChange(ctx, gen.GetScheduledChangeParams{MerchantID: sub.MerchantID, ID: *terms.ScheduledChangeID})
-		if err != nil {
-			return nil, false, fmt.Errorf("load accepted renewal change: %w", err)
+	// A replay finds the change it applied gone.
+	if change := sub.Pending; terms.ScheduledChangeAt != nil && (change != nil || !alreadyAdvanced) {
+		if change == nil || !change.CreatedAt.Equal(*terms.ScheduledChangeAt) || change.FromPriceID != terms.FromPriceID || change.PriceID != terms.PriceID {
+			return false, errors.New("scheduled change no longer matches the accepted renewal")
 		}
-		applied = models.ScheduledChangeFromGen(row)
-		change := applied
-		if change.SubscriptionID != sub.ID || change.FromPriceID != terms.FromPriceID || change.PriceID != terms.PriceID || (change.Status != models.ScheduledChangeScheduled && !(alreadyAdvanced && change.Status == models.ScheduledChangeApplied)) {
-			return nil, false, errors.New("scheduled change no longer matches the accepted renewal")
+		if err := ApplyChange(ctx, d, sub, terms.PeriodStart); err != nil {
+			return false, fmt.Errorf("apply accepted renewal change: %w", err)
 		}
-		if change.Status == models.ScheduledChangeScheduled {
-			if err := ApplyChange(ctx, d, change.ID, terms.PeriodStart); err != nil {
-				return nil, false, fmt.Errorf("apply accepted renewal change: %w", err)
-			}
-		}
+	}
+	if err := blockedRenewalMove(ctx, d, sub, terms); err != nil {
+		return false, err
 	}
 	sub.PriceID, sub.ProductID, sub.Quantity = terms.PriceID, terms.ProductID, CloneQuantity(terms.Quantity)
 	sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
 	sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
-	return applied, alreadyAdvanced, nil
+	return alreadyAdvanced, nil
+}
+
+// blockedRenewalMove records the move a price migration could not make at
+// this engine renewal: the renewal keeps the subscription's price, though it
+// is at or after the move's instant, with no change of its own pending.
+func blockedRenewalMove(ctx context.Context, d *db.DB, sub *models.Subscription, terms RenewalTerms) error {
+	if sub.CollectionPolicy != models.CollectionPolicyEngine || terms.PriceMigrationID != nil || terms.ScheduledChangeAt != nil || terms.PriceID != sub.PriceID || sub.Pending != nil {
+		return nil
+	}
+	move, err := migrationMove(ctx, d, sub)
+	if err != nil || move == nil || move.Blocked == "" || move.EffectiveAt.After(terms.PeriodStart) {
+		return err
+	}
+	return recordBlocked(ctx, d.Gen(ctx), sub.MerchantID, move.Migration.ID, sub.ID, sub.PriceID, move.Blocked, terms.PeriodStart)
 }
 
 // Prepared renewals name the local obligation. Native calls must still match
@@ -305,7 +346,7 @@ func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembe
 		return nil, errors.New("accepted renewal provider binding changed")
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		if params.PreviousPeriodEnd == nil || (params.PaymentCustodian != models.CustodianHyperSwitch && params.PaymentCustodian != models.CustodianPSP && !models.BasisTheoryCustody(params.PaymentCustodian)) || sub.RailSubscriptionID != "" {
+		if _, known := custodians.Of(params.PaymentCustodian); params.PreviousPeriodEnd == nil || !known || sub.RailSubscriptionID != "" {
 			return nil, errors.New("engine renewal lacks accepted boundary or custody")
 		}
 	} else if params.PreviousPeriodEnd != nil || params.PaymentCustodian != "" {
@@ -314,11 +355,13 @@ func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembe
 	return sub, nil
 }
 
+// renewalPaymentCustodian is the vault a renewal charged: the one it names,
+// else, for a provider's own renewal, its PSP's own.
 func renewalPaymentCustodian(params *RenewMembershipParams) string {
 	if params.PaymentCustodian != "" {
 		return params.PaymentCustodian
 	}
-	return models.CustodianPSP
+	return string(params.Rail)
 }
 
 // renewalPaymentPSPID preserves native account binding while an accepted

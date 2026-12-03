@@ -5,7 +5,6 @@ import (
 	"github.com/open-rails/openrails/catalog"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
 
@@ -15,13 +14,13 @@ import (
 
 // selfAccountCustomer is the customer route's verified customer, or writes the
 // 401 and returns false.
-func selfAccountCustomer(r *httprequest.Request) (identity.CustomerID, bool) {
+func selfAccountCustomer(r *httprequest.Request) (billing.CustomerID, bool) {
 	scope, ok := r.CustomerScope()
 	if !ok {
 		r.ErrorCode(billing.CodeAuthenticationRequired, "")
-		return identity.CustomerID(uuid.Nil), false
+		return billing.CustomerID(uuid.Nil), false
 	}
-	return identity.CustomerID(scope.Customer()), true
+	return billing.CustomerID(scope.Customer()), true
 }
 
 // GetMe answers the customer's own summary: money per currency, the default

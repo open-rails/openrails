@@ -23,9 +23,11 @@ import (
 // stands on its limits, which reserve nothing. Every decision takes the
 // request's cost from the view, less what the gate itself holds (open
 // tickets and unsettled usage), with no I/O; nothing is decided on the
-// server. What a gate holds across a sync reaches other gates' views as its
-// usage holds. Overshoot is bounded by what other gates admit within about
-// four syncs, plus one request per gate. While OpenRails is unreachable the
+// server. What a gate holds across a sync, on the balance and every limit
+// alike, reaches other gates' views as its usage holds, so a long job's
+// estimate is off what they may admit while it runs. Overshoot is bounded by
+// what other gates admit within about four syncs, plus one request per gate
+// and usage above its estimate. While OpenRails is unreachable the
 // gate keeps deciding on its views, spending at most its share of each. The
 // gate syncs while it is active, carrying the usage its tickets captured,
 // which the server prices exactly. It works over the remote Client and the
@@ -57,12 +59,12 @@ type GateDeps struct {
 // Capture or Record whose Put fails fails, and its usage is never billed; an
 // outbox that stored an item and still returned an error has it refused as a
 // changed item when it is resent, never billed twice. Pending is read when a
-// gate starts and resent against the original leases. Ack follows
+// gate starts and resent against the original streams. Ack follows
 // settlement.
 type UsageOutbox interface {
 	Put(ctx context.Context, items []billing.OutboxItem) error
 	Pending(ctx context.Context) ([]billing.OutboxItem, error)
-	Ack(ctx context.Context, items []billing.LeaseUsageRef) error
+	Ack(ctx context.Context, items []billing.UsageItemRef) error
 }
 
 // ErrUnavailable is a decision the gate could not make because OpenRails
@@ -73,22 +75,22 @@ var ErrUnavailable = fmt.Errorf("openrails: gate: OpenRails is unavailable: %w",
 // errGateClosed is a call on a closed gate.
 var errGateClosed = errors.New("openrails: gate: closed")
 
-// newLeaseID is a gate's lease id: a UUIDv7, as the server requires.
-func newLeaseID() billing.LeaseID { return billing.LeaseID(uuid.Must(uuid.NewV7())) }
+// newStreamID is a gate's stream id: a UUIDv7, as the server requires.
+func newStreamID() billing.UsageStreamID { return billing.UsageStreamID(uuid.Must(uuid.NewV7())) }
 
 // NewGate starts a gate over c, a remote or embedded merchant handle acting
 // as itself: a gate serves every request, so a handle made with ActingFor is
-// refused. Its lease is created on the first sync. An engine without the
-// event store (Deps.ClickHouse) is billing.ErrEventStoreRequired; over HTTP
-// the first sync's event_store_required fails every Admit.
+// refused. Its stream is created on the first sync. Without the event store
+// (Deps.ClickHouse) the first sync's event_store_required fails every Admit
+// but a Strict one.
 func NewGate(c *Client, deps GateDeps) (*Gate, error) {
 	switch {
 	case c == nil:
 		return nil, fmt.Errorf("openrails: NewGate needs a merchant handle")
-	case c.engine != nil && c.engine.App.Runtime.EventStore == nil:
-		return nil, billing.ErrEventStoreRequired
 	case c.invoker != nil:
 		return nil, fmt.Errorf("openrails: NewGate needs the merchant's own handle, not one made with ActingFor")
+	case c.tx != nil:
+		return nil, fmt.Errorf("openrails: NewGate needs the merchant's own handle, not one made with WithTx")
 	}
 	g := &Gate{c: c, g: newGateState(c, deps.Outbox)}
 	if deps.Outbox != nil {
@@ -123,14 +125,19 @@ func (g *Gate) isClosed() bool {
 	return g.closed
 }
 
-// Admit decides one request on the gate's view. A refusal is a verdict
-// (Ticket.Refusal), not an error: limit_reached names the limit and when it
-// resets, and money refusals keep their deny codes. The error is for bad
-// input, ctx, usage_not_priced (no rate card prices the request's usage), or
-// ErrUnavailable. A ticket lives while the gate does.
+// Admit decides one request: on the gate's view with no I/O, or with
+// p.Strict on OpenRails, exactly (billing.AdmitParams.Strict). A refusal is a
+// verdict (Ticket.Refusal), not an error: limit_reached names the limit and
+// when it resets, and money refusals keep their deny codes. The error is for
+// bad input, ctx, usage_not_priced (no rate card prices the request's
+// usage), meter_priced (a Strict request's), or ErrUnavailable. A ticket
+// lives while the gate does.
 func (g *Gate) Admit(ctx context.Context, p billing.AdmitParams) (*Ticket, error) {
 	if g.isClosed() {
 		return nil, errGateClosed
+	}
+	if p.Strict {
+		return g.admitStrict(ctx, p)
 	}
 	if err := g.keptNoStore(); err != nil {
 		return nil, err
@@ -142,19 +149,25 @@ func (g *Gate) Admit(ctx context.Context, p billing.AdmitParams) (*Ticket, error
 	return t, g.keepNoStore(err)
 }
 
-// Consume admits a request whose cost is known and captures it at once with
-// its estimate as the usage.
-func (g *Gate) Consume(ctx context.Context, p billing.AdmitParams) (*Ticket, error) {
-	if p.Usage == nil {
-		return nil, invalidParam("usage", "Consume states the request's usage")
+// admitStrict decides p on OpenRails in one round trip, replayed by its
+// request id.
+func (g *Gate) admitStrict(ctx context.Context, p billing.AdmitParams) (*Ticket, error) {
+	p.RequestID = strings.TrimSpace(p.RequestID)
+	if p.RequestID == "" || len(p.RequestID) > 255 {
+		return nil, invalidParam("request_id", "request_id must contain 1 to 255 bytes")
 	}
-	t, err := g.Admit(ctx, p)
-	if err != nil || !t.Allowed() {
-		return t, err
+	out, err := g.c.consume(ctx, p)
+	if err != nil {
+		return nil, err
 	}
-	u := billing.CaptureUsage{EventType: p.Usage.EventType, Resource: p.Resource, Metadata: p.Usage.Metadata, Source: p.Source, SourceID: p.RequestID, Dimensions: p.Usage.Dimensions}
-	if err := t.Capture(ctx, u); err != nil {
-		return t, err
+	if out.ReversedAt != nil {
+		return nil, &billing.StatusError{Status: http.StatusConflict, ErrorDetails: billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeResourceConflict,
+			Message: "this request's consumption was reversed: admit a retry under a new request id"}}
+	}
+	t := &Ticket{gate: g, params: p, consumption: out.ID}
+	if out.Refusal != nil {
+		refusal := *out.Refusal
+		t.refusal = &refusal
 	}
 	return t, nil
 }
@@ -174,10 +187,10 @@ func (g *Gate) Record(ctx context.Context, u billing.UsageParams) error {
 	return g.g.record(ctx, item)
 }
 
-// ListCustomerLimits is where the customer stands on each limit, for
-// display: its views' lines with what the gate holds added, or a
-// read when the gate has no view of it. It never adds spendable capacity.
-func (g *Gate) ListCustomerLimits(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerLimit, error) {
+// Limits is where the customer stands on each limit, for display: its
+// views' lines with what the gate holds added, or a read when the gate has
+// no view of it. It never adds spendable capacity.
+func (g *Gate) Limits(ctx context.Context, customer billing.CustomerID) ([]billing.CustomerLimit, error) {
 	if customer.IsZero() {
 		return nil, invalidParam("customer_id", "customer_id is required")
 	}
@@ -193,8 +206,8 @@ func (g *Gate) Flush(ctx context.Context) error {
 	return g.g.flush(ctx, false)
 }
 
-// Close sends pending usage and ends the gate's lease
-// (SyncLeasesParams.Close), which clears its usage holds, then stops syncing, within ctx (or a bound when ctx has
+// Close sends pending usage and ends the gate's stream
+// (SyncUsageParams.Close), which clears its usage holds, then stops syncing, within ctx (or a bound when ctx has
 // no deadline). A sync that cannot reach OpenRails is retried until then;
 // usage still unsent at the end is named in the error, and without an Outbox
 // it is lost when the process exits. Close after the gate's tickets are
@@ -236,6 +249,8 @@ type Ticket struct {
 	gate    *Gate
 	params  billing.AdmitParams
 	refusal *billing.Refusal
+	// consumption is what a Strict ticket took; zero when it took nothing.
+	consumption billing.ConsumptionID
 
 	mu    sync.Mutex
 	state ticketState
@@ -271,13 +286,24 @@ func (t *Ticket) Refusal() *billing.Refusal {
 }
 
 // Capture reports the request's usage, sent on the next sync (with an
-// Outbox, stored before Capture returns). Usage is today's CaptureUsage: its
-// event type is the admitted one, Source defaults to "admit" and SourceID to
-// the request id. A dynamic card charges the request's stated amount. A
-// capture that fails leaves the ticket open, to capture again or release.
-func (t *Ticket) Capture(ctx context.Context, u billing.CaptureUsage) error {
+// Outbox, stored before Capture returns); nil captures the usage it was
+// admitted with. Its event type is the admitted one, Source defaults to
+// "admit" and SourceID to the request id. A dynamic card charges the
+// request's stated amount. A Strict ticket already took its units: Capture
+// confirms it. A capture that fails leaves the ticket open, to capture again
+// or release.
+func (t *Ticket) Capture(ctx context.Context, usage *billing.CaptureUsage) error {
 	if !t.Allowed() {
 		return invalidParam("request_id", "a refused request has nothing to capture")
+	}
+	var u billing.CaptureUsage
+	switch p := t.params; {
+	case usage != nil:
+		u = *usage
+	case p.Usage == nil:
+		return invalidParam("usage", "a request admitted without usage captures its own")
+	default:
+		u = billing.CaptureUsage{EventType: p.Usage.EventType, Resource: p.Resource, Metadata: p.Usage.Metadata, Source: p.Source, SourceID: p.RequestID, Dimensions: p.Usage.Dimensions}
 	}
 	if err := t.captureUsage(&u); err != nil {
 		return err
@@ -289,6 +315,9 @@ func (t *Ticket) Capture(ctx context.Context, u billing.CaptureUsage) error {
 	}
 	t.state = ticketCaptured
 	t.mu.Unlock()
+	if t.params.Strict {
+		return nil
+	}
 	if err := t.gate.g.capture(ctx, t, u); err != nil {
 		t.mu.Lock()
 		t.state = ticketOpen
@@ -298,8 +327,9 @@ func (t *Ticket) Capture(ctx context.Context, u billing.CaptureUsage) error {
 	return nil
 }
 
-// Release gives the request's take back when its work failed; it is a no-op
-// once captured or released.
+// Release gives the request's take back when its work failed: a Strict
+// ticket's consumption is reversed on OpenRails. It is a no-op once captured
+// or released.
 func (t *Ticket) Release(ctx context.Context) error {
 	if !t.Allowed() {
 		return nil
@@ -311,7 +341,19 @@ func (t *Ticket) Release(ctx context.Context) error {
 	}
 	t.state = ticketReleased
 	t.mu.Unlock()
-	t.gate.g.release(t)
+	if !t.params.Strict {
+		t.gate.g.release(t)
+		return nil
+	}
+	if t.consumption.IsZero() {
+		return nil
+	}
+	if _, err := t.gate.c.reverseConsumption(ctx, t.consumption); err != nil {
+		t.mu.Lock()
+		t.state = ticketOpen
+		t.mu.Unlock()
+		return err
+	}
 	return nil
 }
 
@@ -353,11 +395,11 @@ func statedAmount(p billing.AdmitParams) *int64 {
 	return nil
 }
 
-// captureItem is a ticket's usage as a lease reports it, numbered later: the
+// captureItem is a ticket's usage as a stream reports it, numbered later: the
 // invoker attributes it was admitted with, and when.
-func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.LeaseUsage {
+func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.UsageItem {
 	p := t.params
-	item := billing.LeaseUsage{
+	item := billing.UsageItem{
 		CustomerID: p.CustomerID, Invoker: p.Invoker, InvokerType: p.InvokerType, Roles: p.Roles, Currency: p.Currency,
 		Source: u.Source, SourceID: u.SourceID, Outcome: billing.UsageSucceeded, EventType: u.EventType,
 		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: statedAmount(p), OccurredAt: now.UTC(),
@@ -370,24 +412,24 @@ func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.Lease
 	return item
 }
 
-func recordItem(u billing.UsageParams) (billing.LeaseUsage, error) {
+func recordItem(u billing.UsageParams) (billing.UsageItem, error) {
 	u.Currency = catalog.Currency(normalizeCurrency(string(u.Currency)))
 	u.EventType = strings.TrimSpace(u.EventType)
 	switch {
 	case u.CustomerID.IsZero():
-		return billing.LeaseUsage{}, invalidParam("customer_id", "customer_id is required")
+		return billing.UsageItem{}, invalidParam("customer_id", "customer_id is required")
 	case u.Currency == "":
-		return billing.LeaseUsage{}, invalidParam("currency", "currency is required")
+		return billing.UsageItem{}, invalidParam("currency", "currency is required")
 	case moneyutil.ValidateBalanceCurrency(string(u.Currency)) != nil:
-		return billing.LeaseUsage{}, currencyUnsupported()
+		return billing.UsageItem{}, currencyUnsupported()
 	case !validInvokerType(u.InvokerType):
-		return billing.LeaseUsage{}, invalidParam("invoker_type", `invoker_type must be "customer" or "delegated"`)
+		return billing.UsageItem{}, invalidParam("invoker_type", `invoker_type must be "customer" or "delegated"`)
 	case u.EventType == "":
-		return billing.LeaseUsage{}, invalidParam("event_type", "event_type is required")
+		return billing.UsageItem{}, invalidParam("event_type", "event_type is required")
 	case strings.TrimSpace(u.Source) == "" || strings.TrimSpace(u.SourceID) == "":
-		return billing.LeaseUsage{}, invalidParam("source_id", "source and source_id are required")
+		return billing.UsageItem{}, invalidParam("source_id", "source and source_id are required")
 	case u.Amount != nil && *u.Amount < 0:
-		return billing.LeaseUsage{}, invalidParam("amount", "amount must be nonnegative")
+		return billing.UsageItem{}, invalidParam("amount", "amount must be nonnegative")
 	}
 	if u.InvokerType == "" {
 		u.InvokerType = billing.InvokerTypeCustomer
@@ -399,7 +441,7 @@ func recordItem(u billing.UsageParams) (billing.LeaseUsage, error) {
 	if u.OccurredAt != nil {
 		at = u.OccurredAt.UTC()
 	}
-	return billing.LeaseUsage{
+	return billing.UsageItem{
 		CustomerID: u.CustomerID, Invoker: u.Invoker, InvokerType: u.InvokerType, Currency: u.Currency,
 		Source: u.Source, SourceID: u.SourceID, Outcome: u.Outcome, EventType: u.EventType,
 		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: u.Amount, OccurredAt: at,
@@ -539,8 +581,8 @@ func normalizeCurrency(currency string) string {
 
 // gateTimes are the gate's timing constants; none is a setting.
 const (
-	// syncTimeout bounds one SyncLeases call, well inside the lease's life.
-	syncTimeout = limits.LeaseLifetime / 2
+	// syncTimeout bounds one SyncUsage call, well inside the stream's life.
+	syncTimeout = limits.StreamLifetime / 2
 	// gateFlushBound bounds Flush and Close under a context with no deadline.
-	gateFlushBound = 3 * limits.LeaseLifetime
+	gateFlushBound = 3 * limits.StreamLifetime
 )

@@ -48,14 +48,13 @@ type TierChangePreviewResponse = billing.SubscriptionChangePreview
 // PurchaseService handles unified purchase for subscriptions and one-time purchases
 type PurchaseService struct {
 	StripeClients            *stripeapi.Factory
-	SubscriptionService      *subscriptions.SubscriptionService
+	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	PaymentService           *payments.PaymentService
 	EntitlementService       *entitlements.EntitlementService
 	NMISaleService           *NMISaleService
 	CustodianSaleService     *CustodianSaleService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	MerchantSecrets          merchants.MerchantSecretReader
 	ProviderSecrets          *merchants.Service
@@ -92,21 +91,15 @@ func (s *PurchaseService) Clock() clockwork.Clock {
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *PurchaseService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now()
-}
+func (s *PurchaseService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // NewPurchaseService creates a new PurchaseService
 func NewPurchaseService(logger *slog.Logger,
-	subscriptionService *subscriptions.SubscriptionService,
+	subscriptionRepo *subscriptions.SubscriptionRepo,
 	productService *catalog.ProductService,
 	priceService *catalog.PriceService,
 	paymentService *payments.PaymentService,
 	entitlementService *entitlements.EntitlementService,
-	paymentMethodService *paymentmethods.PaymentMethodService,
 	railPMService *paymentmethods.RailPaymentMethodService,
 	railCustomerService *payments.RailCustomerService,
 	cfg *billing.Config,
@@ -115,12 +108,11 @@ func NewPurchaseService(logger *slog.Logger,
 ) *PurchaseService {
 	clock := timeutil.FirstClock(clocks...)
 	service := &PurchaseService{
-		SubscriptionService:      subscriptionService,
+		SubscriptionRepo:         subscriptionRepo,
 		ProductService:           productService,
 		PriceService:             priceService,
 		PaymentService:           paymentService,
 		EntitlementService:       entitlementService,
-		PaymentMethodService:     paymentMethodService,
 		RailPaymentMethodService: railPMService,
 		RailCustomerService:      railCustomerService,
 		StripeService:            &subscriptions.StripeService{Config: cfg, Rails: railSet},
@@ -288,14 +280,17 @@ type stripeCheckoutInlinePrice struct {
 }
 
 type stripeCheckoutParams struct {
-	InlinePrice         stripeCheckoutInlinePrice
-	SuccessURL          string
-	CancelURL           string
-	UserID              string
-	CustomerID          string // resolved Stripe customer (cus_...); takes precedence over CustomerEmail
-	CustomerEmail       string
-	CollectionAttemptID string
-	// InvoiceID names the invoice a payment-mode session pays.
+	InlinePrice   stripeCheckoutInlinePrice
+	SuccessURL    string
+	CancelURL     string
+	UserID        string
+	CustomerID    string // resolved Stripe customer (cus_...); takes precedence over CustomerEmail
+	CustomerEmail string
+	// OperationID is the collection the session pays (pin_), sent as
+	// metadata order_attempt_id.
+	OperationID string
+	// InvoiceID names the invoice or checkout session a payment-mode session
+	// pays.
 	InvoiceID      string
 	IdempotencyKey string
 }
@@ -339,9 +334,13 @@ func (s *PurchaseService) createStripeCheckoutSession(ctx context.Context, param
 	values.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(int64(params.InlinePrice.AmountMinor), 10))
 	values.Set("line_items[0][price_data][product_data][name]", params.InlinePrice.Name)
 	values.Set("line_items[0][quantity]", "1")
+	// Stripe takes exactly the invoice's currency and amount: Adaptive
+	// Pricing would let the customer pay in another, and the ledger takes no
+	// FX. Off whatever the account's dashboard says.
+	values.Set("adaptive_pricing[enabled]", "false")
 	values.Set("metadata[user_id]", params.UserID)
-	if strings.TrimSpace(params.CollectionAttemptID) != "" {
-		values.Set("metadata[order_attempt_id]", strings.TrimSpace(params.CollectionAttemptID))
+	if strings.TrimSpace(params.OperationID) != "" {
+		values.Set("metadata[order_attempt_id]", strings.TrimSpace(params.OperationID))
 	}
 	if params.InvoiceID != "" {
 		values.Set("metadata[order_id]", params.InvoiceID)
@@ -508,9 +507,7 @@ func (s *PurchaseService) processTierChangeStripe(
 	if !ok || strings.TrimSpace(currentStripePriceID) == "" {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeProviderConflict, Message: "current price not configured for Stripe"}
 	}
-	if pending, err := subscriptions.PendingChange(ctx, s.SubscriptionService.Database(), existingSub.ID); err != nil {
-		return nil, err
-	} else if pending != nil {
+	if existingSub.Pending != nil {
 		return &TierChangeResponse{
 			Status:  "blocked",
 			PriceID: newPrice.PublicID, Rail: "stripe",
@@ -535,7 +532,7 @@ func (s *PurchaseService) processTierChangeStripe(
 	case state.PriceID != currentStripePriceID:
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeProviderConflict, Message: "stripe bills a different price than the local subscription; reconcile before changing tier"}
 	}
-	now := s.now().UTC()
+	now := s.now()
 	payload := StripeTierChangePayload{
 		Staff:          staffChange(req),
 		RequestedPrice: strings.TrimSpace(req.PriceID), UserID: user.ID, SubscriptionID: existingSub.ID,

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,11 +39,13 @@ type StripeCancelPayload struct {
 }
 
 // StripeCancelIdempotencyKey: one remote cancel per cancellation of the
-// subscription. A resumed and again canceled subscription is a new cancel.
+// subscription, named by its instant in the microseconds the row stores, so
+// a cancel keyed in memory and one keyed from the stored row are one. A
+// resumed and again canceled subscription is a new cancel.
 func StripeCancelIdempotencyKey(subscriptionID uuid.UUID, canceledAt *time.Time) string {
 	key := TypeStripeCancelSubscription + ":" + subscriptionID.String()
 	if canceledAt != nil {
-		key += ":" + canceledAt.UTC().Format(time.RFC3339Nano)
+		key += ":" + strconv.FormatInt(canceledAt.UnixMicro(), 10)
 	}
 	return key
 }
@@ -125,7 +128,7 @@ func (h *StripeCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 	case sub.ProviderEndedAt == nil:
 		ended, err := subscriptionlog.Write(ctx, h.DB.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 			return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
-				At: timeutil.FirstClock(h.Clock).Now().UTC(), ID: sub.ID, MerchantID: sub.MerchantID,
+				At: timeutil.FirstClock(h.Clock).Now(), ID: sub.ID, MerchantID: sub.MerchantID,
 			})
 		})
 		if err != nil {
@@ -144,7 +147,7 @@ func (h *StripeCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
 		return parkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
 	case errors.Is(err, providerposture.ErrDisarmed):
-		return parkedBeforeEffect("stripe cancel held by sandbox posture gate: " + err.Error())
+		return unprovenBeforeEffect(intent, "stripe cancel held by sandbox posture gate: "+err.Error())
 	case err != nil:
 		return Ambiguous("stripe cancel outcome unknown: " + err.Error())
 	case status < 300 || status == http.StatusNotFound && code == "resource_missing":
@@ -192,7 +195,7 @@ func (h *StripeCancelHandler) Verify(ctx context.Context, intent gen.BillingProv
 // stopped releases the slot the canceled subscription held while Stripe could
 // still bill it.
 func (h *StripeCancelHandler) stopped(ctx context.Context, intent gen.BillingProviderIntent, psid string, evidence map[string]any) Outcome {
-	if err := releaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now().UTC()); err != nil {
+	if err := releaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now()); err != nil {
 		return Ambiguous("stripe billing stopped, but local release failed: " + err.Error())
 	}
 	return Succeeded(evidence)

@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/money"
@@ -22,7 +21,7 @@ import (
 )
 
 // GetBalance returns a customer's money in one currency.
-func (s *Service) GetBalance(ctx context.Context, customer identity.CustomerID, currency string) (*billing.Balance, error) {
+func (s *Service) GetBalance(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Balance, error) {
 	currency, err := s.balanceCurrency(ctx, "currency", currency)
 	if err != nil {
 		return nil, err
@@ -163,9 +162,9 @@ func readUsageParams(params billing.GetUsageParams, now func() time.Time) (usage
 // largest first, then by key in byte order. Amounts are the prices intake
 // took; a volume tier's fall is the report's Discount, so the rows less it
 // sum to what posts. By event type or meter it reads the history in the
-// event store; by invoker the raw events, kept eventstore.EventsKept, and a
-// window that starts before them is refused.
-func (s *Service) GetUsage(ctx context.Context, customer identity.CustomerID, params billing.GetUsageParams) (*billing.Usage, error) {
+// event store; by invoker the raw events, kept as long as the store keeps
+// them, and a window that starts before them is refused.
+func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, params billing.GetUsageParams) (*billing.Usage, error) {
 	if customer.IsZero() {
 		return nil, fmt.Errorf("customer_id required")
 	}
@@ -231,7 +230,7 @@ func (s *Service) GetUsage(ctx context.Context, customer identity.CustomerID, pa
 // read from quarter hours, longer buckets from the zone's days, each read as
 // GetUsage reads it (by invoker from raw events). More than
 // billing.MaxUsageBuckets buckets is refused.
-func (s *Service) GetUsageSeries(ctx context.Context, customer identity.CustomerID, params billing.GetUsageSeriesParams) (*billing.UsageSeries, error) {
+func (s *Service) GetUsageSeries(ctx context.Context, customer billing.CustomerID, params billing.GetUsageSeriesParams) (*billing.UsageSeries, error) {
 	if customer.IsZero() {
 		return nil, fmt.Errorf("customer_id required")
 	}
@@ -317,10 +316,10 @@ func (s *Service) usageRows(ctx context.Context, by billing.UsageGroupBy, f even
 		}
 		return s.moneyService().UsageHistory(ctx, f)
 	}
-	if kept := s.now().UTC().Add(-eventstore.EventsKept); f.From.Before(kept) {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeUsageEventsExpired,
-			fmt.Sprintf("usage by invoker reads raw usage events, kept %d days: from must be %s or later; group by event_type or meter to read further back",
-				int(eventstore.EventsKept.Hours()/24), kept.Format(time.RFC3339))).WithParam("from")
+	if s.rt != nil && s.rt.EventStore != nil {
+		if err := s.rt.EventStore.RequireEventsKept(s.now(), f.From); err != nil {
+			return nil, err
+		}
 	}
 	return s.moneyService().UsageEvents(ctx, f)
 }
@@ -396,7 +395,7 @@ func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usage
 }
 
 // SetCreditAccountSettings upserts a customer's spend policy in one currency.
-func (s *Service) SetCreditAccountSettings(ctx context.Context, customer identity.CustomerID, currency string, in money.AccountSettingsInput) error {
+func (s *Service) SetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in money.AccountSettingsInput) error {
 	if customer.IsZero() {
 		return fmt.Errorf("customer required")
 	}
@@ -412,7 +411,7 @@ func (s *Service) SetCreditAccountSettings(ctx context.Context, customer identit
 
 // GetCreditAccountSettings returns a customer's stored account settings in one
 // currency (billing mode, default card, credit limit).
-func (s *Service) GetCreditAccountSettings(ctx context.Context, customer identity.CustomerID, currency string) (*models.MoneyAccount, error) {
+func (s *Service) GetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
 	ctx, release, pinErr := s.pin(ctx)
 	if pinErr != nil {
 		return nil, pinErr

@@ -322,9 +322,9 @@ func throughputWorld(t *testing.T) (*throughputBook, *statementProfile) {
 	profile := newStatementProfile()
 	a, p := newNMIWorld(t, profile.traced(t))
 	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
 	require.NoError(t, err)
 	require.NoError(t, p.persist(t.Context()))
 	return &throughputBook{c: &claimWorld{a: a, p: p, price: price.ID, now: a.clock.Now()}, product: product.ID}, profile
@@ -336,7 +336,7 @@ func (l *throughputBook) land(t *testing.T, profile *statementProfile, label str
 	t.Helper()
 	var res *billing.BillingImportResult
 	var err error
-	stats, wall := profile.measure(func() { res, err = l.c.a.alpha.ImportBilling(t.Context(), book) })
+	stats, wall := profile.measure(func() { res, err = l.c.a.alpha.Merchant().Import(t.Context(), book) })
 	require.NoError(t, err)
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
 	logProfile(t, l.c.a.pool, label, rows, bookBytes(t, book), stats, wall)
@@ -369,7 +369,7 @@ func TestImportThroughput(t *testing.T) {
 
 		c := l.c
 		require.Equal(t, rows, c.count(t, "subscriptions", "true"), "every row landed")
-		require.Equal(t, rows, c.count(t, "psp_reads", "reason = 'import'"), "each waits for NMI's read")
+		require.Equal(t, rows, c.count(t, "psp_reads", "'import' = ANY(reasons)"), "each waits for NMI's read")
 		require.Equal(t, live, c.count(t, "subscriptions", "status = 'unverified' AND unverified_reason = 'awaiting_provider' AND started_at IS NULL AND current_period_ends_at IS NULL"),
 			"a live schedule awaits its read, no start or period invented")
 		require.Positive(t, c.count(t, "subscriptions", "price_id IS NULL AND status = 'canceled' AND cancel_type = 'unknown' AND ended_at IS NULL"),

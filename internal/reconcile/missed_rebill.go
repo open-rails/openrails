@@ -3,7 +3,6 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,15 +10,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // An NMI schedule charges its renewal once, on its day. When the verifier
@@ -32,7 +31,7 @@ const (
 	NMIRebillDeadline = 24 * time.Hour
 
 	// FindingRebillMissed is one NMI cycle whose rebill never happened.
-	FindingRebillMissed = "life.rebill.missed"
+	FindingRebillMissed = incidents.RenewalStalled
 
 	// missProviderSkipped: NMI's schedule moved past the period without
 	// charging it, and OpenRails collects it.
@@ -71,7 +70,7 @@ func overdueNMICycle(sub *models.Subscription, now time.Time) bool {
 func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) (map[uuid.UUID]error, error) {
 	var due []*models.Subscription
 	for _, sub := range subs {
-		settled, err := database.Gen(ctx).RebillCycleSettled(ctx, gen.RebillCycleSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
+		settled, err := database.Gen(ctx).RenewalSettled(ctx, gen.RenewalSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +187,7 @@ func settleOffScheduleNMICharge(ctx context.Context, database *db.DB, lc *subscr
 	if _, err := ConvergeSubscriptionFromSnapshot(ctx, database.Log, database, lc, current, &evidence, now, 0); err != nil {
 		return false, err
 	}
-	return q.RebillCycleSettled(ctx, gen.RebillCycleSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
+	return q.RenewalSettled(ctx, gen.RenewalSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
 }
 
 // nmiMissReason names why no attempt records the cycle, from what NMI holds
@@ -230,24 +229,14 @@ func cycleWindowStart(sub *models.Subscription) time.Time {
 	return start.Add(end.Sub(*start) / 2).UTC()
 }
 
-// missCycle records the cycle as missed and raises its finding with what NMI
-// holds for it. A period NMI's schedule skipped is handed to OpenRails'
-// collection in the same transaction, unless the merchant is readonly; one
-// skipped while OpenRails was not collecting (older than its dunning window)
-// resumes collection on the schedule's current renewal (ResumeDecision).
+// missCycle records the renewal as missed, once (a later read never decides
+// it again), and raises its finding with what NMI holds for it. A period
+// NMI's schedule skipped is handed to OpenRails' collection in the same
+// transaction, unless the merchant is readonly; one skipped while OpenRails
+// was not collecting (older than its dunning window) resumes collection on
+// the schedule's current renewal (ResumeDecision).
 func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, reason string, held []nmi.CycleTransaction, now time.Time) error {
-	if sub.Price == nil {
-		return errors.New("subscription price not loaded")
-	}
-	amount, err := subscriptions.SeatAmount(sub.Price.Amount, sub.Quantity)
-	if err != nil {
-		return err
-	}
 	due := sub.CurrentPeriodEndsAt.UTC()
-	params := gen.UpsertRebillCycleParams{
-		ID: uuidutil.NewV7(), MerchantID: sub.MerchantID, SubscriptionID: sub.ID, CustomerID: sub.CustomerID, PspID: sub.PspID, Rail: string(sub.Rail),
-		Owner: string(attempts.OwnerOf(sub.CollectionPolicy)), DueAt: due, Amount: amount, Currency: sub.Price.Currency,
-	}
 	collect := reason == missProviderSkipped && !(controls.View{DB: database}).Posture(ctx, sub.MerchantID).ReadOnly()
 	var resume *Decision
 	if collect {
@@ -256,7 +245,11 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 			return err
 		}
 		if now.Sub(due) > window {
-			d, ok := ResumeDecision(SubscriptionStateOf(sub), snap, now)
+			state, err := stateOf(ctx, database, sub)
+			if err != nil {
+				return err
+			}
+			d, ok := ResumeDecision(state, snap, now)
 			if ok {
 				d = gateCancelCertainty(d, EvidenceBundle{Snapshot: snap, EvidenceFloor: EvidenceFloorFor(ctx, database, sub.MerchantID)})
 				d.DecidedPeriodEnd = sub.CurrentPeriodEndsAt
@@ -268,14 +261,12 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
-		cycle, err := q.UpsertRebillCycle(ctx, params)
-		if err != nil {
+		decided, err := subscriptionlog.RenewalMissed(ctx, q, sub.MerchantID, sub.ID, due, reason, now, subscriptionlog.By(ctx, ""))
+		if err != nil || !decided {
 			return err
 		}
-		if n, err := q.MarkRebillCycleMissed(ctx, gen.MarkRebillCycleMissedParams{MerchantID: sub.MerchantID, ID: cycle, MissedAt: now, MissReason: reason}); err != nil || n == 0 {
-			return err
-		}
-		evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "cycle_id": cycle, "period_end": due, "owner": sub.CollectionPolicy, "reason": reason, "collected": collect, "nmi_transactions": held})
+		renewal := billing.NewRenewalID(billing.SubscriptionID(sub.ID), due)
+		evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "renewal_id": renewal, "period_end": due, "owner": sub.CollectionPolicy, "reason": reason, "collected": collect, "nmi_transactions": held})
 		action := fmt.Sprintf("subscription %s was due to rebill at %s and no attempt happened (%s). Check the provider's schedule; the member keeps access until the rebill is resolved.", sub.ID, due.Format(time.RFC3339), reason)
 		switch {
 		case resume != nil:
@@ -285,10 +276,8 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 		case len(held) > 0:
 			action = fmt.Sprintf("NMI holds %d transaction(s) for subscription %s's rebill due at %s that no attempt records (%s; ids in the evidence). OpenRails will not charge this period. Review them at NMI and settle the period there; the member keeps access until then.", len(held), sub.ID, due.Format(time.RFC3339), reason)
 		}
-		if _, err := findings.Raise(ctx, q, findings.Observation{
-			MerchantID: sub.MerchantID, FindingType: FindingRebillMissed, SubjectKey: cycle.String(),
-			Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-		}); err != nil || !collect {
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: FindingRebillMissed, Subject: incidents.RenewalMissed,
+			Action: action, Evidence: evidence}, incidents.Item{Key: renewal.String(), Body: evidence}); err != nil || !collect {
 			return err
 		}
 		if resume != nil {

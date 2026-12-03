@@ -173,9 +173,9 @@ type PSPImportCount struct {
 
 // PSPImport is one PSP's pull and landing. HistoryThrough is how far its
 // transaction history has been read. Its subscriptions land on the provider
-// prices mapping their plans: ListProviderCatalog with Import lists the
-// plans to map. ErrorCode, when set on a failed import, names a cause only a
-// configuration change fixes.
+// prices mapping their plans: ListPSPImportPlans lists the plans to map.
+// ErrorCode, when set on a failed import, names a cause only a configuration
+// change fixes.
 type PSPImport struct {
 	ID             PSPImportID         `json:"id"`
 	PSP            PSPID               `json:"psp"`
@@ -239,6 +239,25 @@ type PSPImportRecordListParams struct {
 	IDs   []PSPImportRecordID  `form:"ids,comma"`
 	State PSPImportRecordState `form:"state"`
 	Kind  PSPImportRecordKind  `form:"kind"`
+}
+
+// PSPImportPlan is a plan an import's staged subscriptions name, read from
+// what it staged: its terms as the newest of them states them (null when
+// none does), how many name it, and the live provider price mapping it. Null
+// is unmapped: they stay blocked until a provider price maps it.
+type PSPImportPlan struct {
+	Ref           string                `json:"ref"`
+	Name          *string               `json:"name"`
+	Terms         *ProviderCatalogTerms `json:"terms"`
+	Subscriptions int                   `json:"subscriptions"`
+	Price         *PriceID              `json:"price"`
+}
+
+// PSPImportPlanListParams lists an import's plans in ref order; Mapped
+// filters when set.
+type PSPImportPlanListParams struct {
+	PageRequest
+	Mapped *bool `form:"mapped"`
 }
 
 // PSPImportLink links a record to a customer by hand; a null customer

@@ -174,4 +174,10 @@ type NotificationData struct {
 	Voided            bool      `json:"voided,omitempty"`
 	InvoiceID         InvoiceID `json:"invoice_id,omitzero"`
 	InvoiceNumber     int64     `json:"invoice_number,omitempty"`
+
+	// NoticeKind, on notice_updated and notice_resolved, is the kind of the
+	// account-inbox notice the fact updates or resolves: the notice of that
+	// kind about SubscriptionID or InvoiceID. An update carries the notice's
+	// whole content.
+	NoticeKind string `json:"notice_kind,omitempty"`
 }

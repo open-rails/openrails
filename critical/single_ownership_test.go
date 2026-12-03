@@ -13,9 +13,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -26,13 +27,10 @@ import (
 // settlement delivers what is still free and refunds the rest.
 
 // ownershipWorld is a Stripe payment world whose purchases are not rate
-// limited, with Stripe's webhooks and the intent workers running. Its clock
-// starts two days back, so a payment after a scenario's advance is never in
-// the database's future.
+// limited, with Stripe's webhooks and the intent workers running.
 func ownershipWorld(t *testing.T) (*authorityWorld, *providerLedger) {
 	t.Helper()
 	a, p := newPaymentWorld(t, func(w *world) {
-		w.clock.Advance(-2 * 24 * time.Hour)
 		w.cfg.RateLimits.Purchase = &billing.RateLimit{}
 	})
 	passlessFleet(t, a.world)
@@ -44,9 +42,9 @@ func ownershipWorld(t *testing.T) (*authorityWorld, *providerLedger) {
 // and hours makes its access end.
 func soleProduct(t *testing.T, a *authorityWorld, key string, amount int64, tierGroup *string, hours *int) (billing.ProductID, billing.PriceID) {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: "Sole " + key, Ownership: catalog.OwnershipUnique, TierGroup: tierGroup, Entitlements: []string{key + ":owned"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Sole " + key, Ownership: catalog.OwnershipUnique, TierGroup: tierGroup, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return product.ID, price.ID
 }
@@ -140,25 +138,26 @@ func stripeRefunds(t *testing.T, p *providerLedger) []int64 {
 
 func awaitStripeRefunds(t *testing.T, p *providerLedger, want ...int64) {
 	t.Helper()
-	require.Eventually(t, func() bool { return len(stripeRefunds(t, p)) >= len(want) }, 20*time.Second, 50*time.Millisecond)
+	eventually(t, func() bool { return len(stripeRefunds(t, p)) >= len(want) }, 20*time.Second, 50*time.Millisecond)
 	require.Equal(t, want, stripeRefunds(t, p))
 }
 
 // windows counts the customer's access windows of product.
 func windows(t *testing.T, a *authorityWorld, product billing.ProductID) int {
 	t.Helper()
-	page, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customerOf(a.alice)}, ProductIDs: []billing.ProductID{product}})
+	page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customerOf(a.alice)}, ProductIDs: []billing.ProductID{product}})
 	require.NoError(t, err)
 	return len(page.Items)
 }
 
-func lateFinding(t *testing.T, a *authorityWorld, kind string, payment billing.PaymentID) billing.Finding {
+// lateIncident is alpha's one charge.unexpected incident about subject, its
+// item the payment.
+func lateIncident(t *testing.T, a *authorityWorld, subject string, payment billing.PaymentID) billing.Incident {
 	t.Helper()
-	found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind})
-	require.NoError(t, err)
-	require.Len(t, found.Items, 1)
-	require.Equal(t, payment.UUID().String(), found.Items[0].SubjectKey)
-	return found.Items[0]
+	found := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, subject, "")
+	require.Len(t, found, 1)
+	require.Equal(t, payment.UUID().String(), found[0].ItemKey)
+	return found[0]
 }
 
 func TestSingleOwnership(t *testing.T) {
@@ -234,19 +233,19 @@ func TestSingleOwnership(t *testing.T) {
 		// The stalled page completes: its customer owns both lines by then.
 		event, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		held, err := a.alpha.GetCheckoutSession(t.Context(), stalled.ID)
+		held, err := a.alpha.Checkouts().Get(t.Context(), stalled.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, held.Status, "nothing it bought was free")
 		require.Nil(t, held.InvoiceID)
 		require.NotNil(t, held.Payment.PaymentID)
 		awaitStripeRefunds(t, p, 800)
-		lateFinding(t, a, "life.checkout_session.late_payment", *held.Payment.PaymentID)
+		lateIncident(t, a, incidents.ChargeLateCheckout, *held.Payment.PaymentID)
 		require.Equal(t, 1, windows(t, a, bookProduct))
 		require.Equal(t, 1, windows(t, a, filmProduct))
 
 		// A replay delivers nothing and refunds nothing again.
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
-		require.Never(t, func() bool { return len(stripeRefunds(t, p)) > 1 }, time.Second, 100*time.Millisecond)
+		holds(t, func() bool { return len(stripeRefunds(t, p)) <= 1 }, time.Second, 100*time.Millisecond)
 		require.Equal(t, []int64{800}, stripeRefunds(t, p))
 		require.Equal(t, 1, windows(t, a, bookProduct))
 	})
@@ -260,7 +259,7 @@ func TestSingleOwnership(t *testing.T) {
 		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(price)},
 			map[string]string{"Idempotency-Key": "after"}))
 		require.True(t, strings.HasPrefix(owner, "pa_"), owner)
-		preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: customerOf(a.alice), Lines: linesOf(price)})
+		preview, err := invoke[*billing.Preview](t.Context(), a.alpha, "PreviewInvoice", billing.PreviewParams{CustomerID: customerOf(a.alice), Lines: linesOf(price)})
 		require.NoError(t, err)
 		require.NotNil(t, preview.Lines[0].Refusal)
 		require.Equal(t, owner, *preview.Lines[0].Refusal.OwnedBy)
@@ -297,7 +296,7 @@ func TestSingleOwnership(t *testing.T) {
 			map[string]string{"Idempotency-Key": "while-live-again"}))
 		id, err := billing.ParseProductAccessID(owner)
 		require.NoError(t, err)
-		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), id, billing.RevokeProductAccessParams{Reason: "support"}))
+		require.NoError(t, a.alpha.Access().Revoke(t.Context(), id, billing.RevokeProductAccessParams{Reason: "support"}))
 		buyNow(t, a, p, "after-revoke", 2_000_000, pass)
 		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "day-pass:owned"))
 	})
@@ -306,7 +305,7 @@ func TestSingleOwnership(t *testing.T) {
 		nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, nmi.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		bookProduct, book := soleProduct(t, nmi, "nmi-book", 5_000_000, nil, nil)
 		filmProduct, film := soleProduct(t, nmi, "nmi-film", 3_000_000, nil, nil)
@@ -329,20 +328,34 @@ func TestSingleOwnership(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 
+		// An empty order search proves nothing: the stalled sale stays unresolved.
+		unresolved := func(t *testing.T) int {
+			return len(incidentsOf(t, nmi.alpha, incidents.OperationUnsettled, payment.SaleUnresolved, ""))
+		}
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return unresolved(t) == 1
+		}, 20*time.Second, 100*time.Millisecond)
+		stalled, err := nmi.alpha.Checkouts().Get(t.Context(), cart.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentIntentProcessing, stalled.Payment.Status)
+
 		// NMI shows the stalled sale: the film is delivered and the book refunded.
+		// The verifier reads again once half the sale's 16-minute age has passed.
 		journal.core.Reveal()
-		nmi.clock.Advance(6 * time.Minute)
+		nmi.clock.Advance(9 * time.Minute)
 		var settled *billing.CheckoutSession
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			var err error
-			settled, err = nmi.alpha.GetCheckoutSession(t.Context(), cart.ID)
+			settled, err = nmi.alpha.Checkouts().Get(t.Context(), cart.ID)
 			return err == nil && settled.Status == billing.CheckoutSessionComplete
 		}, 30*time.Second, 100*time.Millisecond)
-		payment, err := nmi.alpha.GetPayment(t.Context(), *settled.Payment.PaymentID)
+		require.Zero(t, unresolved(t), "the settled sale resolves its incident")
+		payment, err := nmi.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 8_000_000, payment.Amount)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			sale, ok := journal.core.Sale(payment.TransactionID)
 			return ok && sale.RefundedCents > 0
@@ -351,10 +364,10 @@ func TestSingleOwnership(t *testing.T) {
 		require.EqualValues(t, 500, sale.RefundedCents, "NMI refunds the book's $5.00 of the $8.00 sale")
 		require.Equal(t, 1, windows(t, nmi, bookProduct), "the book is not delivered twice")
 		require.Equal(t, 1, windows(t, nmi, filmProduct))
-		finding := lateFinding(t, nmi, "life.invoice.late_payment", payment.ID)
-		require.Equal(t, "5000000", finding.Evidence["refund_amount"])
-		refunded, ok := finding.Evidence["refunded_lines"].([]any)
-		require.True(t, ok, "%v", finding.Evidence)
+		incident := lateIncident(t, nmi, incidents.ChargeLateInvoice, payment.ID)
+		require.Equal(t, "5000000", incident.Evidence["refund_amount"])
+		refunded, ok := incident.Evidence["refunded_lines"].([]any)
+		require.True(t, ok, "%v", incident.Evidence)
 		require.Len(t, refunded, 1)
 		require.Equal(t, "5000000", refunded[0].(map[string]any)["amount"])
 	})
@@ -371,21 +384,21 @@ func TestSingleOwnership(t *testing.T) {
 		buyNow(t, a, p, "laptop", 5_000_000, basic)
 		event, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		settled, err := a.alpha.GetCheckoutSession(t.Context(), cart.ID)
+		settled, err := a.alpha.Checkouts().Get(t.Context(), cart.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionComplete, settled.Status)
-		invoice, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *settled.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.EqualValues(t, 12_000_000, invoice.Total)
 		awaitStripeRefunds(t, p, 900)
 		require.False(t, entitledTo(t, a.alpha, customerOf(a.alice), "cart-pro:owned"), "the sibling's tier group was held")
 		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "cart-addon:owned"))
-		finding := lateFinding(t, a, "life.invoice.late_payment", *settled.Payment.PaymentID)
-		require.Equal(t, "9000000", finding.Evidence["refund_amount"])
+		incident := lateIncident(t, a, incidents.ChargeLateInvoice, *settled.Payment.PaymentID)
+		require.Equal(t, "9000000", incident.Evidence["refund_amount"])
 
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
-		require.Never(t, func() bool { return len(stripeRefunds(t, p)) > 1 }, time.Second, 100*time.Millisecond)
+		holds(t, func() bool { return len(stripeRefunds(t, p)) <= 1 }, time.Second, 100*time.Millisecond)
 		require.Equal(t, []int64{900}, stripeRefunds(t, p), "a replay refunds once")
 		require.Equal(t, 1, windows(t, a, addonProduct), "and delivers nothing twice")
 	})
@@ -404,13 +417,13 @@ func TestSingleOwnership(t *testing.T) {
 		buyNow(t, a, p, "checkout", 5_000_000, price)
 		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		closed, err := a.alpha.GetInvoice(t.Context(), bill.ID)
+		closed, err := a.alpha.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, closed.Status, "the bill closes holding its payment")
 		require.Nil(t, closed.Number)
 		require.NotNil(t, closed.Payment.PaymentID)
 		awaitStripeRefunds(t, p, 500)
-		lateFinding(t, a, "life.invoice.late_payment", *closed.Payment.PaymentID)
+		lateIncident(t, a, incidents.ChargeLateInvoice, *closed.Payment.PaymentID)
 		require.Equal(t, 1, windows(t, a, product))
 	})
 }

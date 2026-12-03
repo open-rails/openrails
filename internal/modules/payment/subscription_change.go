@@ -11,12 +11,12 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingauth"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -66,8 +66,6 @@ type changeTarget struct {
 	priceGiven bool
 	// requested is the seats the request named.
 	requested *int
-	// pending is the subscription's scheduled change, as read.
-	pending *models.ScheduledChange
 	// staff made the change at the customer's request.
 	staff *subscriptions.StaffChange
 }
@@ -113,14 +111,14 @@ func (s *PurchaseService) ChangeSubscription(ctx context.Context, req *Subscript
 // unresolved change after its customer completed the change's next_action,
 // and answers the change as it now stands.
 func (s *PurchaseService) ConfirmSubscriptionChange(ctx context.Context, subscriptionID uuid.UUID, user *CustomerIdentity, payer billingauth.Payer) (*TierChangeResponse, error) {
-	if s.SubscriptionService == nil {
+	if s.SubscriptionRepo == nil {
 		return nil, errors.New("subscription change services unavailable")
 	}
-	sub, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil || user == nil || !sameCustomer(sub.CustomerID.String(), user.ID) {
 		return nil, ErrTierChangeNoSubscription
 	}
-	live, err := intents.NewStore(s.SubscriptionService.Database()).LiveTierChange(ctx, sub.ID)
+	live, err := intents.NewStore(s.SubscriptionRepo.Database()).LiveTierChange(ctx, sub.ID)
 	if db.IsNotFound(err) {
 		return nil, ErrNoChangeToConfirm
 	}
@@ -156,10 +154,10 @@ func (s *PurchaseService) answerChange(ctx context.Context, subscriptionID uuid.
 		return nil, nil
 	}
 	resp.DelayedStart, resp.NextChargeDate = utcPtr(resp.DelayedStart), utcPtr(resp.NextChargeDate)
-	if resp.Status != "requires_action" || resp.NextAction != nil || payer == nil || s.SubscriptionService == nil {
+	if resp.Status != "requires_action" || resp.NextAction != nil || payer == nil || s.SubscriptionRepo == nil {
 		return resp, nil
 	}
-	live, err := intents.NewStore(s.SubscriptionService.Database()).LiveTierChange(ctx, subscriptionID)
+	live, err := intents.NewStore(s.SubscriptionRepo.Database()).LiveTierChange(ctx, subscriptionID)
 	if db.IsNotFound(err) {
 		return resp, nil
 	}
@@ -287,7 +285,7 @@ func (s *PurchaseService) previewSubscriptionChange(ctx context.Context, req *Su
 		if err := s.validateTierChangePreviewTarget(ctx, sub, c.currentPrice, c.price, user, "downgrade"); err != nil {
 			return nil, err
 		}
-		if c.pending != nil {
+		if c.sub.Pending != nil {
 			return nil, ErrTierChangePending
 		}
 		resp.Effective, resp.NextChargeDate = "period_end", sub.CurrentPeriodEndsAt
@@ -302,7 +300,7 @@ func (s *PurchaseService) previewSubscriptionChange(ctx context.Context, req *Su
 	}
 	var quote ModelBUpgradeQuote
 	if sub.Rail == models.RailSolana {
-		quote, err = QuoteSolanaUpgrade(ctx, s.SubscriptionService.Database(), sub, c.currentPrice, c.price, s.now())
+		quote, err = QuoteSolanaUpgrade(ctx, s.SubscriptionRepo.Database(), sub, c.currentPrice, c.price, s.now())
 	} else {
 		quote, err = QuoteModelBUpgrade(providerUpgradeOf(sub, c.currentPrice, c.price), s.now())
 	}
@@ -324,22 +322,19 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 	var sub *models.Subscription
 	var err error
 	if req.SubscriptionID != uuid.Nil {
-		sub, err = s.SubscriptionService.GetByID(ctx, req.SubscriptionID)
+		sub, err = s.SubscriptionRepo.GetByID(ctx, req.SubscriptionID)
 		// Ownership compares parsed customer ids, not their spelling.
-		if customer := identity.CustomerIDFromString(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
+		if customer, _ := billing.ParseCustomerID(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
 			return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
 		}
-	} else if sub, err = s.SubscriptionService.GetActiveSubscription(ctx, user.ID); err != nil {
+	} else if sub, err = s.SubscriptionRepo.GetActiveSubscription(ctx, user.ID); err != nil {
 		return nil, ErrTierChangeNoSubscription
 	}
 	if err := validateTierChangeSubscriptionStatus(sub); err != nil {
 		return nil, err
 	}
 	c := &changeTarget{sub: sub, requested: req.Quantity, staff: staffChange(req)}
-	if c.charged, err = subscriptions.PaymentMethodOf(ctx, s.SubscriptionService.Database().Gen(ctx), sub); err != nil {
-		return nil, err
-	}
-	if c.pending, err = subscriptions.PendingChange(ctx, s.SubscriptionService.Database(), sub.ID); err != nil {
+	if c.charged, err = subscriptions.PaymentMethodOf(ctx, s.SubscriptionRepo.Database().Gen(ctx), sub); err != nil {
 		return nil, err
 	}
 	if c.currentPrice, err = s.PriceService.GetByID(ctx, sub.PriceID); err != nil {
@@ -380,6 +375,15 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 		if !sameTierGroup(c.currentProduct, c.product) {
 			return nil, ErrTierChangeDifferentGroup
 		}
+		// A product that sells only to holders of some keys takes a change
+		// into it on the same terms as a purchase of it.
+		missing, err := invoices.MissingEntitlements(ctx, s.SubscriptionRepo.Database().Gen(ctx), sub.MerchantID, sub.CustomerID, c.product, s.now())
+		if err != nil {
+			return nil, err
+		}
+		if len(missing) > 0 {
+			return nil, &TierChangeError{Code: billing.CodeEntitlementRequired, Message: "The product sells only to customers who hold " + strings.Join(missing, ", ") + "."}
+		}
 		// A tier group may mix currencies; a subscription never moves across
 		// one.
 		if err := RequireSameCurrency(PriceAmountOf(c.currentPrice), PriceAmountOf(c.price)); err != nil {
@@ -402,7 +406,7 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 	}
 	// What the subscription bills now is a change only while another is
 	// pending.
-	if c.clears() && c.pending == nil {
+	if c.clears() && c.sub.Pending == nil {
 		return nil, errNothingToChange
 	}
 	return c, nil

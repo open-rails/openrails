@@ -2,14 +2,16 @@ package billing
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
 
 // Typed resource identifiers. Each kind has exactly one wire spelling:
 // OpenRails-minted resources travel as prefixed text (prod_, sub_,
-// pay_, pm_, mdt_, cat_, att_, cyc_, psp_, in_, il_) and host-owned identities (CustomerID, MerchantID) as the
+// pay_, pm_, mdt_, att_, cyc_, psp_, in_, il_) and host-owned identities (CustomerID, MerchantID) as the
 // plain UUID. A typed id marshals to that spelling and refuses any other — a
 // missing or wrong prefix, or a non-UUID body, is a decoding error. The zero
 // id marshals to "" and "" decodes to the zero id; use IsZero (and the json
@@ -25,12 +27,9 @@ type (
 	PaymentID       uuid.UUID
 	PaymentMethodID uuid.UUID
 	// MandateID names one stored-credential agreement on a saved card.
-	MandateID           uuid.UUID
-	CollectionAttemptID uuid.UUID
-	// PaymentAttemptID names one authorization a PSP answered (#1110).
+	MandateID uuid.UUID
+	// PaymentAttemptID names one authorization a PSP answered.
 	PaymentAttemptID uuid.UUID
-	// RenewalID names one paid period that came due (#1111).
-	RenewalID uuid.UUID
 	// PSPID names one merchant account on a rail.
 	PSPID uuid.UUID
 	// InvoiceID names one purchase; InvoiceLineID one of its lines.
@@ -39,17 +38,16 @@ type (
 )
 
 const (
-	productIDPrefix           = "prod_"
-	subscriptionIDPrefix      = "sub_"
-	paymentIDPrefix           = "pay_"
-	paymentMethodIDPrefix     = "pm_"
-	mandateIDPrefix           = "mdt_"
-	collectionAttemptIDPrefix = "cat_"
-	paymentAttemptIDPrefix    = "att_"
-	renewalIDPrefix           = "cyc_"
-	pspIDPrefix               = "psp_"
-	invoiceIDPrefix           = "in_"
-	invoiceLineIDPrefix       = "il_"
+	productIDPrefix        = "prod_"
+	subscriptionIDPrefix   = "sub_"
+	paymentIDPrefix        = "pay_"
+	paymentMethodIDPrefix  = "pm_"
+	mandateIDPrefix        = "mdt_"
+	paymentAttemptIDPrefix = "att_"
+	renewalIDPrefix        = "cyc_"
+	pspIDPrefix            = "psp_"
+	invoiceIDPrefix        = "in_"
+	invoiceLineIDPrefix    = "il_"
 )
 
 // MerchantID is the merchant's own UUID (billing.merchants.id, never an
@@ -101,18 +99,9 @@ func ParseInvoiceLineID(s string) (InvoiceLineID, error) {
 	u, err := parsePrefixedID("invoice line", invoiceLineIDPrefix, s)
 	return InvoiceLineID(u), err
 }
-func ParseCollectionAttemptID(s string) (CollectionAttemptID, error) {
-	u, err := parsePrefixedID("collection attempt", collectionAttemptIDPrefix, s)
-	return CollectionAttemptID(u), err
-}
-
 func ParsePaymentAttemptID(s string) (PaymentAttemptID, error) {
 	u, err := parsePrefixedID("payment attempt", paymentAttemptIDPrefix, s)
 	return PaymentAttemptID(u), err
-}
-func ParseRenewalID(s string) (RenewalID, error) {
-	u, err := parsePrefixedID("renewal", renewalIDPrefix, s)
-	return RenewalID(u), err
 }
 func ParsePSPID(s string) (PSPID, error) {
 	u, err := parsePrefixedID("PSP", pspIDPrefix, s)
@@ -125,31 +114,27 @@ func ParseCustomerID(s string) (CustomerID, error) {
 	return CustomerID(u), err
 }
 
-func (id CustomerID) UUID() uuid.UUID          { return uuid.UUID(id) }
-func (id ProductID) UUID() uuid.UUID           { return uuid.UUID(id) }
-func (id SubscriptionID) UUID() uuid.UUID      { return uuid.UUID(id) }
-func (id PaymentID) UUID() uuid.UUID           { return uuid.UUID(id) }
-func (id PaymentMethodID) UUID() uuid.UUID     { return uuid.UUID(id) }
-func (id MandateID) UUID() uuid.UUID           { return uuid.UUID(id) }
-func (id CollectionAttemptID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id InvoiceID) UUID() uuid.UUID           { return uuid.UUID(id) }
-func (id InvoiceLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
-func (id PaymentAttemptID) UUID() uuid.UUID    { return uuid.UUID(id) }
-func (id RenewalID) UUID() uuid.UUID           { return uuid.UUID(id) }
-func (id PSPID) UUID() uuid.UUID               { return uuid.UUID(id) }
+func (id CustomerID) UUID() uuid.UUID       { return uuid.UUID(id) }
+func (id ProductID) UUID() uuid.UUID        { return uuid.UUID(id) }
+func (id SubscriptionID) UUID() uuid.UUID   { return uuid.UUID(id) }
+func (id PaymentID) UUID() uuid.UUID        { return uuid.UUID(id) }
+func (id PaymentMethodID) UUID() uuid.UUID  { return uuid.UUID(id) }
+func (id MandateID) UUID() uuid.UUID        { return uuid.UUID(id) }
+func (id InvoiceID) UUID() uuid.UUID        { return uuid.UUID(id) }
+func (id InvoiceLineID) UUID() uuid.UUID    { return uuid.UUID(id) }
+func (id PaymentAttemptID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id PSPID) UUID() uuid.UUID            { return uuid.UUID(id) }
 
-func (id CustomerID) IsZero() bool          { return uuid.UUID(id) == uuid.Nil }
-func (id ProductID) IsZero() bool           { return uuid.UUID(id) == uuid.Nil }
-func (id SubscriptionID) IsZero() bool      { return uuid.UUID(id) == uuid.Nil }
-func (id PaymentID) IsZero() bool           { return uuid.UUID(id) == uuid.Nil }
-func (id PaymentMethodID) IsZero() bool     { return uuid.UUID(id) == uuid.Nil }
-func (id MandateID) IsZero() bool           { return uuid.UUID(id) == uuid.Nil }
-func (id CollectionAttemptID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
-func (id InvoiceID) IsZero() bool           { return uuid.UUID(id) == uuid.Nil }
-func (id InvoiceLineID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
-func (id PaymentAttemptID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id RenewalID) IsZero() bool           { return uuid.UUID(id) == uuid.Nil }
-func (id PSPID) IsZero() bool               { return uuid.UUID(id) == uuid.Nil }
+func (id CustomerID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
+func (id ProductID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
+func (id SubscriptionID) IsZero() bool   { return uuid.UUID(id) == uuid.Nil }
+func (id PaymentID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
+func (id PaymentMethodID) IsZero() bool  { return uuid.UUID(id) == uuid.Nil }
+func (id MandateID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
+func (id InvoiceID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
+func (id InvoiceLineID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id PaymentAttemptID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
+func (id PSPID) IsZero() bool            { return uuid.UUID(id) == uuid.Nil }
 
 // String is the wire spelling; the zero id is "".
 func (id CustomerID) String() string { return formatPrefixedID("", uuid.UUID(id)) }
@@ -161,30 +146,24 @@ func (id PaymentID) String() string { return formatPrefixedID(paymentIDPrefix, u
 func (id PaymentMethodID) String() string {
 	return formatPrefixedID(paymentMethodIDPrefix, uuid.UUID(id))
 }
-func (id MandateID) String() string { return formatPrefixedID(mandateIDPrefix, uuid.UUID(id)) }
-func (id CollectionAttemptID) String() string {
-	return formatPrefixedID(collectionAttemptIDPrefix, uuid.UUID(id))
-}
+func (id MandateID) String() string     { return formatPrefixedID(mandateIDPrefix, uuid.UUID(id)) }
 func (id InvoiceID) String() string     { return formatPrefixedID(invoiceIDPrefix, uuid.UUID(id)) }
 func (id InvoiceLineID) String() string { return formatPrefixedID(invoiceLineIDPrefix, uuid.UUID(id)) }
 func (id PaymentAttemptID) String() string {
 	return formatPrefixedID(paymentAttemptIDPrefix, uuid.UUID(id))
 }
-func (id RenewalID) String() string { return formatPrefixedID(renewalIDPrefix, uuid.UUID(id)) }
-func (id PSPID) String() string     { return formatPrefixedID(pspIDPrefix, uuid.UUID(id)) }
+func (id PSPID) String() string { return formatPrefixedID(pspIDPrefix, uuid.UUID(id)) }
 
-func (id CustomerID) MarshalText() ([]byte, error)          { return []byte(id.String()), nil }
-func (id ProductID) MarshalText() ([]byte, error)           { return []byte(id.String()), nil }
-func (id SubscriptionID) MarshalText() ([]byte, error)      { return []byte(id.String()), nil }
-func (id PaymentID) MarshalText() ([]byte, error)           { return []byte(id.String()), nil }
-func (id PaymentMethodID) MarshalText() ([]byte, error)     { return []byte(id.String()), nil }
-func (id MandateID) MarshalText() ([]byte, error)           { return []byte(id.String()), nil }
-func (id CollectionAttemptID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
-func (id InvoiceID) MarshalText() ([]byte, error)           { return []byte(id.String()), nil }
-func (id InvoiceLineID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
-func (id PaymentAttemptID) MarshalText() ([]byte, error)    { return []byte(id.String()), nil }
-func (id RenewalID) MarshalText() ([]byte, error)           { return []byte(id.String()), nil }
-func (id PSPID) MarshalText() ([]byte, error)               { return []byte(id.String()), nil }
+func (id CustomerID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
+func (id ProductID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
+func (id SubscriptionID) MarshalText() ([]byte, error)   { return []byte(id.String()), nil }
+func (id PaymentID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
+func (id PaymentMethodID) MarshalText() ([]byte, error)  { return []byte(id.String()), nil }
+func (id MandateID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
+func (id InvoiceID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
+func (id InvoiceLineID) MarshalText() ([]byte, error)    { return []byte(id.String()), nil }
+func (id PaymentAttemptID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id PSPID) MarshalText() ([]byte, error)            { return []byte(id.String()), nil }
 
 func (id *CustomerID) UnmarshalText(text []byte) error {
 	parsed, err := ParseCustomerID(string(text))
@@ -227,18 +206,8 @@ func (id *InvoiceLineID) UnmarshalText(text []byte) error {
 	*id = parsed
 	return err
 }
-func (id *CollectionAttemptID) UnmarshalText(text []byte) error {
-	parsed, err := ParseCollectionAttemptID(string(text))
-	*id = parsed
-	return err
-}
 func (id *PaymentAttemptID) UnmarshalText(text []byte) error {
 	parsed, err := ParsePaymentAttemptID(string(text))
-	*id = parsed
-	return err
-}
-func (id *RenewalID) UnmarshalText(text []byte) error {
-	parsed, err := ParseRenewalID(string(text))
 	*id = parsed
 	return err
 }
@@ -273,4 +242,51 @@ func parsePrefixedID(kind, prefix, s string) (uuid.UUID, error) {
 		return uuid.Nil, fmt.Errorf("invalid %s id %q: expected %s<uuid>", kind, s, prefix)
 	}
 	return u, nil
+}
+
+// RenewalID names one paid period that came due: its subscription and the
+// instant it came due, spelled cyc_<subscription uuid>_<due in unix
+// microseconds>. The zero id is "".
+type RenewalID struct {
+	Subscription SubscriptionID
+	DueAt        time.Time
+}
+
+// NewRenewalID is the renewal of subscription due at due.
+func NewRenewalID(subscription SubscriptionID, due time.Time) RenewalID {
+	return RenewalID{Subscription: subscription, DueAt: due.UTC().Truncate(time.Microsecond)}
+}
+
+// ParseRenewalID reads a renewal id's spelling; "" is the zero id.
+func ParseRenewalID(s string) (RenewalID, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return RenewalID{}, nil
+	}
+	body, ok := strings.CutPrefix(s, renewalIDPrefix)
+	sub, due, cut := strings.Cut(body, "_")
+	u, err := uuid.Parse(sub)
+	micros, dueErr := strconv.ParseInt(due, 10, 64)
+	if !ok || !cut || len(sub) != 36 || err != nil || u == uuid.Nil || dueErr != nil || strconv.FormatInt(micros, 10) != due {
+		return RenewalID{}, fmt.Errorf("invalid renewal id %q: expected %s<subscription uuid>_<due in unix microseconds>", s, renewalIDPrefix)
+	}
+	return RenewalID{Subscription: SubscriptionID(u), DueAt: time.UnixMicro(micros).UTC()}, nil
+}
+
+func (id RenewalID) IsZero() bool { return uuid.UUID(id.Subscription) == uuid.Nil }
+
+// String is the wire spelling; the zero id is "".
+func (id RenewalID) String() string {
+	if id.IsZero() {
+		return ""
+	}
+	return renewalIDPrefix + uuid.UUID(id.Subscription).String() + "_" + strconv.FormatInt(id.DueAt.UnixMicro(), 10)
+}
+
+func (id RenewalID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+
+func (id *RenewalID) UnmarshalText(text []byte) error {
+	parsed, err := ParseRenewalID(string(text))
+	*id = parsed
+	return err
 }

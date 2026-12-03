@@ -2,7 +2,6 @@ package owed
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -13,14 +12,8 @@ import (
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
-
-// DisputeCreditFindingType is raised when a usage invoice payment's won
-// dispute brings back more than the owed it reopened and the chargeback's
-// loss: the rest is the customer's, credited as a lot at face.
-const DisputeCreditFindingType = "credits.dispute_credit"
 
 // The operations of a usage payment's reversals' movements, at (_,
 // usage_payment:<id>, reversal id[:invoice]).
@@ -34,8 +27,8 @@ const (
 // chargebacks and won disputes of a usage invoice payment, in the caller's
 // transaction. A chargeback reopens the owed the payment paid, less
 // what its refunds already gave back: the usage was delivered and the network
-// took the cash back, so the debt stands again (owed_reopened), billed at once
-// on a usage invoice whatever its minimum. Its won dispute settles the
+// took the cash back, so the debt stands again (owed_reopened), a chargeback
+// line on the customer's usage invoice, issued at once whatever its minimum. Its won dispute settles the
 // reopened owed again as funding would, the invoices that claim the
 // customer's debt first; what it brings beyond that and the chargeback's
 // loss is the customer's, credited as a lot at face with a
@@ -121,17 +114,21 @@ type reversalSync struct {
 	now      time.Time
 }
 
+// BillReopened owes amount again at coord on the customer's usage invoice
+// in currency, as its chargeback line, and issues that invoice at once: the
+// customer is never held to debt no invoice lets them pay. The money module
+// installs it.
+var BillReopened func(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, amount int64, coord balance.Coord, now time.Time) error
+
 // chargeback owes owed again and bills it at once.
 func (s reversalSync) chargeback(ctx context.Context, r gen.BillingPayment, owed int64) error {
 	if owed <= 0 {
 		return nil
 	}
-	if _, err := s.book.Reopen(ctx, s.p.CustomerID, s.p.Currency, owed, balance.Coord{Operation: opChargeback, Source: s.source, SourceID: r.ID.String()}, s.p.InvoiceID); err != nil {
-		return err
+	if BillReopened == nil {
+		return errors.New("owed: no usage biller is installed to bill a chargeback's reopened owed")
 	}
-	// Bill it at once: the customer is never held to debt no invoice lets
-	// them pay.
-	return s.q.PullUsageDue(ctx, gen.PullUsageDueParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, Currency: s.p.Currency, Now: s.now})
+	return BillReopened(ctx, s.d, s.merchant, s.p.CustomerID, s.p.Currency, owed, balance.Coord{Operation: opChargeback, Source: s.source, SourceID: r.ID.String()}, s.now)
 }
 
 // recovery settles up to reopened of the owed again and returns what it
@@ -157,18 +154,7 @@ func (s reversalSync) credit(ctx context.Context, r gen.BillingPayment, excess i
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	lot, err := s.book.Issue(ctx, balance.Issue{Customer: s.p.CustomerID, Unit: currency, Units: excess, Funding: balance.Purchase,
+	_, err := s.book.Issue(ctx, balance.Issue{Customer: s.p.CustomerID, Unit: currency, Units: excess, Funding: balance.Purchase,
 		PaidAmount: &excess, PaidCurrency: &currency, Source: "dispute_won_credit", SourceID: r.ID.String(), Invoker: s.p.CustomerID.String(), Payment: &r.ID})
-	if err != nil {
-		return err
-	}
-	evidence, err := json.Marshal(map[string]any{"payment_id": s.p.ID.String(), "recovery_id": r.ID.String(), "credit_grant_id": lot.ID.String(),
-		"currency": currency, "amount": excess})
-	if err != nil {
-		return err
-	}
-	action := "A won dispute of a usage invoice payment brought back more than the owed it reopened and the chargeback's loss; the rest is credited to the customer's balance. Refund it if the customer should have it back as cash."
-	_, err = findings.Raise(ctx, s.q, findings.Observation{MerchantID: s.merchant, FindingType: DisputeCreditFindingType,
-		SubjectKey: "payment:" + r.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }

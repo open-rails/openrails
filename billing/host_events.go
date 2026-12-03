@@ -31,11 +31,6 @@ func (id *HostEventID) UnmarshalText(b []byte) error {
 type HostEventType string
 
 const (
-	HostEventDestructiveHoldOpened  HostEventType = "destructive.hold_opened"
-	HostEventDestructiveHoldCleared HostEventType = "destructive.hold_cleared"
-)
-
-const (
 	HostEventPaymentSettled     HostEventType = "payment.settled"
 	HostEventDelinquencyGrace   HostEventType = "delinquency.grace"
 	HostEventDelinquencyEntered HostEventType = "delinquency.entered"
@@ -67,7 +62,24 @@ const (
 	// once per crossing.
 	HostEventPSPStale     HostEventType = "psp.stale"
 	HostEventPSPRecovered HostEventType = "psp.recovered"
+	// A merchant's incident that needs a person opened, grew graver, or was
+	// resolved or dismissed: once per transition.
+	HostEventIncidentOpened   HostEventType = "incident.opened"
+	HostEventIncidentUpdated  HostEventType = "incident.updated"
+	HostEventIncidentResolved HostEventType = "incident.resolved"
 )
+
+// IncidentHostEvent is an incident.* event: the incident as the transition
+// left it.
+type IncidentHostEvent struct {
+	IncidentID IncidentID    `json:"incident_id"`
+	Type       string        `json:"type"`
+	Subject    string        `json:"subject"`
+	Severity   string        `json:"severity"`
+	State      IncidentState `json:"state"`
+	Episode    int32         `json:"episode"`
+	PSPID      *PSPID        `json:"psp_id,omitempty"`
+}
 
 // BalanceHostEvent is balance.low or balance.depleted: the customer's balance
 // in one currency as the crossing was seen, at AsOf. LowBalanceAmount is the
@@ -91,6 +103,8 @@ type BalanceHostEvent struct {
 // PaymentID is set when a payment pays or voids the invoice, except for
 // observed provider bills. Reason is set on invoice.payment_failed.
 // SettlementSource is set on invoice.paid for an observed provider bill.
+// Amount is the invoice's total, negative only on a usage invoice whose
+// period credited more than it charged.
 type InvoiceHostEvent struct {
 	InvoiceID        InvoiceID           `json:"invoice_id"`
 	CustomerID       CustomerID          `json:"customer_id"`
@@ -154,13 +168,12 @@ type DelinquencyHostEvent struct {
 // HostEvent is a typed host-fact projection with one payload selected by Type.
 // The retained Event log is the transport; reading never mutates a fact.
 type HostEvent struct {
-	DestructiveHold *DestructiveHoldEvent `json:"destructive_hold"`
-	ID              HostEventID           `json:"id"`
-	MerchantID      MerchantID            `json:"merchant_id"`
-	Type            HostEventType         `json:"type"`
-	OccurredAt      time.Time             `json:"occurred_at"`
-	Payment         *PaymentSettledEvent  `json:"payment"`
-	Delinquency     *DelinquencyHostEvent `json:"delinquency"`
+	ID          HostEventID           `json:"id"`
+	MerchantID  MerchantID            `json:"merchant_id"`
+	Type        HostEventType         `json:"type"`
+	OccurredAt  time.Time             `json:"occurred_at"`
+	Payment     *PaymentSettledEvent  `json:"payment"`
+	Delinquency *DelinquencyHostEvent `json:"delinquency"`
 	// ProductEntitlements is set for product.entitlements_changed.
 	ProductEntitlements *ProductEntitlementsChangedEvent `json:"product_entitlements"`
 	// Invoice is set for the invoice.* events.
@@ -171,4 +184,6 @@ type HostEvent struct {
 	Balance *BalanceHostEvent `json:"balance"`
 	// PSP is set for psp.stale and psp.recovered.
 	PSP *PSPHostEvent `json:"psp"`
+	// Incident is set for the incident.* events.
+	Incident *IncidentHostEvent `json:"incident"`
 }

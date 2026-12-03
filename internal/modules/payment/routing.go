@@ -91,7 +91,7 @@ var ErrNoRoutableProcessor = errors.New("no payment provider is available for th
 
 // Route picks the PSP for a purchase. The returned decision always carries the
 // full candidate trace, including on the no-winner error path.
-func (s *CollectionAttemptService) Route(ctx context.Context, in RoutingInput) (*RoutingDecision, error) {
+func (s *CollectionService) Route(ctx context.Context, in RoutingInput) (*RoutingDecision, error) {
 	targets := s.purchaseService
 	if targets == nil || targets.railSource() == nil {
 		return nil, fmt.Errorf("PSP routing unavailable")
@@ -178,7 +178,7 @@ func targetAccountID(target railTarget) string {
 // routingConfig resolves the PSP with the custody its card storage names.
 // This is only an availability check: submission and execution resolve the
 // chosen instrument's exact custody, never fall back to another vault.
-func (s *CollectionAttemptService) routingConfig(ctx context.Context, target railTarget) (*config.ResolvedPSP, error) {
+func (s *CollectionService) routingConfig(ctx context.Context, target railTarget) (*config.ResolvedPSP, error) {
 	return s.purchaseService.railSource().RailConfig(ctx, target.Rail, targetAccountID(target))
 }
 
@@ -204,7 +204,7 @@ func unresolvedRailTarget(selector string) railTarget {
 // routingOrder resolves the candidate order for these inputs: a provider
 // price's own PSP, the first matching merchant rule, else the default rail
 // order. Every candidate must take new payments (newPaymentsSkip).
-func (s *CollectionAttemptService) routingOrder(ctx context.Context, in RoutingInput) ([]string, string, *int, error) {
+func (s *CollectionService) routingOrder(ctx context.Context, in RoutingInput) ([]string, string, *int, error) {
 	if key, _, ok := in.Price.ProviderLink(); ok {
 		return []string{key}, models.PSPRoutingPolicyDefault, nil, nil
 	}
@@ -231,7 +231,7 @@ func (s *CollectionAttemptService) routingOrder(ctx context.Context, in RoutingI
 
 // routingConfiguration loads the merchant's routing policy. No stored config
 // (or no DB, as in unit fixtures) means none.
-func (s *CollectionAttemptService) routingConfiguration(ctx context.Context) (models.MerchantConfiguration, error) {
+func (s *CollectionService) routingConfiguration(ctx context.Context) (models.MerchantConfiguration, error) {
 	if s.db == nil {
 		return models.MerchantConfiguration{}, nil
 	}
@@ -277,7 +277,7 @@ func routingRuleMatches(m models.PSPRoutingMatch, in RoutingInput) bool {
 
 // evaluateCandidate resolves one selector and reports whether it can serve this
 // price now. The empty skip class means eligible.
-func (s *CollectionAttemptService) evaluateCandidate(ctx context.Context, targets *PurchaseService, in RoutingInput, selector string) (railTarget, string) {
+func (s *CollectionService) evaluateCandidate(ctx context.Context, targets *PurchaseService, in RoutingInput, selector string) (railTarget, string) {
 	target, err := targets.resolveNewPaymentTarget(ctx, selector)
 	if err != nil {
 		var ambiguous *AmbiguousRailError
@@ -321,7 +321,7 @@ func (s *CollectionAttemptService) evaluateCandidate(ctx context.Context, target
 // creating anything. It resolves the price/product exactly as purchase does and
 // runs the SAME Route call, so the trace it returns is the decision a real
 // session would record — not a re-implementation that can drift.
-func (s *CollectionAttemptService) DryRunRouting(ctx context.Context, priceID, productKey, priceKey, country, selector string) (*RoutingDecision, models.PurchaseKind, error) {
+func (s *CollectionService) DryRunRouting(ctx context.Context, priceID, productKey, priceKey, country, selector string) (*RoutingDecision, models.PurchaseKind, error) {
 	if err := validatePriceSelector(priceID, productKey, priceKey); err != nil {
 		return nil, "", err
 	}
@@ -358,4 +358,35 @@ func (s *CollectionAttemptService) DryRunRouting(ctx context.Context, priceID, p
 		return nil, mode, err
 	}
 	return decision, mode, nil
+}
+
+// RenewalPSPs is the merchant's routing preference for renewals of price on
+// rail: the PSPs of the rail that could sell it as a subscription now, most
+// preferred first (subscriptions.PreferredPSPs).
+func (s *CollectionService) RenewalPSPs(ctx context.Context, price uuid.UUID, rail models.Rail) ([]uuid.UUID, error) {
+	if s.priceService == nil || price == uuid.Nil {
+		return nil, nil
+	}
+	prices, err := s.priceService.GetWithProductByIDs(ctx, []uuid.UUID{price})
+	if err != nil {
+		return nil, err
+	}
+	sold, ok := prices[price]
+	if !ok {
+		return nil, nil
+	}
+	decision, err := s.Route(ctx, RoutingInput{Price: sold, Product: sold.Product, Mode: models.PurchaseSubscription})
+	if errors.Is(err, ErrNoRoutableProcessor) {
+		err = nil
+	}
+	if err != nil || decision == nil {
+		return nil, err
+	}
+	var out []uuid.UUID
+	for _, c := range decision.Candidates {
+		if c.Skip == "" && c.PSPID != uuid.Nil && c.Rail == string(rail) {
+			out = append(out, c.PSPID)
+		}
+	}
+	return out, nil
 }

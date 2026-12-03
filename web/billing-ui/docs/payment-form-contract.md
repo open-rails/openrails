@@ -69,10 +69,10 @@ form reads the checkout or invoice every three seconds and confirms it every
 reports it, wait for the verified outcome from the checkout or invoice.
 Keep the payment's Idempotency-Key until it has an answer. After a network
 failure, `5xx`, `idempotency_key_in_use`, `idempotency_key_reused`, or
-`payment_in_progress`, the form reads the attempt under the same key using
-`getCheckoutSessionCollectionAttempt` or `getInvoiceCollectionAttempt`.
-It rereads the document when an attempt is still live, uses a new key when the
-attempt ends, and keeps the original key if no attempt exists.
+`payment_in_progress`, the form reads the collection under the same key using
+`getCheckoutSessionCollection` or `getInvoiceCollection`.
+It rereads the document when the collection is still live, uses a new key when
+it ends, and keeps the original key if the key made none.
 
 ## Separate NMI card setup
 

@@ -60,9 +60,9 @@ SELECT * FROM billing.checkout_session_lines
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
 ORDER BY "position";
 
--- name: StartCheckoutCollectionAttempt :execrows
+-- name: StartCheckoutCollection :execrows
 UPDATE billing.checkout_sessions
-SET payment_status = 'processing', attempt_id = sqlc.arg(attempt_id)::uuid,
+SET payment_status = 'processing', operation_id = sqlc.arg(operation_id)::uuid,
     payment_method_id = sqlc.narg(payment_method_id)::uuid, psp_id = sqlc.arg(psp_id)::uuid,
     last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'open'
@@ -72,7 +72,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 UPDATE billing.checkout_sessions
 SET payment_status = sqlc.arg(payment_status)::text, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND status = 'open' AND attempt_id = sqlc.arg(attempt_id)::uuid
+  AND status = 'open' AND operation_id = sqlc.arg(operation_id)::uuid
   AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing');
 
 -- name: SetCheckoutPaymentFailed :execrows
@@ -80,7 +80,7 @@ UPDATE billing.checkout_sessions
 SET payment_status = 'requires_payment_method', last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND status = 'open' AND attempt_id = sqlc.arg(attempt_id)::uuid;
+  AND status = 'open' AND operation_id = sqlc.arg(operation_id)::uuid;
 
 -- name: CompleteCheckoutSession :execrows
 UPDATE billing.checkout_sessions
@@ -116,11 +116,11 @@ LIMIT sqlc.arg(row_limit)::integer;
 -- An invoice is issued only in the checkout's settlement transaction.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    checkout_session_id, created_at, updated_at
+    checkout_session_id, created_at, updated_at, collection_method
 )
 SELECT merchant_id, sqlc.arg(invoice_id)::uuid, customer_id, 'checkout',
     'open', 'requires_payment_method', currency, total, id,
-    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'charge_automatically'
 FROM billing.checkout_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(checkout_session_id)::uuid
   AND status IN ('open', 'expired') AND invoice_id IS NULL;
@@ -150,10 +150,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- name: MarkCheckoutSessionSubmitted :exec
 WITH evidence AS (
     SELECT COALESCE(sqlc.narg(billing_country)::text, (
-        SELECT upper(pm.metadata->>'billing_country')
+        SELECT upper(pm.billing_details->'address'->>'country')
         FROM billing.payment_methods pm
         WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.narg(payment_method_id)::uuid
-          AND pm.customer_id = sqlc.arg(customer_id)::uuid AND upper(pm.metadata->>'billing_country') ~ '^[A-Z]{2}$'
+          AND pm.customer_id = sqlc.arg(customer_id)::uuid AND upper(pm.billing_details->'address'->>'country') ~ '^[A-Z]{2}$'
     )) AS country
 )
 UPDATE billing.checkout_sessions c
@@ -175,25 +175,15 @@ WHERE (c.merchant_id, c.id) IN (
     SELECT pending.merchant_id, pending.id
     FROM billing.checkout_sessions pending
     WHERE pending.merchant_id = sqlc.arg(merchant_id)::uuid AND pending.status = 'expired'
-      AND pending.payment_id IS NULL AND pending.attempt_id IS NULL
+      AND pending.payment_id IS NULL AND pending.operation_id IS NULL
       AND pending.expired_at < sqlc.arg(before)::timestamptz
       AND NOT EXISTS (
-          SELECT 1 FROM billing.collection_attempts ca
+          SELECT 1 FROM billing.provider_intents ca
           WHERE ca.merchant_id = pending.merchant_id AND ca.checkout_session_id = pending.id
       )
     ORDER BY pending.expired_at
     LIMIT sqlc.arg(row_limit)::int
 );
-
--- name: SettleCheckoutCollectionAttempt :execrows
--- Once the provider proves that money moved, retain that receipt even for an
--- expired or declined attempt. Another sale never replaces its first receipt.
-UPDATE billing.collection_attempts
-SET status = 'succeeded', payment_id = sqlc.arg(payment_id)::uuid,
-    transaction_id = sqlc.arg(transaction_id)::text, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
-  AND status <> 'succeeded' AND deleted_at IS NULL;
 
 -- name: GetCheckoutSessionMerchant :many
 SELECT checkout.merchant_id

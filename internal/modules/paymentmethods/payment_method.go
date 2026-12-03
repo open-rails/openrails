@@ -1,27 +1,12 @@
 package paymentmethods
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
-	"github.com/open-rails/openrails/billing"
-
-	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
-
-type PaymentMethodService struct {
-	repo *PaymentMethodRepo
-}
-
-func NewPaymentMethodService(db *db.DB) *PaymentMethodService {
-	return &PaymentMethodService{repo: NewPaymentMethodRepo(db)}
-}
 
 var (
 	ErrPaymentMethodNotFound     = errors.New("payment method not found")
@@ -48,138 +33,4 @@ func RailPaymentMethodsUnsupported(rail string) error {
 		where = "OpenRails holds no instrument vault for this rail"
 	}
 	return fmt.Errorf("%w: rail %q — %s", ErrPaymentMethodsUnsupportedOnRail, rail, where)
-}
-
-func (s *PaymentMethodService) Create(ctx context.Context, method *models.PaymentMethod) error {
-	return s.repo.Create(ctx, method)
-}
-
-// CreateStored saves an NMI card with the card_on_file mandate its storing
-// verification established.
-func (s *PaymentMethodService) CreateStored(ctx context.Context, method *models.PaymentMethod, storing charge.Mandate, at time.Time) error {
-	return s.repo.CreateStored(ctx, method, storing, at)
-}
-
-func (s *PaymentMethodService) GetByID(ctx context.Context, id uuid.UUID) (*models.PaymentMethod, error) {
-	pm, err := s.repo.GetByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, ErrPaymentMethodNotFound) {
-			return nil, ErrPaymentMethodNotFound
-		}
-		return nil, err
-	}
-	return pm, nil
-}
-
-func (s *PaymentMethodService) GetByUserID(ctx context.Context, userID string) ([]*models.PaymentMethod, error) {
-	return s.repo.GetByUserID(ctx, userID)
-}
-
-// LatestCharges returns the last-charge health of each method, keyed by id.
-// Methods with no charge history are absent.
-func (s *PaymentMethodService) LatestCharges(ctx context.Context, methods []*models.PaymentMethod) (map[uuid.UUID]models.PaymentMethodCharge, error) {
-	ids := make([]uuid.UUID, 0, len(methods))
-	for _, m := range methods {
-		if m != nil {
-			ids = append(ids, m.ID)
-		}
-	}
-	return s.repo.LatestChargeByMethodIDs(ctx, ids)
-}
-
-// ListPage is one page of a customer's methods, newest first.
-func (s *PaymentMethodService) ListPage(ctx context.Context, customerID uuid.UUID, page billing.PageRequest) (billing.ListPage[*models.PaymentMethod], error) {
-	if customerID == uuid.Nil {
-		return billing.ListPage[*models.PaymentMethod]{}, errors.New("customer ID is required")
-	}
-	return s.repo.ListPage(ctx, customerID, page)
-}
-
-// ListByIDs reads a customer's named methods, newest first.
-func (s *PaymentMethodService) ListByIDs(ctx context.Context, customerID uuid.UUID, ids []uuid.UUID) ([]*models.PaymentMethod, error) {
-	return s.repo.ListByIDs(ctx, customerID, ids)
-}
-
-// GetByCustodianRef finds a customer's custodian-held card by its custodian
-// token.
-func (s *PaymentMethodService) GetByCustodianRef(ctx context.Context, custodianID, customerID uuid.UUID, methodRef string) (*models.PaymentMethod, error) {
-	return s.repo.GetByCustodianRef(ctx, custodianID, customerID, methodRef)
-}
-
-// GetByPSPMethodRef finds a payment method by its instrument-scope handle on
-// provider (e.g. a Stripe pm_ token).
-func (s *PaymentMethodService) GetByPSPMethodRef(ctx context.Context, provider, methodRef string) (*models.PaymentMethod, error) {
-	provider = strings.TrimSpace(strings.ToLower(provider))
-	if provider == "" {
-		return nil, errors.New("provider is required")
-	}
-	pm, err := s.repo.GetByPSPMethodRef(ctx, provider, methodRef)
-	if err != nil {
-		if errors.Is(err, ErrPaymentMethodNotFound) {
-			return nil, ErrPaymentMethodNotFound
-		}
-		return nil, err
-	}
-	return pm, nil
-}
-
-func (s *PaymentMethodService) Update(ctx context.Context, method *models.PaymentMethod) error {
-	if err := s.repo.Update(ctx, method); err != nil {
-		if errors.Is(err, ErrPaymentMethodNotFound) {
-			return ErrPaymentMethodNotFound
-		}
-		return err
-	}
-	return nil
-}
-
-// ValidateOwnership errors unless payment method id belongs to userID.
-func (s *PaymentMethodService) ValidateOwnership(ctx context.Context, id uuid.UUID, userID string) error {
-	if id == uuid.Nil {
-		return errors.New("invalid payment method ID")
-	}
-
-	if userID == "" {
-		return errors.New("user ID is required")
-	}
-
-	exists, err := s.repo.ExistsForUser(ctx, id, userID)
-	if err != nil {
-		return fmt.Errorf("failed to validate ownership: %w", err)
-	}
-
-	if !exists {
-		return ErrPaymentMethodAccessDenied
-	}
-
-	return nil
-}
-
-// ValidatePaymentMethodOperation reads payment method id, refusing it unless
-// it belongs to userID.
-func (s *PaymentMethodService) ValidatePaymentMethodOperation(ctx context.Context, id uuid.UUID, userID string) (*models.PaymentMethod, error) {
-	if id == uuid.Nil {
-		return nil, errors.New("invalid payment method ID")
-	}
-
-	if userID == "" {
-		return nil, errors.New("user ID is required")
-	}
-
-	paymentMethod, err := s.GetByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, ErrPaymentMethodNotFound) {
-			return nil, ErrPaymentMethodNotFound
-		}
-		return nil, fmt.Errorf("failed to get payment method: %w", err)
-	}
-
-	if err := s.ValidateOwnership(ctx, id, userID); err != nil {
-		if errors.Is(err, ErrPaymentMethodAccessDenied) {
-			return nil, ErrPaymentMethodAccessDenied
-		}
-		return nil, err
-	}
-
-	return paymentMethod, nil
 }

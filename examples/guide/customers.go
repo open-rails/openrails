@@ -11,11 +11,11 @@ import (
 // a larger weekly limit.
 func RaiseLimits(ctx context.Context, shop *openrails.Client, customer billing.CustomerID) error {
 	// guide:customers
-	c, err := shop.GetCustomer(ctx, customer) // settings, balances, contact; 404 if it never billed
+	c, err := shop.Customers().Get(ctx, customer) // settings, balances, contact; 404 if it never billed
 	if err != nil {
 		return err
 	}
-	_, err = shop.UpdateCustomer(ctx, c.ID, billing.UpdateCustomerParams{
+	_, err = shop.Customers().Update(ctx, c.ID, billing.UpdateCustomerParams{
 		CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 75_000_000}}, // $75 of arrears
 	})
 	return err
