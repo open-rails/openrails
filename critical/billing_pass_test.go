@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/nmimock"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -133,9 +135,9 @@ func blockedBy(t *testing.T, w *world, holder int32) int {
 	return n
 }
 
-// holdInvoice locks the invoice's row, as a writer would, until unlock: a pass
-// reaching it waits.
-func holdCheckoutSession(t *testing.T, w *world, invoice billing.CheckoutSessionID) (holder int32, unlock func()) {
+// holdRow takes lock (FOR UPDATE, FOR NO KEY UPDATE) on the table's row id, as
+// a writer would, until unlock: whatever reaches for it waits.
+func holdRow(t *testing.T, w *world, table string, id uuid.UUID, lock string) (holder int32, unlock func()) {
 	t.Helper()
 	conn, err := w.pool.Acquire(t.Context())
 	require.NoError(t, err)
@@ -149,10 +151,27 @@ func holdCheckoutSession(t *testing.T, w *world, invoice billing.CheckoutSession
 		})
 	}
 	t.Cleanup(unlock)
-	_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{w.schema, "checkout_sessions"}.Sanitize()+" WHERE id = $1 FOR UPDATE", invoice.UUID())
+	tag, err := tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{w.schema, table}.Sanitize()+" WHERE id = $1 "+lock, id)
 	require.NoError(t, err)
+	require.Positive(t, tag.RowsAffected(), "no %s row %s to hold", table, id)
 	require.NoError(t, tx.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&holder))
 	return holder, unlock
+}
+
+// dueRuns is the merchant's due-work jobs River holds, oldest first.
+func dueRuns(t *testing.T, fleet *river.Client[pgx.Tx], merchant billing.MerchantID) []*rivertype.JobRow {
+	t.Helper()
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(controls.DueKind).First(100))
+	require.NoError(t, err)
+	var runs []*rivertype.JobRow
+	for _, job := range jobs.Jobs {
+		var args controls.DueArgs
+		require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+		if args.MerchantID == merchant.UUID() {
+			runs = append(runs, job)
+		}
+	}
+	return runs
 }
 
 // awaitAnyJob waits for the first of the jobs to finish.
@@ -391,7 +410,7 @@ func TestBillingPass(t *testing.T) {
 		invoice := openPurchase(t, a, price.ID, 1)
 		a.clock.advanceTo(nextHour(invoice.ExpiresAt))
 		// The first pass reaches the invoice and waits on it.
-		holder, unlock := holdCheckoutSession(t, a.world, invoice.ID)
+		holder, unlock := holdRow(t, a.world, "checkout_sessions", invoice.ID.UUID(), "FOR UPDATE")
 		defer unlock()
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
@@ -414,7 +433,7 @@ func TestBillingPass(t *testing.T) {
 		_, price := publicSale(t, a, "raced-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
 		a.clock.advanceTo(nextHour(invoice.ExpiresAt))
-		holder, unlock := holdCheckoutSession(t, a.world, invoice.ID)
+		holder, unlock := holdRow(t, a.world, "checkout_sessions", invoice.ID.UUID(), "FOR UPDATE")
 		defer unlock()
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
@@ -435,6 +454,74 @@ func TestBillingPass(t *testing.T) {
 		require.Equal(t, river.EventKindJobCompleted, ran.Kind)
 		require.True(t, reported(t, a.world, ran.Job.ID))
 		require.Zero(t, openCheckoutSessions(t, a.world), "the pass takes what is due")
+	})
+	t.Run("OR-J04-S124/a-pass-that-finds-a-merchant-due-while-its-run-is-going-queues-a-run-after-it", func(t *testing.T) {
+		a, p, alice := purchasedMembership(t)
+		// Bob's membership falls due five minutes after alice's, inside River's
+		// rescue window: a run going while the clock moves is not taken for a
+		// crashed one.
+		a.clock.Advance(5 * time.Minute)
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *alice.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-membership"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		bob, err := a.alpha.Subscriptions().Get(t.Context(), *paidCheckoutInvoice(t, a, raw).Lines[0].SubscriptionID)
+		require.NoError(t, err)
+		aliceDue, bobDue := *alice.CurrentPeriodEndsAt, *bob.CurrentPeriodEndsAt
+		sameInstant(t, aliceDue.Add(5*time.Minute), bobDue)
+		fleet := quietFleet(t, a.world)
+		_, err = a.alpha.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{RebillsHeld: catalog.Value(true), Reason: "critical: an incident"})
+		require.NoError(t, err)
+		a.clock.advanceTo(aliceDue)
+
+		// Releasing the rebills runs alpha's due work now. The run reads alice's
+		// renewal due and waits on her spend lock, which another spend holds.
+		holder, unlock := holdRow(t, a.world, "customers", alice.CustomerID.UUID(), "FOR NO KEY UPDATE")
+		defer unlock()
+		_, err = a.alpha.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{RebillsHeld: catalog.Value(false), Reason: "critical: incident resolved"})
+		require.NoError(t, err)
+		eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "the release's run reaches alice's renewal")
+		require.Equal(t, 1, blockedBy(t, a.world, holder))
+		runs := dueRuns(t, fleet, a.alpha.MerchantID())
+		require.Len(t, runs, 1)
+		going := runs[0].ID
+		require.Equal(t, rivertype.JobStateRunning, runs[0].State)
+
+		// Bob's renewal falls due while that run is going, and a pass finds
+		// alpha due.
+		a.clock.advanceTo(bobDue)
+		require.False(t, runOnce(t, fleet, billingPass{}))
+		run, err := fleet.JobGet(t.Context(), going)
+		require.NoError(t, err)
+		require.Equal(t, rivertype.JobStateRunning, run.State, "the pass ran while alpha's run was going")
+		unlock()
+		eventually(t, func() bool {
+			run, err := fleet.JobGet(t.Context(), going)
+			return err == nil && run.State == rivertype.JobStateCompleted
+		}, 30*time.Second, 20*time.Millisecond, "the run that was going finishes")
+
+		// The run that pass queued after it charges bob's renewal: no other
+		// pass runs.
+		a.clock.Advance(time.Minute)
+		renewed := func(sub *billing.Subscription, due time.Time) bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
+		}
+		eventually(t, func() bool {
+			releaseDue(t, fleet)
+			return renewed(alice, aliceDue) && renewed(bob, bobDue)
+		}, time.Minute, 50*time.Millisecond, "the pass that found bob's renewal due charges it")
+		for _, sub := range []struct {
+			id  billing.SubscriptionID
+			due time.Time
+		}{{alice.ID, aliceDue}, {bob.ID, bobDue}} {
+			renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.id})
+			require.NoError(t, err)
+			require.Len(t, renewals.Items, 1)
+			sameInstant(t, sub.due, renewals.Items[0].DueAt)
+			require.Equal(t, "collected", renewals.Items[0].Outcome)
+		}
+		require.Len(t, p.effects(t), 4, "two purchases and two renewals, each charged once")
 	})
 	t.Run("OR-J04-S81/a-pass-whose-process-died-is-rescued-at-its-timeout-and-the-next-pass-runs", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
