@@ -1304,6 +1304,8 @@ type BillingProviderIntent struct {
 	TransactionID *string
 	// A payment page or wallet collection's state: its return URL, the page and its URL, a FlexForm's terms, a Solana quote and payer. A watched Solana Pay collection also holds its watch: until watch_ends_at (7 days past its deadline, so late and second transfers are seen) the poller reads its reference's history at next_attempt_at, from where it stopped (seen_until, scan_stack, scan_below), and offers the wallet one transaction at a time (built_transaction, built_valid_height); the watch keys are dropped when it ends.
 	RailState []byte
+	// When it became its invoice's or checkout session's collection, on the application's clock: a payment in progress holds what it buys for a while from it.
+	BoundAt *time.Time
 }
 
 // A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.

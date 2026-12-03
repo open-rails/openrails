@@ -2310,6 +2310,7 @@ CREATE TABLE billing.provider_intents (
     reference text CHECK (reference <> ''),
     transaction_id text CHECK (transaction_id <> ''),
     rail_state jsonb,
+    bound_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT provider_intents_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT provider_intents_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
@@ -2334,6 +2335,7 @@ CREATE TABLE billing.provider_intents (
     -- through one PSP, on terms frozen when it was written.
     CONSTRAINT provider_intents_collection_check CHECK (
         num_nonnulls(invoice_id, checkout_session_id) <= 1
+        AND (num_nonnulls(invoice_id, checkout_session_id) = 1) = (bound_at IS NOT NULL)
         AND (num_nonnulls(invoice_id, checkout_session_id) = 0
              OR (customer_id IS NOT NULL AND psp_id IS NOT NULL AND amount IS NOT NULL AND currency IS NOT NULL))
     ),
@@ -2366,6 +2368,7 @@ COMMENT ON COLUMN billing.provider_intents.amount IS 'What a collection collects
 COMMENT ON COLUMN billing.provider_intents.reference IS 'A Solana Pay collection''s reference, which the buyer''s transfer carries.';
 COMMENT ON COLUMN billing.provider_intents.transaction_id IS 'The provider transaction that settled a collection.';
 COMMENT ON COLUMN billing.provider_intents.rail_state IS 'A payment page or wallet collection''s state: its return URL, the page and its URL, a FlexForm''s terms, a Solana quote and payer. A watched Solana Pay collection also holds its watch: until watch_ends_at (7 days past its deadline, so late and second transfers are seen) the poller reads its reference''s history at next_attempt_at, from where it stopped (seen_until, scan_stack, scan_below), and offers the wallet one transaction at a time (built_transaction, built_valid_height); the watch keys are dropped when it ends.';
+COMMENT ON COLUMN billing.provider_intents.bound_at IS 'When it became its invoice''s or checkout session''s collection, on the application''s clock: a payment in progress holds what it buys for a while from it.';
 COMMENT ON COLUMN billing.provider_intents.blocked_by IS 'The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause''s release wakes it.';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)
@@ -2402,7 +2405,7 @@ CREATE INDEX provider_intents_customer_id_idx ON billing.provider_intents (merch
     WHERE customer_id IS NOT NULL;
 -- A customer's live collections by start: a recent one is a payment in
 -- progress, which refuses another payment of what it buys.
-CREATE INDEX provider_intents_customer_unsettled_idx ON billing.provider_intents (merchant_id, customer_id, created_at)
+CREATE INDEX provider_intents_customer_unsettled_idx ON billing.provider_intents (merchant_id, customer_id, bound_at)
     WHERE customer_id IS NOT NULL AND status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable');
 -- Collections waiting on their customer, by deadline: the expiry pass.
 CREATE INDEX provider_intents_waiting_idx ON billing.provider_intents (merchant_id, expires_at)

@@ -14,24 +14,25 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 INSERT INTO billing.provider_intents (
     id, merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, origin_reason, actor,
     psp_id, customer_id, invoice_id, checkout_session_id, amount, currency, reference, expires_at, rail_state,
-    created_at, updated_at
+    bound_at, created_at, updated_at
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(intent_type)::text,
     sqlc.arg(intent_type)::text || ':' || sqlc.arg(id)::uuid::text, 'requires_action', sqlc.arg(now)::timestamptz,
     'user', 'purchase payment', sqlc.arg(customer_id)::uuid::text,
     sqlc.arg(psp_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid,
     sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.narg(reference)::text, sqlc.arg(expires_at)::timestamptz,
-    sqlc.narg(rail_state)::jsonb, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+    sqlc.narg(rail_state)::jsonb, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 );
 
 -- name: BindCollection :execrows
 -- Makes an operation written in this transaction the collection of an
--- invoice or checkout session; the live-collection index refuses a second
--- live one. Binding it again to the same payable changes nothing.
+-- invoice or checkout session, from now; the live-collection index refuses a
+-- second live one. Binding it again to the same payable changes nothing.
 UPDATE billing.provider_intents
 SET customer_id = sqlc.arg(customer_id)::uuid, invoice_id = sqlc.narg(invoice_id)::uuid,
     checkout_session_id = sqlc.narg(checkout_session_id)::uuid, amount = sqlc.arg(amount)::bigint,
-    currency = sqlc.arg(currency)::text, updated_at = sqlc.arg(now)::timestamptz
+    currency = sqlc.arg(currency)::text, bound_at = COALESCE(bound_at, sqlc.arg(now)::timestamptz),
+    updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND (num_nonnulls(invoice_id, checkout_session_id) = 0
        OR (customer_id = sqlc.arg(customer_id)::uuid AND invoice_id IS NOT DISTINCT FROM sqlc.narg(invoice_id)::uuid

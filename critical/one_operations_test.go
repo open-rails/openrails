@@ -63,20 +63,28 @@ func runToEnd(t *testing.T, w *world, id uuid.UUID, want string) {
 	t.Helper()
 	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
-	var last string
-	require.Eventually(t, func() bool {
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		var status string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-			w.alpha.MerchantID().UUID(), id).Scan(&status))
+		var reason *string
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			w.alpha.MerchantID().UUID(), id).Scan(&status, &reason))
+		if status == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			why := ""
+			if reason != nil {
+				why = *reason
+			}
+			t.Fatalf("operation %s never reached %s: it is %s (%s)", id, want, status, why)
+		}
 		switch status {
 		case "unknown_needs_verify":
 			_, _ = runner.VerifyByID(ctx, id)
 		case "failed_retryable", "pending":
 			_, _ = runner.ExecuteNowByID(ctx, id)
 		}
-		last = status
-		return status == want
-	}, 20*time.Second, 50*time.Millisecond, "operation %s reaches %s (last %s)", id, want, last)
+	}
 }
 
 func wireErrorCode(t *testing.T, raw []byte) billing.ErrorCode {
@@ -154,8 +162,8 @@ func TestOneOperationsTable(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT psp_id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), live[0].ID).Scan(&psp))
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, customer_id, invoice_id, amount, currency)"+
-			" VALUES ($1, 'stripe', 'nmi_sale', 'critical-second-tab', 'pending', now(), 'user', $2, $3, $4, $5, 'USD')",
+			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, customer_id, invoice_id, amount, currency, bound_at)"+
+			" VALUES ($1, 'stripe', 'nmi_sale', 'critical-second-tab', 'pending', now(), 'user', $2, $3, $4, $5, 'USD', now())",
 			a.alpha.MerchantID().UUID(), psp, customerOf(a.alice).UUID(), invoice.ID.UUID(), invoice.Total)
 		var pgErr *pgconn.PgError
 		require.True(t, errors.As(err, &pgErr), "a second live collection is refused: %v", err)
@@ -315,7 +323,8 @@ func TestOneOperationsTable(t *testing.T) {
 		require.NotNil(t, tries[1].PaymentID)
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "invoice_id = $2", renewal), "one payment, the retry's")
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "id = $2 AND invoice_id = $3", *tries[1].PaymentID, renewal))
-		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "provider_intent_id = $2 AND outcome = 'approved' AND payment_id = $3", tries[1].ID, *tries[1].PaymentID))
+		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "provider_intent_id = $2 AND outcome = 'approved' AND transaction_id = (SELECT transaction_id FROM "+
+			pgx.Identifier{a.schema, "payments"}.Sanitize()+" WHERE id = $3)", tries[1].ID, *tries[1].PaymentID), "the approval is the retry's attempt, of its payment")
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoices", "id = $2 AND status = 'paid' AND payment_id = $3 AND operation_id = $4", renewal, *tries[1].PaymentID, tries[1].ID))
 	})
 

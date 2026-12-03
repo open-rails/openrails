@@ -18,10 +18,11 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
-// InProgress is how long an unsettled collection counts as a payment
-// in progress, refusing another payment of what it buys: a card settles in
-// seconds, a hosted page or wallet within it. Money an older one brings is
-// refunded where the customer owns what it bought by then.
+// InProgress is how long, from its binding, a live collection of an open
+// purchase counts as a payment in progress, refusing another payment of what
+// it buys: a card settles in seconds, a hosted page or wallet within it.
+// Money an older or closed one brings is refunded where the customer owns
+// what it bought by then.
 const InProgress = 15 * time.Minute
 
 // Key is what a unique product's holder holds: its tier group, else the
