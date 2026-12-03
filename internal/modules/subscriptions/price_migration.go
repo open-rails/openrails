@@ -607,8 +607,9 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		if err != nil {
 			return err
 		}
+		now := s.now()
 		params := gen.CreatePriceMigrationParams{MerchantID: mid.UUID(), ToPriceID: plan.target.ID, UnitMrr: unit, EffectiveAt: plan.effectiveAt,
-			NoticeEndsAt: plan.noticeEnds(s.now(), days), AcknowledgedShortNotice: plan.acknowledge}
+			NoticeEndsAt: plan.noticeEnds(now, days), AcknowledgedShortNotice: plan.acknowledge, Now: now}
 		if plan.fromPrice != nil {
 			params.FromPriceID = &plan.fromPrice.ID
 		} else {
@@ -622,7 +623,7 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		// No push or renewal ever reaches a CCBill or Solana subscriber: its
 		// outcome is known now.
 		by := history.FromContext(ctx)
-		if _, err := q.RecordRailBlockedMigrationMoves(ctx, gen.RecordRailBlockedMigrationMovesParams{MerchantID: mid.UUID(), ID: row.ID, OccurredAt: s.now(),
+		if _, err := q.RecordRailBlockedMigrationMoves(ctx, gen.RecordRailBlockedMigrationMovesParams{MerchantID: mid.UUID(), ID: row.ID, OccurredAt: now,
 			Origin: optional(by.Origin), Actor: optional(by.Actor), Executor: optional(by.Executor)}); err != nil {
 			return fmt.Errorf("price migration: record its rail-blocked moves: %w", err)
 		}

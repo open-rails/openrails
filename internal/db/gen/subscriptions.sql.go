@@ -13,14 +13,15 @@ import (
 )
 
 const clearStripePaymentMethodSubscriptions = `-- name: ClearStripePaymentMethodSubscriptions :many
-UPDATE billing.subscriptions SET payment_method_id = NULL, row_version = row_version + 1, updated_at = now()
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND rail = 'stripe'
-  AND psp_id = $3::uuid AND payment_method_id = $4::uuid
+UPDATE billing.subscriptions SET payment_method_id = NULL, row_version = row_version + 1, updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND rail = 'stripe'
+  AND psp_id = $4::uuid AND payment_method_id = $5::uuid
   AND deleted_at IS NULL
 RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt
 `
 
 type ClearStripePaymentMethodSubscriptionsParams struct {
+	Now             time.Time
 	MerchantID      uuid.UUID
 	Ids             []uuid.UUID
 	PspID           uuid.UUID
@@ -30,6 +31,7 @@ type ClearStripePaymentMethodSubscriptionsParams struct {
 // A detached card leaves the Stripe subscriptions that selected it.
 func (q *Queries) ClearStripePaymentMethodSubscriptions(ctx context.Context, arg ClearStripePaymentMethodSubscriptionsParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, clearStripePaymentMethodSubscriptions,
+		arg.Now,
 		arg.MerchantID,
 		arg.Ids,
 		arg.PspID,
@@ -288,8 +290,7 @@ INSERT INTO billing.subscriptions (
     $15,
     $16, $17,
     $18, $19::text,
-    COALESCE(NULLIF($20::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF($21::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    $20::timestamptz, $21::timestamptz,
     $22::uuid,
     COALESCE(NULLIF($23::text, ''), 'provider'), $24::boolean,
     $25::int,
@@ -2947,10 +2948,10 @@ const setStripeSubscriptionPaymentMethod = `-- name: SetStripeSubscriptionPaymen
 UPDATE billing.subscriptions SET
     payment_method_id = $1::uuid,
     row_version = row_version + 1,
-    updated_at = now()
-WHERE subscriptions.merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND rail = 'stripe'
-  AND psp_id = $4::uuid
-  AND rail_subscription_key = billing.rail_subscription_key('stripe', $5::text)
+    updated_at = $2::timestamptz
+WHERE subscriptions.merchant_id = $3::uuid AND id = ANY($4::uuid[]) AND rail = 'stripe'
+  AND psp_id = $5::uuid
+  AND rail_subscription_key = billing.rail_subscription_key('stripe', $6::text)
   AND deleted_at IS NULL
   AND payment_method_id IS DISTINCT FROM $1::uuid
 RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt
@@ -2958,6 +2959,7 @@ RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscr
 
 type SetStripeSubscriptionPaymentMethodParams struct {
 	PaymentMethodID    *uuid.UUID
+	Now                time.Time
 	MerchantID         uuid.UUID
 	Ids                []uuid.UUID
 	PspID              uuid.UUID
@@ -2970,6 +2972,7 @@ type SetStripeSubscriptionPaymentMethodParams struct {
 func (q *Queries) SetStripeSubscriptionPaymentMethod(ctx context.Context, arg SetStripeSubscriptionPaymentMethodParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, setStripeSubscriptionPaymentMethod,
 		arg.PaymentMethodID,
+		arg.Now,
 		arg.MerchantID,
 		arg.Ids,
 		arg.PspID,
@@ -3043,13 +3046,14 @@ func (q *Queries) SetStripeSubscriptionPaymentMethod(ctx context.Context, arg Se
 }
 
 const setSubscriptionTierChangeReceipt = `-- name: SetSubscriptionTierChangeReceipt :many
-UPDATE billing.subscriptions SET tier_change_receipt = $1::jsonb, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL
+UPDATE billing.subscriptions SET tier_change_receipt = $1::jsonb, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND deleted_at IS NULL
 RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt
 `
 
 type SetSubscriptionTierChangeReceiptParams struct {
 	Receipt    []byte
+	Now        time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
@@ -3057,7 +3061,12 @@ type SetSubscriptionTierChangeReceiptParams struct {
 // The confirmed Solana plan change that replaced the subscription, written
 // once in its confirmation's transaction.
 func (q *Queries) SetSubscriptionTierChangeReceipt(ctx context.Context, arg SetSubscriptionTierChangeReceiptParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, setSubscriptionTierChangeReceipt, arg.Receipt, arg.MerchantID, arg.ID)
+	rows, err := q.db.Query(ctx, setSubscriptionTierChangeReceipt,
+		arg.Receipt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
 	if err != nil {
 		return nil, err
 	}

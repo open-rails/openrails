@@ -137,10 +137,15 @@ func (r *SubscriptionRepo) Create(ctx context.Context, s *models.Subscription) e
 			return fmt.Errorf("check existing subscription: %w", err)
 		}
 	}
-	// A new row's change is dated by the repo clock, as an update's is: its
-	// MRR and risk take their instant from updated_at.
+	// A new row is dated by the repo clock, as an update's is: its MRR and
+	// risk take their instant from updated_at, and price migrations and
+	// prunes compare created_at with the engine clock's instants.
+	now := r.now()
+	if s.CreatedAt.IsZero() {
+		s.CreatedAt = now
+	}
 	if s.UpdatedAt.IsZero() {
-		s.UpdatedAt = r.now()
+		s.UpdatedAt = now
 	}
 	if err := r.create(ctx, s); err != nil {
 		var pgErr *pgconn.PgError
@@ -344,7 +349,7 @@ func (r *SubscriptionRepo) SaveSolanaTierChangeTx(ctx context.Context, txDB *db.
 		return err
 	}
 	rows, err := subscriptionlog.Write(ctx, txDB.Gen(ctx), mid.UUID(), []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.SetSubscriptionTierChangeReceipt(ctx, gen.SetSubscriptionTierChangeReceiptParams{MerchantID: mid.UUID(), ID: id, Receipt: encoded})
+		return q.SetSubscriptionTierChangeReceipt(ctx, gen.SetSubscriptionTierChangeReceiptParams{MerchantID: mid.UUID(), ID: id, Receipt: encoded, Now: r.now()})
 	})
 	if err == nil && len(rows) == 0 {
 		err = fmt.Errorf("%w: subscription %s", ErrSubscriptionMoved, id)

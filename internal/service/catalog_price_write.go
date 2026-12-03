@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -48,7 +47,7 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 		if err != nil {
 			return err
 		}
-		now := time.Now().UTC() //openrails:clock audit timestamp
+		now := s.now()
 
 		// A key names at most one non-archived row per product (prices_key_key),
 		// so the row holding it is archived first, never after. Same key with new
