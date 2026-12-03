@@ -275,7 +275,7 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | GET | `/v1/app/running-charges` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `ListPage<RunningCharge>` |  |
 | GET | `/v1/app/limits` | application | `merchant:usage:read`<br>`root:usage:read` | — | 200 `ListPage<CustomerLimit>` |  |
 | POST | `/v1/app/consumptions` | application | `merchant:usage:manage`<br>`root:usage:manage` | `ConsumeParams` | 201 `Consumption`<br>200 `Consumption` | `Idempotency-Key` |
-| POST | `/v1/app/consumptions/{id}/release` | application | `merchant:usage:manage`<br>`root:usage:manage` | — | 200 `Consumption` |  |
+| POST | `/v1/app/consumptions/{id}/reverse` | application | `merchant:usage:manage`<br>`root:usage:manage` | — | 200 `Consumption` |  |
 | POST | `/v1/app/usage/sync` | application | `merchant:usage:manage`<br>`root:usage:manage` | `SyncUsageParams` | 200 `SyncUsageResult` | event store |
 | GET | `/v1/app/events` | application | `merchant:events:read`<br>`root:events:read` | — | 200 `EventPage` |  |
 

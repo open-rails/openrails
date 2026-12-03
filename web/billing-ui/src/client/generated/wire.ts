@@ -517,7 +517,7 @@ export type Consumption = {
   limits: CustomerLimit[]
   refusal: Refusal | null
   consumed_at: string | null
-  released_at: string | null
+  reversed_at: string | null
 }
 
 export type CreateAlertWebhookParams = {

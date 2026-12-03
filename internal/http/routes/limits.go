@@ -43,16 +43,16 @@ var limitsRoutes = []Route{
 			"limit_reached with its reset, and a customer holding no limit on the meter allowance_not_granted, as " +
 			"the consumption's Refusal: nothing is taken. idempotencyKey is required: a retry with it for the " +
 			"customer answers the same consumption; with another meter or quantity it is idempotency_key_reused. " +
-			"A meter a metered price prices is refused meter_priced: its usage goes through a Gate. Release the " +
+			"A meter a metered price prices is refused meter_priced: its usage goes through a Gate. Reverse the " +
 			"consumption if the action fails.",
 		Request: billing.ConsumeParams{}, Responses: []Reply{{201, billing.Consumption{}}, {200, billing.Consumption{}}},
 		Errors: withCustomer("idempotency_key_required", "idempotency_key_reused", "invalid_param", billing.CodeMeterPriced), Handler: h(handlers.Consume)},
-	{Method: POST, Path: "/v1/app/consumptions/{id}/release", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "ReleaseConsumption",
+	{Method: POST, Path: "/v1/app/consumptions/{id}/reverse", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "ReverseConsumption",
 		Args: []any{billing.ConsumptionID{}},
-		Doc: "ReleaseConsumption gives a consumption's units back when the action it admitted failed: they count " +
-			"no more. Releasing it again answers it released. The release commits whatever happens next: its Limits " +
+		Doc: "ReverseConsumption reverses a consumption when the action it admitted failed: its units count " +
+			"no more. Reversing it again answers it reversed. The reversal commits whatever happens next: its Limits " +
 			"are empty when the lines cannot be read.",
-		Responses: []Reply{{200, billing.Consumption{}}}, Errors: codes("invalid_param", billing.CodeConsumptionNotFound), Handler: h(handlers.ReleaseConsumption)},
+		Responses: []Reply{{200, billing.Consumption{}}}, Errors: codes("invalid_param", billing.CodeConsumptionNotFound), Handler: h(handlers.ReverseConsumption)},
 	{Method: POST, Path: "/v1/app/usage/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncUsage",
 		Doc: "SyncUsage syncs one usage stream, the protocol under Gate (hosts call NewGate). A sync carries the " +
 			"stream's usage, numbered within the stream, its gate's usage holds (what it has had open across a sync) and the " +

@@ -780,7 +780,7 @@ func (c *Client) ListCustomerLimits(ctx context.Context, params billing.Customer
 // taken. idempotencyKey is required: a retry with it for the customer
 // answers the same consumption; with another meter or quantity it is
 // idempotency_key_reused. A meter a metered price prices is refused
-// meter_priced: its usage goes through a Gate. Release the consumption if
+// meter_priced: its usage goes through a Gate. Reverse the consumption if
 // the action fails.
 func (c *Client) Consume(ctx context.Context, idempotencyKey string, params billing.ConsumeParams) (*billing.Consumption, error) {
 	var out billing.Consumption
@@ -790,13 +790,13 @@ func (c *Client) Consume(ctx context.Context, idempotencyKey string, params bill
 	return &out, nil
 }
 
-// ReleaseConsumption gives a consumption's units back when the action it
-// admitted failed: they count no more. Releasing it again answers it
-// released. The release commits whatever happens next: its Limits are empty
-// when the lines cannot be read.
-func (c *Client) ReleaseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
+// ReverseConsumption reverses a consumption when the action it admitted
+// failed: its units count no more. Reversing it again answers it reversed.
+// The reversal commits whatever happens next: its Limits are empty when the
+// lines cannot be read.
+func (c *Client) ReverseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
 	var out billing.Consumption
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/consumptions/{id}/release", args: []string{id.String()}}, &out); err != nil {
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/consumptions/{id}/reverse", args: []string{id.String()}}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

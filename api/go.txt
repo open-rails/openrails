@@ -141,10 +141,10 @@ pkg openrails, method (*Client) QueryMetrics(context.Context, billing.QueryMetri
 pkg openrails, method (*Client) QueryMetricsBatch(context.Context, billing.QueryMetricsBatchParams, func(billing.MetricsBatchAnswer) error) error
 pkg openrails, method (*Client) RecordExternalPayment(context.Context, billing.RecordExternalPaymentParams) (*billing.Payment, error)
 pkg openrails, method (*Client) RefundPayment(context.Context, string, billing.PaymentID, billing.RefundPaymentParams) (*billing.Payment, error)
-pkg openrails, method (*Client) ReleaseConsumption(context.Context, billing.ConsumptionID) (*billing.Consumption, error)
 pkg openrails, method (*Client) ResetCustomerLimit(context.Context, billing.CustomerID, billing.ResetCustomerLimitParams) (*billing.CustomerLimit, error)
 pkg openrails, method (*Client) ResolveFinding(context.Context, billing.FindingID, billing.ResolveFindingParams) (*billing.FindingResolution, error)
 pkg openrails, method (*Client) ResumeSubscription(context.Context, billing.SubscriptionID) (*billing.Subscription, error)
+pkg openrails, method (*Client) ReverseConsumption(context.Context, billing.ConsumptionID) (*billing.Consumption, error)
 pkg openrails, method (*Client) RevokeProductAccess(context.Context, billing.ProductAccessID, billing.RevokeProductAccessParams) error
 pkg openrails, method (*Client) SetCustodian(context.Context, string, billing.SetCustodianParams) (*billing.Custodian, error)
 pkg openrails, method (*Client) SetDashboard(context.Context, billing.SetDashboardParams) (*billing.Dashboard, error)
@@ -1827,7 +1827,7 @@ pkg openrails/billing, type Consumption struct, Limits []CustomerLimit `json:"li
 pkg openrails/billing, type Consumption struct, Meter string `json:"meter"`
 pkg openrails/billing, type Consumption struct, Quantity int64 `json:"quantity,string"`
 pkg openrails/billing, type Consumption struct, Refusal *Refusal `json:"refusal"`
-pkg openrails/billing, type Consumption struct, ReleasedAt *time.Time `json:"released_at"`
+pkg openrails/billing, type Consumption struct, ReversedAt *time.Time `json:"reversed_at"`
 pkg openrails/billing, type ConsumptionID [16]byte
 pkg openrails/billing, type CountrySource string
 pkg openrails/billing, type CreateAlertWebhookParams struct

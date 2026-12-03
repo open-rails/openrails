@@ -206,8 +206,8 @@ type BillingConsumption struct {
 	WindowStartsAt time.Time
 	// When the row stops counting: its window's end, or the end of the last read of a rolling or rate bucket; NULL for a lifetime limit.
 	WindowEndsAt *time.Time
-	// When the host gave the units back: a released row counts nothing.
-	ReleasedAt *time.Time
+	// When the host reversed the consumption: a reversed row counts nothing.
+	ReversedAt *time.Time
 	CreatedAt  time.Time
 }
 

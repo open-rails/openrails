@@ -193,8 +193,8 @@ func Consume(r *httprequest.Request) {
 	r.JSON(status, out)
 }
 
-// ReleaseConsumption gives a consumption's units back.
-func ReleaseConsumption(r *httprequest.Request) {
+// ReverseConsumption reverses a consumption: its units count no more.
+func ReverseConsumption(r *httprequest.Request) {
 	id, err := billing.ParseConsumptionID(r.Param("id"))
 	if err != nil || id.IsZero() {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "id must be a consumption id (csm_…)").WithParam("id"))
@@ -207,9 +207,9 @@ func ReleaseConsumption(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.ReleaseConsumption(r.Request.Context(), id)
+	out, err := svc.ReverseConsumption(r.Request.Context(), id)
 	if err != nil {
-		writeRefusal(r, err, "consumption release failed")
+		writeRefusal(r, err, "consumption reversal failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)

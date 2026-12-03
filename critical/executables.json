@@ -2372,7 +2372,7 @@
       "TestAllowances/OR-J23-S63/forty-concurrent-votes-take-exactly-ten"
     ],
     "OR-J23-S64": [
-      "TestAllowances/OR-J23-S64/a-released-vote-comes-back-and-a-retry-replays-its-consumption"
+      "TestAllowances/OR-J23-S64/a-reversed-vote-comes-back-and-a-retry-replays-its-consumption"
     ],
     "OR-J23-S65": [
       "TestAllowances/OR-J23-S65/unpriced-usage-is-admitted-at-zero-and-billed-nothing-and-a-priced-meter-is-not-consumed"

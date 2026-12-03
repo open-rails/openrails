@@ -780,7 +780,7 @@ products:
     entitlements: [votes-premium] # the larger grant on the meter wins
 ```
 
-Every customer gets one vote a week, and `premium` holders ten. `Consume` decides an action rare enough to take one at a time exactly: it locks the customer, reads every window whole (other consumptions, settled and pending usage, gates' usage holds), and takes `Quantity` units (1 when zero) or refuses. A refusal is the answer's `Refusal`, and takes nothing. Release the consumption if the action fails; a retry with the same `Idempotency-Key` for the customer answers the same consumption. A meter a metered price prices is `409 meter_priced`: report its usage through a Gate.
+Every customer gets one vote a week, and `premium` holders ten. `Consume` decides an action rare enough to take one at a time exactly: it locks the customer, reads every window whole (other consumptions, settled and pending usage, gates' usage holds), and takes `Quantity` units (1 when zero) or refuses. A refusal is the answer's `Refusal`, and takes nothing. Reverse the consumption if the action fails; a retry with the same `Idempotency-Key` for the customer answers the same consumption. A meter a metered price prices is `409 meter_priced`: report its usage through a Gate.
 
 ```go guide:allowance-consume
 vote, err := bill.Consume(ctx, idempotencyKey, billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"})
@@ -791,7 +791,7 @@ if vote.Refusal != nil {
 	return errNoVotesLeft(vote.Refusal.ResetsAt) // limit_reached until the line resets, or allowance_not_granted
 }
 if err := castVote(ctx, customer, gallery); err != nil {
-	_, _ = bill.ReleaseConsumption(ctx, vote.ID)
+	_, _ = bill.ReverseConsumption(ctx, vote.ID)
 	return err
 }
 for _, line := range vote.Limits { // the customer's line on the meter, after this vote
@@ -882,7 +882,7 @@ gate with its own usage stream.
 | `ListCustomerLimits` | where the customer `CustomerLimitListParams` names stands on each limit, then a `balance` line per currency (`GET /v1/me/limits` is the customer's own) |
 | `ResetCustomerLimit` | restart the current calendar week or month now, with a reason; the customer keeps its grants |
 | `Consume` | take units of a meter exactly, with an `Idempotency-Key`; answers the customer's lines on the meter, or a `Refusal` |
-| `ReleaseConsumption` | give a consumption's units back when the action failed |
+| `ReverseConsumption` | reverse a consumption when the action failed |
 
 **Resource limits.** Each catalog limit names a meter, capacity and window; grants, tiers and products decide who holds it. The gate enforces each line through the same Admit, Capture and Release path. An event type a meter reads and no metered price prices costs nothing: the gate admits it past the balance, and it bills nothing; one no meter reads is refused `usage_not_priced`. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Grant changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
 

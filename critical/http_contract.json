@@ -285,7 +285,7 @@
     },
     {
       "method": "POST",
-      "path": "/v1/app/consumptions/{id}/release",
+      "path": "/v1/app/consumptions/{id}/reverse",
       "auth": "application",
       "feature": ""
     },

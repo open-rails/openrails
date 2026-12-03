@@ -1840,7 +1840,7 @@
     {
       "id": "OR-J23-S64",
       "journey": "J23",
-      "name": "A retry with the Idempotency-Key replays the consumption (201, then 200) and another quantity is idempotency_key_reused; a release gives the vote back, again answers it released, stands with the event store out of reach, and an unknown or another merchant's consumption is consumption_not_found"
+      "name": "A retry with the Idempotency-Key replays the consumption (201, then 200) and another quantity is idempotency_key_reused; a reversal gives the vote back, again answers it reversed, stands with the event store out of reach, and an unknown or another merchant's consumption is consumption_not_found"
     },
     {
       "id": "OR-J23-S65",
