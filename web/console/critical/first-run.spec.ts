@@ -250,17 +250,21 @@ test("the-team-is-the-merchants-and-server-operators-are-apart", async ({
   await page.goto("/admin/access/members/invitations")
   const role = page.getByLabel("Role", { exact: true })
   await expect(role).toBeVisible()
-  const options = await role.locator("option").allTextContents()
-  expect(
-    options.map((o) => o.toLowerCase().replace("-", " ")).sort()
-  ).toEqual([
-    "admin",
-    "analyst",
-    "billing manager",
-    "developer",
-    "owner",
-    "support",
-  ])
+  // The roles load after the select renders: wait for them.
+  await expect
+    .poll(async () =>
+      (await role.locator("option").allTextContents())
+        .map((o) => o.toLowerCase().replace("-", " "))
+        .sort()
+    )
+    .toEqual([
+      "admin",
+      "analyst",
+      "billing manager",
+      "developer",
+      "owner",
+      "support",
+    ])
   await page.screenshot({ path: info.outputPath("invite-roles.png") })
 
   // 3. The server's own people are under Server, said plainly.
