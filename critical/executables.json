@@ -4722,6 +4722,15 @@
     ],
     "OR-J38-S141": [
       "TestPSPImport/OR-J38-S141/a-stripe-subscription-billing-several-prices-lands-on-none-and-seats-land-on-their-price"
+    ],
+    "OR-J01-S62": [
+      "TestFindingTenancy/OR-J01-S62/another-merchants-staff-reach-no-finding-or-proposal-and-refund-nothing"
+    ],
+    "OR-J20-S203": [
+      "TestRefundApprovals/OR-J20-S203/a-refund-approved-twice-or-after-its-refund-refunds-once/proposal-twice-at-once",
+      "TestRefundApprovals/OR-J20-S203/a-refund-approved-twice-or-after-its-refund-refunds-once/recommendation-twice-at-once",
+      "TestRefundApprovals/OR-J20-S203/a-refund-approved-twice-or-after-its-refund-refunds-once/proposal-after-its-refund",
+      "TestRefundApprovals/OR-J20-S203/a-refund-approved-twice-or-after-its-refund-refunds-once"
     ]
   }
 }
