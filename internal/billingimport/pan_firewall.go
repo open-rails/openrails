@@ -16,7 +16,7 @@ var ErrInvalidDeclaredInput = apperr.New(http.StatusBadRequest, billing.CodeInva
 // A declared book is host-authored free text that lands in the same columns
 // purchase writes and the merchant archive later exports: rail_method_ref,
 // initial_transaction_id, last_four, card_type, expiry_date, source_id and
-// a customer's contact. Purchase scans those names and the archive scans those
+// a customer's contact email and name. Purchase scans those names and the archive scans those
 // columns, so this door — the only other way into them — scans them too. A
 // card number in a declared book would be stored under SAQ A exactly as one
 // pasted into purchase would.
@@ -45,7 +45,12 @@ func rejectDeclaredPANs(book DeclaredBilling) error {
 	}
 	for i, c := range book.Customers {
 		if c.Contact != nil {
-			if err := scan(fmt.Sprintf("customers[%d].contact", i), c.Contact.Email, c.Contact.Username, c.Contact.Name); err != nil {
+			// A username is an identifier, often a long numeric platform id,
+			// and is not scanned.
+			if err := scan(fmt.Sprintf("customers[%d].contact.email", i), c.Contact.Email); err != nil {
+				return err
+			}
+			if err := scan(fmt.Sprintf("customers[%d].contact.name", i), c.Contact.Name); err != nil {
 				return err
 			}
 		}

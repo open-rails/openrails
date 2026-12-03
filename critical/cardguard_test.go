@@ -304,12 +304,21 @@ func TestCardGuard(t *testing.T) {
 				require.Equal(t, http.StatusBadRequest, apiErr.Status)
 				require.Equal(t, billing.CodeInvalidParam, apiErr.Code)
 				require.Contains(t, apiErr.Message, "card-number-shaped")
-				require.False(t, strings.Contains(apiErr.Message, "5100000000000008"))
+				for _, number := range []string{"5100000000000008", "5200000000000007", "5200-0000-0000-0007", "5200 0000 0000 0007"} {
+					require.False(t, strings.Contains(apiErr.Message, number), "the refusal never repeats the number")
+				}
 				after, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), iw.alphaRemote, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, after.Items, 2, "a refused book must not write a subscription")
 			})
 		}
+		t.Run("numeric-username", func(t *testing.T) {
+			// A platform id can pass the card checks; a username is not scanned.
+			accepted := book
+			accepted.Customers = []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: "4111111111111111"}}}
+			_, err := iw.alphaRemote.Merchant().Import(t.Context(), accepted)
+			require.NoError(t, err)
+		})
 	})
 }
 
