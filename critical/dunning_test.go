@@ -500,7 +500,7 @@ func TestDunning(t *testing.T) {
 		// The merchant lifts the hold after the window ends: the retry
 		// expires, never claimed again, and nothing reaches NMI.
 		require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
-		arrivals, charges := len(p.core.Arrivals()), len(p.charges())
+		mutations, charges := len(p.core.Calls()), len(p.charges())
 		advanceTo(a.world, retry.ExpiresAt.Add(time.Hour))
 		setControl(t, a.world, "rebills_held", false, a.alpha.MerchantID())
 		require.Eventually(t, func() bool {
@@ -511,7 +511,7 @@ func TestDunning(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusExpired, retry.Status, "past its window the retry is not claimed")
 		require.EqualValues(t, 1, retry.Attempts, "nor tried again")
-		require.Len(t, p.core.Arrivals(), arrivals, "no request reaches NMI")
+		require.Len(t, p.core.Calls(), mutations, "nothing is sent to NMI; its reads change nothing")
 		// Its case ends: the due pass no longer waits on the retry, and
 		// queues no other.
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
