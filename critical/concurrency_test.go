@@ -514,9 +514,7 @@ func resumeWaitsOutDelete(t *testing.T) {
 	deletion := subscriptionOperation(t, a.world, intents.TypeNMIDeleteSubscription, sub.ID)
 
 	held := p.core.Hold(func(r *http.Request) bool {
-		body, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		return strings.Contains(string(body), "recurring=delete_subscription")
+		return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/subscriptions/")
 	}, nmimock.HoldRequest)
 	done := make(chan gen.BillingProviderIntent, 1)
 	go func() {
@@ -688,33 +686,48 @@ func lapsedProofNeverCloses(t *testing.T) {
 	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-	setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
-	fleet := startFleet(t, a.world)
+	// Limited writes admit the renewal and hold its charge unsent.
+	setWritePosture(t, a.world, "limited", a.alpha.MerchantID())
+	fleet := quietFleet(t, a.world)
 	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var collection uuid.UUID
+	var stale gen.BillingProviderIntent
 	require.Eventually(t, func() bool {
-		return a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' AND status = 'pending'",
-			a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&collection) == nil
-	}, 20*time.Second, 50*time.Millisecond, "the renewal waits on held rebills")
+		var status string
+		if a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' AND lease_expires_at IS NULL",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&collection, &status) != nil {
+			return false
+		}
+		var ok bool
+		var err error
+		switch status {
+		case intents.StatusPending, intents.StatusFailedRetryable:
+			stale, ok, err = store.ClaimNowByID(ctx, collection, a.clock.Now(), intents.DefaultLease)
+		case intents.StatusUnknownNeedsVerify:
+			stale, ok, err = store.ClaimUnknownByID(ctx, collection, intents.DefaultLease)
+		}
+		return err == nil && ok
+	}, 20*time.Second, 50*time.Millisecond, "the held renewal is claimed")
 
-	now := a.clock.Now()
-	stale, ok, err := store.ClaimNowByID(ctx, collection, now, intents.DefaultLease)
-	require.NoError(t, err)
-	require.True(t, ok)
-	proof, fenced, err := store.BeginCollectedPayment(ctx, stale, now)
+	proof, fenced, err := store.BeginCollectedPayment(ctx, stale, a.clock.Now())
 	require.NoError(t, err)
 	require.True(t, fenced)
+	// A stalls past its lease; a later claim takes the renewal.
 	lapseLease(t, a.world, collection)
-	recovered, err := store.PrepareDispatch(ctx, collection, a.clock.Now())
+	_, err = store.PrepareDispatch(ctx, collection, a.clock.Now())
 	require.NoError(t, err)
-	require.Equal(t, intents.StatusUnknownNeedsVerify, recovered.Status)
+	_, _, err = store.ClaimUnknownByID(ctx, collection, intents.DefaultLease)
+	require.NoError(t, err)
+	later, err := store.Get(ctx, collection)
+	require.NoError(t, err)
+	require.Greater(t, later.ClaimToken, stale.ClaimToken)
 
 	require.Error(t, store.RetainCollectionNonexecution(ctx, stale, proof, "not_dispatched", "stale executor's refusal"), "a lapsed claim's proof does not seal")
 	after, err := store.Get(ctx, collection)
 	require.NoError(t, err)
-	require.Equal(t, intents.StatusUnknownNeedsVerify, after.Status)
+	require.False(t, intents.OperationTerminal(after.Status), "nothing closed the renewal")
 	require.NotContains(t, string(after.ResultEvidence), "qualified_collection_nonexecution")
 }
 

@@ -267,6 +267,15 @@ func (a *Access) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 	if !ok {
 		return nil
 	}
+	// A canceled subscription holds nothing past its end, whatever its access
+	// duration: a cancel that revoked access ended it then.
+	if sub.Status == string(models.StatusCanceled) && sub.EndedAt != nil && (end == nil || sub.EndedAt.Before(*end)) {
+		at := sub.EndedAt.UTC()
+		if start != nil && !at.After(*start) {
+			return nil
+		}
+		end = &at
+	}
 	w := customerWindow{Customer: sub.CustomerID, Product: sub.ProductID, Source: models.AccessSourceSubscription, SourceID: sub.ID.String(), End: end}
 	switch now := a.now(); {
 	case start != nil:
