@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -172,6 +173,12 @@ func paymentForm(ctx context.Context, req charge.Request, src Source, gw Gateway
 	nmi.ApplyCustomerAddress(ctx, values, sc)
 	if kind == "sale" {
 		nmi.SettleOnlyInFull(values)
+	}
+	if gw.Posture != nil {
+		merchantID, _ := gw.Posture.AccountIdentity()
+		if id := booktag.For(merchantID).ID(ctx); id != "" {
+			values.Set(booktag.NMIField, id)
+		}
 	}
 	return values, nil
 }

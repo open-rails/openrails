@@ -129,39 +129,83 @@ func (c *NMIClient) PageTransactions(ctx context.Context, filter QueryFilter, as
 		return c.PageTransactions(ctx, tail, time.Time{}, page)
 	}
 	filter.ResultLimit, filter.ResultOrder = QueryPageLimit, "standard"
-	firsts := map[string]int{}
-	read := func(n int) (int, error) {
+	fetch := func(n int) ([]QueryTransaction, error) {
 		filter.PageNumber = n
 		report, err := c.TransactionReport(ctx, filter)
 		if err != nil {
-			return 0, fmt.Errorf("nmi transactions, page %d: %w", n, err)
+			return nil, fmt.Errorf("nmi transactions, page %d: %w", n, err)
 		}
-		if len(report.Transactions) > 0 {
-			first := strings.TrimSpace(report.Transactions[0].TransactionID)
-			if at, seen := firsts[first]; seen && at != n {
-				return 0, fmt.Errorf("nmi transaction pagination repeated page starting at transaction_id=%s; refusing incomplete snapshot", first)
-			}
-			firsts[first] = n
+		return report.Transactions, nil
+	}
+	firsts := map[string]int{}
+	recordFirst := func(n int, txns []QueryTransaction) error {
+		if len(txns) == 0 {
+			return nil
 		}
-		return len(report.Transactions), page(report.Transactions)
-	}
-	got, err := read(0)
-	if err != nil || got < QueryPageLimit {
-		return err
-	}
-	if filter.EndDate == "" {
-		for n := 1; ; n++ {
-			if got, err = read(n); err != nil || got < QueryPageLimit {
-				return err
-			}
+		first := strings.TrimSpace(txns[0].TransactionID)
+		if at, seen := firsts[first]; seen && at != n {
+			return fmt.Errorf("nmi transaction pagination repeated page starting at transaction_id=%s; refusing incomplete snapshot", first)
 		}
+		firsts[first] = n
+		return nil
 	}
-	last, err := lastPage(read)
+	page0, err := fetch(0)
 	if err != nil {
 		return err
 	}
-	for n := last; n >= 0; n-- {
-		if _, err := read(n); err != nil {
+	if err := recordFirst(0, page0); err != nil {
+		return err
+	}
+	if len(page0) < QueryPageLimit {
+		return page(page0)
+	}
+	if filter.EndDate == "" {
+		if err := page(page0); err != nil {
+			return err
+		}
+		for n := 1; ; n++ {
+			txns, err := fetch(n)
+			if err != nil {
+				return err
+			}
+			if err := recordFirst(n, txns); err != nil {
+				return err
+			}
+			if err := page(txns); err != nil {
+				return err
+			}
+			if len(txns) < QueryPageLimit {
+				return nil
+			}
+		}
+	}
+	probe := func(n int) ([]QueryTransaction, error) {
+		txns, err := fetch(n)
+		if err != nil {
+			return nil, err
+		}
+		if err := recordFirst(n, txns); err != nil {
+			return nil, err
+		}
+		return txns, nil
+	}
+	last, lastTxns, err := lastPage(probe)
+	if err != nil {
+		return err
+	}
+	start := last
+	if len(lastTxns) > 0 {
+		if err := page(lastTxns); err != nil {
+			return err
+		}
+		start = last - 1
+	}
+	for n := start; n >= 0; n-- {
+		txns, err := fetch(n)
+		if err != nil {
+			return err
+		}
+		if err := page(txns); err != nil {
 			return err
 		}
 	}
@@ -169,37 +213,39 @@ func (c *NMIClient) PageTransactions(ctx context.Context, filter QueryFilter, as
 }
 
 // lastPage finds the last page holding a transaction, page 0 being full:
-// doubling to a page that is not, then halving back to the last.
-func lastPage(read func(int) (int, error)) (int, error) {
+// doubling to a page that is not, then halving back to the last. When the last
+// page was just read as a partial page, it is returned so the caller delivers it
+// without fetching it again.
+func lastPage(read func(int) ([]QueryTransaction, error)) (int, []QueryTransaction, error) {
 	full, probe := 0, 1
 	for {
-		got, err := read(probe)
+		txns, err := read(probe)
 		switch {
 		case err != nil:
-			return 0, err
-		case got == QueryPageLimit:
+			return 0, nil, err
+		case len(txns) == QueryPageLimit:
 			full, probe = probe, 2*probe
 			continue
-		case got > 0:
-			return probe, nil
+		case len(txns) > 0:
+			return probe, txns, nil
 		}
 		break
 	}
 	for empty := probe; empty-full > 1; {
 		mid := full + (empty-full)/2
-		got, err := read(mid)
+		txns, err := read(mid)
 		switch {
 		case err != nil:
-			return 0, err
-		case got == 0:
+			return 0, nil, err
+		case len(txns) == 0:
 			empty = mid
-		case got < QueryPageLimit:
-			return mid, nil
+		case len(txns) < QueryPageLimit:
+			return mid, txns, nil
 		default:
 			full = mid
 		}
 	}
-	return full, nil
+	return full, nil, nil
 }
 
 // TransactionReport reads one page of the transaction report.

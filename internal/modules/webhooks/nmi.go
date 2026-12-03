@@ -64,8 +64,9 @@ type NMIWebhookService struct {
 	// provider truth and converges it.
 	ConvergeEnqueuer SubscriptionConvergeEnqueuer
 	// Disputes records each chargeback; nil records with no alerts.
-	Disputes *disputes.Service
-	Log      *slog.Logger
+	Disputes           *disputes.Service
+	Log                *slog.Logger
+	recordLedgerRepair func(context.Context, *db.DB, time.Time, alerting.LedgerRepair) error
 }
 
 func (s *NMIWebhookService) disputes() *disputes.Service {
@@ -651,17 +652,49 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing NMI chargeback batch notification", "eventType", s.Data.EventType)
 
-	body, err := s.parseChargebackBatchEventBody()
-	if err != nil {
-		// Fall back to basic logging if parsing fails
-		s.Log.WarnContext(ctx, "Failed to parse chargeback batch body; logging basic event", logx.Err(err))
-		return nil
-	}
-
-	batchID := s.Data.EventID
+	batchID := strings.TrimSpace(s.Data.EventID)
 	rail, err := s.normalizedRail()
 	if err != nil {
 		return err
+	}
+
+	body, err := s.parseChargebackBatchEventBody()
+	if err != nil {
+		s.Log.ErrorContext(ctx, "Failed to parse NMI chargeback batch body", logx.Err(err), "eventID", batchID, "eventType", s.Data.EventType)
+		key := ""
+		meta := map[string]any{
+			"batch_id":   batchID,
+			"event_type": s.Data.EventType,
+		}
+		if psp := db.PSPIDFromContext(ctx); psp != uuid.Nil {
+			meta["psp_id"] = billing.PSPID(psp).String()
+			if batchID != "" {
+				key = "nmi:chargeback_batch_parse_failed:" + batchID + ":" + psp.String()
+			}
+		}
+		txnID := ""
+		if batchID != "" {
+			txnID = "chargeback_batch:" + batchID
+		}
+		record := s.recordLedgerRepair
+		if record == nil {
+			record = alerting.RecordLedgerRepair
+		}
+		if alertErr := record(ctx, s.DB, s.now(), alerting.LedgerRepair{
+			Provider:       rail,
+			Operation:      "chargeback_batch_parse_failed",
+			IdempotencyKey: key,
+			Action:         fmt.Sprintf("NMI chargeback batch %s (%s) could not be parsed: %v. Zero disputes were recorded and no subscriptions or access were revoked. Inspect the chargeback batch in NMI and review any affected charges.", batchID, s.Data.EventType, err),
+			TransactionID:  txnID,
+			Err:            err,
+			Metadata:       meta,
+		}); alertErr != nil {
+			return fmt.Errorf("record NMI chargeback batch parse repair alert: %w", alertErr)
+		}
+		return MarkWebhookErrorNonRetryable(newNMIBillingError(ErrorTypeNMIValidation, "Invalid chargeback batch body", map[string]interface{}{
+			"event_id":   batchID,
+			"event_type": s.Data.EventType,
+		}, err))
 	}
 
 	chargebackCount := len(body.Chargebacks)

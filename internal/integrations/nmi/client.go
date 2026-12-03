@@ -68,9 +68,23 @@ type NMIClient struct {
 // retried, so its bound is short to free the worker slot. A shorter or
 // canceled caller ctx still wins.
 const (
-	nmiMutationTimeout = 25 * time.Second
-	nmiReadTimeout     = 10 * time.Second
+	nmiMutationTimeout     = 25 * time.Second
+	nmiReadTimeout         = 10 * time.Second
+	maxDirectResponseBytes = 1 << 20
+	maxQueryResponseBytes  = 64 << 20
+	maxV5ResponseBytes     = 32 << 20
 )
+
+func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("response exceeded %d bytes", limit)
+	}
+	return raw, nil
+}
 
 type CustomerVaultError struct {
 	Message        string
@@ -392,7 +406,7 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		return "", ambiguous(fmt.Errorf("unexpected status code: %d", resp.StatusCode))
 	}
 
-	answer, err := io.ReadAll(resp.Body)
+	answer, err := readBoundedBody(resp.Body, maxDirectResponseBytes)
 	if err != nil {
 		return "", ambiguous(fmt.Errorf("failed to read response: %w", err))
 	}
@@ -489,7 +503,7 @@ func (c *NMIClient) queryOnce(ctx context.Context, pace *pacer, body string) (_ 
 		return "", nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readBoundedBody(resp.Body, maxQueryResponseBytes)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to read query response: %w", err)
 	}

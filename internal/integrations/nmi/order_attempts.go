@@ -142,7 +142,7 @@ func (c *NMIClient) readOrderAttempts(ctx context.Context, orderReference string
 		return out, nil
 	}
 	if accepted != nil {
-		if txn.CustomerVaultID != accepted.CustomerVaultID || !strings.EqualFold(txn.Currency, accepted.Currency) {
+		if txn.Vault() != accepted.CustomerVaultID || !strings.EqualFold(txn.Currency, accepted.Currency) {
 			return OrderAttempts{}, receiptMismatch("decline does not match accepted instrument and currency")
 		}
 		amount, err := moneyutil.DecimalToRailMinor(txn.Currency, action.Amount)
@@ -207,7 +207,7 @@ func (c *NMIClient) ReadVaultTransactions(ctx context.Context, vaultID string, s
 			return nil, err
 		}
 		for _, txn := range report.Transactions {
-			if v := strings.TrimSpace(txn.CustomerVaultID); v != "" && v != vaultID {
+			if v := txn.Vault(); v != "" && v != vaultID {
 				continue
 			}
 			at, err := txn.at()

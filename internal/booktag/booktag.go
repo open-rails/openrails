@@ -63,15 +63,23 @@ func NewSource(q *gen.Queries) *Source {
 	return &Source{read: func(ctx context.Context) (gen.GetBookTagRow, error) { return q.GetBookTag(ctx) }}
 }
 
+// Fixed returns a Source that always answers tag.
+func Fixed(tag Tag) *Source {
+	return &Source{tag: &tag}
+}
+
 // Tag is the book's tag; false when it cannot be read now.
 func (s *Source) Tag(ctx context.Context) (Tag, bool) {
-	if s == nil || s.read == nil {
+	if s == nil {
 		return Tag{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tag != nil {
 		return *s.tag, true
+	}
+	if s.read == nil {
+		return Tag{}, false
 	}
 	row, err := s.read(ctx)
 	if err != nil {

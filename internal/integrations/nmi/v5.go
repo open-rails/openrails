@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/decline"
@@ -91,15 +93,19 @@ func centsJSONAmount(cents moneyutil.Cents) json.RawMessage {
 // A 429 is ErrRateLimited: a read is sent again once the account's backoff
 // ends; a mutation is also ErrNotDispatched.
 func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body any, out any) error {
-	if method != http.MethodGet && c.ReadOnly {
+	mutating := method != http.MethodGet
+	if mutating && c.ReadOnly {
 		c.Log.WarnContext(ctx, "NMI v5 request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "method", method, "path", path)
-		return ErrProviderReadOnly
+		return errors.Join(ErrNotDispatched, ErrProviderReadOnly)
 	}
 
 	var encoded []byte
 	if body != nil {
 		var merr error
 		if encoded, merr = json.Marshal(body); merr != nil {
+			if mutating {
+				return errors.Join(ErrNotDispatched, fmt.Errorf("encode v5 request: %w", merr))
+			}
 			return fmt.Errorf("encode v5 request: %w", merr)
 		}
 	}
@@ -107,10 +113,9 @@ func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body
 	// Non-GET is a mutation: failures past the send may have executed and are
 	// wrapped transport-ambiguous; parsed 4xx envelopes stay clean. The flag
 	// also picks the deadline.
-	mutating := method != http.MethodGet
 	if mutating {
 		if err := c.requireArmed(ctx, c.v5BaseURL()+path); err != nil {
-			return err
+			return errors.Join(ErrNotDispatched, err)
 		}
 	}
 	pace := c.pacer()
@@ -156,6 +161,9 @@ func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string
 	}
 	req, cancel, err := c.newRequest(ctx, method, c.v5BaseURL()+path, reqBody, mutating)
 	if err != nil {
+		if mutating {
+			return nil, errors.Join(ErrNotDispatched, fmt.Errorf("build v5 request: %w", err))
+		}
 		return nil, fmt.Errorf("build v5 request: %w", err)
 	}
 	defer cancel()
@@ -164,9 +172,20 @@ func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string
 	if encoded != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	var connected atomic.Bool
+	if mutating {
+		if err := req.Context().Err(); err != nil {
+			return nil, errors.Join(ErrNotDispatched, err)
+		}
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
 
 	resp, err := c.client().Do(req)
 	if err != nil {
+		if mutating && !connected.Load() {
+			return nil, errors.Join(ErrNotDispatched, fmt.Errorf("failed to connect: %w", err))
+		}
 		return nil, classify(fmt.Errorf("send v5 request: %w", err))
 	}
 	defer func() {
@@ -176,7 +195,7 @@ func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string
 		}
 	}()
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readBoundedBody(resp.Body, maxV5ResponseBytes)
 	if err != nil {
 		return nil, classify(fmt.Errorf("read v5 response: %w", err))
 	}

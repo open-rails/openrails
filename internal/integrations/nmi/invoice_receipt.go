@@ -54,7 +54,7 @@ func (c *NMIClient) ReadInvoiceSaleEvidence(ctx context.Context, transactionID s
 	if !found || facts.Sale.TransactionID != transactionID {
 		return InvoiceSaleEvidence{}, errors.New("invoice transaction is not its sole successful sale")
 	}
-	if observed.OrderID != facts.Sale.OrderReference || (observed.CustomerVaultID != "" && observed.CustomerVaultID != facts.Sale.CustomerVaultID) || (observed.Currency != "" && !strings.EqualFold(observed.Currency, facts.Sale.Currency)) {
+	if observed.OrderID != facts.Sale.OrderReference || (observed.Vault() != "" && observed.Vault() != facts.Sale.CustomerVaultID) || (observed.Currency != "" && !strings.EqualFold(observed.Currency, facts.Sale.Currency)) {
 		return InvoiceSaleEvidence{}, errors.New("invoice transaction changed while being read")
 	}
 	return facts, nil
@@ -82,7 +82,7 @@ func (c *NMIClient) FindInvoiceSaleEvidence(ctx context.Context, invoice uuid.UU
 		return InvoiceSaleEvidence{}, false, err
 	}
 	if !found || sale.CustomerVaultID == "" ||
-		(candidate.CustomerVaultID != "" && sale.CustomerVaultID != candidate.CustomerVaultID) ||
+		(candidate.Vault() != "" && sale.CustomerVaultID != candidate.Vault()) ||
 		(candidate.Currency != "" && !strings.EqualFold(sale.Currency, candidate.Currency)) {
 		return InvoiceSaleEvidence{}, false, errors.New("invoice sale does not match exact provider read")
 	}
