@@ -121,7 +121,33 @@ func TestDuplicateCharges(t *testing.T) {
 		require.Equal(t, []int64{0, 0, 0}, refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), "no refund reaches NMI")
 		require.Equal(t, 1, w.count(t, "provider_intents", "intent_type = 'nmi_refund' AND status <> 'succeeded'"), "the refund waits on the ledger")
 
+		// The item names who approved it and waits on its refund: the same
+		// item of the same episode, open until the refund runs.
 		w.converge(t)
-		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, ""), "its pending refund is counted: the item is not raised again")
+		waiting, item := w.record(t)
+		require.Equal(t, found.ID, waiting.ID)
+		require.Equal(t, found.Episode, waiting.Episode)
+		require.NotNil(t, item.Action)
+		require.Equal(t, string(incidents.ActionRefundCharge), *item.Action)
+		require.NotNil(t, item.ActedBy)
+		require.Len(t, res.Done[0].Operations, 1)
+		require.Equal(t, res.Done[0].Operations, item.Operations, "it waits on the refund it queued")
+		require.Nil(t, item.ClearedAt)
+
+		// Writes return: the held refund runs, the item clears, and a converge
+		// raises nothing again.
+		setWritePosture(t, w.a.world, "full", w.a.alpha.MerchantID())
+		eventually(t, func() bool {
+			wakeJobs(t, w.fleet, "openrails.provider_operation")
+			return slicesEqual(refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), []int64{0, 0, 1000})
+		}, time.Minute, 200*time.Millisecond, "NMI refunds the extra charge alone")
+		eventually(t, func() bool {
+			return len(incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, "")) == 0
+		}, time.Minute, 200*time.Millisecond, "its refund ran: the item clears and its incident resolves")
+		w.converge(t)
+		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, ""), "refunded, the period is charged once")
+		resolved := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, billing.IncidentResolved)
+		require.Len(t, resolved, 1)
+		require.Equal(t, found.Episode, resolved[0].Episode, "no episode opens again")
 	})
 }
