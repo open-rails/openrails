@@ -21,7 +21,8 @@ import (
 )
 
 // The Convergence Engine is the single idempotent driver of the internal
-// DERIVE / CON / NOTIFY planes and the merchant's health incidents. A
+// DERIVE / CON / NOTIFY planes and the merchant's health incidents (its
+// records' problems; rates and silences are internal/signals' rules). A
 // customer's job runs it after each mutation that changed the customer
 // (convergejob, queued in that mutation's transaction); a provider pull runs
 // it merchant-wide, and the hourly health pass runs Health for merchants with
@@ -57,10 +58,6 @@ var (
 	KindUnverified      = Kind{"unverified.unresolved", incidents.SubscriptionTerms, "unverified"}
 	KindIntentStuck     = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
 	KindIntentAbandoned = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
-	KindNewCardDeclines = Kind{"payments.new_card_decline_spike", incidents.PaymentsFailing, "new_card_declines:"}
-	KindRebillFailures  = Kind{"payments.rebill_failure_spike", incidents.PaymentsFailing, "rebill_failures:"}
-	KindSystemErrors    = Kind{"payments.system_errors", incidents.PaymentsFailing, "system_errors:"}
-	KindWebhooksSilent  = Kind{"webhooks.silent", incidents.PSPWebhooks, "silent:"}
 	// Repairs only.
 	KindSubscriptionGrant = Kind{Name: "subscription.missing"}
 	KindAccessEndedNotice = Kind{Name: "access_ended.missing"}
@@ -215,9 +212,9 @@ func (e *ConvergeEngine) Converge(ctx context.Context, scope Scope) (ConvergeRes
 	}, e.notify, standing)
 }
 
-// Health evaluates the merchant's health incidents (held renewals, payment
-// health, unverified subscriptions, stuck and abandoned provider operations)
-// and sends access-ended notices or finds missing ones.
+// Health evaluates the merchant's health incidents (held renewals,
+// unverified subscriptions, stuck and abandoned provider operations) and
+// sends access-ended notices or finds missing ones.
 func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
 	scope := Scope{Merchant: merchantID}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {

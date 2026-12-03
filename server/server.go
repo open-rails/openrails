@@ -19,6 +19,8 @@ import (
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -243,6 +245,14 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if deps.Engine.UserInfo != nil {
 		return nil, errors.New("server: Engine.UserInfo reads one embedded host's directory; a standalone server's merchants' customers are AuthKit's, pushed by their issuers over SCIM")
 	}
+	// The engine's signals and open incidents are on /metrics, unless the
+	// host reports them through its own meter.
+	var collect func(context.Context, *metricdata.ResourceMetrics) error
+	if deps.Engine.Meter == nil {
+		reader := sdkmetric.NewManualReader()
+		deps.Engine.Meter = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		collect = reader.Collect
+	}
 	// Read once: the engine and the server log to the same logger.
 	logger := logx.New(deps.Engine.Logger)
 	deps.Engine.Logger = logger
@@ -320,7 +330,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if s.surface, err = operator.StandaloneServer(s.graph, s.cp, operator.Surface{
 		RouteGroups: config.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}, ConsoleDisabled: !consoleEnabled, Resource: akCfg.Resource.ID,
 		CustomerAdmissionPolicy: admission,
-		CheckoutOrigin:          checkout, CheckoutHandler: page, ConsoleAssets: consoleAssets,
+		CheckoutOrigin:          checkout, CheckoutHandler: page, ConsoleAssets: consoleAssets, Collect: collect,
 	}); err != nil {
 		return fail(fmt.Errorf("server: HTTP surface: %w", err))
 	}

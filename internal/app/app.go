@@ -9,6 +9,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	vaultapi "github.com/hashicorp/vault/api"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
@@ -74,6 +75,9 @@ type BootstrapOptions struct {
 	// ClickHouse is the event store's connection (Deps.ClickHouse); nil
 	// turns usage off.
 	ClickHouse driver.Conn
+	// Meter reports signals and open incidents (Deps.Meter); nil reports
+	// nothing.
+	Meter metric.MeterProvider
 }
 
 // BootstrapWithOptions initialises core services with optional overrides.
@@ -123,6 +127,7 @@ func BootstrapWithOptions(ctx context.Context, cfg *billing.Config, opts *Bootst
 		Deployment:           opts.DeploymentNotifications,
 		Migrations:           opts.Migrations,
 		ClickHouse:           opts.ClickHouse,
+		Meter:                opts.Meter,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialise runtime: %w", err)

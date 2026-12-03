@@ -61,12 +61,12 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/modules/webhookhealth"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/iputil"
+	"github.com/open-rails/openrails/internal/signals"
 )
 
 // Runtime aggregates infrastructure clients and application services.
@@ -170,9 +170,12 @@ type Runtime struct {
 	// consoleURL prefixes the links incident notices carry; unset, a link
 	// is a path the console resolves.
 	consoleURL atomic.Pointer[string]
-	// WebhookHealth records inbound-webhook liveness per (merchant, rail) at the
-	// ingest verify seam. Nil-safe: recording never fails a webhook.
-	WebhookHealth *webhookhealth.Recorder
+	// Signals sums this process's counted signals and adds them every few
+	// seconds.
+	Signals *signals.Counter
+	// WebhookLiveness records what verifying each webhook found about its
+	// source. Nil-safe: recording never fails a webhook.
+	WebhookLiveness *webhooks.Liveness
 	// BasisTheoryWebhooks verifies Basis Theory deliveries against each money
 	// class's published key, fetched over the Basis Theory wire.
 	BasisTheoryWebhooks *basistheory.WebhookVerifiers

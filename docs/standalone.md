@@ -713,7 +713,7 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 | `GET /` | a summary, always 200: `service`, `version`, `status` (`ready` or `not_ready`, as `/health/ready` would answer) and `links` to `/v1`, `/v1/config`, the console (`/admin/`, null when disabled) and the health routes. Public, and says no more than `/health/ready` |
 | `GET /health/live` | the process serves HTTP; only after PostgreSQL answers and migrations finish, so allow a long startup probe |
 | `GET /health/ready` | PostgreSQL, the merchants service, OpenRails' River where the process runs the workers (not under `--no-workers`), and a second factor staff can enroll (`totp.key`). Redis, Vault, ClickHouse, PSP posture and refused configuration are degraded, never failing. Public and detail-free: a failure is logged and answers 503 |
-| `GET /metrics` on `metrics_port` | the operator's Prometheus telemetry, on its own listener so it is never public (unset serves none; the chart enables it on 9090 with its own ClusterIP Service): `openrails_dependency_up{dependency,class}`, `openrails_abuse_state_fallbacks_total` and, per job kind, `openrails_job_overrunning`, `openrails_job_retryable`, `openrails_job_discarded` and `openrails_job_last_completed_timestamp_seconds`. Not the merchant dashboard's business metrics, which are the `/v1/metrics` API on `port`. `Server.MetricsHandler` mounts it in your own binary |
+| `GET /metrics` on `metrics_port` | the operator's Prometheus telemetry, on its own listener so it is never public (unset serves none; the chart enables it on 9090 with its own ClusterIP Service): `openrails_dependency_up{dependency,class}`, `openrails_abuse_state_fallbacks_total` and, per job kind, `openrails_job_overrunning`, `openrails_job_retryable`, `openrails_job_discarded` and `openrails_job_last_completed_timestamp_seconds`; and the engine's meter (`Deps.Meter`, which the server sets unless yours does): `openrails_signals_total{signal}` and `openrails_incidents_open{type,severity}`, naming no merchant. Not the merchant dashboard's business metrics, which are the `/v1/metrics` API on `port`. `Server.MetricsHandler` mounts it in your own binary |
 | probes | `openrails_psp_posture`, `openrails_configuration` (what is not served and why), `openrails_solana_crankers` and `openrails_job_progress` |
 | `openrails workers [--json]` | each job kind as River holds it: overrunning, retrying and discarded jobs, last completion and the newest error |
 | logs | to stderr at `logger.level`: JSON, or text on a terminal. Secrets, card data and SQL arguments are never logged |
@@ -967,7 +967,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `limit_windows` | a first-use window a day after `window_ends_at`; a staff reset 61 days after it |
 | `consumptions` | a day after `window_ends_at`, when the row stops counting; a lifetime limit's with the customer |
 | `usage_streams` (with their usage holds) | 61 days after the last sync |
-| `webhook_health_daily` | 13 months |
+| `signal_counts` | 90 days after `hour_at` |
 
 The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, and a limit window's usage a day after it ends (a lifetime limit's stays). Usage periods and history have no TTL; a merchant purge deletes their rows.
 

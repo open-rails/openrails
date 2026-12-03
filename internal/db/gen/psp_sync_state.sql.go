@@ -190,8 +190,9 @@ func (q *Queries) ListPSPAwaiting(ctx context.Context, arg ListPSPAwaitingParams
 
 const listPSPConnections = `-- name: ListPSPConnections :many
 SELECT p.id AS psp_id, w.last_webhook_at,
-       COALESCE((SELECT sum(d.rejected + d.drift) FROM billing.webhook_health_daily d
-                 WHERE d.merchant_id = p.merchant_id AND d.psp_id = p.id AND d.day_at >= $1::timestamptz), 0)::bigint AS webhook_errors,
+       COALESCE((SELECT sum(c.count) FROM billing.signal_counts c
+                 WHERE c.merchant_id = p.merchant_id AND c.signal IN ('webhook.rejected', 'webhook.drift') AND c.subject = 'psp_' || p.id::text
+                   AND c.hour_at >= $1::timestamptz), 0)::bigint AS webhook_errors,
        (SELECT count(*) FROM billing.psp_reads r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id)::bigint AS queued_reads
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state w ON w.merchant_id = p.merchant_id AND w.psp_id = p.id
@@ -213,7 +214,7 @@ type ListPSPConnectionsRow struct {
 
 // Each PSP's webhooks and the subscriptions waiting for a read of it: the
 // Connections page. Errors are the refused and out-of-step webhooks of the
-// days from errors_since.
+// hours from errors_since (counted signals, added every few seconds).
 func (q *Queries) ListPSPConnections(ctx context.Context, arg ListPSPConnectionsParams) ([]ListPSPConnectionsRow, error) {
 	rows, err := q.db.Query(ctx, listPSPConnections, arg.ErrorsSince, arg.MerchantID)
 	if err != nil {

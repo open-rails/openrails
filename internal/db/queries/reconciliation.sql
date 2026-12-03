@@ -465,16 +465,14 @@ JOIN billing.incidents n ON n.id = i.incident_id
    AND NOT ((i.type || chr(31) || i.key) = ANY(sqlc.arg(keep)::text[]));
 
 -- CROSS-MERCHANT: the merchants whose health incidents may have changed since
--- the last hourly pass: payment attempts in the spike window, health incidents
--- still open, unverified subscriptions, engine renewals past their earliest
--- allowance, provider operations that changed or aged past the stuck
--- threshold, and timed access windows that lapsed. Index probes per merchant;
--- ids in order after a cursor.
+-- the last hourly pass: health incidents still open, unverified
+-- subscriptions, engine renewals past their earliest allowance, provider
+-- operations that changed or aged past the stuck threshold, and timed access
+-- windows that lapsed. Index probes per merchant; ids in order after a cursor.
 -- name: ListHealthMerchants :many
 SELECT m.id FROM billing.merchants m
 WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > sqlc.arg(after_merchant_id)::uuid
-  AND (EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = m.id AND a.attempted_at > sqlc.arg(active_since)::timestamptz)
-    OR EXISTS (SELECT 1 FROM billing.incidents f WHERE f.merchant_id = m.id AND f.type = ANY(sqlc.arg(types)::text[])
+  AND (EXISTS (SELECT 1 FROM billing.incidents f WHERE f.merchant_id = m.id AND f.type = ANY(sqlc.arg(types)::text[])
                AND f.state = 'open')
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.status = 'unverified' AND s.deleted_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.collection_policy = 'engine'

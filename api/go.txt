@@ -140,6 +140,7 @@ pkg openrails, type Deps struct, Email message.Sender
 pkg openrails, type Deps struct, FXTransport http.RoundTripper
 pkg openrails, type Deps struct, Logger *slog.Logger
 pkg openrails, type Deps struct, MerchantGroups billing.MerchantGroupReader
+pkg openrails, type Deps struct, Meter metric.MeterProvider
 pkg openrails, type Deps struct, NMITransport http.RoundTripper
 pkg openrails, type Deps struct, Notifications NotificationChannels
 pkg openrails, type Deps struct, Postgres *pgxpool.Pool

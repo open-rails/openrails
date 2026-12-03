@@ -122,13 +122,14 @@ func TestDeclineCauses(t *testing.T) {
 				fleet.PeriodicJobs().Clear()
 				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
-				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				found := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "system_errors:", "")
+				runRegistered(t, fleet, "openrails.signal_rules", 1)
+				found := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "", "")
 				if tc.raised {
 					require.Len(t, found, 1, "one error in twenty attempts is past 2%")
+					require.True(t, strings.HasPrefix(found[0].Subject, "system_errors:"), found[0].Subject)
 					return
 				}
-				require.Empty(t, found, "this attempt must not raise a system-error incident")
+				require.Empty(t, found, "this attempt must not raise a payments incident")
 			})
 		}
 	})

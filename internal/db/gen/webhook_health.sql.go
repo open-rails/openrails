@@ -34,8 +34,31 @@ func (q *Queries) GetPSPRefreshWatermark(ctx context.Context, arg GetPSPRefreshW
 	return watermark_at, err
 }
 
-const recordWebhookAccepted = `-- name: RecordWebhookAccepted :exec
+const pSPMissedWebhooks = `-- name: PSPMissedWebhooks :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.psp_sync_state
+    WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+      AND last_pull_at IS NOT NULL AND (last_webhook_at IS NULL OR last_webhook_at < last_pull_at)
+)::boolean AS missed
+`
 
+type PSPMissedWebhooksParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Whether a read's corrections of the PSP are changes a webhook should have
+// announced: none was accepted since its previous pull (last_pull_at still
+// holds it during a refresh). A first pull is none: an initial import is not
+// drift.
+func (q *Queries) PSPMissedWebhooks(ctx context.Context, arg PSPMissedWebhooksParams) (bool, error) {
+	row := q.db.QueryRow(ctx, pSPMissedWebhooks, arg.MerchantID, arg.PspID)
+	var missed bool
+	err := row.Scan(&missed)
+	return missed, err
+}
+
+const recordWebhookAccepted = `-- name: RecordWebhookAccepted :exec
 
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id, last_webhook_at)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)
@@ -51,87 +74,12 @@ type RecordWebhookAcceptedParams struct {
 	At          time.Time
 }
 
-// Webhook-health recording. Every statement names merchant_id explicitly.
-// A source is a PSP or a custodian: exactly one of psp_id and custodian_id.
+// A source's last webhook and a PSP's last pull and read watermarks. Every
+// statement names merchant_id explicitly. A source is a PSP or a custodian:
+// exactly one of psp_id and custodian_id.
 // Verified-accepted webhook: stamp the silence watermark.
 func (q *Queries) RecordWebhookAccepted(ctx context.Context, arg RecordWebhookAcceptedParams) error {
 	_, err := q.db.Exec(ctx, recordWebhookAccepted,
-		arg.MerchantID,
-		arg.PspID,
-		arg.CustodianID,
-		arg.At,
-	)
-	return err
-}
-
-const recordWebhookDrift = `-- name: RecordWebhookDrift :execrows
-WITH gate AS (
-    UPDATE billing.psp_sync_state
-    SET updated_at = now()
-    WHERE merchant_id = $3::uuid
-      AND psp_id = $4::uuid
-      AND last_pull_at IS NOT NULL
-      AND (last_webhook_at IS NULL OR last_webhook_at < last_pull_at)
-    RETURNING merchant_id, psp_id
-)
-INSERT INTO billing.webhook_health_daily (merchant_id, psp_id, day_at, drift)
-SELECT merchant_id, psp_id, date_trunc('day', $1::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', $2::bigint
-FROM gate
-ON CONFLICT (merchant_id, psp_id, custodian_id, day_at) DO UPDATE SET
-    drift = billing.webhook_health_daily.drift + EXCLUDED.drift
-`
-
-type RecordWebhookDriftParams struct {
-	At         time.Time
-	N          int64
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-}
-
-// Pull-derived corrections count as drift ONLY when the PSP's accepted
-// watermark predates its previous pull (last_pull_at still holds it during a
-// refresh) — the change arrived by pull when a webhook should have announced
-// it. A first-ever pull records nothing: an initial import is not drift.
-// Returns rows affected (0 = gate closed).
-func (q *Queries) RecordWebhookDrift(ctx context.Context, arg RecordWebhookDriftParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordWebhookDrift,
-		arg.At,
-		arg.N,
-		arg.MerchantID,
-		arg.PspID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const recordWebhookRejected = `-- name: RecordWebhookRejected :exec
-WITH health AS (
-    INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id)
-    VALUES ($1::uuid, $2::uuid, $3::uuid)
-    ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
-        updated_at = now()
-)
-INSERT INTO billing.webhook_health_daily (merchant_id, psp_id, custodian_id, day_at, rejected)
-VALUES ($1::uuid, $2::uuid, $3::uuid, date_trunc('day', $4::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', 1)
-ON CONFLICT (merchant_id, psp_id, custodian_id, day_at) DO UPDATE SET
-    rejected = billing.webhook_health_daily.rejected + 1
-`
-
-type RecordWebhookRejectedParams struct {
-	MerchantID  uuid.UUID
-	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
-	At          time.Time
-}
-
-// Failed verification: bump the daily reject bucket. NEVER touches
-// last_webhook_at — rejects must not look like liveness. The snapshot row is
-// still upserted so a source that has only ever rejected has a created_at for
-// the silence age to measure from.
-func (q *Queries) RecordWebhookRejected(ctx context.Context, arg RecordWebhookRejectedParams) error {
-	_, err := q.db.Exec(ctx, recordWebhookRejected,
 		arg.MerchantID,
 		arg.PspID,
 		arg.CustodianID,

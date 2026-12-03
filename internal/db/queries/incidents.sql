@@ -297,16 +297,23 @@ LIMIT 1;
 SELECT EXISTS (SELECT 1 FROM billing.incident_items
     WHERE type = sqlc.arg(type)::text AND key = sqlc.arg(key)::text AND merchant_id = sqlc.arg(merchant_id)::uuid)::boolean AS recorded;
 
--- name: ListOpenIncidentItemKeys :many
--- The open items of a merchant's type, of its incidents whose subject begins
--- with prefix: a threshold check holds those it already raised to its lower
--- clear line.
-SELECT i.key FROM billing.incident_items i
-JOIN billing.incidents n ON n.id = i.incident_id
+-- name: ListRuleIncidents :many
+-- The subjects of a merchant's incidents of a type a rule raised (their
+-- subject begins with its prefix), open or dismissed: the rule holds them to
+-- its clear level, and resolves them once it no longer holds.
+SELECT n.subject FROM billing.incidents n
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND n.type = sqlc.arg(type)::text AND n.state <> 'resolved'
   AND left(n.subject, length(sqlc.arg(prefix)::text)) = sqlc.arg(prefix)::text
-  AND i.cleared_at IS NULL
-ORDER BY i.key;
+ORDER BY n.subject;
+
+-- name: CountOpenIncidents :many
+-- CROSS-MERCHANT: open incidents, every merchant's and the deployment's, by
+-- type and severity: the operator's export.
+SELECT type, severity, count(*)::bigint AS open
+FROM billing.incidents
+WHERE state = 'open'
+GROUP BY type, severity
+ORDER BY type, severity;
 
 -- name: ListOpenItemsOnPSP :many
 -- The open items of a merchant's type on one PSP, of its incidents whose

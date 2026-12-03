@@ -175,7 +175,7 @@ Checks:
 - `undeclaredBilling` (`internal/merchants/sync.go`) keeps accounts that hold billing
   but no document declares.
 - `routeSignedWebhook` dispatches nothing unless exactly one candidate verifies; a
-  refusal only counts in webhook health (`WebhookHealth.Rejected`).
+  refusal is only counted (`webhook.rejected`, `webhooks.Liveness.Rejected`).
 - OR-J06-S02 and OR-J06-S08: wrong-environment or unarmed credentials make no
   write.
 
