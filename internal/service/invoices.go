@@ -667,7 +667,8 @@ func (s *Service) PreviewMerchantInvoice(ctx context.Context, params billing.Pre
 	return s.previewCheckout(ctx, params.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{Lines: params.Lines})
 }
 
-// CreateMerchantInvoice creates an unpaid invoice for a customer. key is the
+// CreateMerchantInvoice creates an unpaid invoice for a customer, sent for
+// them to pay or charged to their default card (collection_method). key is the
 // request's Idempotency-Key, kept on the invoice and unique per merchant: the
 // same key answers the same invoice (replayed), another body with it (another
 // customer's included) is idempotency_key_reused.
@@ -765,7 +766,7 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 		}
 	}
 	invoice, err := rt.Invoices.Create(ctx, invoices.CreateInput{CustomerID: params.CustomerID.UUID(), Origin: billing.InvoiceOriginMerchant, Lines: params.Lines,
-		IdempotencyKey: scoped, RequestDigest: digest, Attach: attach})
+		IdempotencyKey: scoped, RequestDigest: digest, CollectionMethod: params.CollectionMethod, Attach: attach})
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, false, ErrIdempotencyKeyInUse

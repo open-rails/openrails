@@ -365,7 +365,11 @@ func TestDunning(t *testing.T) {
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "canceled")
-		require.NotContains(t, fmt.Sprint(progress(t.Context())), "openrails.dunning", "the clean pass clears it")
+		// A pass reports what is due as it queues each merchant's due run, so
+		// the pass after the one that ended it clears it.
+		a.clock.Advance(time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		require.NotContains(t, fmt.Sprint(progress(t.Context())), "openrails.dunning", "the next pass clears it")
 	})
 	t.Run("OR-J16-S32/due-pass-queues-an-nmi-retry-without-waiting-on-the-gateway", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)

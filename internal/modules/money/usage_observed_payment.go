@@ -117,6 +117,13 @@ func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, in
 	if p.Rail != string(models.RailNMI) {
 		return intents.Outcome{}, false
 	}
+	// A usage invoice's NMI history names it; a merchant invoice's sales are
+	// its own collections'.
+	if invoice, err := h.DB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID}); err != nil {
+		return intents.Parked("read invoice: " + err.Error()), true
+	} else if invoice.Origin != string(billing.InvoiceOriginUsage) {
+		return intents.Outcome{}, false
+	}
 	if h.Verifier == nil {
 		return intents.Parked("invoice history reader unavailable"), true
 	}

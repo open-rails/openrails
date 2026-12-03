@@ -1746,6 +1746,7 @@ pkg openrails/billing, type CreateCreditGrantParams struct, Invoker string `json
 pkg openrails/billing, type CreateCreditGrantParams struct, Source string `json:"source"`
 pkg openrails/billing, type CreateCreditGrantParams struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type CreateInvoiceParams struct
+pkg openrails/billing, type CreateInvoiceParams struct, CollectionMethod InvoiceCollectionMethod `json:"collection_method,omitempty"`
 pkg openrails/billing, type CreateInvoiceParams struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CreateInvoiceParams struct, Lines []LineParams `json:"lines"`
 pkg openrails/billing, type CreateInvoiceParams struct, PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
@@ -2506,6 +2507,7 @@ pkg openrails/billing, type ImportReason string
 pkg openrails/billing, type Invoice struct
 pkg openrails/billing, type Invoice struct, CancelURL *string `json:"cancel_url"`
 pkg openrails/billing, type Invoice struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id"`
+pkg openrails/billing, type Invoice struct, CollectionMethod InvoiceCollectionMethod `json:"collection_method"`
 pkg openrails/billing, type Invoice struct, CollectionOwner InvoiceCollectionOwner `json:"collection_owner"`
 pkg openrails/billing, type Invoice struct, CollectionPSPID *PSPID `json:"collection_psp_id"`
 pkg openrails/billing, type Invoice struct, CompletedAt *time.Time `json:"completed_at"`

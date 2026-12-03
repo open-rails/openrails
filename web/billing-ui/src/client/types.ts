@@ -417,6 +417,8 @@ export const invoiceSchema = z.object({
   origin: z.string(),
   /** Only `engine` invoices accept generic payment commands. */
   collection_owner: z.string().nullish(),
+  /** `charge_automatically` (charged when due, then retried) or `send_invoice`. */
+  collection_method: z.string(),
   collection_psp_id: z.string().nullish(),
   /** The provider bill a provider-run invoice records; null otherwise. */
   source: z.object({ kind: z.string(), key: z.string() }).nullish(),

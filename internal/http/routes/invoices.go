@@ -55,7 +55,9 @@ var invoicesRoutes = []Route{
 		Responses: []Reply{{200, billing.Collection{}}}, Errors: codes("idempotency_key_required", "invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetInvoiceCollection)},
 	{Method: POST, Path: "/v1/app/invoices", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "CreateInvoice", IdempotencyKey: true,
 		Doc: "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site " +
-			"(POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). It never charges a card. An invoice in one of " +
+			"(POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). With collection_method charge_automatically " +
+			"the customer's default card is charged at once, and a decline retried on your dunning policy; it waits for a " +
+			"card while they have none, and stays open, charged no more, once the policy is spent. An invoice in one of " +
 			"the merchant's own units is paid from the customer's balance in it as it is created (insufficient_credits " +
 			"when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
 		Request: billing.CreateInvoiceParams{}, Responses: []Reply{{200, billing.Invoice{}}, {201, billing.Invoice{}}},

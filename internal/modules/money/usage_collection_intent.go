@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -79,19 +80,24 @@ const (
 // expired would create a second Stripe invoice.
 const stripeReplayWindow = 23 * time.Hour
 
-// InvoiceCollectionHandler executes and reconciles invoice_collection intents.
+// InvoiceCollectionHandler executes and reconciles invoice_collection
+// intents: the scheduled card collection of a usage invoice or of a merchant
+// invoice charged automatically.
 type InvoiceCollectionHandler struct {
 	DB       *db.DB
 	Charger  *ScopedCharger
 	Verifier *MerchantCollectionAdapterBuilder
+	// Invoices settles a paid merchant invoice: its payment, number and
+	// fulfilment.
+	Invoices *invoices.Service
 	Config   intents.ModeView
 	Clock    clockwork.Clock
 	Policy   intents.BackoffPolicy
 	Log      *slog.Logger
 }
 
-func NewInvoiceCollectionHandler(database *db.DB, charger *ScopedCharger, verifier *MerchantCollectionAdapterBuilder, cfg intents.ModeView, clock clockwork.Clock) *InvoiceCollectionHandler {
-	return &InvoiceCollectionHandler{DB: database, Charger: charger, Verifier: verifier, Config: cfg, Clock: timeutil.FirstClock(clock), Policy: intents.DefaultBackoff, Log: database.Log}
+func NewInvoiceCollectionHandler(database *db.DB, charger *ScopedCharger, verifier *MerchantCollectionAdapterBuilder, bills *invoices.Service, cfg intents.ModeView, clock clockwork.Clock) *InvoiceCollectionHandler {
+	return &InvoiceCollectionHandler{DB: database, Charger: charger, Verifier: verifier, Invoices: bills, Config: cfg, Clock: timeutil.FirstClock(clock), Policy: intents.DefaultBackoff, Log: database.Log}
 }
 
 func (h *InvoiceCollectionHandler) Type() string { return TypeInvoiceCollection }
@@ -499,6 +505,29 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if strings.TrimSpace(transactionID) == "" {
 			return errors.New("collection receipt names no provider transaction")
 		}
+		invoice, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
+		if err != nil {
+			return err
+		}
+		if invoice.Origin == string(billing.InvoiceOriginMerchant) {
+			// Settled as any paid merchant invoice is: its payment, number
+			// and fulfilment, the collection settled with it.
+			if h.Invoices == nil {
+				return errors.New("merchant invoice settlement is not wired")
+			}
+			if chargedAmount != p.Amount {
+				return fmt.Errorf("merchant invoice %s was charged %d, not its total %d", p.InvoiceID, chargedAmount, p.Amount)
+			}
+			if err := recordCollectionAttempt(ctx, q, intent, p, rail, attempts.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
+				return err
+			}
+			if _, err := h.Invoices.Paid(ctx, h.DB.NewWithPgxTx(tx), p.InvoiceID, invoices.Charge{PaymentID: p.PaymentID, OperationID: intent.ID,
+				PSPID: p.Instrument.PSPID, Rail: rail, TransactionID: transactionID, Amount: p.Amount, Currency: normalizeCurrency(p.Currency),
+				PaymentMethodID: p.PaymentMethodID, PurchasedAt: now, TokenType: payments.DefaultTokenType(rail, p.Instrument.Custodian), Cites: p.Instrument.Mandate}); err != nil {
+				return fmt.Errorf("settle merchant invoice %s; confirmed charge %s needs repair: %w", p.InvoiceID, transactionID, err)
+			}
+			return complete()
+		}
 		// An approved storing charge establishes the card's agreements only from
 		// retained provider custody and in the settlement transaction.
 		storing := p.Initiator == charge.InitiatorCustomer && p.Instrument.Mandate == nil
@@ -725,7 +754,7 @@ func logCollectionDecline(ctx context.Context, logger *slog.Logger, invoiceID uu
 // queueCollectionOutcome records the customer's notice, id, in the same
 // domain transaction; no external message is sent here.
 func queueCollectionOutcome(ctx context.Context, database *db.DB, id uuid.UUID, invoice gen.BillingInvoice, action collection.Decision, failureCode string, now time.Time) error {
-	amountDue := usage.Due(invoice)
+	amountDue := collectible(invoice)
 	data := billing.NotificationData{
 		InvoiceID: billing.InvoiceID(invoice.ID), Currency: catalog.Currency(invoice.Currency), AmountDue: &amountDue,
 		FailureCode: failureCode, DeclineOutcome: action.Action.String(),
@@ -805,7 +834,8 @@ func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingProvider
 
 // collectionLive reports whether operation is the invoice's live collection.
 func collectionLive(invoice gen.BillingInvoice, operation uuid.UUID) bool {
-	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.Origin == string(billing.InvoiceOriginUsage) &&
+	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) &&
+		(invoice.Origin == string(billing.InvoiceOriginUsage) || invoice.Origin == string(billing.InvoiceOriginMerchant)) &&
 		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.OperationID != nil && *invoice.OperationID == operation
 }
 

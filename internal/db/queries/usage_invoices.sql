@@ -79,12 +79,13 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::u
         sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text, sqlc.arg(now)::timestamptz);
 
 -- name: ListDueUsageCollections :many
--- CROSS-MERCHANT: open usage invoices collected automatically whose next
--- charge is due, in due order; none of a merchant whose rebills are held.
--- merchant_id names one merchant (a forecast's). An idle pass reads no row.
-SELECT merchant_id, id, customer_id, next_collection_attempt_at::timestamptz AS next_collection_attempt_at
+-- CROSS-MERCHANT: open usage and merchant invoices collected automatically
+-- whose next charge is due, in due order; none of a merchant whose rebills are
+-- held. merchant_id names one merchant (a forecast's). An idle pass reads no
+-- row.
+SELECT merchant_id, id, customer_id, origin, next_collection_attempt_at::timestamptz AS next_collection_attempt_at
 FROM billing.invoices
-WHERE origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically'
+WHERE origin IN ('usage', 'merchant') AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= sqlc.arg(now)::timestamptz
   AND (sqlc.narg(merchant_id)::uuid IS NULL OR merchant_id = sqlc.narg(merchant_id)::uuid)
   AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = invoices.merchant_id AND NOT c.rebills_held)
@@ -94,25 +95,31 @@ ORDER BY next_collection_attempt_at, merchant_id, id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ParkUsageCollection :execrows
--- The customer has no card that can pay the invoice: charging waits until it
--- designates one.
+-- The customer has no card that can pay the usage or merchant invoice:
+-- charging waits until it designates one.
 UPDATE billing.invoices SET next_collection_attempt_at = NULL, dunning_wait = 'payment_method', updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant') AND status = 'open' AND payment_status <> 'processing';
 
 -- name: LockUsageInvoice :one
 SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
 FOR UPDATE;
 
+-- name: LockCollectedInvoice :one
+-- A usage or merchant invoice, locked for its scheduled collection.
+SELECT * FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
+FOR UPDATE;
+
 -- name: StartUsageCollection :execrows
--- Points the usage invoice at its one live collection, its attempt. Collecting
--- an uncollectible invoice reopens it.
+-- Points the usage or merchant invoice at its one live collection, its
+-- attempt. Collecting an uncollectible invoice reopens it.
 UPDATE billing.invoices
 SET status = 'open', payment_status = 'processing', operation_id = sqlc.arg(operation_id)::uuid,
     payment_method_id = sqlc.arg(payment_method_id)::uuid, psp_id = sqlc.arg(psp_id)::uuid,
     next_collection_attempt_at = NULL, dunning_wait = NULL, uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing' AND amount_paid < total;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
+  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing' AND COALESCE(amount_paid, 0) < total;
 
 -- name: EndUsageCollection :execrows
 -- A collection that moved no money, settled, or was not executed: the invoice
@@ -121,16 +128,17 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method',
     next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
   AND status = 'open' AND payment_status = 'processing' AND operation_id = sqlc.arg(operation_id)::uuid;
 
 -- name: RecordUsageCollectionFailure :execrows
 -- A declined collection with the dunning case it leaves (collection.Decline):
--- terminal (uncollectible), a wait for a card (no next attempt), or a next
--- attempt. Being overdue is a reading of the clock, the delinquency axis; only
--- a terminal outcome closes collection.
+-- terminal, a wait for a card (no next attempt), or a next attempt. A
+-- terminal usage invoice is uncollectible; a merchant invoice stays open,
+-- charged no more, for the customer to pay. Being overdue is a reading of the
+-- clock, the delinquency axis; only a terminal outcome closes collection.
 UPDATE billing.invoices
-SET status = CASE WHEN sqlc.arg(terminal)::boolean THEN 'uncollectible' ELSE 'open' END,
+SET status = CASE WHEN sqlc.arg(terminal)::boolean AND origin = 'usage' THEN 'uncollectible' ELSE 'open' END,
     payment_status = 'requires_payment_method',
     dunning_declines = sqlc.arg(declines)::int,
     dunning_transient_declines = sqlc.arg(transient_declines)::int,
@@ -139,9 +147,9 @@ SET status = CASE WHEN sqlc.arg(terminal)::boolean THEN 'uncollectible' ELSE 'op
     dunning_wait = sqlc.narg(wait)::text,
     next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz,
     last_payment_error = sqlc.arg(last_payment_error)::jsonb,
-    uncollectible_at = CASE WHEN sqlc.arg(terminal)::boolean THEN sqlc.arg(now)::timestamptz END,
+    uncollectible_at = CASE WHEN sqlc.arg(terminal)::boolean AND origin = 'usage' THEN sqlc.arg(now)::timestamptz END,
     updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
   AND status = 'open' AND payment_status = 'processing' AND operation_id = sqlc.arg(operation_id)::uuid;
 
 -- name: StopUsageCollection :execrows
@@ -153,21 +161,38 @@ SET dunning_wait = 'payment_method',
     next_collection_attempt_at = NULL,
     last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant') AND status = 'open' AND payment_status <> 'processing';
 
 -- name: ResumeStoppedUsageCollection :execrows
 -- A customer designating a collection card did what a stopped or parked
--- collection waited for: its usage invoices in every currency are due again
--- at once. Uncollectible ones need the merchant, and live collections belong
--- to their verifier.
+-- collection waited for: its usage and merchant invoices charged
+-- automatically, in every currency, are due again at once. Uncollectible ones
+-- need the merchant, and live collections belong to their verifier.
 UPDATE billing.invoices
 SET next_collection_attempt_at = GREATEST(sqlc.arg(now)::timestamptz, due_at),
     dunning_wait = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
-  AND collection_method = 'charge_automatically'
-  AND next_collection_attempt_at IS NULL;
+  AND origin IN ('usage', 'merchant') AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
+  AND COALESCE(amount_paid, 0) < total AND collection_method = 'charge_automatically'
+  AND dunning_wait = 'payment_method';
+
+-- name: FollowUsageCollectionMethod :execrows
+-- The customer's invoice profile changed how its usage invoices are
+-- collected: the open ones follow from their next step, their content as
+-- issued. Charged automatically, one is due at its due date, now or what
+-- network advice allows, whichever is latest; sent, nothing is charged and its
+-- schedule stops, the counts kept as evidence. Uncollectible ones need the
+-- merchant, and live collections belong to their verifier.
+UPDATE billing.invoices
+SET collection_method = sqlc.arg(collection_method)::text,
+    next_collection_attempt_at = CASE WHEN sqlc.arg(collection_method)::text = 'charge_automatically'
+        THEN GREATEST(sqlc.arg(now)::timestamptz, due_at, dunning_advised_at) END,
+    dunning_wait = NULL, dunning_ends_at = NULL,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND origin = 'usage' AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
+  AND amount_paid < total AND collection_method <> sqlc.arg(collection_method)::text;
 
 -- name: ListOpenUsageInvoices :many
 -- The customer's open usage invoices in every currency, oldest first in

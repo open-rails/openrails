@@ -272,7 +272,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 	if matches != 1 {
 		return Bill{}, errors.New("provider receipt cannot prove exactly one accepted schedule version")
 	}
-	return cycleBill(ctx, q, sub, terms, due)
+	return cycleBill(ctx, q, sub, terms, due, false)
 }
 
 // checkCadence holds a provider's own next billing date to the terms in force
@@ -330,19 +330,23 @@ func checkCadence(ctx context.Context, d *db.DB, sub *models.Subscription, versi
 
 // cycleBill is the bill of the cycle due at due on terms: their amount on
 // their price, named and owned as the subscription's last bill of the
-// price's product named and owned it.
-func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow, due time.Time) (Bill, error) {
+// price's product named and owned it. lead also takes the cycle just before
+// the terms' first due: the one their provider's record was in when they
+// were accepted.
+func cycleBill(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms gen.ListSubscriptionTermsRow, due time.Time, lead bool) (Bill, error) {
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	anchor, offset, err := termsTimebase(terms)
 	if err != nil {
 		return Bill{}, err
 	}
-	index, err := scheduleBoundaryIndex(anchor, hours, months, due)
-	if err != nil {
-		return Bill{}, err
-	}
-	if index < offset {
-		return Bill{}, ErrConflict
+	index := offset - 1
+	if !lead || !scheduleBoundary(anchor, hours, months, index).Truncate(24*time.Hour).Equal(due.Truncate(24*time.Hour)) {
+		if index, err = scheduleBoundaryIndex(anchor, hours, months, due); err != nil {
+			return Bill{}, err
+		}
+		if index < offset {
+			return Bill{}, ErrConflict
+		}
 	}
 	line, err := renewalLine(ctx, q, sub, terms)
 	if err != nil {
@@ -701,6 +705,8 @@ func unpricedRenewal(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 // terms in force then: the invoice NMI's own receipt of that cycle records,
 // recorded unpaid here when no receipt has. A dunning case OpenRails opens
 // without a decline of NMI's (a proven skip, a resumed renewal) runs on it.
+// The first terms also bill the cycle NMI's record was in when they were
+// accepted from its next charge: the unpaid one a first read resumes.
 // ErrNoTerms when no accepted terms date the cycle.
 func CycleInvoice(ctx context.Context, d *db.DB, sub *models.Subscription, due, now time.Time) (gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
@@ -712,7 +718,7 @@ func CycleInvoice(ctx context.Context, d *db.DB, sub *models.Subscription, due, 
 		if i+1 < len(versions) && !versions[i+1].FromDueAt.After(due) {
 			continue
 		}
-		bill, err := cycleBill(ctx, q, sub, terms, due.UTC())
+		bill, err := cycleBill(ctx, q, sub, terms, due.UTC(), i == 0)
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}
