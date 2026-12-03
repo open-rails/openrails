@@ -1,4 +1,3 @@
-# guide:gate-catalog
 schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -36,4 +35,3 @@ products:
         kind: fixed
         fixed:
           amount: 10 USD
-# guide:end

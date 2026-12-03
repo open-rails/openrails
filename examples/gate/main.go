@@ -63,7 +63,7 @@ func main() {
 		if !ok {
 			return
 		}
-		lines, err := gate.ListCustomerLimits(r.Context(), customer)
+		lines, err := gate.Limits(r.Context(), customer)
 		if err != nil {
 			http.Error(w, err.Error(), status(err))
 			return
@@ -141,7 +141,7 @@ func work(w http.ResponseWriter, r *http.Request, gate *openrails.Gate) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := ticket.Capture(r.Context(), billing.CaptureUsage{Dimensions: map[string]int64{"units": used}}); err != nil {
+	if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Dimensions: map[string]int64{"units": used}}); err != nil {
 		log.Print(err)
 	}
 	// guide:end

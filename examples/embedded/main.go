@@ -10,8 +10,9 @@
 // (cd web && pnpm install && pnpm build). It reads merchant.yaml: copy
 // merchant.example.yaml to merchant.yaml and fill in your NMI gateway's IDs
 // and keys (merchant.yaml is git-ignored). `go run . catalog apply
-// catalog.yaml` applies the catalog and `go run . writes full REASON` lets
-// OpenRails write to the PSPs; starting the site does neither. ADDR is
+// catalog.yaml` applies the catalog; starting the site never does. A new
+// merchant writes nothing to its PSPs until an operator turns its writes on
+// (`openrails merchant writes full`). ADDR is
 // the listen address (default :8080); EXAMPLE_CHECK_ONLY=1 boots, checks
 // readiness and exits.
 package main
@@ -146,9 +147,6 @@ func run(ctx context.Context) error {
 	defer bill.Close(context.WithoutCancel(ctx))
 	if len(os.Args) == 4 && os.Args[1] == "catalog" && os.Args[2] == "apply" {
 		return applyCatalog(ctx, shop, os.Args[3], os.Stdout)
-	}
-	if len(os.Args) == 4 && os.Args[1] == "writes" && os.Args[2] == "full" {
-		return turnOnWrites(ctx, shop, os.Args[3], os.Stdout)
 	}
 
 	// guide:embedded-start

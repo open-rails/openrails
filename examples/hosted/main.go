@@ -107,7 +107,7 @@ func billingRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, s 
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		token, err := bill.CreateCustomerToken(c, billing.CustomerTokenParams{
+		token, err := bill.Customers().CreateToken(c, billing.CustomerTokenParams{
 			CustomerID: customer, Email: claims.Email, EmailVerified: claims.EmailVerified,
 		})
 		if err != nil {
@@ -136,7 +136,7 @@ func billingRoutes(r *gin.Engine, ak *authkit.Client, bill *openrails.Client, s 
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		session, err := bill.CreateCheckoutSession(c, key, billing.CreateCheckoutSessionParams{
+		session, err := bill.Checkouts().Create(c, key, billing.CreateCheckoutSessionParams{
 			CustomerID: customer,
 			Lines:      []billing.LineParams{{PriceID: price}},
 			PayURL: &billing.CheckoutPayURLParams{
@@ -215,8 +215,10 @@ func run(ctx context.Context) error {
 	defer func() { _ = ak.Close(context.WithoutCancel(ctx)) }()
 
 	if os.Getenv("EXAMPLE_CHECK_ONLY") != "" {
-		_, err := bill.ListMeters(ctx, billing.PageRequest{Limit: 1}) // reaches the platform as the merchant
-		return err
+		for _, err := range bill.Uncached().Catalog().ListProducts(ctx, billing.ProductListParams{PageRequest: billing.PageRequest{Limit: 1}}) {
+			return err // reaches the platform as the merchant
+		}
+		return nil
 	}
 	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
 	server := &http.Server{Addr: addr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
