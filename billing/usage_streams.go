@@ -30,9 +30,13 @@ func (id *UsageStreamID) UnmarshalText(text []byte) error {
 	return err
 }
 
-// Bounds of one SyncUsage call.
+// Bounds of one SyncUsage call: at most MaxSyncUsageItems items, whose JSON
+// takes at most MaxSyncUsageBytes, and a request body of at most
+// MaxSyncBodyBytes with its holds and views.
 const (
 	MaxSyncUsageItems = 10_000
+	MaxSyncUsageBytes = 4 << 20
+	MaxSyncBodyBytes  = 8 << 20
 	MaxSyncViews      = 1000
 	MaxSyncHolds      = 10_000
 )
@@ -74,9 +78,10 @@ type UsageHold struct {
 }
 
 // UsageItem is one usage item of a stream, numbered once per stream and sent
-// in order. N decides duplicates: a resent item answers its receipt, a
-// changed payload under a settled N is ErrIdempotencyKeyReused and a gap is
-// refused usage_out_of_order. SourceID is the merchant's call id; Amount the
+// in order. N decides duplicates: an item at or below the stream's settled
+// number settled before and answers nothing again (a changed payload under
+// it is not detected: the first copy counts), and a gap is refused
+// usage_out_of_order. SourceID is the merchant's call id; Amount the
 // stated amount a dynamic card charges. Roles and Resource describe the
 // invoker and request.
 // AdmittedAt places the usage in the limit windows current when its request

@@ -307,7 +307,8 @@ func (q *Queries) RenewUsageStream(ctx context.Context, arg RenewUsageStreamPara
 
 const settleUsageStream = `-- name: SettleUsageStream :exec
 UPDATE billing.usage_streams
-SET settled_through_n = $1::bigint, settled_at = GREATEST(settled_at, now())
+SET settled_at = CASE WHEN $1::bigint > settled_through_n THEN GREATEST(settled_at, now()) ELSE settled_at END,
+    settled_through_n = $1::bigint
 WHERE merchant_id = $2::uuid AND id = $3::uuid
 `
 
@@ -317,8 +318,9 @@ type SettleUsageStreamParams struct {
 	ID              uuid.UUID
 }
 
-// A committing sync records how far the stream settled and when, by the
-// database's clock: the event store's stamps are compared with it.
+// A committing sync records how far the stream settled and, when it moved,
+// when, by the database's clock: the event store's stamps are compared with
+// it.
 func (q *Queries) SettleUsageStream(ctx context.Context, arg SettleUsageStreamParams) error {
 	_, err := q.db.Exec(ctx, settleUsageStream, arg.SettledThroughN, arg.MerchantID, arg.ID)
 	return err

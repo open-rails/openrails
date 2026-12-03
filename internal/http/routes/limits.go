@@ -51,15 +51,15 @@ var limitsRoutes = []Route{
 	{Method: POST, Path: "/v1/app/usage/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncUsage",
 		Doc: "SyncUsage syncs one usage stream, the protocol under Gate (hosts call NewGate). A sync carries the " +
 			"stream's usage, numbered within the stream, its gate's usage holds (what it has had open across a sync) and the " +
-			"customers whose views it asks for; it settles all the usage it carries and answers how far the " +
-			"usage settled (a resend is matched by stream and number), each view (where the customer stands on " +
+			"customers whose views it asks for; it settles all the new usage it carries, or none, and answers how far the " +
+			"usage settled (a resend of settled usage is matched by stream and number and settles nothing again), each view (where the customer stands on " +
 			"its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate " +
 			"costs requests with, and how many of the merchant's streams are live. The first sync under a new " +
 			"StreamID creates the stream; a stream answers resends for 61 days after its last sync. Settled usage " +
 			"posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other " +
 			"movement of the customer's balance.",
 		Request: billing.SyncUsageParams{}, Responses: []Reply{{200, billing.SyncUsageResult{}}},
-		Errors: codes("currency_unsupported", "idempotency_key_reused", "invalid_param", "resource_conflict", billing.CodeUsageStreamNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageOutOfOrder), Handler: h(handlers.SyncUsage)},
+		Errors: codes("currency_unsupported", "invalid_param", "resource_conflict", billing.CodeUsageStreamNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageOutOfOrder, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage)},
 	{Method: POST, Path: "/v1/admin/customers/{customer_id}/limit-resets", Group: Admin, Auth: AuthMerchant, Name: "ResetCustomerLimit", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Doc:     "ResetCustomerLimit restarts the customer's current calendar week or month of a limit now: usage admitted from then counts in the new window. Live holds remain. A repeated SourceID returns the current standing without resetting again. params.Reason is why; the staff action audit records it with who asked.",
 		Request: billing.ResetCustomerLimitParams{}, Responses: []Reply{{200, billing.CustomerLimit{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeLimitNotFound), Handler: h(handlers.ResetCustomerLimit)},

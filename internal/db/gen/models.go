@@ -1534,7 +1534,7 @@ type BillingUsageStream struct {
 	LastSyncAt time.Time
 	// The highest usage item number settled; items settle in order.
 	SettledThroughN int64
-	// When a sync of the stream last committed, by the database's clock. A gate sends its unsettled items from the next number on every sync, so each was first sent after it: an earlier copy in the event store is looked for no further back, and a stream unsettled longer than the store keeps raw events refuses its next items as usage_expired.
+	// When the stream was created or last settled further, by the database's clock. A gate sends its unsettled items from the next number on, the same or more each time, so every attempt of them came after it and after they occurred: an earlier copy in the event store is looked for no further back than the later of the two, and items whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.
 	SettledAt time.Time
 	// Usage against a closed stream still settles.
 	ClosedAt *time.Time

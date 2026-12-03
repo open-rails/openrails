@@ -62,9 +62,10 @@ const (
 	// lockBudget is how long a sync's statement may wait for a lock: a
 	// posting holding a customer's queue row or an operation locking the customer.
 	lockBudget = workBudget - 500*time.Millisecond
-	// clockSkew is how far PostgreSQL's clock, which dates a stream's last
-	// sync, may differ from ClickHouse's, which stamps what it stores.
-	clockSkew = 5 * time.Minute
+	// clockSkew is how far the clocks that date a stream's progress
+	// (PostgreSQL's) and its items (the gate's, within intake's skew) may
+	// differ from ClickHouse's, which stamps what it stores.
+	clockSkew = 10 * time.Minute
 	// expiryMargin is how much sooner than the store drops raw events a
 	// stream's unsettled usage is refused as expired.
 	expiryMargin = retention.Day
@@ -443,10 +444,10 @@ func (r *syncRun) replaceHolds() error {
 // settled number, in order, all of it or none: through_n covers what
 // settled. Items at or below the settled number settled before and answer
 // nothing; items past a gap are refused usage_out_of_order and not settled.
-// A stream that has not settled for longer than the store keeps raw events
-// (less expiryMargin) refuses its new items as usage_expired: an earlier
-// attempt of them may have been stored and dropped since, so storing them
-// again could count them twice.
+// New items whose earliest attempt could be older than the store keeps raw
+// events (less expiryMargin) are refused as usage_expired: an earlier attempt
+// of them may have been stored and dropped since, so storing them again could
+// count them twice (attemptedSince).
 func (r *syncRun) settle() (int64, error) {
 	through := r.stream.SettledThroughN
 	first, end := r.prefix.first, r.prefix.end
@@ -464,7 +465,7 @@ func (r *syncRun) settle() (int64, error) {
 		r.sortRefused()
 		return through, nil
 	}
-	if store := r.DB.EventStore(); store != nil && r.stream.SettledAt.Before(time.Now().Add(-(store.EventsKept() - expiryMargin))) { //openrails:clock the store keeps raw events by real time
+	if store := r.DB.EventStore(); store != nil && r.attemptedSince(first, end).Before(time.Now().Add(-(store.EventsKept() - expiryMargin))) { //openrails:clock the store keeps raw events by real time
 		err := apperr.New(http.StatusUnprocessableEntity, billing.CodeUsageExpired,
 			"the stream has not settled for longer than the event store keeps raw usage; its unsettled usage is not billed")
 		for i := first; i < end; i++ {
@@ -509,6 +510,25 @@ func (r *syncRun) settle() (int64, error) {
 	}
 	r.sortRefused()
 	return r.p.Usage[end-1].N, nil
+}
+
+// attemptedSince is the earliest any attempt of the new items first to end
+// could have reached the store: after the stream last settled further and
+// after the earliest of them occurred, less clockSkew.
+// An item that names no instant occurred at intake; none counts as later
+// than the real clock.
+func (r *syncRun) attemptedSince(first, end int) time.Time {
+	earliest := time.Now() //openrails:clock compared with the store's stamps, which are real time
+	for i := first; i < end; i++ {
+		if at := r.p.Usage[i].OccurredAt; !at.IsZero() && at.Before(earliest) {
+			earliest = at
+		}
+	}
+	since := r.stream.SettledAt
+	if earliest.After(since) {
+		since = earliest
+	}
+	return since.UTC().Add(-clockSkew)
 }
 
 // refuseWire answers an item refused without settling it.
@@ -561,9 +581,9 @@ func (r *syncRun) raiseExpired(first, end int) error {
 
 // store has the event store take the sync's events, its last step before
 // it commits. An earlier attempt of this sync may have reached the store
-// before its commit failed: the events it holds, stored since the stream
-// last settled, are not taken again. Every settled event's posting is
-// queued, those too.
+// before its commit failed: the events it holds, stored since that attempt
+// could have (attemptedSince), are not taken again. Every settled event's
+// posting is queued, those too.
 func (r *syncRun) store() error {
 	events := r.settled.Events()
 	if len(events) == 0 {
@@ -573,7 +593,7 @@ func (r *syncRun) store() error {
 	if store == nil {
 		return eventstore.Required("usage")
 	}
-	held, err := store.StoredSince(r.ctx, r.stream.SettledAt.Add(-clockSkew), events)
+	held, err := store.StoredSince(r.ctx, r.attemptedSince(r.prefix.first, r.prefix.end), events)
 	if err != nil {
 		return err
 	}
