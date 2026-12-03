@@ -12,7 +12,7 @@ Recurring agreements between a customer and one price: start, renewal, cancel an
 - **Unverified reason** (`subscriptions.unverified_reason`, `billing.UnverifiedReason`): `awaiting_provider` from entry until a read of the provider succeeds, then `unconfirmed` (the read could not tell). Only `unconfirmed` is at risk and escalates (`life.unverified.unresolved`).
 - **Paid agreement**: the paid terms of the current period; a renewal's only
   source of price, seats and cadence.
-- **Scheduled change** (`scheduled_changes`): the one change of the customer's or staff's own awaiting renewal: a plan or seat change. A price migration's move is computed from its rule and reads as the scheduled change (`source` `migration`) while none of its own is pending ([catalog](catalog.md#moving-subscribers-to-other-prices-and-products)).
+- **Scheduled change** (the subscription's `pending_` columns): the one change of the customer's or staff's own awaiting renewal: a plan or seat change. Scheduling, canceling and applying it are `subscription_changes` of kind `pending_change`. A price migration's move is computed from its rule and reads as the scheduled change (`source` `migration`) while none of its own is pending ([catalog](catalog.md#moving-subscribers-to-other-prices-and-products)).
 - **Engine renewal grace** (`EngineRenewalGrace`): access past the boundary
   while the renewal decides, `min(24h, max(2h, period/10))`.
 
@@ -68,7 +68,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 - Engine upgrade, now: new price × seats − unused credit (`QuoteModelBUpgrade`),
   an `initial_membership` successor with a new period.
 - Engine seat increase, now: added seats to period end (`QuoteSeatIncrease`).
-- Engine seat decrease, downgrade or staff change: a `scheduled_changes` row the
+- Engine seat decrease, downgrade or staff change: a pending change the
   renewal applies, charging and refunding nothing.
 - Other rails: Stripe (`stripe_tier_change`) and NMI schedules (`nmi_upgrade`),
   with no staff upgrade; CCBill and Solana change only by the customer's own step.
@@ -149,7 +149,7 @@ Checks:
 
 ### 6. Data lifecycle
 
-State: `subscriptions`, `psp_reads`. Permanent: `scheduled_changes`, `mandates`; cancel decisions are the MRR log's ([MRR](mrr.md)). Rows (25 months): `subscription_changes`, but for its `terms` changes, which are permanent. Subscriptions soft-delete (`deleted_at`); no partitioned table is read.
+State: `subscriptions`, `psp_reads`. Permanent: `mandates`; cancel decisions are the MRR log's ([MRR](mrr.md)). Rows (25 months): `subscription_changes`, but for its `terms` and `pending_change` changes, which are permanent. Subscriptions soft-delete (`deleted_at`); no partitioned table is read.
 
 Checks:
 - Table comments carry the `Retention:` rule in `internal/retention/tables.go`.

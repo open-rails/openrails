@@ -610,3 +610,23 @@ SET deletion_scheduled_at = sqlc.arg(at)::timestamptz, row_version = row_version
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND deletion_scheduled_at IS NULL
   AND status = 'canceled' AND deleted_at IS NULL
 RETURNING *;
+
+-- name: SetPendingChange :one
+-- The subscription's pending change becomes this one (price_id NULL: none),
+-- recorded as a pending_change. It sets one only while none is pending and
+-- clears one only while one is.
+WITH s AS (
+    UPDATE billing.subscriptions SET pending_from_price_id = CASE WHEN sqlc.narg(price_id)::uuid IS NOT NULL THEN price_id END,
+        pending_price_id = sqlc.narg(price_id)::uuid, pending_quantity = sqlc.narg(quantity)::integer,
+        pending_effective_at = sqlc.narg(effective_at)::timestamptz,
+        pending_at = CASE WHEN sqlc.narg(price_id)::uuid IS NOT NULL THEN sqlc.arg(now)::timestamptz END
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(subscription_id)::uuid
+      AND (pending_price_id IS NULL) = (sqlc.narg(price_id)::uuid IS NOT NULL)
+    RETURNING merchant_id, id, price_id, pending_price_id, pending_quantity, pending_effective_at
+)
+INSERT INTO billing.subscription_changes (merchant_id, subscription_id, kind, occurred_at, decision, origin, actor, executor, operation_id,
+    from_price_id, to_price_id, to_quantity, to_due_at, reason)
+SELECT merchant_id, id, 'pending_change', sqlc.arg(now)::timestamptz, sqlc.arg(decision)::text, sqlc.narg(origin)::text, sqlc.narg(actor)::text,
+    sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid, price_id, pending_price_id, pending_quantity, pending_effective_at, sqlc.narg(reason)::text
+FROM s
+RETURNING id;

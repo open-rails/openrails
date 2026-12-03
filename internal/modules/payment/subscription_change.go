@@ -67,8 +67,6 @@ type changeTarget struct {
 	priceGiven bool
 	// requested is the seats the request named.
 	requested *int
-	// pending is the subscription's scheduled change, as read.
-	pending *models.ScheduledChange
 	// staff made the change at the customer's request.
 	staff *subscriptions.StaffChange
 }
@@ -288,7 +286,7 @@ func (s *PurchaseService) previewSubscriptionChange(ctx context.Context, req *Su
 		if err := s.validateTierChangePreviewTarget(ctx, sub, c.currentPrice, c.price, user, "downgrade"); err != nil {
 			return nil, err
 		}
-		if c.pending != nil {
+		if c.sub.Pending != nil {
 			return nil, ErrTierChangePending
 		}
 		resp.Effective, resp.NextChargeDate = "period_end", sub.CurrentPeriodEndsAt
@@ -338,9 +336,6 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 	}
 	c := &changeTarget{sub: sub, requested: req.Quantity, staff: staffChange(req)}
 	if c.charged, err = subscriptions.PaymentMethodOf(ctx, s.SubscriptionService.Database().Gen(ctx), sub); err != nil {
-		return nil, err
-	}
-	if c.pending, err = subscriptions.PendingChange(ctx, s.SubscriptionService.Database(), sub.ID); err != nil {
 		return nil, err
 	}
 	if c.currentPrice, err = s.PriceService.GetByID(ctx, sub.PriceID); err != nil {
@@ -412,7 +407,7 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 	}
 	// What the subscription bills now is a change only while another is
 	// pending.
-	if c.clears() && c.pending == nil {
+	if c.clears() && c.sub.Pending == nil {
 		return nil, errNothingToChange
 	}
 	return c, nil

@@ -160,8 +160,7 @@ JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid AND m.canceled_at IS NULL
   AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > sqlc.arg(after_id)::uuid
-  AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c
-                  WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+  AND s.pending_price_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
                   WHERE i.merchant_id = s.merchant_id AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text)
 ORDER BY s.id

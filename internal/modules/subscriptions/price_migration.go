@@ -418,9 +418,8 @@ type Move struct {
 // Change is the move as the subscription's scheduled change.
 func (m *Move) Change() *models.ScheduledChange {
 	id := m.Migration.ID
-	return &models.ScheduledChange{MerchantID: m.Migration.MerchantID, SubscriptionID: m.SubscriptionID, FromPriceID: m.FromPriceID,
-		PriceID: m.Target.ID, PublicPriceID: m.Target.PublicID, EffectiveAt: m.EffectiveAt, Source: billing.ScheduledChangeMigration,
-		PriceMigrationID: &id, Status: models.ScheduledChangeScheduled, CreatedAt: m.Migration.CreatedAt}
+	return &models.ScheduledChange{FromPriceID: m.FromPriceID, PriceID: m.Target.ID, PublicPriceID: m.Target.PublicID, EffectiveAt: m.EffectiveAt,
+		Source: billing.ScheduledChangeMigration, PriceMigrationID: &id, CreatedAt: m.Migration.CreatedAt}
 }
 
 // MigrationMoves are the live migrations' moves of subs, by subscription; a

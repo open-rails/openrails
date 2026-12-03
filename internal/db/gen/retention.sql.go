@@ -270,7 +270,7 @@ WHERE merchant_id = $1::uuid
   AND id IN (
     SELECT sc.id FROM billing.subscription_changes sc
     WHERE sc.merchant_id = $1::uuid
-      AND sc.occurred_at < now() - make_interval(days => $2::int) AND sc.kind <> 'terms'
+      AND sc.occurred_at < now() - make_interval(days => $2::int) AND sc.kind NOT IN ('terms', 'pending_change')
     ORDER BY sc.occurred_at
     LIMIT $3::int
 )
@@ -381,7 +381,7 @@ FROM (
     (SELECT DISTINCT sc.merchant_id AS mid
        FROM billing.subscription_changes sc
       WHERE ($1::uuid IS NULL OR sc.merchant_id > $1::uuid)
-        AND sc.occurred_at < $5::timestamptz AND sc.kind <> 'terms'
+        AND sc.occurred_at < $5::timestamptz AND sc.kind NOT IN ('terms', 'pending_change')
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid

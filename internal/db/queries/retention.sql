@@ -21,7 +21,7 @@ FROM (
     (SELECT DISTINCT sc.merchant_id AS mid
        FROM billing.subscription_changes sc
       WHERE (sqlc.narg(after)::uuid IS NULL OR sc.merchant_id > sqlc.narg(after)::uuid)
-        AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz AND sc.kind <> 'terms'
+        AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz AND sc.kind NOT IN ('terms', 'pending_change')
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
@@ -121,7 +121,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
     SELECT sc.id FROM billing.subscription_changes sc
     WHERE sc.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND sc.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int) AND sc.kind <> 'terms'
+      AND sc.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int) AND sc.kind NOT IN ('terms', 'pending_change')
     ORDER BY sc.occurred_at
     LIMIT sqlc.arg(row_limit)::int
 );

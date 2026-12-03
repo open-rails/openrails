@@ -1266,9 +1266,17 @@ CREATE TABLE billing.subscriptions (
     terms_anchor_at timestamptz,
     terms_due_at timestamptz,
     rail_state jsonb CHECK (jsonb_typeof(rail_state) = 'object'),
+    pending_from_price_id uuid,
+    pending_price_id uuid,
+    pending_quantity integer CHECK (pending_quantity BETWEEN 1 AND 10000),
+    pending_effective_at timestamptz,
+    pending_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT subscriptions_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT subscriptions_terms_price_id_fkey FOREIGN KEY (merchant_id, terms_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT subscriptions_pending_from_price_id_fkey FOREIGN KEY (merchant_id, pending_from_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT subscriptions_pending_price_id_fkey FOREIGN KEY (merchant_id, pending_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT subscriptions_pending_check CHECK (num_nulls(pending_from_price_id, pending_price_id, pending_effective_at, pending_at) IN (0, 4) AND (pending_price_id IS NOT NULL OR pending_quantity IS NULL)),
     CONSTRAINT subscriptions_terms_check CHECK (num_nulls(terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at) IN (0, 8)
         AND (terms_cadence_hours > 0) <> (terms_cadence_months > 0) AND terms_anchor_at <= terms_due_at AND (terms_cadence_months > 0 OR terms_anchor_at = terms_due_at)),
     CONSTRAINT subscriptions_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id),
@@ -1326,6 +1334,7 @@ COMMENT ON COLUMN billing.subscriptions.ended_at IS 'When it ended or ends: as i
 COMMENT ON COLUMN billing.subscriptions.provider_read_at IS 'When a read of its provider last settled the subscription: a webhook''s or verification''s converge, a pull''s decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).';
 COMMENT ON COLUMN billing.subscriptions.terms_source IS 'With the other terms_ columns, the recurring terms a provider-run subscription''s provider last stated (NULL without; an engine-run one bills its price): from terms_due_at, each cycle bills terms_amount in terms_currency for all its seats on terms_price_id, every terms_cadence_hours or terms_cadence_months counted from terms_anchor_at (terms_due_at, or the day a calendar cadence keeps). terms_source is what accepted them (order:<invoice>, the provider''s record, a renewal, an upgrade). The terms they replaced are terms changes; the terms in force at a due are the earliest terms change taking effect after it, else these.';
 COMMENT ON COLUMN billing.subscriptions.rail_state IS 'What its rail needs beyond rail_subscription_id: a Solana subscription''s subscriber wallet (subscriber_wallet) and its plan''s creation time when it subscribed (plan_created_at, which a plan recreated at the same address no longer matches). Its plan, owner, treasury and mint are its price''s Solana binding; its rail_subscription_id is the subscription''s program account.';
+COMMENT ON COLUMN billing.subscriptions.pending_price_id IS 'With the other pending_ columns, a customer''s or staff''s price or seat change waiting for the subscription''s first renewal on or after pending_effective_at (pending_quantity NULL keeps the seats), scheduled at pending_at. It applies only while the subscription still bills pending_from_price_id. Scheduling, canceling and applying it are pending_change subscription changes. A price migration''s moves are its rule''s, never here.';
 
 CREATE INDEX subscriptions_canceled_at_id_idx ON billing.subscriptions (merchant_id, canceled_at DESC, id DESC)
     WHERE deleted_at IS NULL AND canceled_at IS NOT NULL;
@@ -1366,6 +1375,9 @@ CREATE INDEX subscriptions_payment_method_id_current_period_ends_at_idx ON billi
     WHERE deleted_at IS NULL AND payment_method_id IS NOT NULL AND status IN ('active', 'past_due', 'awaiting_method');
 CREATE INDEX subscriptions_payment_method_id_idx ON billing.subscriptions (merchant_id, payment_method_id)
     WHERE payment_method_id IS NOT NULL;
+-- The pending changes: scheduled MRR, and the prices they hold.
+CREATE INDEX subscriptions_pending_price_id_idx ON billing.subscriptions (merchant_id, pending_price_id)
+    WHERE pending_price_id IS NOT NULL;
 CREATE INDEX subscriptions_price_id_idx ON billing.subscriptions (merchant_id, price_id, id);
 -- A price migration's pushes: provider-run subscribers of a price by period end.
 CREATE INDEX subscriptions_price_id_period_end_idx ON billing.subscriptions (merchant_id, price_id, current_period_ends_at)
@@ -1424,20 +1436,22 @@ CREATE TABLE billing.subscription_changes (
     from_anchor_at timestamptz,
     from_due_at timestamptz,
     to_due_at timestamptz,
+    to_quantity integer CHECK (to_quantity BETWEEN 1 AND 10000),
+    reason text CHECK (reason <> ''),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT subscription_changes_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT subscription_changes_from_price_id_fkey FOREIGN KEY (merchant_id, from_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT subscription_changes_to_price_id_fkey FOREIGN KEY (merchant_id, to_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT subscription_changes_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations (merchant_id, id) ON DELETE RESTRICT,
-    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'access', 'price', 'renewal_missed', 'terms', 'price_migration_blocked')),
+    CHECK (kind IN ('status', 'card_selection', 'default_card', 'card_version', 'access', 'price', 'renewal_missed', 'terms', 'price_migration_blocked', 'pending_change')),
     CONSTRAINT subscription_changes_status_check CHECK ((kind = 'status') = (to_status IS NOT NULL)),
-    CONSTRAINT subscription_changes_price_check CHECK ((kind = 'price') = (to_price_id IS NOT NULL) AND (price_migration_id IS NULL OR kind IN ('price', 'price_migration_blocked'))),
+    CONSTRAINT subscription_changes_price_check CHECK ((kind = 'price' OR kind = 'pending_change' AND to_due_at IS NOT NULL) = (to_price_id IS NOT NULL) AND (price_migration_id IS NULL OR kind IN ('price', 'price_migration_blocked'))),
     CONSTRAINT subscription_changes_price_migration_blocked_check CHECK (kind <> 'price_migration_blocked' OR (price_migration_id IS NOT NULL AND from_price_id IS NOT NULL
         AND decision IN ('rail_requires_user_action', 'target_price_missing_rail_config', 'rail_push_failed', 'price_change_currency_mismatch', 'price_change_target_archived',
             'calendar_change_unsupported', 'nmi_interval_mismatch', 'nmi_amount_not_cent_representable', 'nmi_named_plan', 'nmi_plan_payments_unknown', 'nmi_schedule_missing'))),
     CONSTRAINT subscription_changes_renewal_missed_check CHECK (kind <> 'renewal_missed' OR (from_current_period_ends_at IS NOT NULL
         AND decision IN ('provider_skipped', 'provider_stalled', 'provider_reversed', 'provider_unrecorded', 'schedule_gone'))),
-    CONSTRAINT subscription_changes_terms_check CHECK ((kind = 'terms') = (to_due_at IS NOT NULL) AND (kind <> 'terms' OR num_nulls(from_source, from_price_id, from_amount,
+    CONSTRAINT subscription_changes_terms_check CHECK ((kind = 'terms' OR kind = 'pending_change' AND to_price_id IS NOT NULL) = (to_due_at IS NOT NULL) AND (kind <> 'terms' OR num_nulls(from_source, from_price_id, from_amount,
         from_currency, from_cadence_hours, from_cadence_months, from_anchor_at, from_due_at) = 0 AND octet_length(from_source) BETWEEN 1 AND 512 AND from_amount > 0
         AND from_currency ~ '^[A-Z0-9]{3,12}$' AND from_cadence_hours >= 0 AND from_cadence_hours % 24 = 0 AND from_cadence_months BETWEEN 0 AND 1200
         AND (from_cadence_hours > 0) <> (from_cadence_months > 0) AND from_anchor_at <= from_due_at AND (from_cadence_months > 0 OR from_anchor_at = from_due_at))),
@@ -1450,12 +1464,14 @@ CREATE TABLE billing.subscription_changes (
     CHECK (to_status IN ('pending', 'active', 'past_due', 'awaiting_method', 'canceled', 'unverified')),
     CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown'))
 );
-COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read''s shortening of access a book supplied (kind access: from_grace_ends_at the book''s end, NULL when open-ended; to_grace_ends_at the read''s), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration''s move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), and new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms changes are permanent.';
+COMMENT ON TABLE billing.subscription_changes IS 'Append-only subscription change log, written by internal/subscriptionlog in the writer''s transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read''s shortening of access a book supplied (kind access: from_grace_ends_at the book''s end, NULL when open-ended; to_grace_ends_at the read''s), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration''s move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one''s from_price_id, to_price_id, to_quantity and to_due_at are the subscription''s pending_ columns, reason a staff member''s). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent.';
 COMMENT ON COLUMN billing.subscription_changes.cancel_type IS 'The subscription''s cancel_type at transition time (meaningful for to_status=canceled).';
 COMMENT ON COLUMN billing.subscription_changes.occurred_at IS 'When the change was made: a subscription write''s by its writer''s clock (the subscription''s updated_at), an import''s at the instant it records; a default-card or card-version change when recorded.';
 
--- The cleanup's: every change but the permanent terms changes.
-CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes (merchant_id, occurred_at) WHERE kind <> 'terms';
+-- The cleanup's: every change but the permanent terms and pending changes.
+CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes (merchant_id, occurred_at) WHERE kind NOT IN ('terms', 'pending_change');
+-- Each subscription's pending changes in order: committed MRR, and the prices they hold.
+CREATE INDEX subscription_changes_pending_change_idx ON billing.subscription_changes (merchant_id, subscription_id, id) WHERE kind = 'pending_change';
 CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes (merchant_id, subscription_id, occurred_at, id);
 -- A price migration's recorded moves: applied and blocked.
 CREATE INDEX subscription_changes_price_migration_id_idx ON billing.subscription_changes (merchant_id, price_migration_id, subscription_id)
@@ -1504,41 +1520,6 @@ COMMENT ON COLUMN billing.psp_reads.blocked_by IS 'The cause the read waits on (
 CREATE INDEX psp_reads_verification_due_idx ON billing.psp_reads (due_at, merchant_id, psp_id) WHERE 'unverified' = ANY(reasons) AND blocked_by IS NULL;
 CREATE INDEX psp_reads_due_idx ON billing.psp_reads (merchant_id, psp_id, due_at, subscription_id);
 CREATE INDEX psp_reads_blocked_by_idx ON billing.psp_reads (merchant_id, blocked_by) WHERE blocked_by IS NOT NULL;
-
-CREATE TABLE billing.scheduled_changes (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    subscription_id uuid NOT NULL,
-    from_price_id uuid NOT NULL,
-    price_id uuid NOT NULL,
-    quantity integer CHECK (quantity >= 1),
-    unit_mrr bigint NOT NULL CHECK (unit_mrr >= 0),
-    effective_at timestamptz NOT NULL,
-    status text NOT NULL CHECK (status IN ('scheduled', 'applied', 'canceled')),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    applied_at timestamptz,
-    canceled_at timestamptz,
-    invoker text CHECK (invoker <> ''),
-    reason text CHECK (reason <> ''),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT scheduled_changes_from_price_id_fkey FOREIGN KEY (merchant_id, from_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT scheduled_changes_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT scheduled_changes_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT scheduled_changes_staff_check CHECK ((invoker IS NULL) = (reason IS NULL)),
-    CONSTRAINT scheduled_changes_applied_check CHECK ((status = 'applied') = (applied_at IS NOT NULL)),
-    CONSTRAINT scheduled_changes_canceled_check CHECK ((status = 'canceled') = (canceled_at IS NOT NULL)),
-    CONSTRAINT scheduled_changes_quantity_max_check CHECK (quantity <= 10000)
-);
-COMMENT ON TABLE billing.scheduled_changes IS 'A customer''s or staff''s price or seat-count change to a subscription that waits for its next renewal, and its outcome. A price migration''s moves are its rule''s, never rows here. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.scheduled_changes.from_price_id IS 'The price billed when scheduled; the change applies only while it still is.';
-COMMENT ON COLUMN billing.scheduled_changes.invoker IS 'Staff who scheduled it for the customer; NULL for the customer''s own change.';
-COMMENT ON COLUMN billing.scheduled_changes.unit_mrr IS 'What one seat of price_id adds to MRR.';
-
-CREATE INDEX scheduled_changes_from_price_id_idx ON billing.scheduled_changes (merchant_id, from_price_id);
-CREATE INDEX scheduled_changes_price_id_idx ON billing.scheduled_changes (merchant_id, price_id);
-CREATE INDEX scheduled_changes_subscription_id_idx ON billing.scheduled_changes (merchant_id, subscription_id);
-CREATE UNIQUE INDEX scheduled_changes_subscription_id_key ON billing.scheduled_changes (merchant_id, subscription_id)
-    WHERE status = 'scheduled';
 
 -- ---------------------------------------------------------------------------
 -- Invoices, payments and access

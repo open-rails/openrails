@@ -234,12 +234,11 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [retention.sql](../internal/db/queries/retention.sql) | 13 | `consumptions`, `leases`, `limit_windows`, `operator_finding_records`, `operator_findings`, `provider_intents`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
 | [revenue.sql](../internal/db/queries/revenue.sql) | 4 | `invoice_lines` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
-| [scheduled_changes.sql](../internal/db/queries/scheduled_changes.sql) | 8 | `destructive_actions`, `provider_intents`, `scheduled_changes` |
 | [solana_pay.sql](../internal/db/queries/solana_pay.sql) | 6 | `provider_intents` |
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 1 | `subscriptions` |
 | [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 4 | `payment_methods`, `operator_findings`, `stored_card_checks` |
 | [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 11 | `money_accounts`, `psp_reads`, `stored_card_checks`, `subscription_changes` |
-| [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 10 | `subscriptions` |
+| [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 11 | `subscription_changes`, `subscriptions` |
 | [terms.sql](../internal/db/queries/terms.sql) | 1 | `subscription_changes`, `subscriptions` |
 | [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_accounts` |
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 13 | `invoice_lines`, `invoices`, `payments` |
@@ -261,7 +260,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
 - `provider_intents`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`, `operator_findings`
-- `replicas`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
+- `replicas`, `running_charges`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
 - `stored_card_checks`, `subscription_changes`
 - `subscriptions`, `usage_card_prints`, `usage_holds`, `usage_receipts`, `usage_totals`, `webhook_events`
 - `webhook_health_daily`

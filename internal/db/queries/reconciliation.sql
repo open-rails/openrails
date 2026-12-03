@@ -244,7 +244,7 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
            AND i.period_starts_at = subscriptions.current_period_ends_at AND i.status = 'open'
          ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at,
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
-       scheduled.price_id AS scheduled_price_id,
+       subscriptions.pending_price_id AS scheduled_price_id,
        price.currency AS price_currency,
        COALESCE(subscriptions.terms_source, '')::text AS accepted_schedule_source,
        EXISTS (SELECT 1 FROM billing.provider_intents ri
@@ -253,8 +253,6 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
                  AND ri.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS tier_change_pending
 FROM billing.subscriptions subscriptions
 LEFT JOIN billing.prices price ON price.merchant_id = subscriptions.merchant_id AND price.id = subscriptions.price_id
-LEFT JOIN billing.scheduled_changes scheduled ON scheduled.merchant_id = subscriptions.merchant_id
-  AND scheduled.subscription_id = subscriptions.id AND scheduled.status = 'scheduled'
 LEFT JOIN billing.payment_methods charged ON charged.merchant_id = subscriptions.merchant_id
   AND charged.id = billing.subscription_payment_method_id(subscriptions.merchant_id, subscriptions.customer_id, subscriptions.payment_method_id, subscriptions.price_id, subscriptions.rail, subscriptions.collection_policy)
 WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND subscriptions.rail = ANY (sqlc.arg(rails)::text[])

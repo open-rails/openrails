@@ -378,9 +378,9 @@ func (h *Handler) resolvePlan(ctx context.Context, row *models.SolanaSubscriptio
 		if err != nil {
 			return err
 		}
-		change, err := subscriptions.PendingChange(ctx, d, locked.ID)
-		if err != nil || !change.IsDue(h.now()) || change.FromPriceID != locked.PriceID {
-			return err
+		change := locked.Pending
+		if !change.IsDue(h.now()) || change.FromPriceID != locked.PriceID {
+			return nil
 		}
 		price, err := catalog.NewPriceService(d).GetByID(ctx, change.PriceID)
 		if err != nil {
@@ -391,7 +391,7 @@ func (h *Handler) resolvePlan(ctx context.Context, row *models.SolanaSubscriptio
 			return err
 		}
 		sub = locked
-		return subscriptions.ApplyChange(ctx, d, change.ID, h.now())
+		return subscriptions.ApplyChange(ctx, d, locked, h.now())
 	}); err != nil {
 		return resolvedPlan{}, fmt.Errorf("solana crank: apply the scheduled change: %w", err)
 	}

@@ -4,8 +4,9 @@
 // verification, the stored-card check it needs, the park it closes, its MRR
 // facts and cancel decisions (mrrhistory), its revenue schedules' end (books)
 // and its ended renewals (renewals). Every writer of billing.subscriptions
-// goes through Write; a merchant archive restore writes rows as archived and
-// calls none of it.
+// goes through Write but those of its terms and pending change, which record
+// their own; a merchant archive restore writes rows as archived and calls
+// none of it.
 package subscriptionlog
 
 import (

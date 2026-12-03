@@ -10,7 +10,7 @@
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.
 //
-// Row periods: subscription_changes (but terms changes) and payment_attempts 25 months;
+// Row periods: subscription_changes (but terms and pending changes) and payment_attempts 25 months;
 // instruction-only
 // provider_intents 25 months after they last changed, and Stripe page or
 // Solana wallet collections that expired with nothing paid 90 days past

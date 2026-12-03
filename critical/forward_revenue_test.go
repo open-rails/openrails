@@ -22,6 +22,44 @@ import (
 func TestForwardRevenue(t *testing.T) {
 	t.Run("OR-J53-S13/committed-mrr-is-mrr-less-the-cancels-and-downgrades-scheduled-as-known-at-each-instant", committedMRR)
 	t.Run("OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-less-scheduled-cancels-at-the-cancel-and-rebill-rates-of-the-three-months-before", expectedRenewals)
+	t.Run("OR-J53-S47/the-cleanup-keeps-a-pending-change-past-the-change-logs-25-months-and-committed-mrr-still-counts-it", pendingChangeKept)
+}
+
+// Alice holds High at $10 a month. Its downgrade to Low at $4 was scheduled
+// 800 days ago and is still pending, beside a routine change as old (both
+// raw-inserted, as the retention scenarios do): the cleanup deletes the
+// routine change and keeps the pending one, so committed MRR still takes the
+// $6 the downgrade loses off.
+func pendingChangeKept(t *testing.T) {
+	a, p := newPaymentWorld(t)
+	monthly := func(key string, amount int64) billing.PriceID {
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	}
+	high, low := monthly("kept-high", 10_000_000), monthly("kept-low", 4_000_000)
+	h := buyMRRPlan(t, a, p, high, 10_000_000, "kept-alice-high")
+	mid, id, changes := a.alpha.MerchantID().UUID(), h.ID.UUID(), booksTable(a.world, "subscription_changes")
+	_, err := a.pool.Exec(t.Context(), "INSERT INTO "+changes+" (merchant_id, subscription_id, kind, occurred_at, decision, from_price_id, to_price_id, to_due_at)"+
+		" SELECT s.merchant_id, s.id, 'pending_change', now() - interval '800 days', 'scheduled', s.price_id, p.id, s.current_period_ends_at FROM "+booksTable(a.world, "subscriptions")+" s"+
+		" JOIN "+booksTable(a.world, "prices")+" p ON p.merchant_id = s.merchant_id AND p.public_id = $3 WHERE s.merchant_id = $1 AND s.id = $2", mid, id, string(low))
+	require.NoError(t, err)
+	_, err = a.pool.Exec(t.Context(), "INSERT INTO "+changes+" (merchant_id, subscription_id, kind, occurred_at)"+
+		" VALUES ($1, $2, 'card_selection', now() - interval '800 days')", mid, id)
+	require.NoError(t, err)
+
+	runRegistered(t, quietFleet(t, a.world), "openrails.cleanup_expired_data", 1)
+	old := func(kind string) (n int) {
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+changes+" WHERE merchant_id = $1 AND subscription_id = $2 AND kind = $3"+
+			" AND occurred_at < now() - interval '761 days'", mid, id, kind).Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, old("pending_change"), "a pending change is permanent")
+	require.Zero(t, old("card_selection"), "a routine change past 25 months is deleted")
+
+	now := a.clock.Now()
+	row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr", "cmrr"}, Filters: map[string][]string{"currency": {"USD"}},
+		Range: &billing.MetricsRange{From: now.Add(-time.Hour).Format(time.RFC3339), To: now.Format(time.RFC3339)}}))
+	require.EqualValues(t, 10_000_000, whole(t, row["mrr"]))
+	require.EqualValues(t, 4_000_000, whole(t, row["cmrr"]), "the downgrade scheduled 800 days ago still takes $6 off")
 }
 
 // Alice holds plans A and High, Bob plan B, $10 a month each. An hour apart:

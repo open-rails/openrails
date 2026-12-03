@@ -2230,7 +2230,7 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
            AND i.period_starts_at = subscriptions.current_period_ends_at AND i.status = 'open'
          ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at,
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
-       scheduled.price_id AS scheduled_price_id,
+       subscriptions.pending_price_id AS scheduled_price_id,
        price.currency AS price_currency,
        COALESCE(subscriptions.terms_source, '')::text AS accepted_schedule_source,
        EXISTS (SELECT 1 FROM billing.provider_intents ri
@@ -2239,8 +2239,6 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
                  AND ri.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS tier_change_pending
 FROM billing.subscriptions subscriptions
 LEFT JOIN billing.prices price ON price.merchant_id = subscriptions.merchant_id AND price.id = subscriptions.price_id
-LEFT JOIN billing.scheduled_changes scheduled ON scheduled.merchant_id = subscriptions.merchant_id
-  AND scheduled.subscription_id = subscriptions.id AND scheduled.status = 'scheduled'
 LEFT JOIN billing.payment_methods charged ON charged.merchant_id = subscriptions.merchant_id
   AND charged.id = billing.subscription_payment_method_id(subscriptions.merchant_id, subscriptions.customer_id, subscriptions.payment_method_id, subscriptions.price_id, subscriptions.rail, subscriptions.collection_policy)
 WHERE subscriptions.merchant_id = $1::uuid AND subscriptions.rail = ANY ($2::text[])
@@ -2436,7 +2434,7 @@ WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $11
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = $9::uuid
   )
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
@@ -2525,6 +2523,11 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.TermsAnchorAt,
 			&i.TermsDueAt,
 			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
 		); err != nil {
 			return nil, err
 		}

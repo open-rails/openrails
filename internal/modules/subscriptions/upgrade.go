@@ -80,7 +80,7 @@ func (s *SubscriptionLifecycleService) SupersedeForUpgradeTx(ctx context.Context
 	at := terms.PeriodStart.Truncate(time.Microsecond)
 	reason := models.CancelTypeUpgrade
 	old.Status, old.CancelType, old.CanceledAt, old.EndedAt = models.StatusCanceled, &reason, &at, &at
-	if err := dropPendingChange(ctx, txDB, old.ID, at); err != nil {
+	if err := dropPendingChange(ctx, txDB, old, at); err != nil {
 		return err
 	}
 	old.CurrentPeriodEndsAt = &at
@@ -130,10 +130,9 @@ func (s *SubscriptionLifecycleService) ChangeTierInPlaceTx(ctx context.Context, 
 		return fmt.Errorf("subscription changed since the tier change was accepted; the provider schedule already bills the new amount")
 	}
 	if c.Downgrade {
-		_, err := RecordProviderChange(ctx, txDB, sub, c.PriceID, c.At)
-		return err
+		return RecordProviderChange(ctx, txDB, sub, c.PriceID, c.At)
 	}
-	if err := dropPendingChange(ctx, txDB, sub.ID, c.At); err != nil {
+	if err := dropPendingChange(ctx, txDB, sub, c.At); err != nil {
 		return err
 	}
 	sub.PriceID, sub.ProductID = c.PriceID, c.ProductID

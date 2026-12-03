@@ -265,6 +265,11 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		m.ProviderTerms = &ProviderTerms{Source: *s.TermsSource, PriceID: *s.TermsPriceID, Amount: *s.TermsAmount, Currency: *s.TermsCurrency,
 			Hours: int(*s.TermsCadenceHours), Months: int(*s.TermsCadenceMonths)}
 	}
+	if s.PendingPriceID != nil {
+		// Its CHECK sets every pending column or none, but the seats.
+		m.Pending = &ScheduledChange{FromPriceID: *s.PendingFromPriceID, PriceID: *s.PendingPriceID, Quantity: DerefIntPtr(s.PendingQuantity),
+			EffectiveAt: *s.PendingEffectiveAt, Source: billing.ScheduledChangeChange, CreatedAt: *s.PendingAt}
+	}
 	m.RememberLifecycle()
 	return m, nil
 }

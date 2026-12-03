@@ -2063,13 +2063,7 @@ WHERE i.merchant_id=$1::uuid
   AND i.intent_type='manual_rebill'
   AND (
     i.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable')
-    OR EXISTS (
-      SELECT 1 FROM billing.scheduled_changes c
-      WHERE c.merchant_id=i.merchant_id AND c.subscription_id=i.subscription_id
-        AND c.merchant_id=$1::uuid
-        AND c.status='scheduled'
-        AND c.id::text=i.payload->'renewal'->>'scheduled_change_id'
-    )
+    OR i.payload->'renewal' @> jsonb_build_object('scheduled_change', true, 'from_price_id', s.pending_from_price_id, 'price_id', s.pending_price_id)
   )
 `
 
@@ -2079,8 +2073,8 @@ type ListRebillTermOwnersParams struct {
 }
 
 // A pending quote remains owned after a charge decline: provider preparation
-// may already have changed its recurring amount. Applied/canceled historical
-// changes do not lock future price changes. Call under the subscription lock.
+// may already have changed its recurring amount. A quote of a pending change
+// owns it while it is pending. Call under the subscription lock.
 func (q *Queries) ListRebillTermOwners(ctx context.Context, arg ListRebillTermOwnersParams) ([]BillingProviderIntent, error) {
 	rows, err := q.db.Query(ctx, listRebillTermOwners, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {

@@ -6,26 +6,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// ScheduledChangeStatus is where a scheduled change stands.
-type ScheduledChangeStatus string
-
-const (
-	ScheduledChangeScheduled ScheduledChangeStatus = "scheduled"
-	ScheduledChangeApplied   ScheduledChangeStatus = "applied"
-	ScheduledChangeCanceled  ScheduledChangeStatus = "canceled"
-)
-
-// ScheduledChange is one subscription's change waiting for its renewal: a
-// scheduled_changes row (a customer's or staff's), at most one per
-// subscription, or a price migration's move computed from its rule (no ID,
-// Source migration).
+// ScheduledChange is one subscription's change waiting for its renewal: its
+// own (its pending_ columns, Source change) or a price migration's move
+// computed from its rule (Source migration). It applies at the first renewal
+// on or after EffectiveAt while the subscription still bills FromPriceID.
 type ScheduledChange struct {
-	ID               uuid.UUID
-	MerchantID       uuid.UUID
-	SubscriptionID   uuid.UUID
 	FromPriceID      uuid.UUID
 	PriceID          uuid.UUID
 	PublicPriceID    billing.PriceID
@@ -33,16 +20,22 @@ type ScheduledChange struct {
 	EffectiveAt      time.Time
 	Source           billing.ScheduledChangeSource
 	PriceMigrationID *uuid.UUID
-	Status           ScheduledChangeStatus
 	CreatedAt        time.Time
-	AppliedAt        *time.Time
-	CanceledAt       *time.Time
 }
 
 // IsDue reports whether the renewal happening at now applies it: the
 // subscription's first renewal on or after EffectiveAt.
 func (c *ScheduledChange) IsDue(now time.Time) bool {
-	return c != nil && c.Status == ScheduledChangeScheduled && !c.EffectiveAt.After(now)
+	return c != nil && !c.EffectiveAt.After(now)
+}
+
+// Same reports whether c and o are one change, or both none.
+func (c *ScheduledChange) Same(o *ScheduledChange) bool {
+	if c == nil || o == nil {
+		return c == o
+	}
+	return c.FromPriceID == o.FromPriceID && c.PriceID == o.PriceID && c.EffectiveAt.Equal(o.EffectiveAt) && c.CreatedAt.Equal(o.CreatedAt) &&
+		(c.Quantity == nil) == (o.Quantity == nil) && (c.Quantity == nil || *c.Quantity == *o.Quantity)
 }
 
 // View is the change on the wire.
@@ -57,28 +50,6 @@ func (c *ScheduledChange) View() *billing.ScheduledChange {
 	if c.PriceMigrationID != nil {
 		id := billing.PriceMigrationID(*c.PriceMigrationID)
 		out.PriceMigrationID = &id
-	}
-	return out
-}
-
-// ScheduledChangeFromGen maps a generated scheduled_changes row.
-func ScheduledChangeFromGen(r gen.BillingScheduledChange) *ScheduledChange {
-	out := &ScheduledChange{
-		ID: r.ID, MerchantID: r.MerchantID, SubscriptionID: r.SubscriptionID, FromPriceID: r.FromPriceID,
-		PriceID: r.PriceID, EffectiveAt: r.EffectiveAt, Source: billing.ScheduledChangeChange,
-		Status: ScheduledChangeStatus(r.Status), CreatedAt: r.CreatedAt, AppliedAt: r.AppliedAt, CanceledAt: r.CanceledAt,
-	}
-	if r.Quantity != nil {
-		q := int(*r.Quantity)
-		out.Quantity = &q
-	}
-	return out
-}
-
-func ScheduledChangesFromGen(rows []gen.BillingScheduledChange) []*ScheduledChange {
-	out := make([]*ScheduledChange, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, ScheduledChangeFromGen(r))
 	}
 	return out
 }

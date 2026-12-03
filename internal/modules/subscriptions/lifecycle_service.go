@@ -932,14 +932,13 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("load accepted renewal payment: %w", err)
 			}
-			var applied *models.ScheduledChange
-			applied, preserveLifecycle, err = applyRenewalTerms(ctx, db, subscription, *terms, params.PreviousPeriodEnd)
+			preserveLifecycle, err = applyRenewalTerms(ctx, db, subscription, *terms, params.PreviousPeriodEnd)
 			if err != nil {
 				return err
 			}
 			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency}
 			newProduct = &models.Product{ID: terms.ProductID, DisplayName: terms.ProductName}
-			applyingDowngrade = applied != nil && applied.PriceID != applied.FromPriceID
+			applyingDowngrade = terms.ScheduledChange && terms.PriceID != terms.FromPriceID
 		} else if bill := params.ProviderBill; bill != nil {
 			// The provider's finalized line is the paid agreement. A changed
 			// local catalog or scheduled change cannot reprice that receipt.
@@ -970,11 +969,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		} else {
 			// A due scheduled change applies at this renewal: its first on or
 			// after effective_at.
-			change, err := PendingChange(ctx, db, subscription.ID)
-			if err != nil {
-				return fmt.Errorf("failed to check for a scheduled change: %w", err)
-			}
-			if change.IsDue(s.now()) {
+			if change := subscription.Pending; change.IsDue(s.now()) {
 				price, err = priceService.GetByID(ctx, change.PriceID)
 				if err != nil {
 					return fmt.Errorf("failed to get the scheduled price: %w", err)
@@ -984,8 +979,8 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 						return fmt.Errorf("failed to get the scheduled product: %w", err)
 					}
 				}
-				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "scheduled_change_id", change.ID, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
-				if err := ApplyChange(ctx, db, change.ID, s.now()); err != nil {
+				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
+				if err := ApplyChange(ctx, db, subscription, s.now()); err != nil {
 					return fmt.Errorf("failed to mark the scheduled change applied: %w", err)
 				}
 				applyingDowngrade = change.PriceID != subscription.PriceID

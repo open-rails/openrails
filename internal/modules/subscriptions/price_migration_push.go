@@ -183,14 +183,10 @@ func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subsc
 	if move.Blocked != "" && move.Blocked != migrationBlockedRailPushFailed {
 		return s.block(ctx, m, sub, &pushRefusal{Reason: move.Blocked})
 	}
-	pending, err := PendingChange(ctx, s.db, sub.ID)
-	if err != nil {
-		return MovePush{}, err
-	}
 	switch {
 	case sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero():
 		return s.block(ctx, m, sub, &pushRefusal{Reason: migrationBlockedRailPushFailed, Detail: "subscription's current period end is unknown"})
-	case pending != nil:
+	case sub.Pending != nil:
 		// Its own change comes first: look again once its renewal is past.
 		return MovePush{Until: *sub.CurrentPeriodEndsAt}, nil
 	case sub.CurrentPeriodEndsAt.Before(move.EffectiveAt):

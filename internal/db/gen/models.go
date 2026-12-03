@@ -1441,27 +1441,6 @@ type BillingRunningCharge struct {
 	UpdatedAt    time.Time
 }
 
-// A customer's or staff's price or seat-count change to a subscription that waits for its next renewal, and its outcome. A price migration's moves are its rule's, never rows here. Retention: permanent, never pruned.
-type BillingScheduledChange struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	SubscriptionID uuid.UUID
-	// The price billed when scheduled; the change applies only while it still is.
-	FromPriceID uuid.UUID
-	PriceID     uuid.UUID
-	Quantity    *int32
-	// What one seat of price_id adds to MRR.
-	UnitMrr     int64
-	EffectiveAt time.Time
-	Status      string
-	CreatedAt   time.Time
-	AppliedAt   *time.Time
-	CanceledAt  *time.Time
-	// Staff who scheduled it for the customer; NULL for the customer's own change.
-	Invoker *string
-	Reason  *string
-}
-
 // Vault-held cards (Basis Theory or the platform vault) to check for updates before their next renewal, and when each check is due; a row goes when none is due.
 type BillingStoredCardCheck struct {
 	MerchantID      uuid.UUID
@@ -1535,10 +1514,16 @@ type BillingSubscription struct {
 	TermsAnchorAt      *time.Time
 	TermsDueAt         *time.Time
 	// What its rail needs beyond rail_subscription_id: a Solana subscription's subscriber wallet (subscriber_wallet) and its plan's creation time when it subscribed (plan_created_at, which a plan recreated at the same address no longer matches). Its plan, owner, treasury and mint are its price's Solana binding; its rail_subscription_id is the subscription's program account.
-	RailState []byte
+	RailState          []byte
+	PendingFromPriceID *uuid.UUID
+	// With the other pending_ columns, a customer's or staff's price or seat change waiting for the subscription's first renewal on or after pending_effective_at (pending_quantity NULL keeps the seats), scheduled at pending_at. It applies only while the subscription still bills pending_from_price_id. Scheduling, canceling and applying it are pending_change subscription changes. A price migration's moves are its rule's, never here.
+	PendingPriceID     *uuid.UUID
+	PendingQuantity    *int32
+	PendingEffectiveAt *time.Time
+	PendingAt          *time.Time
 }
 
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), and new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms changes are permanent.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -1572,6 +1557,8 @@ type BillingSubscriptionChange struct {
 	FromAnchorAt            *time.Time
 	FromDueAt               *time.Time
 	ToDueAt                 *time.Time
+	ToQuantity              *int32
+	Reason                  *string
 }
 
 // The price terms each usage print was accepted under, frozen so a later price change never re-rates past usage. Retention: permanent, never pruned.

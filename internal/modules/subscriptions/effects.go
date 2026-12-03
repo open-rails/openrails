@@ -241,9 +241,9 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 		sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
-	change, err := PendingChange(ctx, d, sub.ID)
-	if err != nil || !change.IsDue(*sub.CurrentPeriodStartsAt) {
-		return err
+	change := sub.Pending
+	if !change.IsDue(*sub.CurrentPeriodStartsAt) {
+		return nil
 	}
 	price, err := catalog.NewPriceService(d).GetByID(ctx, change.PriceID)
 	if err != nil {
@@ -253,7 +253,7 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 	if err != nil {
 		return fmt.Errorf("scheduled tier %s: product: %w", sub.ID, err)
 	}
-	if err := ApplyChange(ctx, d, change.ID, *sub.CurrentPeriodStartsAt); err != nil {
+	if err := ApplyChange(ctx, d, sub, *sub.CurrentPeriodStartsAt); err != nil {
 		return fmt.Errorf("scheduled tier %s: %w", sub.ID, err)
 	}
 	sub.PriceID, sub.ProductID = price.ID, product.ID

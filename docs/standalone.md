@@ -959,11 +959,11 @@ openrails prune list --merchant <name>
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (balance transactions, credit lots, payments, invoices, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (balance transactions, credit lots, payments, invoices, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs and MRR movements), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|
-| `subscription_changes`, `payment_attempts` | 25 months; a subscription's `terms` changes are permanent |
+| `subscription_changes`, `payment_attempts` | 25 months; a subscription's `terms` and `pending_change` changes are permanent |
 | `provider_intents` | Stripe Checkout page and Solana Pay collections that expired with nothing paid 90 days after `expires_at` (a CCBill FlexForm collection stays: its link never expires); instruction-only operations 25 months after they last changed; the rest are permanent |
 | `operator_findings` | resolved ones, 12 months after resolved and last seen |
 | kept provider facts (an orphan record's event or charge body) | dropped when placed; 540 days after last seen otherwise |

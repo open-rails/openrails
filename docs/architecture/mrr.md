@@ -8,7 +8,7 @@ OpenRails keeps one permanent, append-only log of each subscription's MRR facts,
 - **Cancel decision** (`kind` `cancel`): a cancel `decided`, `reversed` by a resume, or `amended` (its type, decision date, end or reason changed), with its `cancel_type`, `decided_at`, `ends_at`, `reason` (a staff member's or the system's; a customer's own words are never OpenRails', they belong in User Intelligence), `actor` and `origin`. None is overwritten: a cancel, a resume and a cancel are two decisions.
 - **Risk** (`kind` `risk`): the reason its MRR is at risk from its status changed: `past_due`, `needs_payment_method` or `unverified`, NULL when healthy.
 - **End**: never written. A canceled subscription's MRR ends at its cancel row's `ends_at`, or at `decided_at` for an upgrade or an end no source dated.
-- **Movement**: one change of a customer's MRR in one currency, computed when read: its subscriptions' changes in one transaction (`change_id`) at one instant, or its ends falling due at one instant; history a read wrote (`imported`) belongs to no transaction and joins the customer's other changes at its instant. Of kind `new`, `reactivation`, `expansion`, `contraction`, `churn` or `correction` (a prune). A scheduled price or seat change (`scheduled_changes`), or a price migration's pending move (from its rule, `price_migrations.unit_mrr`), is priced when read.
+- **Movement**: one change of a customer's MRR in one currency, computed when read: its subscriptions' changes in one transaction (`change_id`) at one instant, or its ends falling due at one instant; history a read wrote (`imported`) belongs to no transaction and joins the customer's other changes at its instant. Of kind `new`, `reactivation`, `expansion`, `contraction`, `churn` or `correction` (a prune). A scheduled price or seat change (the subscription's `pending_` columns), or a price migration's pending move (from its rule, `price_migrations.unit_mrr`), is priced when read.
 
 ## How it works
 
@@ -24,7 +24,7 @@ OpenRails keeps one permanent, append-only log of each subscription's MRR facts,
 
 ## Interfaces
 
-- HTTP and Go: merchant routes serve `mrr` on each subscription, with its scheduled change, and `mrr_risk`; `scheduled_change_before` lists the subscriptions whose MRR is scheduled to change by a date (a cancel's end ahead, the scheduled changes and the price migrations' pending moves, each priced by the MRR of a seat of its price, `scheduled_changes.unit_mrr` or `price_migrations.unit_mrr`, `mrrhistory.ScheduledChangesSQL`). The subscription routes and their `Client` methods are in [subscriptions](subscriptions.md#interfaces).
+- HTTP and Go: merchant routes serve `mrr` on each subscription, with its scheduled change, and `mrr_risk`; `scheduled_change_before` lists the subscriptions whose MRR is scheduled to change by a date (a cancel's end ahead, the scheduled changes and the price migrations' pending moves, each priced by the MRR of a seat of its price, `mrrhistory.UnitMRRSQL` or `price_migrations.unit_mrr`, `mrrhistory.ScheduledChangesSQL`). The subscription routes and their `Client` methods are in [subscriptions](subscriptions.md#interfaces).
 - Metrics: the `mrr` family, committed MRR (`cmrr`), the movement, retention, cancellation and at-risk measures ([reporting](reporting.md)).
 - Configuration: the merchant's `accounting.timezone`.
 - Jobs: none.

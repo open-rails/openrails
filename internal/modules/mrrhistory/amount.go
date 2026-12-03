@@ -64,6 +64,26 @@ func PriceMRR(p *gen.BillingPrice, seats *int32) int64 {
 // UnitMRR is what one seat of p adds to MRR.
 func UnitMRR(p *gen.BillingPrice) int64 { return PriceMRR(p, nil) }
 
+// UnitMRRSQL is UnitMRR of the prices row p, whose cycle cy is
+// PriceCycleSQL's, as a numeric.
+func UnitMRRSQL(p, cy string) string {
+	a := `COALESCE(` + p + `.amount, 0)::numeric`
+	return `least(round(CASE WHEN ` + cy + `.months > 0 THEN ` + a + ` / ` + cy + `.months WHEN ` + cy + `.hours = 168 THEN ` + a + ` * 52 / 12
+    WHEN ` + cy + `.hours > 0 THEN ` + a + ` * 730.485 / ` + cy + `.hours ELSE 0 END), 1000000000000000)`
+}
+
+// PriceCycleSQL is PriceCycle of the prices row p, for a LATERAL join: its
+// months (a named hour cadence's too) and hours.
+func PriceCycleSQL(p string) string {
+	return `(SELECT COALESCE(NULLIF(mo.n, 0), CASE ho.n WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) AS months, ho.n AS hours
+    FROM (SELECT CASE WHEN ` + p + `.provider_snapshot ? 'provider_billing_interval_months'
+            THEN substring(` + p + `.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
+            ELSE ` + p + `.billing_interval_months END AS n) mo,
+         (SELECT CASE WHEN ` + p + `.provider_snapshot ? 'provider_billing_interval_hours'
+            THEN substring(` + p + `.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer
+            ELSE ` + p + `.billing_interval_hours END AS n) ho)`
+}
+
 // LineMRR is what a bill line that paid amount for seats of p adds: that
 // amount per seat over the cycle the line states, else p's.
 func LineMRR(amount int64, seats int32, months, hours *int32, p *gen.BillingPrice) int64 {

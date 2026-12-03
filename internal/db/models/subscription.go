@@ -112,8 +112,10 @@ type Subscription struct {
 	// PriceID is uuid.Nil on a provider-run subscription whose source did
 	// not know its price: it adds no MRR until the price is known.
 	PriceID uuid.UUID `json:"price_id"`
-	// ScheduledChange is the pending change, loaded only by the readers that
-	// serve the subscription on the wire; it is not a column.
+	// Pending is its own pending change; nil without.
+	Pending *ScheduledChange `json:"-"`
+	// ScheduledChange is the change served on the wire: Pending, else a price
+	// migration's move; loaded only by the readers that serve it.
 	ScheduledChange *ScheduledChange `json:"-"`
 
 	// Quantity is the seats each period bills: set only for a per-seat price,

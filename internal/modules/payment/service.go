@@ -511,9 +511,7 @@ func (s *PurchaseService) processTierChangeStripe(
 	if !ok || strings.TrimSpace(currentStripePriceID) == "" {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeProviderConflict, Message: "current price not configured for Stripe"}
 	}
-	if pending, err := subscriptions.PendingChange(ctx, s.SubscriptionService.Database(), existingSub.ID); err != nil {
-		return nil, err
-	} else if pending != nil {
+	if existingSub.Pending != nil {
 		return &TierChangeResponse{
 			Status:  "blocked",
 			PriceID: newPrice.PublicID, Rail: "stripe",

@@ -1173,25 +1173,17 @@ const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 // price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
 // each with the scheduled change, or the price migration's move, in force at
 // it.
-const renewalsFrom = `billing.subscriptions s
+var renewalsFrom = `billing.subscriptions s
 		JOIN mrr_now sm ON sm.subscription_id = s.id
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		CROSS JOIN LATERAL (
-			SELECT COALESCE(NULLIF(mo.n, 0), CASE ho.n WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) AS months, ho.n AS hours
-			FROM (SELECT CASE WHEN pr.provider_snapshot ? 'provider_billing_interval_months'
-			        THEN substring(pr.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
-			        ELSE pr.billing_interval_months END AS n) mo,
-			     (SELECT CASE WHEN pr.provider_snapshot ? 'provider_billing_interval_hours'
-			        THEN substring(pr.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer
-			        ELSE pr.billing_interval_hours END AS n) ho) cy
+		CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("pr") + ` cy
 		CROSS JOIN LATERAL generate_series(0, CASE
 			WHEN cy.months > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.months * 2419200))::integer
 			WHEN cy.hours > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.hours * 3600))::integer
 			ELSE 0 END) AS g(k)
 		CROSS JOIN LATERAL (SELECT g.k, s.current_period_ends_at + CASE WHEN cy.months > 0 THEN make_interval(months => cy.months * g.k)
 			ELSE make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
-		LEFT JOIN billing.scheduled_changes sc ON sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
-			AND sc.status = 'scheduled' AND sc.effective_at <= d.due_at
+		LEFT JOIN LATERAL (SELECT s.pending_price_id AS price_id, s.pending_quantity AS quantity WHERE s.pending_effective_at <= d.due_at) sc ON true
 		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON mv.effective_at <= d.due_at
 		LEFT JOIN billing.prices np ON np.merchant_id = s.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
 

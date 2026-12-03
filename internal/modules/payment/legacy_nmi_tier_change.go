@@ -136,9 +136,7 @@ func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp
 	if err := providerNMITierAdmissible(sub, current, target, now); err != nil {
 		return nil, err
 	}
-	if pending, err := subscriptions.PendingChange(ctx, s.SubscriptionService.Database(), sub.ID); err != nil {
-		return nil, err
-	} else if pending != nil {
+	if sub.Pending != nil {
 		return nil, errTierChangeScheduled
 	}
 	if _, err := s.scheduleTargetPlan(ctx, sub, target); err != nil {
@@ -220,9 +218,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	if pending, err := subscriptions.PendingChange(ctx, database, sub.ID); err != nil {
-		return nil, err
-	} else if pending != nil {
+	if sub.Pending != nil {
 		return nil, errTierChangeScheduled
 	}
 	amount := int64(0)

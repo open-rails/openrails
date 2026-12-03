@@ -57,7 +57,6 @@ var ownedTables = []string{
 	"operator_findings",
 	"operator_finding_records",
 	"running_charges",
-	"scheduled_changes",
 	"subscription_changes",
 	"stored_card_checks",
 	"subscriptions",
