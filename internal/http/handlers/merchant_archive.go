@@ -32,7 +32,7 @@ func ExportBillingArchive(r *httprequest.Request) {
 		return
 	}
 	defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
-	if err := merchantarchive.Export(r.Request.Context(), r.State.DB, mid, file); err != nil {
+	if err := merchantarchive.Export(r.Request.Context(), r.State.DB, r.Clock, mid, file); err != nil {
 		writeMerchantArchiveError(r, err)
 		return
 	}
@@ -80,7 +80,7 @@ func ImportBillingArchive(r *httprequest.Request) {
 		writeMerchantArchiveError(r, nil)
 		return
 	}
-	result, err := merchantarchive.Restore(r.Request.Context(), r.State.DB, mid, file)
+	result, err := merchantarchive.Restore(r.Request.Context(), r.State.DB, r.Clock, mid, file)
 	if err != nil {
 		writeMerchantArchiveError(r, err)
 		return

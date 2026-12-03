@@ -36,6 +36,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
+	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -684,6 +685,24 @@ func TestBillingArchive(t *testing.T) {
 		balance(t, source.alpha, customer, 1000, 0, 1000)
 		require.NotEmpty(t, archiveBytes(t, source.alpha))
 	})
+	t.Run("OR-J31-S25/a-stream-lapsed-on-the-business-clock-holds-no-export", func(t *testing.T) {
+		// The business clock leads the database's: a stream lives by the
+		// business clock alone.
+		source, _ := newPaymentWorld(t)
+		source.clock.Advance(24 * time.Hour)
+		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "held-work"}})
+		require.NoError(t, err)
+		stream := newStream()
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
+		var refused *billing.StatusError
+		require.ErrorAs(t, exportArchive(t.Context(), source.alpha, io.Discard), &refused, "a live gate's holds keep the merchant")
+		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
+		require.Equal(t, "usage_streams", refused.Metadata["table"])
+		// The gate stops syncing: past its lifetime the stream holds nothing.
+		source.clock.Advance(limits.StreamLifetime + time.Second)
+		require.NotEmpty(t, archiveBytes(t, source.alpha))
+	})
 	t.Run("OR-J31-S06/nmi-receipts-naming-their-card-move-with-the-book", func(t *testing.T) {
 		source, provider, customer := usageBillingWorld(t, false)
 		// A sale and a usage collection, each holding the receipt that names the card NMI reported.
@@ -697,7 +716,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		paid := paidCheckoutInvoice(t, source, raw)
 		require.Equal(t, billing.InvoicePaid, paid.Status, string(raw))
-		oneUsage(t, source.alpha, usageInput(customer, "archived-work", 3))
+		stream := oneUsage(t, source.alpha, usageInput(customer, "archived-work", 3))
 		source.clock.Advance(time.Second)
 		runUsageDue(t, startFleet(t, source.world))
 		eventually(t, func() bool {
@@ -719,6 +738,8 @@ func TestBillingArchive(t *testing.T) {
 		}
 		held := map[string]string{"nmi_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
 		require.Equal(t, held, cards(source.world))
+		// The reporter is done: its stream holds nothing the archive drops.
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world, func(w *world) { w.deps.NMITransport = source.deps.NMITransport })
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))

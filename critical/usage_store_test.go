@@ -788,7 +788,7 @@ products:
 			return context.Canceled
 		})
 		runtime := engine.Graph(target.engine).Runtime
-		_, err = merchantarchive.Restore(ctx, runtime.DB, client.MerchantID(), bytes.NewReader(archive))
+		_, err = merchantarchive.Restore(ctx, runtime.DB, runtime.Clock, client.MerchantID(), bytes.NewReader(archive))
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, changesBefore, controlChanges(), "a canceled restore leaves the controls as they were")
 		require.Zero(t, storeCount(t, target, events), "a canceled restore leaves no imported usage")

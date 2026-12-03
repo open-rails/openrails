@@ -262,13 +262,15 @@ func refuseQuery(table, predicate string) string {
 	return "SELECT count(*) FROM billing." + table + " WHERE merchant_id=$1 AND (" + predicate + ")"
 }
 
-func refuseRows(ctx context.Context, tx pgx.Tx, id billing.MerchantID, table, predicate string) error {
-	return refuseRowsAs(ctx, tx, id, "unsupported_state", table, predicate)
+// refuseRows refuses the archive when any of the merchant's rows match
+// predicate, which reads the merchant as $1 and args from $2.
+func refuseRows(ctx context.Context, tx pgx.Tx, id billing.MerchantID, table, predicate string, args ...any) error {
+	return refuseRowsAs(ctx, tx, id, "unsupported_state", table, predicate, args...)
 }
 
-func refuseRowsAs(ctx context.Context, tx pgx.Tx, id billing.MerchantID, code, table, predicate string) error {
+func refuseRowsAs(ctx context.Context, tx pgx.Tx, id billing.MerchantID, code, table, predicate string, args ...any) error {
 	var count int64
-	if err := tx.QueryRow(ctx, refuseQuery(table, predicate), id.UUID()).Scan(&count); err != nil {
+	if err := tx.QueryRow(ctx, refuseQuery(table, predicate), append([]any{id.UUID()}, args...)...).Scan(&count); err != nil {
 		return err
 	}
 	if count > 0 {
@@ -294,8 +296,6 @@ var preflightChecks = []rowCheck{
 	{"provider_intents", "status IN ('pending','in_flight','requires_action','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payments", "status='pending'"},
 	{"usage_deliveries", "TRUE"},
-	// A live usage stream's holds claim capacity the archive would drop.
-	{"usage_streams", fmt.Sprintf("closed_at IS NULL AND last_sync_at > now() - make_interval(secs => %d)", int(limits.StreamLifetime/time.Second))},
 	{"webhook_events", "completed_at IS NULL"},
 	// A provider fact kept for its cause (an orphan) is no read's to restore:
 	// the archive refuses until its cause is fixed or a person discards it.
@@ -311,7 +311,9 @@ var orphanTypes = func() string {
 	return "ARRAY[" + strings.Join(types, ",") + "]::text[]"
 }()
 
-func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
+// preflight refuses what the archive cannot carry as of now, the business
+// clock's instant.
+func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.Time) error {
 	if err := destructiveArchiveBarrier(ctx, tx, id); err != nil {
 		return err
 	}
@@ -320,7 +322,11 @@ func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 			return err
 		}
 	}
-	return validateReferences(ctx, tx, id)
+	// A live usage stream's holds claim capacity the archive would drop.
+	if err := refuseRows(ctx, tx, id, "usage_streams", "closed_at IS NULL AND last_sync_at > $2::timestamptz", now.Add(-limits.StreamLifetime)); err != nil {
+		return err
+	}
+	return validateReferences(ctx, tx, id, now)
 }
 
 // registryCurrencies is OpenRails' registry as an SQL array: every other code
@@ -419,12 +425,6 @@ var referenceChecks = []rowCheck{
                AND m.rail_customer_ref=provider_intents.payload->'instrument'->>'rail_customer_ref'
                AND m.status IN ('removed','closed','replaced')
                AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text)))`},
-	// Restore preserves historical denormalized tiers, but a live subscription
-	// must still agree with its product, as required by the ordinary tier
-	// derivation and product-update guards. Include remaining paid access.
-	{"subscriptions", `deleted_at IS NULL
-	 AND (status IN ('active','pending','past_due','unknown') OR COALESCE(current_period_ends_at,ended_at)>now())
-	 AND EXISTS(SELECT 1 FROM billing.products p WHERE p.merchant_id=$1 AND p.id=subscriptions.product_id AND p.tier_group IS DISTINCT FROM subscriptions.tier_group)`},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')`},
 	{"balance_transactions", `source_id LIKE 'invoice_collection:%' AND
@@ -448,7 +448,7 @@ var referenceChecks = []rowCheck{
 	 OR (checkout_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id=$1 AND c.id=provider_intents.checkout_session_id))`},
 }
 
-func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
+func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.Time) error {
 	if err := validateProviderBillReferences(ctx, tx, id); err != nil {
 		return err
 	}
@@ -485,6 +485,14 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID) e
 		if err := refuseRows(ctx, tx, id, c.table, c.predicate); err != nil {
 			return err
 		}
+	}
+	// Restore preserves historical denormalized tiers, but a live subscription
+	// must still agree with its product, as required by the ordinary tier
+	// derivation and product-update guards. Include remaining paid access.
+	if err := refuseRows(ctx, tx, id, "subscriptions", `deleted_at IS NULL
+	 AND (status IN ('active','pending','past_due','unknown') OR COALESCE(current_period_ends_at,ended_at)>$2::timestamptz)
+	 AND EXISTS(SELECT 1 FROM billing.products p WHERE p.merchant_id=$1 AND p.id=subscriptions.product_id AND p.tier_group IS DISTINCT FROM subscriptions.tier_group)`, now); err != nil {
+		return err
 	}
 	var after *uuid.UUID
 	for {
