@@ -40,7 +40,8 @@ func LockReplacedMembership(ctx context.Context, d *db.DB, terms InitialMembersh
 	if err != nil {
 		return nil, err
 	}
-	if sub.CustomerID != terms.CustomerID || sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
+	// Completed, it may have moved to another PSP since: the charge stands where it ran.
+	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
 		return nil, ErrUpgradeReplacedChanged
 	}
 	if !admission {

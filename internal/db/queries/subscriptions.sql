@@ -54,6 +54,7 @@ UPDATE billing.subscriptions SET
     current_period_starts_at = sqlc.narg(current_period_starts_at),
     current_period_ends_at = sqlc.narg(current_period_ends_at),
     rail = sqlc.arg(rail),
+    psp_id = sqlc.arg(psp_id)::uuid,
     -- An image keeps the stored spelling of the same provider id: only a
     -- provider contact respells it (RespellSubscription).
     rail_subscription_id = CASE WHEN billing.rail_subscription_key(sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_subscription_id)::text, '')) = subscriptions.rail_subscription_key

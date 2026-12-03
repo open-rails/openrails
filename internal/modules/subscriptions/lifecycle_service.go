@@ -60,7 +60,10 @@ type SubscriptionLifecycleService struct {
 	// lifecycle ends (QueueProviderCancel). Injected in the composition root;
 	// when nil a terminal outcome cannot stop the provider schedule.
 	providerCancel ProviderCancelScheduler
-	Log            *slog.Logger
+	// preferredPSPs is the merchant's routing preference for a renewal;
+	// injected in the composition root, nil moves nothing.
+	preferredPSPs PreferredPSPs
+	Log           *slog.Logger
 }
 
 func (s *SubscriptionLifecycleService) newLifecycleEntitlementService(dbb *db.DB) *entitlements.EntitlementService {
@@ -152,6 +155,11 @@ func queueDeclinedRefresh(ctx context.Context, d *db.DB, tx pgx.Tx, args payment
 // SetProviderCancelScheduler injects the provider-cancel scheduler.
 func (s *SubscriptionLifecycleService) SetProviderCancelScheduler(c ProviderCancelScheduler) {
 	s.providerCancel = c
+}
+
+// SetPreferredPSPs injects the merchant's routing preference for renewals.
+func (s *SubscriptionLifecycleService) SetPreferredPSPs(p PreferredPSPs) {
+	s.preferredPSPs = p
 }
 
 // ProviderCancelScheduler is the scheduler terminal outcomes queue their

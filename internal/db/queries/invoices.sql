@@ -335,3 +335,13 @@ SET status = 'void', payment_status = 'requires_payment_method', voided_at = now
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
 RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at;
+
+-- name: RepointRenewalInvoices :exec
+-- A subscription moved to another PSP: its open engine renewal invoices on the
+-- old one follow it, but one whose collection is live, which finishes there
+-- (renewals.Repoint).
+UPDATE billing.invoices o
+SET psp_id = sqlc.arg(to_psp_id)::uuid, updated_at = now()
+WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.subscription_bill_kind = 'renewal'
+  AND o.status = 'open' AND o.payment_status = 'requires_payment_method' AND o.psp_id = sqlc.arg(from_psp_id)::uuid;

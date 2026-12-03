@@ -30,6 +30,11 @@ import (
 // transaction id.
 type RecurringVerifier func(ctx context.Context, psp uuid.UUID, method gen.BillingPaymentMethod, invoice string) (string, error)
 
+// PreferredPSPs is the merchant's routing preference for sub's renewals: the
+// PSPs of its rail that could sell its price as a subscription now, most
+// preferred first.
+type PreferredPSPs func(ctx context.Context, sub *models.Subscription) ([]uuid.UUID, error)
+
 // ErrCardUnusable: the saved card can no longer be charged.
 var ErrCardUnusable = apperr.New(http.StatusPaymentRequired, billing.CodePaymentMethodStale, "the card can no longer be charged; add it again")
 
@@ -42,6 +47,8 @@ var ErrRecurringAgreementRequired = apperr.Conflictf("the card requires a qualif
 // currency. Its recurring mandate moves to the card it then charges, citing
 // the card's recurring lineage on the subscription's account, or a recurring
 // verification run now when the card has none (NMI cards held by the PSP or platform).
+// The customer being present, the subscription first moves to the merchant's
+// preferred PSP for the card (preferPSP), where that verification then runs.
 // It never changes schedule ownership or issues a provider schedule mutation.
 // Accepted uncertain payments keep their frozen instrument until resolved.
 func (s *SubscriptionLifecycleService) UpdateEnginePaymentMethod(ctx context.Context, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verify RecurringVerifier) error {
@@ -49,37 +56,39 @@ func (s *SubscriptionLifecycleService) UpdateEnginePaymentMethod(ctx context.Con
 }
 
 // UpdateEnginePaymentMethodForStaff selects the card without resuming stopped
-// dunning or bringing a scheduled retry forward. Only the customer-owned
-// payment-method operation may request that recovery behavior.
+// dunning, bringing a scheduled retry forward or moving the subscription to
+// another PSP: only the customer-owned payment-method operation may.
 func (s *SubscriptionLifecycleService) UpdateEnginePaymentMethodForStaff(ctx context.Context, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verify RecurringVerifier) error {
 	return s.updateEnginePaymentMethod(ctx, subscriptionID, customer, methodID, verify, false)
 }
 
-func (s *SubscriptionLifecycleService) updateEnginePaymentMethod(ctx context.Context, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verify RecurringVerifier, resumeDunning bool) error {
+func (s *SubscriptionLifecycleService) updateEnginePaymentMethod(ctx context.Context, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verify RecurringVerifier, present bool) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	var verified *charge.Mandate
+	verified := map[uuid.UUID]*charge.Mandate{}
 	for {
 		var needs *verification
 		err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			needs, err = s.moveEngineMethod(ctx, s.DB.NewWithPgxTx(tx), mid.UUID(), subscriptionID, customer, methodID, verified, resumeDunning)
+			needs, err = s.moveEngineMethod(ctx, s.DB.NewWithPgxTx(tx), mid.UUID(), subscriptionID, customer, methodID, verified, present)
 			return err
 		})
 		if err != nil || needs == nil {
 			return err
 		}
-		if verified, err = s.verifyRecurring(ctx, verify, *needs); err != nil {
+		if verified[needs.psp], err = s.verifyRecurring(ctx, verify, *needs); err != nil {
 			return err
 		}
 	}
 }
 
 // moveEngineMethod returns the verification the move needs first when the
-// card has no recurring lineage and verified is nil.
-func (s *SubscriptionLifecycleService) moveEngineMethod(ctx context.Context, d *db.DB, merchantID, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verified *charge.Mandate, resumeDunning bool) (*verification, error) {
+// card has no recurring lineage on the subscription's account and verified
+// has none run there. present: the customer is, and may resume dunning and
+// move the subscription to the merchant's preferred PSP.
+func (s *SubscriptionLifecycleService) moveEngineMethod(ctx context.Context, d *db.DB, merchantID, subscriptionID, customer uuid.UUID, methodID *uuid.UUID, verified map[uuid.UUID]*charge.Mandate, present bool) (*verification, error) {
 	q := d.Gen(ctx)
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil {
 		return nil, err
@@ -115,15 +124,55 @@ func (s *SubscriptionLifecycleService) moveEngineMethod(ctx context.Context, d *
 			return nil, err
 		}
 	}
+	if present {
+		if err := s.preferPSP(ctx, q, sub, *target); err != nil {
+			return nil, err
+		}
+	}
 	method, err := s.engineCard(ctx, d, sub, *target)
 	if err != nil {
 		return nil, err
 	}
-	lineage, needs, err := recurringLineage(ctx, q, sub, method, verified)
+	lineage, needs, err := recurringLineage(ctx, q, sub, method, verified[sub.PspID])
 	if err != nil || needs != nil {
 		return needs, err
 	}
-	return nil, s.moveRecurring(ctx, d, sub, method.ID, lineage, s.now(), resumeDunning)
+	return nil, s.moveRecurring(ctx, d, sub, method.ID, lineage, s.now(), present)
+}
+
+// preferPSP moves sub, in memory, to the merchant's most preferred PSP that
+// may charge card when that is not its own, so the agreement its customer is
+// present to store lands there: a renewal cites only its own account's
+// references. Only a card a neutral vault presents through Basis Theory's
+// proxy moves, which any NMI account it reaches can verify; a PSP's own
+// vault binds its card, and a provider-run subscription never moves. Writing
+// sub moves its open renewal invoices too (renewals.Repoint).
+func (s *SubscriptionLifecycleService) preferPSP(ctx context.Context, q *gen.Queries, sub *models.Subscription, card uuid.UUID) error {
+	if s.preferredPSPs == nil || sub.CollectionPolicy != models.CollectionPolicyEngine {
+		return nil
+	}
+	method, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: sub.MerchantID, ID: card})
+	if err != nil || method.CustomerID != sub.CustomerID || custodians.ProtocolOf(method.Custodian) != custodians.ProtocolBasisTheory {
+		return err
+	}
+	preferred, err := s.preferredPSPs(ctx, sub)
+	if err != nil {
+		return err
+	}
+	for _, psp := range preferred {
+		if psp == sub.PspID {
+			return nil
+		}
+		err := charge.MayCharge(ctx, q, method, psp)
+		if err == nil {
+			sub.PspID = psp
+			return nil
+		}
+		if !errors.Is(err, charge.ErrPSPCannotCharge) {
+			return err
+		}
+	}
+	return nil
 }
 
 // engineCard reads, under its shared row lock, a saved card of sub's customer

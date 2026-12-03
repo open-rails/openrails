@@ -200,9 +200,11 @@ type DefaultPaymentMethodChange struct {
 // SetDefaultPaymentMethod makes a saved card the customer's default: it
 // collects their usage invoices in every fiat currency (its unscheduled
 // mandate) and pays every card subscription without a card of its own. One
-// transaction moves those subscriptions' recurring mandates onto it, citing
-// one storing verification run first if the card has no recurring lineage;
-// NMI schedules follow through durable swap intents, run after it commits. A
+// transaction moves those subscriptions' recurring mandates onto it, each
+// OpenRails-run one first to the merchant's preferred PSP for the card
+// (preferPSP), citing a storing verification run there first if the card has
+// no recurring lineage on that account; NMI schedules follow through durable
+// swap intents, run after it commits. A
 // subscription the card cannot pay, such as one on another PSP account,
 // refuses the change. Setting a default restores a revoked collection.
 func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Context, c DefaultPaymentMethodChange) error {
@@ -213,7 +215,7 @@ func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Conte
 	if c.Customer == uuid.Nil || c.PaymentMethodID == uuid.Nil {
 		return errors.New("default payment method: customer and card are required")
 	}
-	var verified *charge.Mandate
+	verified := map[uuid.UUID]*charge.Mandate{}
 	for {
 		var needs *verification
 		var swaps []uuid.UUID
@@ -244,7 +246,7 @@ func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Conte
 			}
 			return nil
 		}
-		if verified, err = s.verifyRecurring(ctx, c.Verify, *needs); err != nil {
+		if verified[needs.psp], err = s.verifyRecurring(ctx, c.Verify, *needs); err != nil {
 			return err
 		}
 	}
@@ -257,7 +259,7 @@ type followMove struct {
 	swap    bool
 }
 
-func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID, c DefaultPaymentMethodChange, verified *charge.Mandate) (*verification, []uuid.UUID, error) {
+func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID, c DefaultPaymentMethodChange, verified map[uuid.UUID]*charge.Mandate) (*verification, []uuid.UUID, error) {
 	d := s.DB.NewWithPgxTx(tx)
 	q := d.Gen(ctx)
 	notFound := apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "payment method not found")
@@ -306,6 +308,9 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 			if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 				return nil, nil, err
 			}
+			if err := s.preferPSP(ctx, q, sub, method.ID); err != nil {
+				return nil, nil, err
+			}
 			if _, err := s.engineCard(ctx, d, sub, method.ID); err != nil {
 				return nil, nil, err
 			}
@@ -328,7 +333,7 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 		default:
 			continue
 		}
-		lineage, needs, err := recurringLineage(ctx, q, sub, method, verified)
+		lineage, needs, err := recurringLineage(ctx, q, sub, method, verified[sub.PspID])
 		if err != nil || needs != nil {
 			return needs, nil, err
 		}
@@ -371,8 +376,8 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 			continue
 		}
 		swap := PaymentSourceSwap{Follow: true, Old: previous}
-		if verified != nil && m.lineage == verified {
-			swap.Verified = verified.InitialTransactionID
+		if v := verified[m.sub.PspID]; v != nil && m.lineage == v {
+			swap.Verified = v.InitialTransactionID
 		}
 		id, err := c.Swaps.EnqueueSwap(ctx, tx, m.sub, method, swap)
 		if err != nil {

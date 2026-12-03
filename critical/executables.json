@@ -4190,6 +4190,18 @@
     "OR-J12-S96": [
       "TestSettingsFollow/OR-J12-S96/network-tokens-turned-on-are-provisioned-for-renewing-cards-with-no-customer-present"
     ],
+    "OR-J12-S97": [
+      "TestPreferredPSP/OR-J12-S97/a-card-change-moves-the-subscription-and-its-open-invoice-to-the-preferred-psp"
+    ],
+    "OR-J12-S98": [
+      "TestPreferredPSP/OR-J12-S98/an-attempt-in-flight-completes-on-its-psp-and-its-invoice-stays-there"
+    ],
+    "OR-J12-S99": [
+      "TestPreferredPSP/OR-J12-S99/a-psp-vault-card-and-a-provider-owned-subscription-stay-on-their-psp"
+    ],
+    "OR-J12-S100": [
+      "TestPreferredPSP/OR-J12-S100/an-account-preferred-for-another-currency-takes-none-of-a-subscriptions-renewals"
+    ],
     "OR-J62-S09": [
       "TestOrphans/OR-J62-S09/mapping-a-price-lands-its-orphaned-subscriptions-and-clears-its-import-records"
     ],

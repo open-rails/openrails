@@ -746,6 +746,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		clock,
 	)
 	webhookDispatcher.CollectionService = collectionService
+	subscriptionLifecycleService.SetPreferredPSPs(collectionService.RenewalPSPs)
 
 	// The poller settles through the collection service, the one
 	// crediting path for Solana Pay purchases.

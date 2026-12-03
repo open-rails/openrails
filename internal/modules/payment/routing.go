@@ -359,3 +359,34 @@ func (s *CollectionService) DryRunRouting(ctx context.Context, priceID, productK
 	}
 	return decision, mode, nil
 }
+
+// RenewalPSPs is the merchant's routing preference for sub's renewals: the
+// PSPs of its rail that could sell its price as a subscription now, most
+// preferred first (subscriptions.PreferredPSPs).
+func (s *CollectionService) RenewalPSPs(ctx context.Context, sub *models.Subscription) ([]uuid.UUID, error) {
+	if s.priceService == nil || sub.PriceID == uuid.Nil {
+		return nil, nil
+	}
+	prices, err := s.priceService.GetWithProductByIDs(ctx, []uuid.UUID{sub.PriceID})
+	if err != nil {
+		return nil, err
+	}
+	price, ok := prices[sub.PriceID]
+	if !ok {
+		return nil, nil
+	}
+	decision, err := s.Route(ctx, RoutingInput{Price: price, Product: price.Product, Mode: models.PurchaseSubscription})
+	if errors.Is(err, ErrNoRoutableProcessor) {
+		err = nil
+	}
+	if err != nil || decision == nil {
+		return nil, err
+	}
+	var out []uuid.UUID
+	for _, c := range decision.Candidates {
+		if c.Skip == "" && c.PSPID != uuid.Nil && c.Rail == string(sub.Rail) {
+			out = append(out, c.PSPID)
+		}
+	}
+	return out, nil
+}

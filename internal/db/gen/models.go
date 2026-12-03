@@ -1468,7 +1468,7 @@ type BillingSubscription struct {
 	DeletionScheduledAt *time.Time
 	MerchantID          uuid.UUID
 	CustomerID          uuid.UUID
-	// The PSP account the subscription is on: a provider-run one's, which runs its renewals; an OpenRails-run one's, which its renewals charge through, the account its recurring agreement's references belong to (a card a PSP's own vault holds is that PSP's). Required.
+	// The PSP account the subscription is on: a provider-run one's, which runs its renewals; an OpenRails-run one's, which its renewals charge through, the account its recurring agreement's references belong to (a card a PSP's own vault holds is that PSP's). Its customer's next card storing moves an OpenRails-run one on a merchant-vault card to the merchant's preferred PSP that can charge it, with its open renewal invoices. Required.
 	PspID uuid.UUID
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt *time.Time

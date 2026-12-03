@@ -6543,6 +6543,26 @@
       "name": "Network tokens turned on are provisioned for renewing cards with no customer present"
     },
     {
+      "id": "OR-J12-S97",
+      "journey": "J12",
+      "name": "A customer's card change on a subscription off the merchant's preferred PSP stores its new agreement there by a verification through that account: the subscription and its open renewal invoice move to it, and the invoice's retry and the next renewal charge through it"
+    },
+    {
+      "id": "OR-J12-S98",
+      "journey": "J12",
+      "name": "A renewal attempt in flight on the subscription's PSP keeps it there: a card change meanwhile is refused with rebill_terms_committed and moves nothing, the attempt completes on its account, and the next card change moves the subscription while the paid invoice stays with the account that collected it"
+    },
+    {
+      "id": "OR-J12-S99",
+      "journey": "J12",
+      "name": "A card change leaves a subscription paying with a card a PSP's own vault holds, and a provider-owned NMI schedule, on their PSP with nothing stored on the merchant's preferred account, while the same customer's merchant-vault card subscription moves there"
+    },
+    {
+      "id": "OR-J12-S100",
+      "journey": "J12",
+      "name": "An account the merchant prefers only for another currency takes none of a subscription's renewals: a card change keeps it on its PSP with nothing stored elsewhere; once the account is preferred for its currency too, the next card change moves it"
+    },
+    {
       "id": "OR-J62-S09",
       "journey": "J62",
       "name": "Mapping a price places what waited on it: a subscription an applied import could not land and one a webhook named, both records of the price's one finding, land once; the finding closes with its last record and the import's record blocked on the price waits no longer"

@@ -3317,24 +3317,25 @@ UPDATE billing.subscriptions SET
     current_period_starts_at = $8,
     current_period_ends_at = $9,
     rail = $10,
+    psp_id = $11::uuid,
     -- An image keeps the stored spelling of the same provider id: only a
     -- provider contact respells it (RespellSubscription).
-    rail_subscription_id = CASE WHEN billing.rail_subscription_key($10::text, NULLIF($11::text, '')) = subscriptions.rail_subscription_key
-        THEN subscriptions.rail_subscription_id ELSE NULLIF($11::text, '') END,
-    payment_method_id = $12,
-    cancel_type = $13,
-    canceled_at = $14,
-    deletion_scheduled_at = $15,
+    rail_subscription_id = CASE WHEN billing.rail_subscription_key($10::text, NULLIF($12::text, '')) = subscriptions.rail_subscription_key
+        THEN subscriptions.rail_subscription_id ELSE NULLIF($12::text, '') END,
+    payment_method_id = $13,
+    cancel_type = $14,
+    canceled_at = $15,
+    deletion_scheduled_at = $16,
     -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
     provider_ended_at = CASE WHEN $5::text = 'canceled' THEN subscriptions.provider_ended_at END,
-    quantity = $16::int,
+    quantity = $17::int,
     unverified_reason = CASE WHEN $5::text = 'unverified'
         THEN COALESCE(CASE WHEN subscriptions.status = 'unverified' THEN subscriptions.unverified_reason END, 'awaiting_provider') END,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = $2::uuid FOR SHARE),
     row_version = row_version + 1,
-    updated_at = $17
-WHERE subscriptions.merchant_id = $18::uuid AND id = $19::uuid
-  AND row_version = $20
+    updated_at = $18
+WHERE subscriptions.merchant_id = $19::uuid AND id = $20::uuid
+  AND row_version = $21
   AND deleted_at IS NULL
 RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt
 `
@@ -3350,6 +3351,7 @@ type UpdateSubscriptionAtParams struct {
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
 	Rail                          string
+	PspID                         uuid.UUID
 	RailSubscriptionID            string
 	PaymentMethodID               *uuid.UUID
 	CancelType                    *string
@@ -3378,6 +3380,7 @@ func (q *Queries) UpdateSubscriptionAt(ctx context.Context, arg UpdateSubscripti
 		arg.CurrentPeriodStartsAt,
 		arg.CurrentPeriodEndsAt,
 		arg.Rail,
+		arg.PspID,
 		arg.RailSubscriptionID,
 		arg.PaymentMethodID,
 		arg.CancelType,

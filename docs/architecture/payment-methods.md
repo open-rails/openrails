@@ -52,6 +52,8 @@ A card saved through a PSP lands in the vault the PSP names (its `custodian`): i
   lineage is write-once (`guard_mandate_update`). A revoked agreement emits
   `mandate.revoked` ([charge agreements](../client.md#payments-and-refunds)).
 
+An OpenRails-run subscription renews through its `psp_id`, the account holding its recurring mandate. When its customer chooses its card or the default card it follows, and a Basis Theory vault (the merchant's or `platform`) holds that card, the subscription first moves to the merchant's most preferred PSP for its price (`psp_routing`) that `charge.MayCharge` allows: the agreement is stored there, by a verification when the card has none on that account, and in the same transaction its `psp_id` and its open renewal invoices on the old account follow. A card in a PSP's own vault, a provider-run subscription and a staff change stay where they are; a card change waits (`rebill_terms_committed`) while a renewal attempt is unresolved, which finishes on its own account.
+
 ### Card changes
 
 `paymentmethods.ApplyCardLifecycle` is the one writer, for every source: Stripe
@@ -160,6 +162,7 @@ Checks:
 - OR-J12-S92: a card its vault reports gone stops charging with a finding and cancels nothing.
 - OR-J12-S93: billing details round-trip through the customer edit.
 - OR-J12-S94: a removal set aside keeps a platform card from export until a retry revives it and erases the card.
+- OR-J12-S97 to S100: a card change moves a merchant-vault card's subscription and its open invoice to the preferred PSP, where it then renews; an attempt in flight finishes on its account; a PSP-vault card, a provider-owned subscription and an account preferred for another currency move nothing.
 
 ### 3. Exact money
 

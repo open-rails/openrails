@@ -1170,6 +1170,34 @@ func (q *Queries) NextInvoiceNumber(ctx context.Context) (int64, error) {
 	return number, err
 }
 
+const repointRenewalInvoices = `-- name: RepointRenewalInvoices :exec
+UPDATE billing.invoices o
+SET psp_id = $1::uuid, updated_at = now()
+WHERE o.merchant_id = $2::uuid AND o.subscription_id = $3::uuid
+  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.subscription_bill_kind = 'renewal'
+  AND o.status = 'open' AND o.payment_status = 'requires_payment_method' AND o.psp_id = $4::uuid
+`
+
+type RepointRenewalInvoicesParams struct {
+	ToPspID        uuid.UUID
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	FromPspID      uuid.UUID
+}
+
+// A subscription moved to another PSP: its open engine renewal invoices on the
+// old one follow it, but one whose collection is live, which finishes there
+// (renewals.Repoint).
+func (q *Queries) RepointRenewalInvoices(ctx context.Context, arg RepointRenewalInvoicesParams) error {
+	_, err := q.db.Exec(ctx, repointRenewalInvoices,
+		arg.ToPspID,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.FromPspID,
+	)
+	return err
+}
+
 const setInvoiceDeclined = `-- name: SetInvoiceDeclined :execrows
 UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method', last_payment_error = $1::jsonb,
