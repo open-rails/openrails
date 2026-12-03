@@ -176,7 +176,7 @@ WITH scope AS (
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                      AND r.reason IN ('import', 'resolve_schedule', 'roster'))
+                      AND r.reasons && '{import,resolve_schedule,roster}')
 )
 SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
        l.provider_amount, l.provider_currency, l.started_at::timestamptz AS started_at, l.email, l.entitlements, p.key AS product_key,

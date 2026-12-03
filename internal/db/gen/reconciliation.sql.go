@@ -164,12 +164,11 @@ SELECT count(*) FILTER (WHERE s.status = 'active')::bigint AS active,
        count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due,
        count(*) FILTER (WHERE s.status = 'awaiting_method')::bigint AS awaiting_method,
        count(*) FILTER (WHERE s.status = 'unverified')::bigint AS unverified,
-       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(COALESCE(v.created_at, entered.occurred_at)) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
+       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(entered.occurred_at) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
 FROM billing.subscriptions s
-LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id AND v.reason = 'unverified'
 LEFT JOIN LATERAL (
     SELECT c.occurred_at FROM billing.subscription_changes c
-    WHERE v.created_at IS NULL AND c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
+    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
       AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
     ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
 ) entered ON s.status = 'unverified'
@@ -1571,13 +1570,13 @@ func (q *Queries) ListUnresolvedScheduleSubscriptions(ctx context.Context, arg L
 
 const listUnverifiedSubscriptions = `-- name: ListUnverifiedSubscriptions :many
 SELECT s.id, s.psp_id, s.rail, s.unverified_reason::text AS unverified_reason,
-       COALESCE(v.created_at, entered.occurred_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS unverified_at,
+       COALESCE(entered.occurred_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS unverified_at,
        COALESCE(v.attempts, 0)::int AS reads, v.last_read_at
 FROM billing.subscriptions s
-LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id AND v.reason = 'unverified'
+LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id AND 'unverified' = ANY(v.reasons)
 LEFT JOIN LATERAL (
     SELECT c.occurred_at FROM billing.subscription_changes c
-    WHERE v.created_at IS NULL AND c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
+    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
       AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
     ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
 ) entered ON s.status = 'unverified'
@@ -1606,7 +1605,8 @@ type ListUnverifiedSubscriptionsRow struct {
 }
 
 // LIFE life.unverified.*: unverified subscriptions with the instant they became
-// unverified (NULL when no record of it is kept), oldest first, capped.
+// unverified (their status change; zero when no record of it is kept) and the
+// reads made of them while queued, oldest first, capped.
 func (q *Queries) ListUnverifiedSubscriptions(ctx context.Context, arg ListUnverifiedSubscriptionsParams) ([]ListUnverifiedSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listUnverifiedSubscriptions, arg.MerchantID, arg.CustomerID, arg.RowLimit)
 	if err != nil {

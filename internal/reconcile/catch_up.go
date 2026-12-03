@@ -83,7 +83,7 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			}
 			due := make([]gen.ListDuePSPReadsRow, 0, len(page))
 			for _, row := range page {
-				due = append(due, gen.ListDuePSPReadsRow{SubscriptionID: row.ID, Verification: true})
+				due = append(due, gen.ListDuePSPReadsRow{SubscriptionID: row.ID})
 			}
 			for len(due) > 0 {
 				n := min(reader.Batch(), len(due))

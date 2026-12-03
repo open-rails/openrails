@@ -4321,6 +4321,18 @@
     ],
     "OR-J39-S67": [
       "TestEventNotices/OR-J39-S67/a-readonly-merchant-tells-nothing-until-writes-return-then-the-latest-position"
+    ],
+    "OR-J15-S133": [
+      "TestPSPReadRows/OR-J15-S133/three-reasons-for-one-subscription-are-one-row-read-once-and-cleared-together"
+    ],
+    "OR-J15-S134": [
+      "TestPSPReadRows/OR-J15-S134/a-verification-queued-during-a-failed-reads-backoff-brings-the-whole-read-forward"
+    ],
+    "OR-J15-S135": [
+      "TestPSPReadRows/OR-J15-S135/a-verification-the-read-cannot-settle-stays-queued-alone"
+    ],
+    "OR-J15-S136": [
+      "TestPSPReadRows/OR-J15-S136/a-held-psps-read-queued-for-three-reasons-counts-once"
     ]
   }
 }

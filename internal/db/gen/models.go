@@ -1349,13 +1349,14 @@ type BillingPspCustomer struct {
 	UpdatedAt         time.Time
 }
 
-// Subscriptions queued for a read of their PSP (after an import or roster pull, to resolve a schedule, on request, or while unverified); one job per PSP reads them and removes resolved work.
+// Subscriptions queued for a read of their PSP, one row each (after an import or roster pull, to resolve a schedule, on request, or while unverified); one job per PSP reads them and removes what a read settled.
 type BillingPspRead struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
 	PspID          uuid.UUID
-	Reason         string
-	// When the row is next read: at once, or after a failed read's backoff.
+	// Why it waits, a set: a read answers them together, and one whose condition still holds (unverified) stays.
+	Reasons []string
+	// When the row is next read: the earliest any reason asked, or after a failed read's backoff.
 	DueAt time.Time
 	// Reads made while the row was queued. A failed read backs off.
 	Attempts   int32

@@ -141,7 +141,7 @@ func (q *Queries) CountBlockedOperations(ctx context.Context, arg CountBlockedOp
 }
 
 const countBlockedReads = `-- name: CountBlockedReads :one
-SELECT count(DISTINCT subscription_id)::bigint FROM billing.psp_reads
+SELECT count(*)::bigint FROM billing.psp_reads
 WHERE merchant_id = $1::uuid AND blocked_by = $2::text
 `
 
@@ -150,8 +150,7 @@ type CountBlockedReadsParams struct {
 	Cause      string
 }
 
-// The merchant's subscriptions whose PSP read is blocked by cause: one read
-// settles each of a subscription's rows.
+// The merchant's subscriptions whose PSP read is blocked by cause.
 func (q *Queries) CountBlockedReads(ctx context.Context, arg CountBlockedReadsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countBlockedReads, arg.MerchantID, arg.Cause)
 	var column_1 int64

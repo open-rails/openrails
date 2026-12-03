@@ -104,7 +104,7 @@ func TestNMIPacing(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := func() int {
 			var n int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND reason <> 'unverified'",
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND reasons <> '{unverified}'",
 				a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}

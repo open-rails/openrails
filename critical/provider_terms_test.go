@@ -32,7 +32,7 @@ func TestProviderTermVersions(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the first read settles it")
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		id := sub.ID.UUID()
@@ -44,7 +44,7 @@ func TestProviderTermVersions(t *testing.T) {
 			require.NoError(t, err)
 			require.Eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
-				return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+				return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 			}, 2*time.Minute, 100*time.Millisecond, why)
 		}
 
@@ -94,7 +94,7 @@ func TestProviderTermVersions(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the first read accepts NMI's $10.00 a week")
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		mid, id := c.a.alpha.MerchantID().UUID(), sub.ID.UUID()
@@ -120,7 +120,7 @@ func TestProviderTermVersions(t *testing.T) {
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.count(t, "psp_reads", "reason <> 'unverified'") == 0
+			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the read settles it")
 		require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND mrr_before = 0 AND mrr_after = $3 AND abs(extract(epoch FROM occurred_at - $4::timestamptz)) < 1",
 			id, weeklyTwelveMRR, start), "it enters at $12.00 a week at its start, not at its current terms")

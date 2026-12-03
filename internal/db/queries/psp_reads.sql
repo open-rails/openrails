@@ -1,33 +1,33 @@
 -- name: QueuePSPReads :many
 -- Queues a read of each named subscription for reason, due at due_at; one
--- already waiting is brought forward to it, and one blocked is read again
--- (its job blocks it again while its cause holds). Answers the PSPs of the
--- rows, already queued ones too: their job runs now whatever it was doing.
-INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at)
-SELECT s.merchant_id, s.id, s.psp_id, sqlc.arg(reason)::text, sqlc.arg(due_at)::timestamptz
+-- already waiting takes the reason too and is brought forward to it, and one
+-- blocked is read again (its job blocks it again while its cause holds).
+-- Answers the PSPs of the rows, already queued ones too: their job runs now
+-- whatever it was doing.
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, ARRAY[sqlc.arg(reason)::text], sqlc.arg(due_at)::timestamptz
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.deleted_at IS NULL
-ON CONFLICT (merchant_id, subscription_id, reason) DO UPDATE
-SET due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), blocked_by = NULL, updated_at = now()
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE
+SET reasons = CASE WHEN EXCLUDED.reasons <@ billing.psp_reads.reasons THEN billing.psp_reads.reasons ELSE billing.psp_reads.reasons || EXCLUDED.reasons END,
+    due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), blocked_by = NULL, updated_at = now()
 RETURNING psp_id;
 
 -- name: ListDuePSPReads :many
--- The PSP's subscriptions due by now and blocked by nothing, whatever their
--- reasons: one read answers every reason, and imported says an import queued
--- one. A
--- subscription not ended reads before an ended one, then oldest due first,
--- so what is live is known first.
-SELECT s.id AS subscription_id, max(r.attempts)::int AS attempts,
-    bool_or(r.reason IN ('import', 'resolve_schedule'))::boolean AS imported,
-    bool_or(r.reason = 'unverified')::boolean AS verification,
-    bool_or(r.reason <> 'unverified')::boolean AS preparatory
+-- The PSP's subscriptions due by now and blocked by nothing: one read answers
+-- every reason, imported says an import queued it, and preparatory that it
+-- waits for more than its verification (a full read). A subscription not
+-- ended reads before an ended one, a verification never read before an
+-- import's, then oldest due first, so what is live is known first.
+SELECT r.subscription_id, r.attempts,
+    (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
+    (r.reasons <> '{unverified}')::boolean AS preparatory
 FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.due_at <= sqlc.arg(now)::timestamptz
   AND r.blocked_by IS NULL
-GROUP BY s.merchant_id, s.id
 ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
-    (bool_or(r.reason = 'unverified' AND r.attempts = 0) AND NOT bool_or(r.reason IN ('import', 'resolve_schedule', 'roster'))) DESC, min(r.due_at), s.id
+    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC, r.due_at, r.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: NextPSPReadDue :one
@@ -41,7 +41,7 @@ LIMIT 1;
 -- name: NextPreparatoryPSPReadDue :one
 -- Imports and requested reads must finish before the PSP's history starts.
 SELECT due_at FROM billing.psp_reads
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND reason <> 'unverified'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND reasons <> '{unverified}'
 ORDER BY due_at
 LIMIT 1;
 
@@ -57,12 +57,13 @@ DELETE FROM billing.psp_reads
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: DeferPSPReads :exec
--- The subscriptions whose read was failed or inconclusive, due again at due_at:
--- every reason after a full read, only the verification after a decision read.
+-- The subscriptions whose read was failed or inconclusive, due again at
+-- due_at. A decision read defers only a row that waits for nothing but its
+-- verification: one queued for more stays due for its full read.
 UPDATE billing.psp_reads
 SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_read_at = sqlc.arg(read_at)::timestamptz, last_error = sqlc.narg(last_error)::text, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[])
-  AND (sqlc.arg(full_read)::boolean OR reason = 'unverified');
+  AND (sqlc.arg(full_read)::boolean OR reasons = '{unverified}');
 
 -- name: ExpeditePSPReads :many
 -- An operator refresh makes the merchant's queued reads due now, a failed
@@ -80,22 +81,33 @@ SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id;
 SELECT r.merchant_id, r.psp_id
 FROM billing.psp_reads r
 JOIN billing.merchants m ON m.id = r.merchant_id
-WHERE r.reason = 'unverified' AND r.due_at <= sqlc.arg(now)::timestamptz AND r.blocked_by IS NULL
+WHERE 'unverified' = ANY(r.reasons) AND r.due_at <= sqlc.arg(now)::timestamptz AND r.blocked_by IS NULL
   AND m.status = 'active' AND m.deleted_at IS NULL
 GROUP BY r.merchant_id, r.psp_id
 ORDER BY min(r.due_at), r.merchant_id, r.psp_id
 LIMIT 500;
 
--- name: CompleteOtherPSPReads :exec
+-- name: SettlePSPReads :exec
 -- What a read settled: a full read every reason but a verification still open,
--- a decision read only a verification it closed. An import's or a person's
--- read waits for its full read.
-DELETE FROM billing.psp_reads
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]) AND CASE
-    WHEN reason = 'unverified' THEN NOT EXISTS (
-        SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = billing.psp_reads.merchant_id
-          AND s.id = billing.psp_reads.subscription_id AND s.status = 'unverified' AND s.deleted_at IS NULL)
-    ELSE sqlc.arg(full_read)::boolean END;
+-- a decision read only a verification it closed (a reason queued meanwhile
+-- waits for its full read). A row left with no reason goes.
+WITH settled AS (
+    SELECT r.merchant_id, r.subscription_id,
+        CASE WHEN sqlc.arg(full_read)::boolean THEN '{}' ELSE array_remove(r.reasons, 'unverified') END
+        || CASE WHEN 'unverified' = ANY(r.reasons) AND EXISTS (
+            SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+              AND s.status = 'unverified' AND s.deleted_at IS NULL) THEN '{unverified}'::text[] ELSE '{}' END AS reasons
+    FROM billing.psp_reads r
+    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.subscription_id = ANY(sqlc.arg(ids)::uuid[])
+    FOR UPDATE OF r
+), gone AS (
+    DELETE FROM billing.psp_reads d USING settled
+    WHERE d.merchant_id = settled.merchant_id AND d.subscription_id = settled.subscription_id AND settled.reasons = '{}'
+)
+UPDATE billing.psp_reads u SET reasons = settled.reasons, updated_at = now()
+FROM settled
+WHERE u.merchant_id = settled.merchant_id AND u.subscription_id = settled.subscription_id
+  AND settled.reasons <> '{}' AND NOT (u.reasons <@ settled.reasons);
 
 -- name: ListSubscriptionRails :many
 -- The named subscriptions' rails and provider ids.

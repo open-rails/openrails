@@ -79,7 +79,7 @@ var excludedColumns = map[string]string{
 	delivery.Table:             "scope_id id subject_id source_id category channel status attempts last_error_code address sent_at created_at updated_at",
 	"provisioning_tokens":      "merchant_id id name declared token_sha256 last_used_at created_at",
 	"stored_card_checks":       "merchant_id payment_method_id due_at",
-	"psp_reads":                "merchant_id subscription_id psp_id reason due_at attempts last_read_at last_error blocked_by created_at updated_at",
+	"psp_reads":                "merchant_id subscription_id psp_id reasons due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":                  "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":           "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end applied_as_of created_at updated_at",
 	"solana_pay_references":    "merchant_id reference operation_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",

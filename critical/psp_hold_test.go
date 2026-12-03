@@ -118,17 +118,17 @@ func recoveryList() *river.JobListParams {
 func queuedReads(t *testing.T, w *world) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(DISTINCT subscription_id) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1",
 		w.alpha.MerchantID().UUID()).Scan(&n))
 	return n
 }
 
 // blockedReads counts alpha's subscriptions whose queued PSP read waits on
-// cause: one read settles each of its rows (one per reason it was queued).
+// cause.
 func blockedReads(t *testing.T, w *world, cause string) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(DISTINCT subscription_id) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND blocked_by = $2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1 AND blocked_by = $2",
 		w.alpha.MerchantID().UUID(), cause).Scan(&n))
 	return n
 }
@@ -176,9 +176,9 @@ func TestPSPHolds(t *testing.T) {
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 		fleet := quietFleet(t, c.a.world)
-		// One subscription waits to be read, though queued for the import and
-		// as unverified: one read settles both rows. The PSP's reads job may
-		// run twice, a run following one already going when it was queued.
+		// One subscription waits to be read, queued for the import and as
+		// unverified. The PSP's reads job may run twice, a run following one
+		// already going when it was queued.
 		require.Equal(t, 1, queuedReads(t, c.a.world), "the import queues one read")
 
 		// The read waits on the PSP's credentials: its row names the cause

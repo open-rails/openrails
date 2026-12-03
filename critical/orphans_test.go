@@ -261,7 +261,7 @@ func TestOrphans(t *testing.T) {
 		h.putPSP(t, true)
 		h.announce(t)
 		require.Eventually(t, func() bool {
-			return blockedReads(t, c.a.world, cause) == 0 && c.count(t, "psp_reads", "reason = 'requested'") == 0
+			return blockedReads(t, c.a.world, cause) == 0 && c.count(t, "psp_reads", "'requested' = ANY(reasons)") == 0
 		}, 30*time.Second, 50*time.Millisecond, "the release reads it")
 		require.Greater(t, c.p.core.Reads()["v5:subscriptions/{id}"], scheduleReads, "the read reached NMI")
 		require.True(t, findingClosed(t, c.a.alpha, f.ID), "the release closes the cause's finding")

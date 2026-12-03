@@ -4,6 +4,9 @@ package critical_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -161,6 +164,154 @@ func TestPSPReadQueue(t *testing.T) {
 		a.clock.Advance(b.dues[1].Add(25 * time.Hour).Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		renewedThrough(t, a, b.subs[1], b.dues[1].Add(720*time.Hour))
+	})
+}
+
+// A subscription waits for its PSP's read in one row whatever it was queued
+// for: its reasons a set, read together, counted once.
+func TestPSPReadRows(t *testing.T) {
+	t.Run("OR-J15-S133/three-reasons-for-one-subscription-are-one-row-read-once-and-cleared-together", func(t *testing.T) {
+		c := newClaimWorld(t)
+		day := c.now.Truncate(claimDay)
+		m := c.schedule(t, day.Add(-3*claimDay), day.Add(4*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, m.start)
+		sub := threeReasons(t, c, m)
+
+		// The import queued its read and, the member landing unverified, its
+		// verification; a person asked to read it too.
+		require.Equal(t, 1, c.count(t, "psp_reads", "true"), "one row")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND reasons @> '{import,requested,unverified}'", sub.ID.UUID()), "holding all three")
+		require.EqualValues(t, 1, connectionQueued(t, c.a, "nmi"), "its connection counts one subscription waiting")
+
+		before := c.p.core.Reads()["v5:subscriptions/{id}"]
+		c.readAll(t, m)
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, time.Minute, 100*time.Millisecond, "the read clears all three")
+		require.Equal(t, 1, c.p.core.Reads()["v5:subscriptions/{id}"]-before, "NMI is read once")
+		require.Equal(t, "active", c.stored(t, m).Status)
+		require.Zero(t, connectionQueued(t, c.a, "nmi"))
+	})
+
+	t.Run("OR-J15-S134/a-verification-queued-during-a-failed-reads-backoff-brings-the-whole-read-forward", func(t *testing.T) {
+		c := newClaimWorld(t)
+		day := c.now.Truncate(claimDay)
+		m := c.schedule(t, day.Add(-3*claimDay), day.Add(4*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, m.start)
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		id := sub.ID.UUID()
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		require.Eventually(t, func() bool {
+			return c.stored(t, m).Status == "active" && c.count(t, "psp_reads", "subscription_id = $2", id) == 0
+		}, 3*time.Minute, 100*time.Millisecond, "the import's read settles it")
+		workSettled(t, fleet)
+
+		// NMI renews it; a day past the renewal, before the due pass asks NMI,
+		// a person's Read now fails and waits out its backoff.
+		c.p.core.RenewSchedule(m.schedule, true)
+		require.NoError(t, c.p.persist(t.Context()))
+		advanceTo(c.a.world, m.end.Add(25*time.Hour))
+		refuseScheduleReads(c.p.core)
+		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			return c.count(t, "psp_reads", "subscription_id = $2 AND reasons = '{requested}' AND attempts = 1 AND due_at > $3", id, c.a.clock.Now()) == 1
+		}, time.Minute, 100*time.Millisecond, "the failed read waits out its backoff")
+
+		// NMI answers again. The due pass makes it unverified: its
+		// verification is due now, and so is the whole row, which one full
+		// read settles at once.
+		c.p.core.ClearIntercepts()
+		before := c.p.core.Reads()["v5:subscriptions/{id}"]
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		require.Eventually(t, func() bool {
+			s := c.stored(t, m)
+			return s.Status == "active" && s.PeriodEnd != nil && s.PeriodEnd.Equal(m.end.Add(7*claimDay))
+		}, time.Minute, 100*time.Millisecond, "the read finds NMI's renewal")
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "subscription_id = $2", id) == 0 }, 20*time.Second, 100*time.Millisecond,
+			"the Read now is answered too, not left to its backoff")
+		require.Equal(t, 1, c.p.core.Reads()["v5:subscriptions/{id}"]-before, "a full read, once")
+	})
+
+	t.Run("OR-J15-S135/a-verification-the-read-cannot-settle-stays-queued-alone", func(t *testing.T) {
+		c := newClaimWorld(t)
+		day := c.now.Truncate(claimDay)
+		// NMI records no charge of it: nothing its read finds dates a period.
+		m := c.schedule(t, day.Add(-3*claimDay), day.Add(4*claimDay))
+		sub := threeReasons(t, c, m)
+		id := sub.ID.UUID()
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND reasons @> '{import,requested,unverified}'", id))
+
+		c.readAll(t, m)
+		require.Equal(t, "unverified", c.stored(t, m).Status)
+		now := c.a.clock.Now()
+		require.Equal(t, 1, c.count(t, "psp_reads", "true"), "one row stays")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND reasons = '{unverified}' AND last_error IS NULL AND due_at > $3 AND due_at <= $4",
+			id, now, now.Add(time.Hour)), "its verification alone, due within the hour")
+		require.EqualValues(t, 1, connectionQueued(t, c.a, "nmi"))
+		require.Zero(t, readOf(t, c, "nmi").CatchUp.Queued, "no import or Read now waits")
+	})
+
+	t.Run("OR-J15-S136/a-held-psps-read-queued-for-three-reasons-counts-once", func(t *testing.T) {
+		h := newHeldWorld(t)
+		c := h.claimWorld
+		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(claimDay))
+		require.NoError(t, c.p.persist(t.Context()))
+		h.putPSP(t, false)
+		h.announce(t)
+		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
+		sub := threeReasons(t, c, m)
+		cause := "psp.credentials:" + pspIDOf(t, c.a.alpha, "nmi").UUID().String()
+
+		fleet := quietFleet(t, c.a.world)
+		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND blocked_by = $3 AND reasons @> '{import,requested,unverified}'", sub.ID.UUID(), cause),
+			"one blocked row holds all three")
+		f := causeFinding(t, c.a.alpha, "life.block.psp_credentials")
+		require.EqualValues(t, 1, f.Evidence["reads"], "its finding counts one read")
+		require.EqualValues(t, 1, connectionQueued(t, c.a, "nmi"), "its connection counts one subscription waiting")
+		require.EqualValues(t, 1, readOf(t, c, "nmi").CatchUp.Queued, "its catch-up counts one")
+	})
+}
+
+// threeReasons imports the member, landing unverified with its import's read
+// queued, and asks to read it now: three reasons to read one subscription.
+func threeReasons(t *testing.T, c *claimWorld, m claimed) billing.Subscription {
+	t.Helper()
+	res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+		Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+	require.Empty(t, res.Blocked, "%v", res.Reasons)
+	sub := onlySubscription(t, c.a.alpha, m.customer)
+	require.Equal(t, billing.SubscriptionUnverified, sub.Status)
+	_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: pspIDOf(t, c.a.alpha, "nmi"), Subscriptions: []billing.SubscriptionID{sub.ID}})
+	require.NoError(t, err)
+	return sub
+}
+
+// connectionQueued is how many subscriptions wait for a read of alpha's PSP
+// key, as GET /v1/merchant/connections says.
+func connectionQueued(t *testing.T, a *authorityWorld, key string) int64 {
+	t.Helper()
+	status, raw := a.request(t, http.MethodGet, "/v1/merchant/connections", a.alphaKey.Secret, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var page billing.ListPage[billing.Connection]
+	require.NoError(t, json.Unmarshal(raw, &page))
+	for _, c := range page.Items {
+		if c.PSP.Key == key {
+			return c.Reads.Queued
+		}
+	}
+	t.Fatalf("no connection of %s", key)
+	return 0
+}
+
+// refuseScheduleReads makes NMI answer every read of a named schedule 503
+// until its intercepts are cleared.
+func refuseScheduleReads(m *nmimock.Mock) {
+	m.Intercept(scheduleReadByID, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable", Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 	})
 }
 
