@@ -34,9 +34,35 @@ const StripeRefundMetadataKey = "openrails_idempotency_key"
 type StripeAPICallError struct {
 	StatusCode int
 	Message    string
+	// Type and Code are Stripe's error.type and error.code.
+	Type, Code string
 }
 
 func (e *StripeAPICallError) Error() string { return e.Message }
+
+// KeyConflict reports Stripe refusing the request over its idempotency key:
+// another request with the key is executing (409 idempotency_key_in_use) or
+// the key names other parameters (idempotency_error). Neither says what the
+// key's own request did.
+func (e *StripeAPICallError) KeyConflict() bool {
+	return e.StatusCode == http.StatusConflict || e.Code == "idempotency_key_in_use" || e.Type == "idempotency_error"
+}
+
+// stripeCallError is the typed error of a Stripe answer of status with body.
+func stripeCallError(status int, body []byte, fallback string) *StripeAPICallError {
+	var out struct {
+		Error struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &out)
+	msg := ParseStripeAPIError(body)
+	if msg == "" {
+		msg = fallback
+	}
+	return &StripeAPICallError{StatusCode: status, Message: msg, Type: out.Error.Type, Code: out.Error.Code}
+}
 
 type StripeRefundService struct {
 	StripeClients *stripeapi.Factory
@@ -126,11 +152,7 @@ func (s *StripeRefundService) CreateRefund(ctx context.Context, params RefundPar
 		return nil, fmt.Errorf("read stripe refund response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		msg := ParseStripeAPIError(body)
-		if msg == "" {
-			msg = fmt.Sprintf("stripe refund failed (%d)", resp.StatusCode)
-		}
-		return nil, &StripeAPICallError{StatusCode: resp.StatusCode, Message: msg}
+		return nil, stripeCallError(resp.StatusCode, body, fmt.Sprintf("stripe refund failed (%d)", resp.StatusCode))
 	}
 
 	var result RefundResult
@@ -322,11 +344,7 @@ func (s *StripeRefundService) get(ctx context.Context, path, secretKey, what str
 		return nil, fmt.Errorf("read %s response: %w", what, err)
 	}
 	if resp.StatusCode >= 400 {
-		msg := ParseStripeAPIError(body)
-		if msg == "" {
-			msg = fmt.Sprintf("%s failed (%d)", what, resp.StatusCode)
-		}
-		return nil, &StripeAPICallError{StatusCode: resp.StatusCode, Message: msg}
+		return nil, stripeCallError(resp.StatusCode, body, fmt.Sprintf("%s failed (%d)", what, resp.StatusCode))
 	}
 	return body, nil
 }

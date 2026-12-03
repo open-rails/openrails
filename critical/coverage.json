@@ -6916,6 +6916,11 @@
       "id": "OR-J29-S201",
       "journey": "J29",
       "name": "A claim that lapsed and commits late writes no outcome over the live claim: every transition is fenced by the claim token, its answers are kept beside the row, and a late success on an operation that finished otherwise raises life.operation.fenced_outcome"
+    },
+    {
+      "id": "OR-J20-S201",
+      "journey": "J20",
+      "name": "A Stripe refund resent while its first request still holds the key is answered 409 idempotency_key_in_use: the refund stays unknown with its amount held, settles once from Stripe, and a re-issue finds nothing left to refund"
     }
   ]
 }

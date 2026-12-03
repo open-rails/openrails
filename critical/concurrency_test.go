@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,6 +72,7 @@ func stripeRefundPosts(r *http.Request) bool {
 
 func TestConcurrency(t *testing.T) {
 	t.Run("OR-J29-S201/a-lapsed-claim-writes-no-outcome-over-the-live-claim-and-its-answer-is-kept", staleClaimFenced)
+	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 }
 
 // A claims a refund and stalls past its lease. B recovers it, reads Stripe
@@ -179,4 +181,65 @@ func staleClaimFenced(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, open.Items, 1)
 	require.Equal(t, id2.String(), open.Items[0].SubjectKey)
+}
+
+// A's staff refund is held at Stripe before it acts, holding the key. A's
+// lease lapses; B finds nothing under the key and sends it again: Stripe
+// answers 409 idempotency_key_in_use. That proves nothing about A's request,
+// so B leaves it unknown with its amount held; A's request then lands, and
+// the refund settles once. A staff re-issue finds nothing left to refund.
+func stripeRefundKeyInUse(t *testing.T) {
+	s := newSales(t)
+	w := s.a.world
+	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	store := runner.Store
+	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
+	paid := s.buy(t, "s20-201-sale")
+
+	var posts atomic.Int32
+	first := s.p.core.Hold(func(r *http.Request) bool { return stripeRefundPosts(r) && posts.Add(1) == 1 }, stripemock.HoldRequest)
+	type answer struct {
+		refund *billing.Payment
+		err    error
+	}
+	inline := make(chan answer, 1)
+	go func() {
+		refund, err := s.a.alpha.RefundPayment(context.WithoutCancel(t.Context()), "s20-201-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Key in use"})
+		inline <- answer{refund, err}
+	}()
+	select {
+	case <-first.Arrived():
+	case <-time.After(15 * time.Second):
+		t.Fatal("A's refund never reached Stripe")
+	}
+	id := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
+
+	w.clock.Advance(3 * time.Minute)
+	_, err := store.PrepareDispatch(ctx, id, w.clock.Now())
+	require.NoError(t, err)
+	verified, err := runner.VerifyByID(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedRetryable, verified.Status)
+	resent, err := runner.ExecuteNowByID(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusUnknownNeedsVerify, resent.Status, "a 409 over the key is ambiguous, never a refusal")
+	require.Len(t, s.p.core.Submitted("/v1/refunds"), 2, "A's and B's sends both reached Stripe")
+	require.Empty(t, s.p.core.Refunds(), "neither has acted yet")
+
+	first.Release()
+	var a answer
+	select {
+	case a = <-inline:
+	case <-time.After(15 * time.Second):
+		t.Fatal("A's refund never returned")
+	}
+	require.NoError(t, a.err)
+	runToEnd(t, w, id, intents.StatusSucceeded)
+	require.Len(t, s.p.core.Refunds(), 1, "one refund at Stripe")
+	refund, err := s.a.alpha.GetPayment(t.Context(), a.refund.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the reservation completes with Stripe's refund")
+	_, err = s.a.alpha.RefundPayment(t.Context(), "s20-201-reissue", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"})
+	require.Error(t, err, "nothing is left to refund")
+	require.Len(t, s.p.core.Refunds(), 1)
 }

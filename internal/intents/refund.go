@@ -525,6 +525,11 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
 	}
+	// Two executors sending one key overlap at Stripe: only the claim holder
+	// sends, with its lease to spare for the call.
+	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID, h.Clock.Now()); err != nil {
+		return Ambiguous("nothing sent: " + err.Error())
+	}
 	result, err := h.Stripe.CreateRefund(ctx, subscriptions.RefundParams{
 		ChargeID:       p.ProviderTarget,
 		Amount:         p.AmountCents,
@@ -541,6 +546,10 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 		var apiErr *subscriptions.StripeAPICallError
 		if errors.As(err, &apiErr) {
 			switch {
+			case apiErr.KeyConflict():
+				// Another request under this key is running or ran: what it
+				// did is read back by key, never released.
+				return Ambiguous("stripe refused the refund over its idempotency key: " + apiErr.Message)
 			case apiErr.StatusCode == 429:
 				return Retryable("stripe rate limited: " + apiErr.Message)
 			case apiErr.StatusCode >= 500:
