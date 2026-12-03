@@ -298,7 +298,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the reservation completes with Stripe's refund")
 	_, err = s.a.alpha.Payments().Refund(t.Context(), "s20-201-reissue", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"})
-	require.Error(t, err, "nothing is left to refund")
+	requireCode(t, err, billing.CodePaymentNotRefundable)
 	require.Len(t, s.p.core.Refunds(), 1)
 }
 

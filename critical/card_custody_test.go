@@ -262,7 +262,7 @@ func TestCardCustody(t *testing.T) {
 		require.Len(t, cards.Items, 1)
 		require.Equal(t, billing.PaymentMethodActive, cards.Items[0].Status, "and changes nothing")
 		status, raw = a.request(t, http.MethodPost, path, "", json.RawMessage(body), map[string]string{"BT-SIGNATURE": vendor.sign(t, body), "BT-SIGNATURE-VERSION": "v1"})
-		require.Less(t, status, 300, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 
 		cards, err = invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", card.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
@@ -335,12 +335,15 @@ func TestCardCustody(t *testing.T) {
 		// removed, and its erasure waits. An operator sets it aside.
 		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
 		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
-		require.NotEqual(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		removal := readCardRemoval(t, raw)
+		require.Equal(t, billing.PaymentMethodRemovalPending, removal.Status)
 		var operation uuid.UUID
 		var cardStatus string
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.id, m.status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" i JOIN "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
 			" m ON m.merchant_id = i.merchant_id AND i.idempotency_key = 'payment_method_delete:' || m.id::text WHERE m.merchant_id = $1 AND m.id = $2", a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&operation, &cardStatus))
 		require.Equal(t, "removed", cardStatus)
+		require.Equal(t, billing.ProviderIntentID(operation), removal.Reference, "the pending removal names its operation")
 		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(operation)}, Reason: "set aside by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)

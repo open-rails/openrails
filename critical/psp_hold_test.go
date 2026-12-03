@@ -5,6 +5,7 @@ package critical_test
 import (
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,7 +201,10 @@ func TestPSPHolds(t *testing.T) {
 		require.Equal(t, "nmi", held[0]["psp"])
 		require.Contains(t, held[0]["detail"], "security_key", "it names the missing secret")
 		require.Empty(t, logged(t, h.logs, "jobexecutor.JobExecutor: Job errored; retrying"), "River logs no error for a held PSP")
-		require.Empty(t, logged(t, h.logs, "provider pull: rail not armed — merchant secret missing"))
+		for _, record := range h.logs.records(t) {
+			msg, _ := record["msg"].(string)
+			require.False(t, strings.HasPrefix(msg, "provider pull: ") && strings.Contains(msg, "not armed"), "a held PSP is no unarmed pull: %s", msg)
+		}
 
 		// The operator adds the key in Vault, announcing nothing: its release
 		// runs the read without anyone queuing it.

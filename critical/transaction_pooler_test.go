@@ -397,6 +397,7 @@ func TestTransactionPooler(t *testing.T) {
 		// whatever the hour's count: a revoke that would fit is refused too.
 		hold := onlyTrip(t, r.alpha)
 		require.Equal(t, "merchant", hold.Scope)
+		require.EqualValues(t, 2, hold.Observed, "the quota admitted exactly two before the trip")
 		status, _, raw := r.revoke(t, active[0])
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		// A person's reset restarts the hour just after its instant, forgiving

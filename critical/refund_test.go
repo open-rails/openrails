@@ -79,7 +79,7 @@ func TestRefunds(t *testing.T) {
 		require.Equal(t, []int64{3000}, debits)
 		require.ElementsMatch(t, []int64{1000, 2000}, refunds)
 		_, err = a.alpha.Payments().Refund(t.Context(), "excess-refund", paymentID, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "Cannot exceed settled value"})
-		require.Error(t, err)
+		requireCode(t, err, billing.CodePaymentNotRefundable)
 		require.Len(t, p.effects(t), 3, "over-refund creates no provider economic effect")
 	})
 	t.Run("OR-J20-S06/a-won-dispute-gives-back-what-its-chargeback-took", func(t *testing.T) {

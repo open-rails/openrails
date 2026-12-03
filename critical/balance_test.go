@@ -215,7 +215,7 @@ func concurrentBalanceMoves(t *testing.T) {
 	require.GreaterOrEqual(t, left, int64(0))
 	// 10.00 bought, the 2.00 gift lapsed, 5.00 refunded: one 7.00 spend fits
 	// at most, and whichever came first decided which.
-	require.LessOrEqual(t, insufficient, 2)
+	require.GreaterOrEqual(t, insufficient, 1, "at most one of the two 7.00 spends fits")
 	balanceAgrees(t, w, other, "USD")
 
 	// The transactions are in commit order: a running sum never goes below
