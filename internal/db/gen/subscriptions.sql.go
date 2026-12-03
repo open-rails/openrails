@@ -1361,6 +1361,51 @@ func (q *Queries) ListActiveSubscriptionsByCustomer(ctx context.Context, arg Lis
 	return items, nil
 }
 
+const listDefaultFollowerRoutes = `-- name: ListDefaultFollowerRoutes :many
+SELECT DISTINCT s.price_id::uuid AS price_id, s.rail
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid
+  AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.collection_policy = 'engine'
+  AND s.deleted_at IS NULL
+  AND (s.status IN ('active', 'past_due', 'awaiting_method')
+       OR EXISTS (SELECT 1 FROM billing.mandates m
+                  WHERE m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+                    AND m.kind = 'recurring' AND m.status IN ('active', 'requires_reconsent')))
+`
+
+type ListDefaultFollowerRoutesParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type ListDefaultFollowerRoutesRow struct {
+	PriceID uuid.UUID
+	Rail    string
+}
+
+// The prices and rails of a customer's OpenRails-run subscriptions that
+// ListSubscriptionsFollowingDefault returns, unlocked: a default change reads
+// their routing before its transaction.
+func (q *Queries) ListDefaultFollowerRoutes(ctx context.Context, arg ListDefaultFollowerRoutesParams) ([]ListDefaultFollowerRoutesRow, error) {
+	rows, err := q.db.Query(ctx, listDefaultFollowerRoutes, arg.MerchantID, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDefaultFollowerRoutesRow
+	for rows.Next() {
+		var i ListDefaultFollowerRoutesRow
+		if err := rows.Scan(&i.PriceID, &i.Rail); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueDunningMerchants = `-- name: ListDueDunningMerchants :many
 SELECT d.merchant_id
 FROM (

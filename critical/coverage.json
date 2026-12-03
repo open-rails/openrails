@@ -6563,6 +6563,26 @@
       "name": "An account the merchant prefers only for another currency takes none of a subscription's renewals: a card change keeps it on its PSP with nothing stored elsewhere; once the account is preferred for its currency too, the next card change moves it"
     },
     {
+      "id": "OR-J12-S101",
+      "journey": "J12",
+      "name": "A default-card change moves the customer's subscriptions following it, on two different PSPs, to the merchant's preferred PSP: one verification there stores both agreements"
+    },
+    {
+      "id": "OR-J12-S102",
+      "journey": "J12",
+      "name": "Paying an open renewal invoice with another card stores that card's agreement on the merchant's preferred PSP, moves the subscription there, and the payment goes through it"
+    },
+    {
+      "id": "OR-J12-S103",
+      "journey": "J12",
+      "name": "A card change whose verification the preferred PSP declines still succeeds, on the PSP already holding the subscription's agreement; once the preferred PSP verifies, the next card change moves it"
+    },
+    {
+      "id": "OR-J12-S104",
+      "journey": "J12",
+      "name": "A staff card selection, made without the customer, stores nothing on the merchant's preferred PSP and moves nothing; the customer's own selection then moves the subscription"
+    },
+    {
       "id": "OR-J62-S09",
       "journey": "J62",
       "name": "Mapping a price places what waited on it: a subscription an applied import could not land and one a webhook named, both records of the price's one finding, land once; the finding closes with its last record and the import's record blocked on the price waits no longer"

@@ -364,6 +364,20 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
 ORDER BY s.id
 FOR NO KEY UPDATE OF s;
 
+-- name: ListDefaultFollowerRoutes :many
+-- The prices and rails of a customer's OpenRails-run subscriptions that
+-- ListSubscriptionsFollowingDefault returns, unlocked: a default change reads
+-- their routing before its transaction.
+SELECT DISTINCT s.price_id::uuid AS price_id, s.rail
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
+  AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.collection_policy = 'engine'
+  AND s.deleted_at IS NULL
+  AND (s.status IN ('active', 'past_due', 'awaiting_method')
+       OR EXISTS (SELECT 1 FROM billing.mandates m
+                  WHERE m.merchant_id = s.merchant_id AND m.subscription_id = s.id
+                    AND m.kind = 'recurring' AND m.status IN ('active', 'requires_reconsent')));
+
 -- CROSS-MERCHANT: merchants with due dunning work. Four legs, each served by
 -- its own partial index so a pass reads only due rows: provider-billed NMI
 -- retries with no retry already queued, expired awaiting_method grace,

@@ -42,7 +42,8 @@ func VoidEnded(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) e
 
 // Repoint moves a subscription's open engine renewal invoices on the PSP old
 // was on to the one s is on, in the write's transaction. One whose collection
-// is live stays: its attempt finishes where it runs.
+// is live stays: its attempt finishes where it runs. A moved invoice keeps
+// its last_payment_error: the decline happened on the old PSP.
 func Repoint(ctx context.Context, q *gen.Queries, old, s gen.BillingSubscription) error {
 	if old.PspID == s.PspID {
 		return nil

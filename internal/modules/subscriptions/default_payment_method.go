@@ -203,8 +203,9 @@ type DefaultPaymentMethodChange struct {
 // transaction moves those subscriptions' recurring mandates onto it, each
 // OpenRails-run one first to the merchant's preferred PSP for the card
 // (preferPSP), citing a storing verification run there first if the card has
-// no recurring lineage on that account; NMI schedules follow through durable
-// swap intents, run after it commits. A
+// no recurring lineage on that account (one the preferred PSP refuses leaves
+// them where they are); NMI schedules follow through durable swap intents,
+// run after it commits. A
 // subscription the card cannot pay, such as one on another PSP account,
 // refuses the change. Setting a default restores a revoked collection.
 func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Context, c DefaultPaymentMethodChange) error {
@@ -215,13 +216,24 @@ func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Conte
 	if c.Customer == uuid.Nil || c.PaymentMethodID == uuid.Nil {
 		return errors.New("default payment method: customer and card are required")
 	}
+	// The routing of the subscriptions it moves, read before its transaction.
+	var preferred map[renewalRoute][]uuid.UUID
+	if rows, err := s.DB.Gen(ctx).ListDefaultFollowerRoutes(ctx, gen.ListDefaultFollowerRoutesParams{MerchantID: mid.UUID(), CustomerID: c.Customer}); err != nil {
+		s.Log.WarnContext(ctx, "routing preference unread: subscriptions stay on their PSP", logx.Err(err))
+	} else {
+		routes := make([]renewalRoute, 0, len(rows))
+		for _, r := range rows {
+			routes = append(routes, renewalRoute{r.PriceID, models.Rail(r.Rail)})
+		}
+		preferred = s.preference(ctx, routes...)
+	}
 	verified := map[uuid.UUID]*charge.Mandate{}
 	for {
 		var needs *verification
 		var swaps []uuid.UUID
 		err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			needs, swaps, err = s.setDefault(ctx, tx, mid.UUID(), c, verified)
+			needs, swaps, err = s.setDefault(ctx, tx, mid.UUID(), c, verified, preferred)
 			return err
 		})
 		if err != nil {
@@ -246,9 +258,16 @@ func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Conte
 			}
 			return nil
 		}
-		if verified[needs.psp], err = s.verifyRecurring(ctx, c.Verify, *needs); err != nil {
+		mandate, err := s.verifyRecurring(ctx, c.Verify, *needs)
+		if err != nil && needs.move {
+			s.Log.WarnContext(ctx, "preferred PSP refused the verification: subscriptions stay on their PSP", logx.Err(err), "psp_id", needs.psp)
+			preferred = nil
+			continue
+		}
+		if err != nil {
 			return err
 		}
+		verified[needs.psp] = mandate
 	}
 }
 
@@ -259,7 +278,7 @@ type followMove struct {
 	swap    bool
 }
 
-func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID, c DefaultPaymentMethodChange, verified map[uuid.UUID]*charge.Mandate) (*verification, []uuid.UUID, error) {
+func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID, c DefaultPaymentMethodChange, verified map[uuid.UUID]*charge.Mandate, preferred map[renewalRoute][]uuid.UUID) (*verification, []uuid.UUID, error) {
 	d := s.DB.NewWithPgxTx(tx)
 	q := d.Gen(ctx)
 	notFound := apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "payment method not found")
@@ -302,13 +321,13 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 		if err != nil {
 			return nil, nil, err
 		}
-		move := followMove{sub: sub}
+		move, from := followMove{sub: sub}, sub.PspID
 		switch sub.CollectionPolicy {
 		case models.CollectionPolicyEngine:
 			if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 				return nil, nil, err
 			}
-			if err := s.preferPSP(ctx, q, sub, method.ID); err != nil {
+			if err := s.preferPSP(ctx, q, sub, method.ID, preferred[routeOf(sub)]); err != nil {
 				return nil, nil, err
 			}
 			if _, err := s.engineCard(ctx, d, sub, method.ID); err != nil {
@@ -334,8 +353,12 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 			continue
 		}
 		lineage, needs, err := recurringLineage(ctx, q, sub, method, verified[sub.PspID])
-		if err != nil || needs != nil {
-			return needs, nil, err
+		if err != nil {
+			return nil, nil, err
+		}
+		if needs != nil {
+			needs.move = sub.PspID != from
+			return needs, nil, nil
 		}
 		move.lineage = lineage
 		moves = append(moves, move)

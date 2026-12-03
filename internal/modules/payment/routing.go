@@ -360,22 +360,22 @@ func (s *CollectionService) DryRunRouting(ctx context.Context, priceID, productK
 	return decision, mode, nil
 }
 
-// RenewalPSPs is the merchant's routing preference for sub's renewals: the
-// PSPs of its rail that could sell its price as a subscription now, most
+// RenewalPSPs is the merchant's routing preference for renewals of price on
+// rail: the PSPs of the rail that could sell it as a subscription now, most
 // preferred first (subscriptions.PreferredPSPs).
-func (s *CollectionService) RenewalPSPs(ctx context.Context, sub *models.Subscription) ([]uuid.UUID, error) {
-	if s.priceService == nil || sub.PriceID == uuid.Nil {
+func (s *CollectionService) RenewalPSPs(ctx context.Context, price uuid.UUID, rail models.Rail) ([]uuid.UUID, error) {
+	if s.priceService == nil || price == uuid.Nil {
 		return nil, nil
 	}
-	prices, err := s.priceService.GetWithProductByIDs(ctx, []uuid.UUID{sub.PriceID})
+	prices, err := s.priceService.GetWithProductByIDs(ctx, []uuid.UUID{price})
 	if err != nil {
 		return nil, err
 	}
-	price, ok := prices[sub.PriceID]
+	sold, ok := prices[price]
 	if !ok {
 		return nil, nil
 	}
-	decision, err := s.Route(ctx, RoutingInput{Price: price, Product: price.Product, Mode: models.PurchaseSubscription})
+	decision, err := s.Route(ctx, RoutingInput{Price: sold, Product: sold.Product, Mode: models.PurchaseSubscription})
 	if errors.Is(err, ErrNoRoutableProcessor) {
 		err = nil
 	}
@@ -384,7 +384,7 @@ func (s *CollectionService) RenewalPSPs(ctx context.Context, sub *models.Subscri
 	}
 	var out []uuid.UUID
 	for _, c := range decision.Candidates {
-		if c.Skip == "" && c.PSPID != uuid.Nil && c.Rail == string(sub.Rail) {
+		if c.Skip == "" && c.PSPID != uuid.Nil && c.Rail == string(rail) {
 			out = append(out, c.PSPID)
 		}
 	}

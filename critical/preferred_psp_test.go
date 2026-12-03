@@ -32,18 +32,25 @@ func preferredWorld(t *testing.T) (*vaultCards, billing.PSPID) {
 // taking new payments.
 func backupAccount(t *testing.T, a *authorityWorld) billing.PSPID {
 	t.Helper()
-	params := nmiAccount("backup", "critical-backup")
-	params.Custodian = "owned"
-	backup, err := a.alphaRemote.CreatePSP(t.Context(), params)
+	return nmiAccountOn(t, a, "backup", "owned")
+}
+
+// nmiAccountOn declares alpha's NMI account key storing new cards in custodian
+// (its own vault when ""), taking new payments.
+func nmiAccountOn(t *testing.T, a *authorityWorld, key, custodian string) billing.PSPID {
+	t.Helper()
+	params := nmiAccount(key, "critical-"+key)
+	params.Custodian = custodian
+	psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", params)
 	require.NoError(t, err)
-	setNewPayments(t, a, backup.ID, true)
-	return backup.ID
+	setNewPayments(t, a, psp.ID, true)
+	return psp.ID
 }
 
 // routePSPs replaces alpha's routing rules.
 func routePSPs(t *testing.T, a *authorityWorld, rules ...billing.PSPRoutingRule) {
 	t.Helper()
-	_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{PSPRouting: &rules}})
+	_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{PSPRouting: &rules}})
 	require.NoError(t, err)
 }
 
@@ -56,6 +63,13 @@ func selectCard(t *testing.T, a *authorityWorld, sub billing.SubscriptionID, car
 	return a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &card})
 }
 
+// followDefault is alice putting her subscription on her default card.
+func followDefault(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) {
+	t.Helper()
+	status, raw := a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{})
+	require.Equal(t, http.StatusOK, status, string(raw))
+}
+
 // sentWith are the gateway requests of kind (sale, validate) one account's
 // security key sent.
 func sentWith(j *nmiJournal, kind, key string) []nmimock.Call {
@@ -66,7 +80,7 @@ func sentWith(j *nmiJournal, kind, key string) []nmimock.Call {
 // agreement is on.
 func renewsOn(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) (billing.PSPID, billing.PSPID) {
 	t.Helper()
-	current, err := a.alpha.GetSubscription(t.Context(), sub)
+	current, err := a.alpha.Subscriptions().Get(t.Context(), sub)
 	require.NoError(t, err)
 	var agreement uuid.UUID
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT psp_id FROM "+pgx.Identifier{a.schema, "mandates"}.Sanitize()+
@@ -77,7 +91,7 @@ func renewsOn(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) (bill
 // renewalInvoice is sub's renewal invoice of the period that began at start.
 func renewalInvoice(t *testing.T, a *authorityWorld, sub billing.SubscriptionID, start time.Time) billing.Invoice {
 	t.Helper()
-	page, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{SubscriptionID: sub, Origin: billing.InvoiceOriginSubscription})
+	page, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{SubscriptionID: sub, Origin: billing.InvoiceOriginSubscription})
 	require.NoError(t, err)
 	for _, invoice := range page.Items {
 		if invoice.Renewal != nil && invoice.Renewal.PeriodStartsAt.Equal(start) {
@@ -92,7 +106,7 @@ func renewalInvoice(t *testing.T, a *authorityWorld, sub billing.SubscriptionID,
 func renewedPast(t *testing.T, a *authorityWorld, sub billing.SubscriptionID, end time.Time) {
 	t.Helper()
 	require.Eventually(t, func() bool {
-		current, err := a.alpha.GetSubscription(t.Context(), sub)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub)
 		return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(end)
 	}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")
 }
@@ -139,7 +153,7 @@ func TestPreferredPSP(t *testing.T) {
 		require.Equal(t, &backup, paid.CollectionPSPID)
 		require.Len(t, sentWith(v.journal, "sale", backupKey), 1)
 		v.journal.money(t, 2, 4600)
-		current, err := v.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := v.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		next := *current.CurrentPeriodEndsAt
 		v.clock.Advance(next.Sub(v.clock.Now()))
@@ -203,7 +217,7 @@ func TestPreferredPSP(t *testing.T) {
 
 	t.Run("OR-J12-S99/a-psp-vault-card-and-a-provider-owned-subscription-stay-on-their-psp", func(t *testing.T) {
 		a, journal, vendor := custodyWorld(t)
-		created, err := a.alphaRemote.CreatePSP(t.Context(), nmiAccount("nmi", "critical-gateway"))
+		created, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("nmi", "critical-gateway"))
 		require.NoError(t, err)
 		nmi := created.ID
 		setNewPayments(t, a, nmi, true)
@@ -213,7 +227,7 @@ func TestPreferredPSP(t *testing.T) {
 		// card the merchant's vault holds; NMI runs a third's schedule.
 		vaulted := saveStoredCard(t, a, a.aliceToken, nmi, journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1881", Exp: "1235"}))
 		bound := v.subscribe(t, a.aliceToken, "psp-vault", 24, 10_000_000, vaulted)
-		_, err = a.alphaRemote.UpdatePSP(t.Context(), nmi, billing.UpdatePSPParams{Custodian: ptr("owned")})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", nmi, billing.UpdatePSPParams{Custodian: ptr("owned")})
 		require.NoError(t, err)
 		neutral := saveStoredCard(t, a, a.aliceToken, nmi, vendor.collect(merchantBTTenant))
 		free := v.subscribe(t, a.aliceToken, "merchant-vault", 24, 10_000_000, neutral)
@@ -231,14 +245,14 @@ func TestPreferredPSP(t *testing.T) {
 		}{{bound.ID, vaulted.ID}, {schedule.ID, *schedule.PaymentMethodID}} {
 			status, raw := selectCard(t, a, chosen.sub, chosen.card)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			current, err := a.alpha.GetSubscription(t.Context(), chosen.sub)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), chosen.sub)
 			require.NoError(t, err)
 			require.Equal(t, nmi, current.PSPID, "subscription %s stays on its PSP", chosen.sub)
 		}
 		on, agreement := renewsOn(t, a, bound.ID)
 		require.Equal(t, nmi, on)
 		require.Equal(t, nmi, agreement, "a card its PSP's vault holds keeps its agreement there")
-		current, err := a.alpha.GetSubscription(t.Context(), schedule.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), schedule.ID)
 		require.NoError(t, err)
 		require.Equal(t, "nmi_schedule", current.CollectionPolicy, "its provider still runs it")
 		require.Empty(t, sentWith(journal, "validate", backupKey), "nothing is stored on the preferred account")
@@ -276,5 +290,115 @@ func TestPreferredPSP(t *testing.T) {
 		require.Equal(t, backup, on)
 		require.Equal(t, backup, agreement)
 		require.Len(t, sentWith(v.journal, "validate", backupKey), 1)
+	})
+
+	t.Run("OR-J12-S101/a-default-card-change-moves-subscriptions-from-two-psps-to-the-preferred-one", func(t *testing.T) {
+		// Only "nmi" names the merchant's vault, so a card of it may be the
+		// default; "third" and "backup" charge its cards all the same.
+		v := newVaultCards(t, false, false)
+		third, backup := nmiAccountOn(t, v.authorityWorld, "third", ""), nmiAccountOn(t, v.authorityWorld, "backup", "")
+		card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
+		setDefaultCard(t, v.authorityWorld, v.aliceToken, card.ID)
+		first := v.subscribe(t, v.aliceToken, "first-plan", 24, 10_000_000, card)
+		second := v.subscribe(t, v.aliceToken, "second-plan", 24, 10_000_000, card)
+		require.Nil(t, first.PaymentMethodID, "it follows the default")
+		require.Nil(t, second.PaymentMethodID, "it follows the default")
+
+		// The second moves to the account the merchant then preferred.
+		routePSPs(t, v.authorityWorld, prefer("third", "nmi"))
+		followDefault(t, v.authorityWorld, second.ID)
+		on, agreement := renewsOn(t, v.authorityWorld, second.ID)
+		require.Equal(t, third, on)
+		require.Equal(t, third, agreement)
+
+		// A new default moves both, from their two accounts, to the one now
+		// preferred: one verification there stores both agreements.
+		routePSPs(t, v.authorityWorld, prefer("backup", "nmi", "third"))
+		replacement := v.saveCard(t, v.aliceToken, "4242424242424242", "visa", "4242")
+		setDefaultCard(t, v.authorityWorld, v.aliceToken, replacement.ID)
+		for _, sub := range []billing.SubscriptionID{first.ID, second.ID} {
+			on, agreement := renewsOn(t, v.authorityWorld, sub)
+			require.Equal(t, backup, on, "subscription %s", sub)
+			require.Equal(t, backup, agreement, "subscription %s", sub)
+		}
+		require.Len(t, sentWith(v.journal, "validate", backupKey), 1)
+	})
+
+	t.Run("OR-J12-S102/paying-a-renewal-invoice-with-another-card-moves-the-subscription", func(t *testing.T) {
+		v, backup := preferredWorld(t)
+		card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
+		sub := v.subscribe(t, v.aliceToken, "paid-renewal", 24, 23_000_000, card)
+		fleet := startVaultFleet(t, v)
+		v.journal.core.SetDecline("1111", "202")
+		due := *sub.CurrentPeriodEndsAt
+		v.clock.Advance(due.Sub(v.clock.Now()))
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		subscriptionState(t, v.authorityWorld, sub.ID, "past_due")
+		open := renewalInvoice(t, v.authorityWorld, sub.ID, due)
+		require.Equal(t, &v.psp, open.CollectionPSPID)
+
+		// The customer pays it with another card: the card's agreement is
+		// stored on the preferred account, which then takes the payment.
+		routePSPs(t, v.authorityWorld, prefer("backup", "nmi"))
+		replacement := v.saveCard(t, v.aliceToken, "4242424242424242", "visa", "4242")
+		status, raw := payMyRenewal(t, v.authorityWorld, open, replacement.ID, "pay-on-the-preferred-account")
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Eventually(t, func() bool {
+			return renewalInvoice(t, v.authorityWorld, sub.ID, due).Status == billing.InvoicePaid
+		}, 20*time.Second, 20*time.Millisecond, "the renewal is paid")
+		require.Equal(t, &backup, renewalInvoice(t, v.authorityWorld, sub.ID, due).CollectionPSPID)
+		require.Len(t, sentWith(v.journal, "validate", backupKey), 1)
+		require.Len(t, sentWith(v.journal, "sale", backupKey), 1)
+		on, agreement := renewsOn(t, v.authorityWorld, sub.ID)
+		require.Equal(t, backup, on)
+		require.Equal(t, backup, agreement)
+		v.journal.money(t, 2, 4600)
+	})
+
+	t.Run("OR-J12-S103/a-card-change-the-preferred-psp-refuses-stays-on-its-psp", func(t *testing.T) {
+		v, backup := preferredWorld(t)
+		card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
+		sub := v.subscribe(t, v.aliceToken, "refused-move", 24, 23_000_000, card)
+		routePSPs(t, v.authorityWorld, prefer("backup", "nmi"))
+
+		// The preferred account declines the verification: the card change
+		// still succeeds, on the account that already holds its agreement.
+		v.journal.core.DeclineValidations(1)
+		status, raw := selectCard(t, v.authorityWorld, sub.ID, card.ID)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Len(t, sentWith(v.journal, "validate", backupKey), 1, "the preferred account was asked first")
+		on, agreement := renewsOn(t, v.authorityWorld, sub.ID)
+		require.Equal(t, v.psp, on)
+		require.Equal(t, v.psp, agreement)
+
+		// Once it verifies, the next card change moves the subscription.
+		status, raw = selectCard(t, v.authorityWorld, sub.ID, card.ID)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		on, agreement = renewsOn(t, v.authorityWorld, sub.ID)
+		require.Equal(t, backup, on)
+		require.Equal(t, backup, agreement)
+	})
+
+	t.Run("OR-J12-S104/a-staff-card-selection-moves-nothing", func(t *testing.T) {
+		v, backup := preferredWorld(t)
+		card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
+		sub := v.subscribe(t, v.aliceToken, "staff-selection", 24, 23_000_000, card)
+		routePSPs(t, v.authorityWorld, prefer("backup", "nmi"))
+
+		// Staff choose the card without the customer present: no agreement
+		// is stored on the preferred account and nothing moves.
+		_, err := invoke[*billing.Subscription](t.Context(), v.alphaRemote, "SetSubscriptionPaymentMethod", sub.ID, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &card.ID})
+		require.NoError(t, err)
+		on, agreement := renewsOn(t, v.authorityWorld, sub.ID)
+		require.Equal(t, v.psp, on)
+		require.Equal(t, v.psp, agreement)
+		require.Empty(t, sentWith(v.journal, "validate", backupKey))
+
+		// The customer's own choice moves it.
+		status, raw := selectCard(t, v.authorityWorld, sub.ID, card.ID)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		on, agreement = renewsOn(t, v.authorityWorld, sub.ID)
+		require.Equal(t, backup, on)
+		require.Equal(t, backup, agreement)
 	})
 }

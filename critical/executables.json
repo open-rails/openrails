@@ -4202,6 +4202,18 @@
     "OR-J12-S100": [
       "TestPreferredPSP/OR-J12-S100/an-account-preferred-for-another-currency-takes-none-of-a-subscriptions-renewals"
     ],
+    "OR-J12-S101": [
+      "TestPreferredPSP/OR-J12-S101/a-default-card-change-moves-subscriptions-from-two-psps-to-the-preferred-one"
+    ],
+    "OR-J12-S102": [
+      "TestPreferredPSP/OR-J12-S102/paying-a-renewal-invoice-with-another-card-moves-the-subscription"
+    ],
+    "OR-J12-S103": [
+      "TestPreferredPSP/OR-J12-S103/a-card-change-the-preferred-psp-refuses-stays-on-its-psp"
+    ],
+    "OR-J12-S104": [
+      "TestPreferredPSP/OR-J12-S104/a-staff-card-selection-moves-nothing"
+    ],
     "OR-J62-S09": [
       "TestOrphans/OR-J62-S09/mapping-a-price-lands-its-orphaned-subscriptions-and-clears-its-import-records"
     ],
