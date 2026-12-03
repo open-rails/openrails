@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
 	"github.com/open-rails/openrails/internal/usageerasure"
 	"github.com/riverqueue/river"
@@ -204,6 +205,15 @@ func TestUsageRecovery(t *testing.T) {
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 700, 0, 700)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1)
+		// The posting raises it: the period's store total is below what posted.
+		behind := incidentsOf(t, w.alpha, incidents.UsageStoreBehind, customer.String()+":USD:", "")
+		require.Len(t, behind, 1)
+		require.Equal(t, string(incidents.High), behind[0].Severity)
+		lines, ok := behind[0].Evidence["lines"].([]any)
+		require.True(t, ok)
+		require.Len(t, lines, 1)
+		require.EqualValues(t, 2, lines[0].(map[string]any)["quantity"])
+		require.EqualValues(t, 3, lines[0].(map[string]any)["posted_quantity"])
 		// Once the total passes what posted, the rest is pending and posts.
 		more := usageInput(customer, "past-what-posted", 2)
 		more.OccurredAt = day.Add(2 * time.Minute)
@@ -215,6 +225,7 @@ func TestUsageRecovery(t *testing.T) {
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 2)
 		require.EqualValues(t, -100, deductions[0].Amount, "4 of the period less the 3 posted")
+		require.True(t, incidentClosed(t, w.alpha, behind[0].ID), "the store caught up")
 	})
 
 	t.Run("OR-J24-S63/an-erasure-run-again-after-stopping-part-way-clears-the-events-and-leaves-history-alone", func(t *testing.T) {

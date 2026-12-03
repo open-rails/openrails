@@ -25,7 +25,7 @@ import (
 // difference priced, per period never below zero: a volume tier's fall is
 // credited when it posts, not before. A total below what posted (a store
 // restored from an older copy) is read as what posted: nothing is credited
-// back, and the posting says so.
+// back, and the posting raises usage.store_behind_postings.
 
 // UsageReadLag is how long a read of the event store may miss an insert it
 // acknowledged (a replica catching up): a posting that found nothing to post
@@ -50,8 +50,23 @@ func usageOpenSince(now time.Time) time.Time { return now.Add(-retention.UsageTo
 type customerUsage struct {
 	total  periodTotals
 	posted periodTotals
-	// below are the lines whose store total is under what posted.
-	below []periodQuantity
+	// recorded is when each posted position was written.
+	recorded map[periodLine]time.Time
+	// behind are the posted lines the store's totals are under.
+	behind []behindLine
+}
+
+// periodLine is a line of a period.
+type periodLine struct {
+	period time.Time
+	key    lineKey
+}
+
+// behindLine is a posted line the store's total is under: what the store
+// holds, what posted and when.
+type behindLine struct {
+	stored, posted periodQuantity
+	recorded       time.Time
 }
 
 // readUsage reads customers' running totals in a currency from the event
@@ -60,7 +75,7 @@ type customerUsage struct {
 func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, now time.Time) (map[uuid.UUID]*customerUsage, error) {
 	out := make(map[uuid.UUID]*customerUsage, len(customers))
 	for _, c := range customers {
-		out[c] = &customerUsage{total: periodTotals{}, posted: periodTotals{}}
+		out[c] = &customerUsage{total: periodTotals{}, posted: periodTotals{}, recorded: map[periodLine]time.Time{}}
 	}
 	store := s.eventStore(q)
 	if len(customers) == 0 || store == nil {
@@ -76,7 +91,9 @@ func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID
 		if u == nil {
 			continue
 		}
-		u.posted.add(r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}, r.Quantity, r.Stated)
+		line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}}
+		u.posted.add(line.period, line.key, r.Quantity, r.Stated)
+		u.recorded[line] = r.UpdatedAt
 	}
 	ids := make([]billing.CustomerID, len(customers))
 	for i, c := range customers {
@@ -99,8 +116,8 @@ func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID
 	return out, nil
 }
 
-// settle reads a total below what posted as what posted, recording it, and
-// gives every posted line a total.
+// settle reads a total below what posted, none included, as what posted,
+// recording it, and gives every posted line a total.
 func (u *customerUsage) settle() {
 	for period, lines := range u.posted {
 		for k, p := range lines {
@@ -108,8 +125,11 @@ func (u *customerUsage) settle() {
 			if t != nil && t.quantity >= p.quantity && t.stated >= p.stated {
 				continue
 			}
-			if t != nil {
-				u.below = append(u.below, *t)
+			if t == nil {
+				t = &periodQuantity{period: period, key: k}
+			}
+			if t.quantity < p.quantity || t.stated < p.stated {
+				u.behind = append(u.behind, behindLine{stored: *t, posted: *p, recorded: u.recorded[periodLine{period, k}]})
 			}
 			u.total.set(period, k, p.quantity, p.stated)
 		}

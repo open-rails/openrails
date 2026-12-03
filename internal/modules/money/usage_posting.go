@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -366,9 +369,6 @@ func (s *MoneyService) post(ctx context.Context, q *gen.Queries, a *usageAccount
 		return false, err
 	}
 	u := p.usage
-	if len(u.below) > 0 {
-		s.storeBehindPostings(ctx, a, u.below)
-	}
 	// Before a cut a posting takes what occurred before it: history's quarter
 	// hours and the raw events of the last.
 	var occurred periodTotals
@@ -435,16 +435,62 @@ func (s *MoneyService) post(ctx context.Context, q *gen.Queries, a *usageAccount
 	return moved, s.recordPositions(ctx, q, a, u, taken, ends)
 }
 
-// storeBehindPostings reports a store whose totals are below what posted
-// (restored from an older copy). No evidence, no action: the posted
-// positions stand, nothing posts or is credited back until the store passes
-// them.
-func (s *MoneyService) storeBehindPostings(ctx context.Context, a *usageAccount, below []periodQuantity) {
-	// HOOK: raise the incident usage.store_behind_postings here once the
-	// incident registry has that type; until then, the log line.
-	if s.db.Log != nil {
-		s.db.Log.WarnContext(ctx, "usage posting: the event store's total is below what posted", "customer_id", a.customer, "currency", a.currency, "lines", len(below))
+// reportStore raises usage.store_behind_postings for each period whose
+// store totals are below a position written at least UsageReadLag ago (a
+// lagging replica is no evidence), and clears it for each period with
+// positions and no line below. The posted positions stand either way:
+// nothing posts or is credited back until the store passes them.
+func (s *MoneyService) reportStore(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage) error {
+	if u == nil {
+		return nil
 	}
+	behind := map[time.Time][]behindLine{}
+	unsure := map[time.Time]bool{}
+	for _, b := range u.behind {
+		if a.now.Sub(b.recorded) >= UsageReadLag {
+			behind[b.posted.period] = append(behind[b.posted.period], b)
+		} else {
+			unsure[b.posted.period] = true
+		}
+	}
+	var caughtUp []string
+	for period := range u.posted {
+		if behind[period] == nil && !unsure[period] {
+			caughtUp = append(caughtUp, storeBehindSubject(a, period))
+		}
+	}
+	if len(caughtUp) > 0 {
+		if _, err := incidents.Clear(ctx, q, a.merchant, incidents.UsageStoreBehind, caughtUp...); err != nil {
+			return err
+		}
+	}
+	periods := slices.SortedFunc(maps.Keys(behind), time.Time.Compare)
+	for _, period := range periods {
+		slices.SortFunc(behind[period], func(x, y behindLine) int { return compareLineKeys(x.posted.key, y.posted.key) })
+		lines := make([]map[string]any, 0, len(behind[period]))
+		for _, b := range behind[period] {
+			lines = append(lines, map[string]any{"meter": b.posted.key.meter, "cell": b.posted.key.cell, "quantity": b.stored.quantity, "posted_quantity": b.posted.quantity,
+				"stated_amount": strconv.FormatInt(b.stored.stated, 10), "posted_stated_amount": strconv.FormatInt(b.posted.stated, 10)})
+		}
+		customer := billing.CustomerID(a.customer).String()
+		raw, err := json.Marshal(map[string]any{"customer_id": customer, "currency": a.currency, "period_starts_at": period.Format(time.RFC3339Nano), "lines": lines})
+		if err != nil {
+			return err
+		}
+		action := fmt.Sprintf("The event store's usage total for customer %s in %s, period starting %s, is below what OpenRails already posted on %d lines: "+
+			"nothing more posts or is credited for the period until the store's total passes it. Check the store for a restore or lost ingestion.",
+			customer, a.currency, period.Format(time.RFC3339), len(lines))
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.UsageStoreBehind, Subject: storeBehindSubject(a, period),
+			Action: action, Evidence: raw}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// storeBehindSubject names a store-behind incident: <customer>:<currency>:<period>.
+func storeBehindSubject(a *usageAccount, period time.Time) string {
+	return billing.CustomerID(a.customer).String() + ":" + a.currency + ":" + period.UTC().Format(time.RFC3339Nano)
 }
 
 // usageBefore is what of the account's usage in the periods that began
@@ -500,13 +546,16 @@ func (s *MoneyService) recordPositions(ctx context.Context, q *gen.Queries, a *u
 // nothing finds nothing either: until then it stays queued, marked checked,
 // because a store read can miss an insert it acknowledged for a while, and a
 // delivery clears the mark. An account not queued is left as it is: a
-// delivery may be queueing it.
+// delivery may be queueing it. Its read reports the store (reportStore).
 func (s *MoneyService) reschedule(ctx context.Context, q *gen.Queries, a *usageAccount) error {
 	if !a.queued {
 		return nil
 	}
 	p, err := s.pending(ctx, q, a)
 	if err != nil {
+		return err
+	}
+	if err := s.reportStore(ctx, q, a, p.usage); err != nil {
 		return err
 	}
 	_, end, ok, err := s.draftPeriod(ctx, q, a, p, time.Time{})

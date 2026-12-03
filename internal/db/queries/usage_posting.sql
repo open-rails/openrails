@@ -62,8 +62,8 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListUsagePositions :many
 -- Customers' posted positions in a currency, of the pricing periods that
 -- start at or after started_from: what postings took of the event store's
--- totals.
-SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated
+-- totals, and when.
+SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated, updated_at
 FROM billing.usage_totals
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND currency = sqlc.arg(currency)::text
   AND period_starts_at >= sqlc.arg(started_from)::timestamptz

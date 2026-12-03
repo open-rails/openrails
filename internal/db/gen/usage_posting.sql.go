@@ -159,7 +159,7 @@ func (q *Queries) ListQueuedUsageAccounts(ctx context.Context, arg ListQueuedUsa
 }
 
 const listUsagePositions = `-- name: ListUsagePositions :many
-SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated
+SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated, updated_at
 FROM billing.usage_totals
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND currency = $3::text
   AND period_starts_at >= $4::timestamptz
@@ -181,11 +181,12 @@ type ListUsagePositionsRow struct {
 	PriceID        uuid.UUID
 	Quantity       int64
 	Stated         int64
+	UpdatedAt      time.Time
 }
 
 // Customers' posted positions in a currency, of the pricing periods that
 // start at or after started_from: what postings took of the event store's
-// totals.
+// totals, and when.
 func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositionsParams) ([]ListUsagePositionsRow, error) {
 	rows, err := q.db.Query(ctx, listUsagePositions,
 		arg.MerchantID,
@@ -208,6 +209,7 @@ func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositions
 			&i.PriceID,
 			&i.Quantity,
 			&i.Stated,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
