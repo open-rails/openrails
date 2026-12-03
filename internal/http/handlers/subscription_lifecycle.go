@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
@@ -301,28 +302,36 @@ func solanaResumeRefusal(ctx context.Context, r *httprequest.Request, sub *model
 // to active is the guard that counts: the intent executor re-reads it and
 // supersedes the delete on its own if the supersede here missed.
 func resumeNMI(ctx context.Context, r *httprequest.Request, sub *models.Subscription) error {
-	if n, err := intents.NewStore(r.State.DB).SupersedeBySubject(ctx, intents.TypeNMIDeleteSubscription, sub.ID,
-		"cancellation undone (resume) for customer "+sub.CustomerID.String()); err != nil {
-		r.Log.WarnContext(ctx, "failed to supersede the scheduled NMI delete; the executor's relevance check remains the guard", logx.Err(err), "subscription_id", sub.ID)
-	} else if n > 0 {
-		r.Log.InfoContext(ctx, "superseded the deferred NMI delete on resume", "subscription_id", sub.ID, "superseded", n)
-	}
-	reactivated, err := r.State.SubscriptionLifecycleService.ReactivateMembership(ctx, &subscriptions.ReactivateMembershipParams{
+	_, err := r.State.SubscriptionLifecycleService.ReactivateMembership(ctx, &subscriptions.ReactivateMembershipParams{
 		Rail:                sub.Rail,
 		RailSubscriptionID:  sub.RailSubscriptionID,
 		CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt,
 		// A canceled subscription is terminal to the lifecycle guard; the
-		// Resumable predicate checked above is the gate.
+		// Resumable predicate, read again under the lock, is the gate.
 		AllowTerminalReactivation: true,
+		// Under the lock the deferred delete's last check takes: one that may
+		// have reached NMI refuses the resume; one that has not is superseded
+		// and the marker cleared with the reactivation.
+		Guard: func(ctx context.Context, d *db.DB, locked *models.Subscription) error {
+			if !subscriptions.Resumable(locked, r.Clock.Now().UTC()) {
+				return subscriptions.ErrNotResumable
+			}
+			underway, err := d.Gen(ctx).SubscriptionNMIDeleteUnderway(ctx, gen.SubscriptionNMIDeleteUnderwayParams{MerchantID: locked.MerchantID, SubscriptionID: locked.ID, RailSubscriptionID: locked.RailSubscriptionID})
+			if err != nil {
+				return err
+			}
+			if underway {
+				return subscriptions.ErrNotResumable
+			}
+			if _, err := intents.NewStore(d).SupersedeBySubject(ctx, intents.TypeNMIDeleteSubscription, locked.ID, "cancellation undone (resume) for customer "+locked.CustomerID.String()); err != nil {
+				return fmt.Errorf("supersede the deferred NMI delete: %w", err)
+			}
+			locked.DeletionScheduledAt = nil
+			return nil
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("reactivate NMI subscription: %w", err)
-	}
-	if reactivated != nil && reactivated.DeletionScheduledAt != nil {
-		reactivated.DeletionScheduledAt = nil
-		if err := r.State.SubscriptionService.Update(ctx, reactivated); err != nil {
-			return fmt.Errorf("clear deferred delete schedule: %w", err)
-		}
 	}
 	return nil
 }

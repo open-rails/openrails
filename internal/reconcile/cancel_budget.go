@@ -1,8 +1,16 @@
 package reconcile
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 // Pass-level brakes on convergence-driven cancellation. Each bounds the local
@@ -38,7 +46,8 @@ const (
 )
 
 // CancelBudget bounds how many local subscription cancellations one
-// convergence pass may apply for one merchant. It is all-or-nothing by design:
+// convergence pass may apply for one merchant, and (AdmitCancels) all of them
+// in an hour. It is all-or-nothing by design:
 // when a pass plans more cancellations than the budget allows, NONE of them are
 // applied. A pass that wants to cancel 850 customers is not a pass that should
 // cancel the first 25 of them.
@@ -98,6 +107,46 @@ func (b CancelBudget) Exceeded(planned, localLive int) (bool, string) {
 	return true, fmt.Sprintf(
 		"cancellation cap: this pass planned %d cancellations against %d locally-live subscriptions, over the %d-row limit (at most %d rows or %.0f%% of the book, whichever is smaller). NONE were applied and the merchant's pass halted — converging %d cancellations at once is a broken roster, not %d customers all leaving. Review the findings, then re-run once the provider data is trusted",
 		planned, localLive, limit, b.maxAbs(), b.fraction()*100, planned, planned)
+}
+
+// CancelWindow is the hour a merchant's convergence cancellations are counted
+// in, whichever pass, read batch or replica applies them, on the database's
+// clock.
+const CancelWindow = time.Hour
+
+// AdmitCancels admits planned cancellations against the merchant's hour, under
+// its row lock: they and what its passes admitted this hour must stay within
+// the cap of its book as the hour began (its live book now plus those
+// admitted). Admitted, they count; refused, none applies and reason says why.
+func AdmitCancels(ctx context.Context, database *db.DB, merchantID uuid.UUID, planned int) (admitted bool, reason string, err error) {
+	if planned <= 0 {
+		return true, "", nil
+	}
+	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := database.NewWithPgxTx(tx).Gen(ctx)
+		window := CancelWindow.Seconds()
+		before, err := q.LockCancelWindow(ctx, gen.LockCancelWindowParams{MerchantID: merchantID, WindowSeconds: window})
+		if err != nil {
+			return fmt.Errorf("lock the merchant's cancellation hour: %w", err)
+		}
+		live, err := q.CountMerchantLiveLinkedSubscriptions(ctx, merchantID)
+		if err != nil {
+			return fmt.Errorf("count the merchant's live book: %w", err)
+		}
+		book := int(live) + int(before)
+		limit := (CancelBudget{}).Limit(book)
+		if int(before)+planned > limit {
+			reason = fmt.Sprintf("cancellation cap: this merchant's convergence applied %d cancellations in the last hour, and %d more would pass the %d-row limit of its %d-subscription book. NONE of these were applied: cancellations converging this fast are a broken roster, not customers leaving. Review the findings; they are read again once the hour has passed",
+				before, planned, limit, book)
+			return nil
+		}
+		if _, err := q.AdmitCancelWindow(ctx, gen.AdmitCancelWindowParams{MerchantID: merchantID, WindowSeconds: window, Admitted: before + int32(planned)}); err != nil {
+			return fmt.Errorf("count the merchant's admitted cancellations: %w", err)
+		}
+		admitted = true
+		return nil
+	})
+	return admitted, reason, err
 }
 
 func (b CancelBudget) maxAbs() int {

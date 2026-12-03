@@ -91,6 +91,8 @@ CREATE TABLE billing.merchants (
     destructive_armed boolean NOT NULL DEFAULT false,
     first_pull_completed_at timestamptz,
     manifest_bound_at timestamptz,
+    cancel_window_started_at timestamptz,
+    cancels_in_window integer NOT NULL DEFAULT 0 CHECK (cancels_in_window >= 0),
     PRIMARY KEY (id),
     CONSTRAINT merchants_tenant_group_check CHECK (tenant_id IS NULL OR (permission_group_id IS NOT NULL AND permission_group_id = id::text)),
     CONSTRAINT merchants_permission_group_deleted_check CHECK (permission_group_deleted_at IS NULL OR (deleted_at IS NOT NULL AND permission_group_id IS NOT NULL))
@@ -108,6 +110,8 @@ COMMENT ON COLUMN billing.merchants.writes IS 'Provider writes: limited holds wh
 COMMENT ON COLUMN billing.merchants.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
 COMMENT ON COLUMN billing.merchants.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
 COMMENT ON COLUMN billing.merchants.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
+COMMENT ON COLUMN billing.merchants.cancel_window_started_at IS 'When the hour began that the merchant''s convergence cancellations are counted in; NULL before its first.';
+COMMENT ON COLUMN billing.merchants.cancels_in_window IS 'The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant''s book applies none.';
 
 CREATE UNIQUE INDEX merchants_permission_group_id_key ON billing.merchants (permission_group_id)
     WHERE permission_group_id IS NOT NULL;
@@ -2311,6 +2315,7 @@ CREATE TABLE billing.provider_intents (
     transaction_id text CHECK (transaction_id <> ''),
     rail_state jsonb,
     bound_at timestamptz,
+    claim_token integer NOT NULL DEFAULT 0,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT provider_intents_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT provider_intents_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
@@ -2346,6 +2351,7 @@ COMMENT ON TABLE billing.provider_intents IS 'Operations OpenRails asks a PSP or
 COMMENT ON COLUMN billing.provider_intents.intent_type IS 'Registry key of the type''s executor, verifier, relevance and backoff.';
 COMMENT ON COLUMN billing.provider_intents.idempotency_key IS 'The logical intent: a re-enqueue refreshes a pending one, revives a superseded or expired one, and leaves any other.';
 COMMENT ON COLUMN billing.provider_intents.lease_expires_at IS 'An in_flight intent, claimed in a commit before its provider call, becomes unknown_needs_verify past its lease; a provider read settles it before any retry.';
+COMMENT ON COLUMN billing.provider_intents.claim_token IS 'The fencing token of the claim that holds it: every claim, and every recovery of a lapsed one, increments it, and an outcome is written only by the claim whose token it still carries.';
 COMMENT ON COLUMN billing.provider_intents.executed_at IS 'When OpenRails recorded the provider''s confirmation that the write took effect.';
 COMMENT ON COLUMN billing.provider_intents.origin IS 'user and admin intents run under limited writes; system intents need full.';
 COMMENT ON COLUMN billing.provider_intents.actor IS 'The invoker of a user or admin intent; keys the per-invoker destructive rate ceiling.';
@@ -2391,6 +2397,10 @@ CREATE UNIQUE INDEX provider_intents_obligation_unreleased_key ON billing.provid
     WHERE intent_type IN ('subscription_collection', 'manual_rebill') AND status NOT IN ('failed_terminal', 'superseded', 'expired');
 CREATE UNIQUE INDEX provider_intents_open_subscription_collection_key ON billing.provider_intents (merchant_id, subscription_id)
     WHERE intent_type = 'subscription_collection' AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
+-- One open card swap per NMI subscription: a second while one is unresolved
+-- would race it at NMI and leave the local card apart from the billed one.
+CREATE UNIQUE INDEX provider_intents_open_payment_source_update_key ON billing.provider_intents (merchant_id, subscription_id)
+    WHERE intent_type = 'nmi_payment_source_update' AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 -- One live collection per invoice and per checkout session: the lock that
 -- serializes paying it.
 CREATE UNIQUE INDEX provider_intents_invoice_live_key ON billing.provider_intents (merchant_id, invoice_id)

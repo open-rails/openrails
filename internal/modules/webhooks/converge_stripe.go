@@ -135,10 +135,12 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 // from the FETCHED record (metadata stamped by purchase, latest invoice). A
 // live subscription it cannot land is kept as an orphan of its cause: price
 // first (one mapping places many), then the customer, never guessed and never
-// by email.
+// by email. One canceled after its first invoice was paid lands too when it
+// can, its bills recorded, then ends as Stripe says; one that cannot is
+// forgotten, as an ended subscription raises nothing.
 func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, railSubID string, rec subscriptions.StripeLivenessRecord, reader *subscriptions.HTTPStripeLivenessProber, now time.Time) (uuid.UUID, error) {
 	status := strings.ToLower(strings.TrimSpace(rec.Status))
-	if !rec.LatestInvoicePaid || (status != "active" && status != "trialing") {
+	if !rec.LatestInvoicePaid || (status != "active" && status != "trialing" && status != "canceled") {
 		// Nothing settled yet (incomplete signup, unpaid first invoice) — the
 		// row stays uncreated; the next event/pull re-wakes us.
 		s.Log.InfoContext(ctx, "stripe converge: fetched subscription has no settled paid invoice; not creating membership", "rail_subscription_id", railSubID, "status", rec.Status, "invoice_paid", rec.LatestInvoicePaid)
@@ -157,6 +159,10 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	priceID, _, unmapped, err := s.resolveFetchedPrice(ctx, rec)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("stripe converge: %s: %w", railSubID, err)
+	}
+	ended := status == "canceled"
+	if unmapped && ended {
+		return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
 	}
 	if unmapped {
 		// The subscription's item states its price: its record keeps it.
@@ -177,6 +183,8 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		}
 	}
 	switch {
+	case userID == "" && ended:
+		return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
 	case userID == "" && rec.CustomerID == "":
 		return uuid.Nil, u.unattributed(ctx, s.DB, "customer_missing")
 	case userID == "":
@@ -235,6 +243,16 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	s.Log.InfoContext(ctx, "stripe converge: membership created from fetched record", "rail_subscription_id", railSubID, "subscription_id", sub.ID, "user_id", userID)
 	if price := firstDeferred(deferred); price != "" {
 		return sub.CustomerID, s.keepDeferred(ctx, sub, rec, price, deferred[price], now)
+	}
+	if ended {
+		landed, err := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
+		if err != nil {
+			return sub.CustomerID, fmt.Errorf("stripe converge: reload %s: %w", railSubID, err)
+		}
+		snap := reconcile.StripeSnapshotFromLiveness(railSubID, rec, now)
+		if _, err := reconcile.ConvergeSubscriptionFromSnapshot(ctx, s.Log, s.DB, s.SubscriptionLifecycleService, landed, snap, now, 0); err != nil {
+			return sub.CustomerID, fmt.Errorf("stripe converge: %w", err)
+		}
 	}
 
 	return sub.CustomerID, nil

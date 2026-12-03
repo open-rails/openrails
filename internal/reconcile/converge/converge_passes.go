@@ -3,6 +3,7 @@ package converge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -105,7 +106,9 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			SubjectKey: "subscription:" + s.ID.String(),
 			Provider:   "self",
 			Evidence:   map[string]any{"subscription_id": billing.SubscriptionID(s.ID).String(), "customer_id": s.CustomerID.String(), "status": string(s.Status), "cause": "subscription_without_grant"},
-			Repair:     func(ctx context.Context) error { return p.lockedDeriveSubscription(ctx, scope, s) },
+			Repair: func(ctx context.Context) error {
+				return p.lockedDeriveSubscription(ctx, scope, s.CustomerID, s.ID, false)
+			},
 		})
 	}
 
@@ -162,7 +165,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 				"direction": "grant", "product_id": billing.ProductID(s.ProductID).String(),
 			},
 			Repair: func(ctx context.Context) error {
-				return p.lockedDeriveSubscription(ctx, scope, gen.ListUngrantedSubscriptionsRow(s))
+				return p.lockedDeriveSubscription(ctx, scope, s.CustomerID, s.ID, true)
 			},
 		})
 	}
@@ -216,15 +219,49 @@ func latestTime(a, b *time.Time) *time.Time {
 	return b
 }
 
-// Subscription repair shares the customer's lock with refund revocation.
-func (p *derivePass) lockedDeriveSubscription(ctx context.Context, scope Scope, sub gen.ListUngrantedSubscriptionsRow) error {
+// lockedDeriveSubscription grants from the subscription as it stands under
+// the customer's lock (shared with refund revocation) and its own row lock
+// (shared with cancellation), detected again: a revoke or chargeback that
+// committed after the scan is what it grants from. projected re-detects a
+// granted subscription missing its current period.
+func (p *derivePass) lockedDeriveSubscription(ctx context.Context, scope Scope, customer, id uuid.UUID, projected bool) error {
 	ctx = merchant.WithID(ctx, scope.Merchant)
 	return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		access := entitlements.NewAccess(gen.New(tx), scope.Merchant.UUID(), p.e.Now)
-		if err := access.LockCustomer(ctx, sub.CustomerID); err != nil {
+		q := gen.New(tx)
+		mid := scope.Merchant.UUID()
+		access := entitlements.NewAccess(q, mid, p.e.Now)
+		if err := access.LockCustomer(ctx, customer); err != nil {
 			return err
 		}
-		return access.DeriveSubscriptionGrant(ctx, sub)
+		if _, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid, ID: id}); errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		var fresh []gen.ListUngrantedSubscriptionsRow
+		if projected {
+			rows, err := q.ListActiveSubsMissingAccessProjection(ctx, gen.ListActiveSubsMissingAccessProjectionParams{
+				MerchantID: mid, CustomerID: &customer, SubscriptionID: &id, Now: p.e.Now(), RowLimit: 1,
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				fresh = append(fresh, gen.ListUngrantedSubscriptionsRow(r))
+			}
+		} else {
+			rows, err := q.ListUngrantedSubscriptions(ctx, gen.ListUngrantedSubscriptionsParams{
+				MerchantID: mid, CustomerID: &customer, SubscriptionID: &id, ScanSince: p.e.Now().Add(-deriveBackfillWindow), HeldAt: p.e.Now(), RowLimit: 1,
+			})
+			if err != nil {
+				return err
+			}
+			fresh = rows
+		}
+		if len(fresh) == 0 {
+			return nil
+		}
+		return access.DeriveSubscriptionGrant(ctx, fresh[0])
 	})
 }
 

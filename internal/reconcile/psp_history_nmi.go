@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -147,6 +149,10 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		}
 		byID[id] = &nmiCharge{raw: t, txns: txns}
 	}
+	if err := deferOperationCharges(ctx, q, merchantID, byID); err != nil {
+		return err
+	}
+	order = slices.DeleteFunc(order, func(id string) bool { return byID[id] == nil })
 	// The history skips what is recorded; the daily read places it again, as
 	// a void or refund changes a recorded transaction (recording is
 	// idempotent).
@@ -252,6 +258,44 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return mrrhistory.Restate(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
 	})
+}
+
+// deferOperationCharges drops from byID each charge whose order id names an
+// unresolved operation of the merchant (ListUnresolvedOperationOrders): that
+// operation's completion books it, and a read booking it first as another
+// payment would leave the completion colliding with it.
+func deferOperationCharges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, byID map[string]*nmiCharge) error {
+	refs := map[uuid.UUID][]string{}
+	for id, c := range byID {
+		if ref, ok := operationOrderRef(c.raw.OrderID); ok {
+			refs[ref] = append(refs[ref], id)
+		}
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	live, err := q.ListUnresolvedOperationOrders(ctx, gen.ListUnresolvedOperationOrdersParams{MerchantID: merchantID, Refs: slices.Collect(maps.Keys(refs))})
+	if err != nil {
+		return fmt.Errorf("read the operations NMI orders name: %w", err)
+	}
+	for _, ref := range live {
+		for _, id := range refs[ref] {
+			delete(byID, id)
+		}
+	}
+	return nil
+}
+
+// operationOrderRef is the operation reference an NMI order id carries: an
+// operation's id, an enrollment's ("upgs-" id), a test run's (id_e2e_…) or a
+// renewal's obligation reference.
+func operationOrderRef(order string) (uuid.UUID, bool) {
+	order = strings.TrimPrefix(strings.TrimSpace(order), "upgs-")
+	if len(order) < 36 {
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(order[:36])
+	return id, err == nil
 }
 
 // placeNMICharges identifies a charge by its stated schedule, the sole

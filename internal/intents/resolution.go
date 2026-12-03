@@ -157,7 +157,7 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 	if rerr != nil {
 		releaseCtx, cancel := LedgerWriteContext(ctx)
 		defer cancel()
-		if _, err := r.Store.ReleaseUnknownClaim(releaseCtx, claimed.ID); err != nil {
+		if _, err := r.Store.ReleaseUnknownClaim(releaseCtx, claimed); err != nil {
 			logEntry.ErrorContext(ctx, "operator resolution: lease release failed; lease expiry will re-surface the operation", logx.Err(err))
 		}
 		return claimed, rerr
@@ -191,7 +191,7 @@ func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderInten
 	outcome, rerr := resolver.ResolveUnsent(ctx, claimed, resolution)
 	stopBeat()
 	if rerr != nil {
-		if err := r.Store.Park(ctx, claimed.ID, now.Add(ParkRetryInterval), "operator resolution rejected: "+rerr.Error()); err != nil {
+		if err := r.Store.Park(ctx, claimed, now.Add(ParkRetryInterval), "operator resolution rejected: "+rerr.Error()); err != nil {
 			logEntry.ErrorContext(ctx, "operator resolution: park failed; lease expiry will re-surface the operation", logx.Err(err))
 		}
 		return claimed, rerr

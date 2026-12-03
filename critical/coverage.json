@@ -6911,6 +6911,101 @@
       "id": "OR-J38-S140",
       "journey": "J38",
       "name": "CCBill's retry moves a member's billing date two days on: its rebill, a 30-day cycle from its renewal date, renews the cycle it was due for on its price, re-anchors the accepted terms from CCBill's next date (the earlier anchor a terms change), pays through that next date and raises no off-cadence finding"
+    },
+    {
+      "id": "OR-J29-S201",
+      "journey": "J29",
+      "name": "A claim that lapsed and commits late writes no outcome over the live claim: every transition is fenced by the claim token, its answers are kept beside the row, and a late success on an operation that finished otherwise raises life.operation.fenced_outcome"
+    },
+    {
+      "id": "OR-J20-S201",
+      "journey": "J20",
+      "name": "A Stripe refund resent while its first request still holds the key is answered 409 idempotency_key_in_use: the refund stays unknown with its amount held, settles once from Stripe, and a re-issue finds nothing left to refund"
+    },
+    {
+      "id": "OR-J20-S202",
+      "journey": "J20",
+      "name": "A chargeback of a charge with a held, unsent refund books and releases that refund, which is superseded and never sent"
+    },
+    {
+      "id": "OR-J29-S202",
+      "journey": "J29",
+      "name": "A lapsed in_flight claim is never claimed again straight into execution by a wake, an explicit retry or its producer: it is recovered to unknown_needs_verify and read back first"
+    },
+    {
+      "id": "OR-J15-S201",
+      "journey": "J15",
+      "name": "An NMI daily read that meets a saved-card sale whose completion is still running leaves it to that operation: the sale is booked once, on the checkout's invoice, and the operation succeeds"
+    },
+    {
+      "id": "OR-J18-S201",
+      "journey": "J18",
+      "name": "NMI schedule writers run one at a time: a price migration push waits while an upgrade whose proration is paid still moves the schedule, the upgrade applies and the push no longer does, and an upgrade is refused before any charge while a push holds the schedule"
+    },
+    {
+      "id": "OR-J17-S201",
+      "journey": "J17",
+      "name": "A resume while the deferred NMI delete is held at NMI is refused, so the subscription ends canceled with its schedule deleted, never active with no schedule billing it"
+    },
+    {
+      "id": "OR-J29-S301",
+      "journey": "J29",
+      "name": "A convergence grant stopped before its repair while another replica revokes the membership grants from the revoked period: no live window remains"
+    },
+    {
+      "id": "OR-J15-S301",
+      "journey": "J15",
+      "name": "A PSP read run that cannot tell whether another run reads the PSP (its queue check fails) waits: it reads nothing and the queued read stays for the run that can tell"
+    },
+    {
+      "id": "OR-J25-S301",
+      "journey": "J25",
+      "name": "A running charge another replica, its clock ahead, posted through its own now stops when its host names no instant: at that posting, accruing nothing more"
+    },
+    {
+      "id": "OR-J22-S301",
+      "journey": "J22",
+      "name": "A spend replayed at its key after the lot it drew emptied is that spend: it draws no other lot, and the balance moves once"
+    },
+    {
+      "id": "OR-J15-S302",
+      "journey": "J15",
+      "name": "A Stripe subscription paid and canceled before its first converge lands with its paid charge recorded once, then ends as Stripe ended it"
+    },
+    {
+      "id": "OR-J46-S301",
+      "journey": "J46",
+      "name": "A Stripe RDR case and its refund noticed on two replicas at once book one return of the money, the case taking Stripe's refund; a provider read listing that refund then books nothing and is not refused"
+    },
+    {
+      "id": "OR-J34-S301",
+      "journey": "J34",
+      "name": "Read batches on two replicas within one hour, each within one pass's cancellation cap, share the merchant's hourly cap: the second is held with pull.cancellation.capped and the next hour admits it"
+    },
+    {
+      "id": "OR-J12-S201",
+      "journey": "J12",
+      "name": "An account update held by readonly writes past the vault's 24-hour idempotency window ends unsent when writes return: the vault never hears its key again"
+    },
+    {
+      "id": "OR-J12-S202",
+      "journey": "J12",
+      "name": "A second card change of an NMI subscription while the first is held at NMI is refused resource_conflict: one schedule update reaches NMI, and NMI and the subscription agree on the first change's card"
+    },
+    {
+      "id": "OR-J16-S201",
+      "journey": "J16",
+      "name": "A new card put on a subscription while NMI holds its schedule's pause queues a resume that waits for the pause to land, then resumes the schedule: NMI ends unpaused"
+    },
+    {
+      "id": "OR-J14-S201",
+      "journey": "J14",
+      "name": "A renewal collection's proof that its submission never left seals only while the claim that made it holds: a stalled executor's proof, offered after its claim was recovered, is refused and closes nothing"
+    },
+    {
+      "id": "OR-J16-S202",
+      "journey": "J16",
+      "name": "Two runs of a merchant's due work started at once on two workers run one after the other, so the day's budget of resumed attempts admits one attempt across both"
     }
   ]
 }

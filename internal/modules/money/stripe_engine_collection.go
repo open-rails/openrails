@@ -85,6 +85,9 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	if !history.StripeReplaySafe(h.now()) {
 		return h.unresolved(ctx, current, p, "Stripe idempotency retention window elapsed; provider receipt required")
 	}
+	if hitErr := h.hit(ctx, in, failpoint.BeforeProvider); hitErr != nil {
+		return intents.Ambiguous(hitErr.Error())
+	}
 	result, err := service.CreateEnginePayment(ctx, params)
 	if hitErr := h.hit(ctx, in, failpoint.AfterProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())

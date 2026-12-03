@@ -452,13 +452,14 @@ SELECT s.id, s.customer_id, s.product_id, s.status,
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
+  AND ($3::uuid IS NULL OR s.id = $3::uuid)
   AND s.deleted_at IS NULL
   AND s.status = 'active'
-  AND (s.provider_access_default_snapshot AND s.current_period_ends_at > $3::timestamptz
+  AND (s.provider_access_default_snapshot AND s.current_period_ends_at > $4::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
        COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
-                s.started_at + s.access_duration_hours_snapshot * interval '1 hour') > $3::timestamptz))
-  AND COALESCE(s.current_period_starts_at, s.started_at) <= $3::timestamptz
+                s.started_at + s.access_duration_hours_snapshot * interval '1 hour') > $4::timestamptz))
+  AND COALESCE(s.current_period_starts_at, s.started_at) <= $4::timestamptz
   AND EXISTS (
       SELECT 1 FROM billing.product_access g
       WHERE g.merchant_id = s.merchant_id
@@ -475,17 +476,18 @@ WHERE s.merchant_id = $1::uuid
              pa.starts_at < COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
                                      s.started_at + s.access_duration_hours_snapshot * interval '1 hour')))
         AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.current_period_starts_at,
-             CASE WHEN s.current_period_ends_at IS NOT NULL THEN $3::timestamptz END, s.started_at))
+             CASE WHEN s.current_period_ends_at IS NOT NULL THEN $4::timestamptz END, s.started_at))
   )
 ORDER BY s.current_period_ends_at, s.id
-LIMIT $4::int
+LIMIT $5::int
 `
 
 type ListActiveSubsMissingAccessProjectionParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	Now        time.Time
-	RowLimit   int32
+	MerchantID     uuid.UUID
+	CustomerID     *uuid.UUID
+	SubscriptionID *uuid.UUID
+	Now            time.Time
+	RowLimit       int32
 }
 
 type ListActiveSubsMissingAccessProjectionRow struct {
@@ -511,6 +513,7 @@ func (q *Queries) ListActiveSubsMissingAccessProjection(ctx context.Context, arg
 	rows, err := q.db.Query(ctx, listActiveSubsMissingAccessProjection,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.SubscriptionID,
 		arg.Now,
 		arg.RowLimit,
 	)

@@ -78,13 +78,15 @@ Basis Theory's Account Updater is asked about due cards only: triggers mark
 an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 `account_updater` operation whose id is the vendor's idempotency key.
 
-The operation's key is the card, its handle, its last check and the day, so a retried job or a decline beside a renewal check shares one request. Every check moves `account_updater_checked_at` forward, even on a clock that has not moved, so a check after another is a new request (OR-J39-S49).
+The operation's key is the card, its handle, its last check and the day, so a retried job or a decline beside a renewal check shares one request. The vault holds that key 24 hours, so an attempt that would be sent past the window (a hold keeps its attempt, which expiry spares) ends unsent instead: the same key then would be a new billed request (OR-J12-S201). Every check moves `account_updater_checked_at` forward, even on a clock that has not moved, so a check after another is a new request (OR-J39-S49).
 
 A declined card's refresh that finds no new card asks for one on the subscriptions in dunning on it, within their case (`AskForDeclinedCard`); one the card still pays is asked when its own renewal declines, so each customer hears once a case. A decline that lands while a refresh of its card runs queues its own refresh after it.
 
 A card that still expires before its subscription's renewal a week before it (`subscriptions.CardExpiringNotice`), after the updaters had their turn (the vault's ahead of the renewal, NMI's and Stripe's on their own schedules), asks its member for another: the same scan finds active subscriptions renewing within the week on such cards (`ListExpiringCardRenewals`) and queues `payment_method_update_required` with reason `card_expiring` (`AskForExpiringCard`), once per paid period like every ask for a card. Expiry is what the card's provider or vault last reported.
 
 A card's `default_eligible` and `SetDefaultPaymentMethod` apply one rule: the card can be charged now (active and not parked), its rail charges saved cards, one PSP routes it, and an active agreement on that PSP carries the references a default cites.
+
+An NMI subscription has one card change (`nmi_payment_source_update`) unresolved at a time (`provider_intents_open_payment_source_update_key`): another, from either route, is refused `resource_conflict` until it resolves, so two never race at NMI and leave the subscription's card apart from the vault NMI bills (OR-J12-S202).
 
 When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new default stands, but the subscription keeps its previous card as its own, protecting it from removal. The request answers 502 `payment_method_update_failed` so the customer knows the subscription did not move.
 

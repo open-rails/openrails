@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -125,6 +126,9 @@ type ReactivateMembershipParams struct {
 	RailSubscriptionID        string
 	CurrentPeriodEndsAt       *time.Time
 	AllowTerminalReactivation bool
+	// Guard runs in the reactivation's transaction on the locked row before
+	// it changes; an error refuses the reactivation.
+	Guard func(ctx context.Context, d *db.DB, locked *models.Subscription) error
 }
 
 type ResumeMembershipParams struct {

@@ -243,6 +243,10 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 	if err := b.LockCustomer(ctx, customer); err != nil {
 		return false, err
 	}
+	// A spend committed at this key replays, whatever lots it drew.
+	if prior, err := b.atKey(ctx, customer, currency, Spend, coord); err != nil || len(prior) > 0 {
+		return false, err
+	}
 	lots, err := b.q.LockSpendableCreditLots(ctx, gen.LockSpendableCreditLotsParams{
 		MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: b.now(), LiveAt: b.liveAt,
 	})
@@ -379,6 +383,10 @@ func (b *Book) AdjustDown(ctx context.Context, customer uuid.UUID, currency stri
 	if _, err := b.SettleRunningCharges(ctx, customer, currency, now); err != nil {
 		return nil, err
 	}
+	// A withdrawal committed at this key replays, whatever lots it drew.
+	if prior, err := b.atKey(ctx, customer, currency, Refund, coord); err != nil || len(prior) > 0 {
+		return prior, err
+	}
 	live, err := b.q.LockSpendableCreditLots(ctx, gen.LockSpendableCreditLotsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: now})
 	if err != nil || len(live) == 0 {
 		return nil, err
@@ -406,4 +414,14 @@ func (b *Book) AdjustDown(ctx context.Context, customer uuid.UUID, currency stri
 		}
 	}
 	return out, nil
+}
+
+// atKey lists the customer's movements of typ at coord, one per lot drawn.
+func (b *Book) atKey(ctx context.Context, customer uuid.UUID, currency string, typ Type, coord Coord) ([]gen.BillingBalanceTransaction, error) {
+	rows, err := b.q.ListBalanceTransactionsAtKey(ctx, gen.ListBalanceTransactionsAtKeyParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency,
+		Type: string(typ), Operation: string(coord.Operation), Source: coord.Source, SourceID: coord.SourceID})
+	if err != nil {
+		return nil, fmt.Errorf("balance: read movements at %s/%s/%s: %w", coord.Operation, coord.Source, coord.SourceID, err)
+	}
+	return rows, nil
 }

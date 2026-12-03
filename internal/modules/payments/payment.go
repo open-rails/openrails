@@ -177,6 +177,13 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 		if _, err := transactionDB.Gen(ctx).LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
 			return err
 		}
+		if reversalKind == ReversalChargeback {
+			// A refund that has not left yet never will: the chargeback
+			// returns the money.
+			if _, err := transactionDB.Gen(ctx).ReleaseUnsentRefundReservations(ctx, gen.ReleaseUnsentRefundReservationsParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
+				return fmt.Errorf("release unsent refunds of a charged-back payment: %w", err)
+			}
+		}
 		scoped := NewPaymentService(transactionDB, s.clock)
 		var created bool
 		refund, created, err = scoped.refundLocked(ctx, originalPaymentID, refundTransactionID, amount, reversalKind, reason, occurredAt, metadata)

@@ -730,7 +730,10 @@ func (w *DunningWorker) processSubscription(
 // lasts (merchant setting resumed_attempts_per_day; the day is UTC). A charge
 // the budget cannot take moves to the next budget day: the case's window
 // runs from its attempt, so the budget delays it but never shortens it. Any
-// other step (an end, a stale park) is taken whatever the budget.
+// other step (an end, a stale park) is taken whatever the budget. The count
+// is read and spent by one run at a time: resumedPass runs only in the
+// merchant's due run (DueMerchant), which runs one at a time per merchant
+// across every replica (MerchantDueWorker).
 func (w *DunningWorker) resumedPass(ctx context.Context, lifecycle *subscriptions.SubscriptionLifecycleService, materialize bool, now time.Time) error {
 	rows, err := subscriptions.NewSubscriptionRepo(w.DB).ListDueResumedSubscriptions(ctx, now)
 	if err != nil || len(rows) == 0 {

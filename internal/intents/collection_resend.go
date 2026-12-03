@@ -114,7 +114,7 @@ func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingProvi
 
 // BeginLostSubmissionResend is the fence for one armed resend. Only its
 // writer may send; a crash after it counts toward the cap. The proof it mints
-// stays bound to the operation's original fence.
+// stays bound to the operation's original fence and to this claim.
 func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingProviderIntent, attempt int, now time.Time) (CollectionNonexecutionProof, bool, error) {
 	if in.Rail != "stripe" || in.IntentType != subscriptions.TypeSubscriptionCollection {
 		return CollectionNonexecutionProof{}, false, errors.New("only Stripe engine collections resend lost submissions")
@@ -130,7 +130,7 @@ func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingPro
 	if err != nil || !first {
 		return CollectionNonexecutionProof{}, false, err
 	}
-	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(in, "submitted_at")}, true, nil
+	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(in, "submitted_at"), claim: in.ClaimToken}, true, nil
 }
 
 // ReadNMIOrderAttempts reads this attempt's transactions under the

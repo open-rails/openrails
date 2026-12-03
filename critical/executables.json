@@ -4428,6 +4428,63 @@
     ],
     "OR-J38-S140": [
       "TestCCBillIdentity/OR-J38-S140/a-rebill-on-a-moved-billing-date-re-anchors-its-terms-from-ccbills-next-date"
+    ],
+    "OR-J29-S201": [
+      "TestConcurrency/OR-J29-S201/a-lapsed-claim-writes-no-outcome-over-the-live-claim-and-its-answer-is-kept"
+    ],
+    "OR-J20-S201": [
+      "TestConcurrency/OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released"
+    ],
+    "OR-J20-S202": [
+      "TestConcurrency/OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent"
+    ],
+    "OR-J29-S202": [
+      "TestConcurrency/OR-J29-S202/a-lapsed-claim-is-read-back-before-any-new-claim-executes-it"
+    ],
+    "OR-J15-S201": [
+      "TestConcurrency/OR-J15-S201/an-nmi-read-leaves-a-sale-its-operation-is-completing-to-that-operation"
+    ],
+    "OR-J18-S201": [
+      "TestConcurrency/OR-J18-S201/nmi-schedule-writers-run-one-at-a-time"
+    ],
+    "OR-J17-S201": [
+      "TestConcurrency/OR-J17-S201/a-resume-waits-out-an-nmi-delete-already-underway"
+    ],
+    "OR-J29-S301": [
+      "TestConcurrentRepairs/OR-J29-S301/a-convergence-grant-held-before-its-repair-grants-from-the-revoke-that-committed-meanwhile"
+    ],
+    "OR-J15-S301": [
+      "TestConcurrentRepairs/OR-J15-S301/a-psp-read-run-that-cannot-tell-whether-another-run-reads-the-psp-waits"
+    ],
+    "OR-J25-S301": [
+      "TestConcurrentRepairs/OR-J25-S301/a-stop-naming-no-instant-after-a-replica-ahead-posted-the-charge-stops-where-it-was-posted"
+    ],
+    "OR-J22-S301": [
+      "TestConcurrentRepairs/OR-J22-S301/a-spend-replayed-at-its-key-after-its-lot-emptied-draws-nothing-more"
+    ],
+    "OR-J15-S302": [
+      "TestConcurrentRepairs/OR-J15-S302/a-stripe-signup-canceled-before-its-first-converge-keeps-its-paid-charge"
+    ],
+    "OR-J46-S301": [
+      "TestConcurrentRepairs/OR-J46-S301/an-rdr-case-and-its-refund-on-two-replicas-book-one-return-and-a-read-of-the-refund-books-none"
+    ],
+    "OR-J34-S301": [
+      "TestConcurrentRepairs/OR-J34-S301/read-batches-on-two-replicas-in-one-hour-share-the-merchants-cancellation-cap"
+    ],
+    "OR-J12-S201": [
+      "TestConcurrency/OR-J12-S201/an-account-update-held-past-the-vaults-key-window-is-never-sent-again"
+    ],
+    "OR-J12-S202": [
+      "TestConcurrency/OR-J12-S202/a-second-card-change-waits-for-the-first-to-reach-nmi"
+    ],
+    "OR-J16-S201": [
+      "TestConcurrency/OR-J16-S201/a-resume-after-a-new-card-waits-for-the-pause-still-being-written"
+    ],
+    "OR-J14-S201": [
+      "TestConcurrency/OR-J14-S201/a-lapsed-claims-nonexecution-proof-never-closes-a-renewal"
+    ],
+    "OR-J16-S202": [
+      "TestConcurrency/OR-J16-S202/two-due-runs-of-a-merchant-at-once-share-its-resumed-attempt-budget"
     ]
   }
 }

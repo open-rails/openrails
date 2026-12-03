@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -561,6 +562,9 @@ func (h *NMISaleIntentHandler) Resolve(ctx context.Context, in gen.BillingProvid
 func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProviderIntent, receipt *intents.CollectedReceipt, outcome intents.Outcome) intents.Outcome {
 	p, err := payments.DecodeNMISalePayload(in)
 	if err != nil {
+		return intents.Ambiguous(err.Error())
+	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: in.IntentType, Operation: in.ID}); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	ctx, cancel := intents.LedgerWriteContext(ctx)

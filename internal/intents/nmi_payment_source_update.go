@@ -537,9 +537,18 @@ func (t *PaymentSourceUpdateThrough) ExecutePaymentSourceUpdate(ctx context.Cont
 	}
 	row, err := t.Runner.EnqueueAndExecute(ctx, params)
 	if err != nil {
-		return PaymentSourceUpdateOutcome{}, err
+		return PaymentSourceUpdateOutcome{}, swapInProgress(err)
 	}
 	return swapOutcome(row), nil
+}
+
+// swapInProgress is err, or the refusal of a swap enqueued while another of
+// its subscription is unresolved.
+func swapInProgress(err error) error {
+	if constraint, ok := db.UniqueViolation(err); ok && constraint == "provider_intents_open_payment_source_update_key" {
+		return subscriptions.ErrPaymentSourceSwapInProgress
+	}
+	return err
 }
 
 // EnqueueSwap records the swap of sub's schedule onto target, a card the
@@ -560,7 +569,7 @@ func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, tx pgx.Tx,
 	}
 	params.Inline = true
 	row, err := store.Enqueue(ctx, params)
-	return row.ID, err
+	return row.ID, swapInProgress(err)
 }
 
 // ExecuteSwap runs a committed swap inline; what does not settle is the

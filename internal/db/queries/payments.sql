@@ -167,6 +167,21 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND reversal_kind = 'refund' AND status IN ('pending', 'failed')
   AND deleted_at IS NULL;
 
+-- A chargeback decides its charge: OpenRails' refunds of it that never left
+-- for their provider (no refund_sent_at fence) are released, so the
+-- chargeback books and they are never sent. Call under LockPaymentForRefund.
+-- name: ReleaseUnsentRefundReservations :many
+UPDATE billing.payments r SET status = 'failed'
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
+  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+  AND EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
+      AND i.intent_type IN ('nmi_refund', 'stripe_refund')
+      AND i.payload->>'reservation_id' = r.id::text
+      AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
+RETURNING r.id;
+
 -- name: ListPaymentsPage :many
 -- One page of payments, newest first, after a (created_at, id) cursor; every
 -- filter is optional. kind is charge, refund, chargeback or dispute_reversal.
