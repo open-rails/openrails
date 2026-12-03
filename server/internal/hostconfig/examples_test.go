@@ -1,10 +1,4 @@
-// examplegen writes the repository's two configuration references from the
-// configuration types: .env.example, every environment variable the openrails
-// binary reads (hostconfig.Settings), and merchant.example.yaml, every key of
-// a merchant's document (billing.MerchantDocument, with a PSP of each rail and
-// a custodian of each kind). Descriptions are the fields' doc comments.
-// Without -write it fails when either file differs. Run it from server/.
-package main
+package hostconfig_test
 
 import (
 	"bytes"
@@ -22,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"testing"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -29,51 +24,43 @@ import (
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
-func main() {
-	write := flag.Bool("write", false, "rewrite the files")
-	root := flag.String("root", "..", "the repository root")
-	flag.Parse()
-	if err := run(*root, *write); err != nil {
-		fmt.Fprintln(os.Stderr, "examplegen:", err)
-		os.Exit(1)
-	}
-}
+var update = flag.Bool("update", false, "rewrite .env.example and merchant.example.yaml")
 
-func run(root string, write bool) error {
+const regenerate = "`go -C server test ./internal/hostconfig -run TestExamples -update`"
+
+// TestExamples keeps the repository's two configuration references equal to
+// what the configuration types generate: .env.example, every environment
+// variable the openrails binary reads (hostconfig.Settings), and
+// merchant.example.yaml, every key of a merchant's document
+// (billing.MerchantDocument, with a PSP of each rail and a custodian of each
+// kind). Descriptions are the fields' doc comments. -update rewrites them.
+func TestExamples(t *testing.T) {
 	settings, err := hostconfig.Settings()
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
 	d, err := loadDocs(settings)
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
 	env, err := envExample(settings, d)
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
 	merchant, err := merchantExample(d)
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
-	var stale []string
 	for name, body := range map[string][]byte{".env.example": env, "merchant.example.yaml": merchant} {
-		path := filepath.Join(root, name)
-		if write {
+		path := filepath.Join("..", "..", "..", name)
+		if *update {
 			if err := os.WriteFile(path, body, 0o644); err != nil {
-				return err
+				t.Fatal(err)
 			}
-			continue
-		}
-		if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, body) {
-			stale = append(stale, name)
+		} else if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, body) {
+			t.Errorf("%s differs from the configuration types: run %s", name, regenerate)
 		}
 	}
-	if len(stale) > 0 {
-		slices.Sort(stale)
-		return fmt.Errorf("%s differ from the configuration types: run `go run ./internal/examplegen -write` in server/", strings.Join(stale, " and "))
-	}
-	return nil
 }
 
 // docs are struct fields' doc comments by "pkgpath.Type.Field", the first
@@ -193,7 +180,7 @@ func envExample(settings []hostconfig.Setting, d docs) ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteString(`# Every environment variable the openrails binary reads: a reference, read by
 # nothing. Generated from the configuration types; regenerate with
-# ` + "`go run ./internal/examplegen -write`" + ` in server/. Each value is the default
+# ` + regenerate + `. Each value is the default
 # (empty: none) and each secret is empty. A variable is its config.yaml key,
 # upper-cased and joined by "_"; a list is comma-separated, a section or a
 # list of sections JSON. A variable inside a known section that names no key
@@ -245,7 +232,7 @@ func merchantExample(d docs) ([]byte, error) {
 	w := &yamlWriter{d: d}
 	w.b.WriteString(`# One merchant's document, with every key: a reference, read by nothing.
 # Generated from billing.MerchantDocument; regenerate with
-# ` + "`go run ./internal/examplegen -write`" + ` in server/. A key left out keeps
+# ` + regenerate + `. A key left out keeps
 # its default, which its description names; values here are empty. A file
 # document names its slug; a merchant manifest keys each document by it under
 # merchants.<slug>, and with vault.kv_mount Vault holds them. Secrets belong

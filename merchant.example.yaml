@@ -1,6 +1,6 @@
 # One merchant's document, with every key: a reference, read by nothing.
 # Generated from billing.MerchantDocument; regenerate with
-# `go run ./internal/examplegen -write` in server/. A key left out keeps
+# `go -C server test ./internal/hostconfig -run TestExamples -update`. A key left out keeps
 # its default, which its description names; values here are empty. A file
 # document names its slug; a merchant manifest keys each document by it under
 # merchants.<slug>, and with vault.kv_mount Vault holds them. Secrets belong

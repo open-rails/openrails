@@ -184,9 +184,9 @@ declared environment does ([merchant configuration](client.md#merchant-configura
 [`config.example.yaml`](../config.example.yaml) is an annotated file;
 [`.env.example`](../.env.example) lists every environment variable with its
 default and [`merchant.example.yaml`](../merchant.example.yaml) every key of a
-merchant's document, both generated from the configuration types (`go run
-./internal/examplegen -write` in `server/`; `scripts/check.sh guards` refuses
-them stale). Durations
+merchant's document, both generated from the configuration types (`go -C server
+test ./internal/hostconfig -run TestExamples -update`; that test refuses them
+stale). Durations
 are Go durations (`90s`, `24h`). Every key below is read at boot. The defaults
 run a server on this machine against the repository's Compose dependencies
 (`docker compose up -d`) with nothing configured but `public_url`; none relaxes a protection, and a deployment that leaves one unset fails to connect or refuses to boot. The top-level keys: `host`, `port`, `metrics_port`, `logger`, `public_url`, `checkout_origin`, `trusted_proxies`, `database`, `clickhouse`, `redis`, `auth`, `admin_console`, `email_smtp`, `vault`, `card_vault`, `solana`, `hyperswitch`, `rate_limits` and `captcha`.

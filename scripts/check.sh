@@ -15,7 +15,7 @@ guards() {
   bash scripts/check-image-digests.sh
   go run ./scripts/contracts -lint
   go run ./scripts/docscheck
-  (cd server && go run ./internal/examplegen)
+  go -C server test -run '^TestExamples$' ./internal/hostconfig
   gofmt_clean
 }
 gofmt_clean() {
