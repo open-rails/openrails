@@ -4575,6 +4575,12 @@
     ],
     "OR-J63-S10": [
       "TestClientModes/OR-J63-S10/the-merchants-controls-change-live-in-either-mode"
+    ],
+    "OR-J04-S121": [
+      "TestReplicaSetWithStandalone/OR-J04-S121/a-standalone-server-beside-two-embedded-hosts-runs-one-pass-charges-a-due-renewal-once-and-applies-a-webhook-once"
+    ],
+    "OR-J04-S122": [
+      "TestReplicaSetWithStandalone/OR-J04-S122/a-standalone-server-declaring-a-merchant-differently-from-the-embedded-hosts-holds-its-writes"
     ]
   }
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/open-rails/authkit"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -45,8 +46,15 @@ type nmiJournal struct {
 // provider transactions; they never synthesize an OpenRails renewal result.
 func newNMIWorld(t *testing.T, configure ...func(*world)) (*authorityWorld, *nmiJournal) {
 	t.Helper()
+	return newNMIWorldWithAuth(t, nil, configure...)
+}
+
+// newNMIWorldWithAuth is newNMIWorld with configureAuth changing the host's
+// AuthKit.
+func newNMIWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config), configure ...func(*world)) (*authorityWorld, *nmiJournal) {
+	t.Helper()
 	var p *nmiJournal
-	a := newAuthorityWorld(t, func(w *world) {
+	a := newAuthorityWorldWithAuth(t, configureAuth, func(w *world) {
 		w.clock.Advance(-30 * 24 * time.Hour)
 		// NMI schedules carry a calendar date, so start this weekly contract
 		// at UTC midnight and keep its literal seven-day period unambiguous.

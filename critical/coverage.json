@@ -7156,6 +7156,16 @@
       "id": "OR-J63-S10",
       "journey": "J63",
       "name": "The Go client reads and sets the merchant's controls in process and over HTTP (a person's credential; an API key is refused person_required): readonly parks a refund, full runs it"
+    },
+    {
+      "id": "OR-J04-S121",
+      "journey": "J04",
+      "name": "A standalone server reading its boot manifest beside two embedded hosts on one billing schema, Redis and ClickHouse reports the hosts' fingerprint and holds nothing; the three run one periodic billing pass, charge a due renewal once and apply an NMI notice sent to every process once"
+    },
+    {
+      "id": "OR-J04-S122",
+      "journey": "J04",
+      "name": "A standalone server whose boot manifest declares a merchant differently from the embedded hosts beside it holds that merchant's writes once the difference settles: the finding is critical, the hosts' probes fail and the due renewal is not charged; a merchant all declare alike writes on"
     }
   ]
 }

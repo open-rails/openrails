@@ -413,7 +413,7 @@ jobs:
     steps:
       - name: Set owned fixture paths
         run: |
-          printf 'OPENRAILS_CRITICAL_REPORT_DIR=%s/critical-report\nOPENRAILS_CRITICAL_SERVER_BINARY=%s/openrails-server-fixture.test\nOPENRAILS_CRITICAL_CLI_BINARY=%s/openrails\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'OPENRAILS_CRITICAL_REPORT_DIR=%s/critical-report\nOPENRAILS_CRITICAL_SERVER_BINARY=%s/openrails-server-fixture.test\nOPENRAILS_CRITICAL_CLI_BINARY=%s/openrails\nOPENRAILS_CRITICAL_STANDALONE_BINARY=%s/openrails-standalone\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -458,6 +458,11 @@ jobs:
         env:
           GOMAXPROCS: "4"
         run: GOWORK=off go build -p 4 -o "$OPENRAILS_CRITICAL_CLI_BINARY" ./cmd/openrails
+      - name: Build the CI standalone server once
+        working-directory: server
+        env:
+          GOMAXPROCS: "4"
+        run: GOWORK=off go build -p 4 -o "$OPENRAILS_CRITICAL_STANDALONE_BINARY" ./ci/standalone
       - name: Require the shard's or the selected critical scenarios
         env:
           SHARD: ${{ matrix.shard }}
