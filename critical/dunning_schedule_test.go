@@ -355,7 +355,7 @@ func TestDunningSchedule(t *testing.T) {
 	// setPolicy changes the policy and waits for its follow-up.
 	setPolicy := func(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], policy billing.DunningPolicy) {
 		t.Helper()
-		_, err := a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
+		_, err := a.alpha.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
 		require.NoError(t, err)
 		followed(t, fleet)
 	}
@@ -368,7 +368,7 @@ func TestDunningSchedule(t *testing.T) {
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 			require.Eventually(t, func() bool {
 				var err error
-				current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+				current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Dunning != nil && current.Dunning.Attempts == failures &&
 					current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(next(failures))
 			}, 20*time.Second, 20*time.Millisecond, "decline %d and its retry", failures)
@@ -423,7 +423,7 @@ func TestDunningSchedule(t *testing.T) {
 		for i, at := range []time.Duration{40 * time.Hour, 50 * time.Hour} {
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 			require.Eventually(t, func() bool {
-				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Dunning != nil && current.Dunning.Attempts == 4+i &&
 					current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(at))
 			}, 20*time.Second, 20*time.Millisecond, "retry %d declines and the next follows", 3+i)
@@ -432,7 +432,7 @@ func TestDunningSchedule(t *testing.T) {
 		// Retry 5 declines: the raised schedule is spent.
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionStatus("canceled")
 		}, 20*time.Second, 20*time.Millisecond)
 		require.Len(t, p.effects(t), 7, "enrollment, the first charge and five retries")
@@ -482,7 +482,7 @@ func TestDunningSchedule(t *testing.T) {
 			var current *billing.Subscription
 			require.Eventually(t, func() bool {
 				var err error
-				current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+				current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Dunning != nil && current.Dunning.Attempts == failures+1 &&
 					current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(retry))
 			}, 20*time.Second, 20*time.Millisecond, "decline %d", failures+1)
@@ -502,7 +502,7 @@ func TestDunningSchedule(t *testing.T) {
 		renewed := subscriptionState(t, a, sub.ID, "active")
 		require.Nil(t, renewed.Dunning)
 		require.True(t, renewed.CurrentPeriodEndsAt.After(due))
-		paid, err := a.alpha.GetInvoice(t.Context(), invoice)
+		paid, err := a.alpha.Invoices().Get(t.Context(), invoice)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 		declines, next := caseOf(invoice)
@@ -512,7 +512,7 @@ func TestDunningSchedule(t *testing.T) {
 		// History still shows each try, every one naming the renewal invoice.
 		named := 0
 		for page := (billing.PageRequest{Limit: 50}); ; {
-			history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub.ID, page)
+			history, err := invoke[*billing.SubscriptionHistory](t.Context(), a.alpha, "GetSubscriptionHistory", sub.ID, page)
 			require.NoError(t, err)
 			for _, e := range history.Events.Items {
 				if e.Attempt != nil && e.Attempt.InvoiceID != nil && *e.Attempt.InvoiceID == invoice {

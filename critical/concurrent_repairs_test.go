@@ -77,7 +77,7 @@ func TestConcurrentRepairs(t *testing.T) {
 			t.Fatal("convergence never reached the grant's repair")
 		}
 		// Replica two's staff cancel revokes the membership now.
-		_, err = a.alpha.CancelSubscription(t.Context(), billing.SubscriptionID(drift), billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
+		_, err = a.alpha.Subscriptions().Cancel(t.Context(), billing.SubscriptionID(drift), billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
 		require.NoError(t, err)
 		close(release)
 		select {
@@ -87,7 +87,7 @@ func TestConcurrentRepairs(t *testing.T) {
 			t.Fatal("convergence did not finish")
 		}
 
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["nmi:member"], "the repair grants from the revoked period, not the scanned one")
 		var live int
@@ -99,7 +99,7 @@ func TestConcurrentRepairs(t *testing.T) {
 	t.Run("OR-J15-S301/a-psp-read-run-that-cannot-tell-whether-another-run-reads-the-psp-waits", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		psp := onlyPSP(t, a.alpha)
-		_, err := a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
 		queued := func() int {
 			var n int
@@ -127,7 +127,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		w := runningChargeWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		input := billing.StartRunningChargeParams{Reference: "skewed-stop", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
-		_, err := w.alpha.StartRunningCharge(t.Context(), input)
+		_, err := w.alpha.Charges().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(600 * time.Second)
 		// Replica one's clock runs two seconds ahead: its posting takes the
@@ -135,16 +135,16 @@ func TestConcurrentRepairs(t *testing.T) {
 		money := embedded.Graph(w.engine).Runtime.MoneyService
 		_, err = money.PostUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), "USD", w.clock.Now().Add(2*time.Second))
 		require.NoError(t, err)
-		posted, err := w.alpha.GetRunningCharge(t.Context(), input.Reference)
+		posted, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.EqualValues(t, 602, posted.PostedAmount)
 		// Replica two's host stops it at once, naming no instant.
-		stopped, err := w.alpha.StopRunningCharge(t.Context(), input.Reference, billing.StopRunningChargeParams{})
+		stopped, err := w.alpha.Charges().Stop(t.Context(), input.Reference, billing.StopRunningChargeParams{})
 		require.NoError(t, err, "a stop is never refused for another replica's clock")
 		require.Equal(t, billing.RunningChargeStopped, stopped.State)
 		require.EqualValues(t, 602, stopped.ChargedAmount)
 		w.clock.Advance(time.Hour)
-		final, err := w.alpha.GetRunningCharge(t.Context(), input.Reference)
+		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.EqualValues(t, 602, final.ChargedAmount, "a stopped charge accrues nothing more")
 		require.EqualValues(t, 602, final.PostedAmount)
@@ -153,7 +153,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		soon := w.clock.Now().Add(24 * time.Hour)
-		_, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
 			{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "sooner", ExpiresAt: &soon},
 			{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "later"},
 		})
@@ -177,7 +177,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// live, at a key of its own.
 		require.True(t, spend())
 		require.False(t, spend(), "a replay at the spend's key is that spend")
-		b, err := w.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.EqualValues(t, 100, b.BalanceAmount, "one spend of 100")
 		var legs int
@@ -202,7 +202,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		tw.invoicePaid(t, sub)
 		completedOnce(t, tw.fleet, kindConverge)
 
-		payments, err := tw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), tw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "the charge she paid is recorded")
 		require.EqualValues(t, 15_000_000, payments.Items[0].Amount)
@@ -270,7 +270,7 @@ func TestConcurrentRepairs(t *testing.T) {
 
 		// The provider read then lists Stripe's refund: it is the case's
 		// return, booked already.
-		paid, err := m.a.alpha.GetPayment(t.Context(), m.payment)
+		paid, err := m.a.alpha.Payments().Get(t.Context(), m.payment)
 		require.NoError(t, err)
 		require.NotNil(t, paid.PSPID)
 		psp, original := paid.PSPID.UUID(), m.payment.UUID()
@@ -303,7 +303,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// batches in one hour would apply six.
 		require.False(t, gate(3), "the first batch's cancellations apply")
 		require.True(t, gate(3), "the hour's cap holds the second batch's")
-		capped, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.cancellation.capped"})
+		capped, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "pull.cancellation.capped"})
 		require.NoError(t, err)
 		require.Len(t, capped.Items, 1, "the held batch raises the cancellation cap")
 		// The hour runs on the database's clock: it is over once its start is.

@@ -74,7 +74,7 @@ func heldStripeRefund(t *testing.T, s *sales, paid billing.PaymentID, key string
 	t.Helper()
 	alpha := s.a.alpha.MerchantID()
 	setWritePosture(t, s.a.world, "readonly", alpha)
-	refund, err := s.a.alpha.RefundPayment(t.Context(), key, paid, billing.RefundPaymentParams{Full: true, Reason: "Concurrency scenario"})
+	refund, err := s.a.alpha.Payments().Refund(t.Context(), key, paid, billing.RefundPaymentParams{Full: true, Reason: "Concurrency scenario"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
 	setWritePosture(t, s.a.world, "full", alpha)
@@ -175,7 +175,7 @@ func staleClaimFenced(t *testing.T) {
 	}
 	require.Equal(t, intents.StatusSucceeded, final.Status)
 	require.Len(t, s.p.core.Refunds(), 1, "one refund reached Stripe")
-	refunded, err := s.a.alpha.GetPayment(t.Context(), reservation.ID)
+	refunded, err := s.a.alpha.Payments().Get(t.Context(), reservation.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refunded.Status)
 
@@ -203,7 +203,7 @@ func staleClaimFenced(t *testing.T) {
 	ended, err := store.Get(ctx, id2)
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusFailedTerminal, ended.Status, "the late answer is not applied")
-	open, err := s.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: intents.FencedOutcomeFinding})
+	open, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.a.alpha, "ListFindings", billing.FindingListParams{Type: intents.FencedOutcomeFinding})
 	require.NoError(t, err)
 	require.Len(t, open.Items, 1)
 	require.Equal(t, id2.String(), open.Items[0].SubjectKey)
@@ -262,7 +262,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	}
 	inline := make(chan answer, 1)
 	go func() {
-		refund, err := s.a.alpha.RefundPayment(context.WithoutCancel(t.Context()), "s20-201-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Key in use"})
+		refund, err := s.a.alpha.Payments().Refund(context.WithoutCancel(t.Context()), "s20-201-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Key in use"})
 		inline <- answer{refund, err}
 	}()
 	select {
@@ -294,10 +294,10 @@ func stripeRefundKeyInUse(t *testing.T) {
 	require.NoError(t, a.err)
 	runToEnd(t, w, id, intents.StatusSucceeded)
 	require.Len(t, s.p.core.Refunds(), 1, "one refund at Stripe")
-	refund, err := s.a.alpha.GetPayment(t.Context(), a.refund.ID)
+	refund, err := s.a.alpha.Payments().Get(t.Context(), a.refund.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the reservation completes with Stripe's refund")
-	_, err = s.a.alpha.RefundPayment(t.Context(), "s20-201-reissue", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"})
+	_, err = s.a.alpha.Payments().Refund(t.Context(), "s20-201-reissue", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"})
 	require.Error(t, err, "nothing is left to refund")
 	require.Len(t, s.p.core.Refunds(), 1)
 }
@@ -311,13 +311,13 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 	w := s.a.world
 	paid := s.buy(t, "s20-202-sale")
 	setWritePosture(t, w, "readonly", s.a.alpha.MerchantID())
-	refund, err := s.a.alpha.RefundPayment(t.Context(), "s20-202-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"})
+	refund, err := s.a.alpha.Payments().Refund(t.Context(), "s20-202-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
 	id := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
 
 	s.chargeback(t, paid.ID, "dp_s20_202")
-	read, err := s.a.alpha.GetPayment(t.Context(), paid.ID)
+	read, err := s.a.alpha.Payments().Get(t.Context(), paid.ID)
 	require.NoError(t, err)
 	var chargebacks []billing.Payment
 	for _, r := range read.Refunds {
@@ -327,7 +327,7 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 	}
 	require.Len(t, chargebacks, 1, "the chargeback is booked")
 	require.EqualValues(t, -10_000_000, chargebacks[0].Amount)
-	released, err := s.a.alpha.GetPayment(t.Context(), refund.ID)
+	released, err := s.a.alpha.Payments().Get(t.Context(), refund.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentFailed, released.Status, "the unsent refund is released")
 
@@ -354,7 +354,7 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 		map[string]string{"Idempotency-Key": "x1-first-pay"})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
-	methods, err := nmi.alpha.ListPaymentMethods(t.Context(), customerOf(nmi.alice), billing.PaymentMethodListParams{})
+	methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), nmi.alpha, "ListPaymentMethods", customerOf(nmi.alice), billing.PaymentMethodListParams{})
 	require.NoError(t, err)
 	require.Len(t, methods.Items, 1)
 	saved := methods.Items[0].ID
@@ -384,7 +384,7 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 	sale := journal.core.LastSale()
 	require.NotNil(t, sale)
 	charged := func() []billing.Payment {
-		listed, err := nmi.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(nmi.alice)})
+		listed, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), nmi.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(nmi.alice)})
 		require.NoError(t, err)
 		var out []billing.Payment
 		for _, p := range listed.Items {
@@ -406,7 +406,7 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 		t.Fatal("the second pay never answered")
 	}
 	require.Equal(t, http.StatusOK, status)
-	done, err := nmi.alpha.GetCheckoutSession(t.Context(), second.ID)
+	done, err := nmi.alpha.Checkouts().Get(t.Context(), second.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.CheckoutSessionComplete, done.Status)
 	booked := charged()
@@ -440,19 +440,19 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	schedule := *sub.RailSubscriptionID
-	_, err := a.alpha.UpdateProduct(t.Context(), sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(1)})
+	_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(1)})
 	require.NoError(t, err)
 	tier := func(key string, rank int, amount int64) billing.PriceID {
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("membership-level"), TierRank: rank, Entitlements: []string{"membership:" + key}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("membership-level"), TierRank: rank, Entitlements: []string{"membership:" + key}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		return price.ID
 	}
 	migrationOf := func(from billing.PriceID, key string, amount int64) uuid.UUID {
-		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
-		_, err = a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: from, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		_, err = a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: from, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
 		return subscriptionOperation(t, a.world, intents.TypePriceMigrationPush, sub.ID)
 	}
@@ -478,7 +478,7 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 
 	runToEnd(t, a.world, upgrade, intents.StatusSucceeded)
 	require.Equal(t, "20.00", p.core.Schedule(schedule).Amount)
-	current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+	current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 	require.NoError(t, err)
 	require.Equal(t, higher, *current.PriceID)
 	runToEnd(t, a.world, push, intents.StatusSuperseded)
@@ -587,7 +587,7 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 func cardSwapsOneAtATime(t *testing.T) {
 	a, p := newNMIWorld(t)
 	sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
-	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	save := func(last4 string) billing.PaymentMethod {
@@ -637,7 +637,7 @@ func cardSwapsOneAtATime(t *testing.T) {
 	}
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, vaultOf("1881"), p.core.Schedule(*sub.RailSubscriptionID).Vault, "NMI bills B")
-	current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+	current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 	require.NoError(t, err)
 	require.Equal(t, &cardB.ID, current.PaymentMethodID, "and so does the subscription")
 	require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("recurring") == "update_subscription" }), 1,

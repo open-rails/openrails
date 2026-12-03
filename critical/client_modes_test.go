@@ -427,6 +427,13 @@ func TestClientModes(t *testing.T) {
 			_, err := c.Merchant().Import(ctx, billing.DeclaredBilling{})
 			return err
 		})
+		// Without Vault the deployment mounts no configuration edit: HTTP
+		// serves the path's read alone, and in process the edit is no route.
+		edit := billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Unmounted")}
+		_, err := a.alpha.Merchant().Update(ctx, edit)
+		requireCode(t, err, billing.CodeRouteNotFound)
+		_, err = a.alphaRemote.Merchant().Update(ctx, edit)
+		requireCode(t, err, billing.CodeMethodNotAllowed)
 	})
 
 	t.Run("OR-J63-S03/a-keyed-write-made-in-one-mode-replays-in-the-other", func(t *testing.T) {
@@ -478,7 +485,7 @@ func TestClientModes(t *testing.T) {
 		first := vote(gates["embedded"], "vote-1")
 		require.True(t, first.Allowed())
 		require.True(t, vote(gates["remote"], "vote-1").Allowed(), "the same request replays over HTTP")
-		require.True(t, vote(gates["remote"], "vote-2").Allowed())
+		require.True(t, vote(gates["remote"], "4242424242424242").Allowed(), "a request id is the host's: digits that pass Luhn are no card")
 		third := vote(gates["embedded"], "vote-3")
 		require.True(t, third.Allowed())
 		refused := vote(gates["remote"], "vote-4")
@@ -526,6 +533,8 @@ func TestClientModes(t *testing.T) {
 		require.NoError(t, err)
 		_, err = host.Customers().Get(ctx, customer)
 		require.ErrorContains(t, err, "WithTx")
+		_, err = host.Merchant().Get(ctx)
+		require.ErrorContains(t, err, "WithTx", "a cached read too")
 		require.NoError(t, tx.Rollback(ctx))
 		_, err = w.alpha.Charges().Get(ctx, "in-tx")
 		requireCode(t, err, billing.CodeRunningChargeNotFound)
@@ -538,6 +547,27 @@ func TestClientModes(t *testing.T) {
 		require.Equal(t, "in-tx", charge.Reference)
 		_, err = w.alpha.WithTx(nil)
 		require.Error(t, err)
+	})
+
+	t.Run("OR-J63-S07/a-check-asking-tenure-answers-what-the-tenure-route-does", func(t *testing.T) {
+		m := newModesWorld(t)
+		a, ctx, customer := m.a, t.Context(), m.customer
+		m.subscribe(t, "tenure-plan")
+		a.clock.Advance(3 * time.Hour)
+		for _, md := range clientModes(a) {
+			check, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
+			require.NoError(t, err)
+			route, err := invoke[*billing.AccessTenure](ctx, md.c, "GetAccessTenure", customer, billing.GetAccessTenureParams{Entitlements: []string{"modes", "absent"}})
+			require.NoError(t, err)
+			require.Equal(t, route.Seconds, check.Tenure, md.name)
+			require.GreaterOrEqual(t, check.Tenure["modes"], int64(3*3600))
+			plain, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}})
+			require.NoError(t, err)
+			require.Nil(t, plain.Tenure, "tenure only when asked")
+			prefixed, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Prefixes: []string{"mod"}, Tenure: true})
+			require.NoError(t, err, "a prefix check may ask for tenure: %s", md.name)
+			require.Equal(t, map[string]int64{}, prefixed.Tenure, "of each requested key: none")
+		}
 	})
 
 	t.Run("OR-J63-S08/a-withtx-call-needs-no-connection-but-the-hosts-transaction", func(t *testing.T) {
@@ -586,24 +616,6 @@ func TestClientModes(t *testing.T) {
 		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
 		require.NoError(t, err)
 		require.True(t, check.Entitlements["modes"] && check.Entitlements["extra"], "and its access")
-	})
-
-	t.Run("OR-J63-S07/a-check-asking-tenure-answers-what-the-tenure-route-does", func(t *testing.T) {
-		m := newModesWorld(t)
-		a, ctx, customer := m.a, t.Context(), m.customer
-		m.subscribe(t, "tenure-plan")
-		a.clock.Advance(3 * time.Hour)
-		for _, md := range clientModes(a) {
-			check, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
-			require.NoError(t, err)
-			route, err := invoke[*billing.AccessTenure](ctx, md.c, "GetAccessTenure", customer, billing.GetAccessTenureParams{Entitlements: []string{"modes", "absent"}})
-			require.NoError(t, err)
-			require.Equal(t, route.Seconds, check.Tenure, md.name)
-			require.GreaterOrEqual(t, check.Tenure["modes"], int64(3*3600))
-			plain, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}})
-			require.NoError(t, err)
-			require.Nil(t, plain.Tenure, "tenure only when asked")
-		}
 	})
 }
 

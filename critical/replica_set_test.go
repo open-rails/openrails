@@ -286,7 +286,7 @@ func TestReplicaSet(t *testing.T) {
 		ahead := clockwork.NewFakeClockAt(a.clock.Now().Add(5 * time.Minute))
 		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Clock = ahead })
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		var id uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
@@ -394,7 +394,7 @@ func TestReplicaSet(t *testing.T) {
 		other.river = engineRiver(t, other.engine)
 		other.river.PeriodicJobs().Clear()
 		require.NoError(t, other.engine.Start(t.Context()))
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		otherURL := otherBase + "/v1/webhooks/stripe/acct_e2e"
 		require.Eventually(t, func() bool {
@@ -510,7 +510,7 @@ func TestWithoutLeases(t *testing.T) {
 		sales := p.core.Sales()
 		require.Len(t, sales, 1)
 		sale := sales[0]
-		receipts, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, receipts.Items, 1)
 		receipt := receipts.Items[0]
@@ -543,7 +543,7 @@ func TestWithoutLeases(t *testing.T) {
 		rt := engine.Graph(w.engine).Runtime
 		refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
 			StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Verifier: worldVerifier(w), Log: slog.Default()}
-		psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		mid, psp := w.alpha.MerchantID().UUID(), psps.Items[0].ID.UUID()
