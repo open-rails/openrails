@@ -27,7 +27,7 @@ var customersRoutes = []Route{
 		Doc:     "EnsureCustomers makes the customers the body names that OpenRails has not billed yet, so they are listed and read like any other. Ensuring one again changes nothing.",
 		Request: billing.EnsureCustomersParams{}, Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "invalid_query"), Handler: h(handlers.EnsureCustomers)},
 	{Method: DELETE, Path: "/v1/admin/customers/{customer_id}", Group: Admin, Auth: AuthMerchant, Name: "DeleteCustomer", Level: LevelUpdate,
-		Doc: "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
+		Doc:       "DeleteCustomer is the customer's account deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased (its contact, message log, notification facts, checkouts' attribution and what its usage carried). Its billing stays. A customer the merchant has no record of is a no-op.",
 		Responses: []Reply{{204, nil}}, Errors: withCustomer("cancel_unsupported_on_rail", "invalid_param", "payment_in_progress", "resource_conflict", "service_unavailable", "subscription_not_active", "subscription_not_found"), Handler: h(handlers.DeleteCustomer)},
 	{Method: GET, Path: "/v1/admin/shared-cards", Group: Admin, Auth: AuthMerchant, Name: "ListSharedCards", Level: LevelRead,
 		Doc: "ListSharedCards lists the cards two or more customers hold, each with a live subscription, newest shared " +
