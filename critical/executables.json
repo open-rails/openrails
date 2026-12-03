@@ -4395,6 +4395,24 @@
     ],
     "OR-J23-S73": [
       "TestBalanceHolds/OR-J23-S73/two-gates-racing-long-jobs-on-a-small-prepaid-balance-overshoot-at-most-the-bound"
+    ],
+    "OR-J15-S138": [
+      "TestProviderRenewals/OR-J15-S138/an-nmi-month-end-schedule-adopted-on-the-28th-bills-the-31st-on-its-price"
+    ],
+    "OR-J38-S136": [
+      "TestCCBillIdentity/OR-J38-S136/a-rebill-at-half-past-one-utc-on-ccbills-own-dates-sets-its-first-terms-and-is-billed"
+    ],
+    "OR-J38-S137": [
+      "TestCCBillCallbackEvidence/OR-J38-S137/a-rebill-datalink-lists-without-the-callbacks-leading-zero-is-one-payment"
+    ],
+    "OR-J38-S138": [
+      "TestCCBillIdentity/OR-J38-S138/a-rebill-dated-the-day-after-its-charges-utc-day-bills-from-the-charges-day"
+    ],
+    "OR-J38-S139": [
+      "TestCCBillIdentity/OR-J38-S139/a-rebill-on-another-cadence-than-its-accepted-terms-raises-a-finding-never-a-500"
+    ],
+    "OR-J38-S140": [
+      "TestCCBillIdentity/OR-J38-S140/a-rebill-on-a-moved-billing-date-re-anchors-its-terms-from-ccbills-next-date"
     ]
   }
 }

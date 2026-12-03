@@ -512,7 +512,7 @@ func TestProviderTime(t *testing.T) {
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
 		for txn, customer := range members {
-			require.EqualValues(t, 10_000_000, ccbillPayments(t, w, customer)[txn], "the pull records the rebill of %s", rebills[txn])
+			require.EqualValues(t, 10_000_000, ccbillPayments(t, w, customer)[ccbill.TransactionID(txn)], "the pull records the rebill of %s", rebills[txn])
 		}
 		require.Empty(t, dataLink.Unexpected(), "no export spans more than 24 hours")
 		// The pull's exports (every type) cover the nine days without a gap.
@@ -573,14 +573,14 @@ func TestProviderTime(t *testing.T) {
 		require.Equal(t, time.Hour, snooze.Duration)
 		require.Equal(t, []string{"live DataLink request within 60 minutes of the last"}, dataLink.Unexpected())
 		for txn, customer := range members {
-			require.Zero(t, ccbillPayments(t, w, customer)[txn], "nothing is read yet")
+			require.Zero(t, ccbillPayments(t, w, customer)[ccbill.TransactionID(txn)], "nothing is read yet")
 		}
 		w.clock.Advance(snooze.Duration)
 
 		// A day of transactions an hour, from 90 days back, then the roster.
 		passes := drainPaced(t, w, run)
 		for txn, customer := range members {
-			require.EqualValues(t, 10_000_000, ccbillPayments(t, w, customer)[txn], "the paced refresh records rebill %s", txn)
+			require.EqualValues(t, 10_000_000, ccbillPayments(t, w, customer)[ccbill.TransactionID(txn)], "the paced refresh records rebill %s", txn)
 		}
 		live := liveRequestsAnHourApart(t, dataLink)
 		require.Equal(t, "ACTIVEMEMBERS", live[len(live)-1].Types, "the roster is read once the days are")

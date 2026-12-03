@@ -124,13 +124,13 @@ func TestCCBillWebhookToken(t *testing.T) {
 		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, "203.0.113.5", "RenewalSuccess", renewal)
 		require.Equal(t, http.StatusForbidden, status, "the token never replaces the source address: %s", body)
 		require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(ccbillPaidThrough(due)), "a refused renewal extends nothing")
-		require.Empty(t, ccbillPayments(t, a.world, alice)["0912233445566778801"])
+		require.Empty(t, ccbillPayments(t, a.world, alice)["912233445566778801"])
 
 		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, "", "RenewalSuccess", renewal)
 		require.Equal(t, http.StatusOK, status, body)
 		sub := onlySubscription(t, a.alpha, alice)
 		require.True(t, sub.CurrentPeriodEndsAt.Equal(time.Date(next.Year(), next.Month(), next.Day(), 23, 59, 59, 0, time.UTC)), "paid through %s", sub.CurrentPeriodEndsAt)
-		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, alice)["0912233445566778801"])
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, alice)["912233445566778801"])
 	})
 	t.Run("OR-J28-S18/a-rotated-out-webhook-token-verifies-only-inside-its-overlap", func(t *testing.T) {
 		a := ccbillTokenWorld(t, func(w *world, psp *openrails.CCBillPSP) {
@@ -173,7 +173,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 			"nextRenewalDate": due.Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
 		requireInvalidToken(t, status, body)
 		require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(ccbillPaidThrough(due)), "a wrong token's renewal extends nothing")
-		require.Empty(t, ccbillPayments(t, a.world, alice)["0912233445566778801"])
+		require.Empty(t, ccbillPayments(t, a.world, alice)["912233445566778801"])
 	})
 	t.Run("OR-J28-S22/a-tokenless-delivery-is-never-handed-to-a-sibling-psp-without-a-token", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{

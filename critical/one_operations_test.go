@@ -397,7 +397,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.NotNil(t, settled[0].PaymentID)
 		payment, err := a.alpha.GetPayment(t.Context(), billing.PaymentID(*settled[0].PaymentID))
 		require.NoError(t, err)
-		require.Equal(t, sale["transactionId"], payment.TransactionID)
+		require.Equal(t, "812233445566778891", payment.TransactionID, "its sale, as CCBill numbers it")
 		require.Zero(t, recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND resolved_at IS NULL"),
 			"nothing to refund by hand")
 	})

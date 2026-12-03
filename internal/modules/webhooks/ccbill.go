@@ -1535,8 +1535,11 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 				}
 			}
 		}
+		// The callback names its own next date, and the charge's when it
+		// states its renewal date.
+		chargeDay, _ := ccbill.ParseDate(data.RenewalDate)
 		bill, err := observed.ScheduleBill(ctx, d, sub, observed.ScheduleReceipt{TransactionID: transactionID, Amount: amount,
-			Currency: currencyValue, OccurredAt: *at, NextBillingAt: *announced, Approved: true})
+			Currency: currencyValue, OccurredAt: *at, NextBillingAt: *announced, Approved: true, Announced: true, ChargeDay: chargeDay})
 		if err != nil {
 			return err
 		}
@@ -1578,7 +1581,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 			return err
 		}
 		if read && inserted {
-			key := strings.TrimLeft(transactionID, "0")
+			key := transactionID
 			if err := q.StampListedRebills(ctx, gen.StampListedRebillsParams{MerchantID: sub.MerchantID, PspID: sub.PspID, Keys: []string{key},
 				Listings: []string{key + ":" + rails.SubscriptionKey(rail, railSubID)}, ListedAt: prior.CreatedAt}); err != nil {
 				return err
@@ -1625,21 +1628,25 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 
 // ccbillRenewalTerms is what a RenewalSuccess states of the terms it billed:
 // its billed amount and currency, and its cycle from its renewal date to the
-// next. False when its dates name no whole cycle from the day it was charged.
+// next. CCBill names the zone of neither its timestamp nor its dates, so its
+// renewal date may fall a day either side of the charge's UTC day; without
+// one, the charge's UTC day stands in for it and the cycle may be a day off.
+// False when its dates name no whole cycle.
 func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency string, at time.Time) (reconcile.CCBillTerms, bool) {
-	renewed := at.UTC().Truncate(24 * time.Hour)
+	renewed, inferred := at.UTC().Truncate(24*time.Hour), true
 	if strings.TrimSpace(data.RenewalDate) != "" {
 		day, err := ccbill.ParseDate(data.RenewalDate)
-		if err != nil || !day.Equal(renewed) {
+		if err != nil || day.Sub(renewed).Abs() > 24*time.Hour {
 			return reconcile.CCBillTerms{}, false
 		}
+		renewed, inferred = day, false
 	}
 	next, err := ccbill.ParseDate(data.NextRenewalDate)
 	if err != nil || !next.After(renewed) || next.Sub(renewed)%(24*time.Hour) != 0 {
 		return reconcile.CCBillTerms{}, false
 	}
 	return reconcile.CCBillTerms{Source: reconcile.CCBillRenewal, TransactionID: transactionID, At: at, Amount: strings.TrimSpace(data.BilledAmount), Currency: currency,
-		CycleDays: int(next.Sub(renewed) / (24 * time.Hour)), RenewedOn: renewed, NextOn: next}, true
+		CycleDays: int(next.Sub(renewed) / (24 * time.Hour)), RenewedOn: renewed, NextOn: next, DayInferred: inferred}, true
 }
 
 // memberReactivated reports a member's own canceled membership that its

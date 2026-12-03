@@ -193,20 +193,20 @@ func TestCCBillRecovery(t *testing.T) {
 		sub := onlySubscription(t, a.alpha, alice)
 		require.NotNil(t, sub.PriceID, "CCBill's renewal names the price")
 		require.Equal(t, prices["option-19"], *sub.PriceID, "19.00 USD every 30 days is one option; the quarterly one bills the amount every 90")
-		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["0912233445500000101"])
+		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["912233445500000101"])
 		id, price := sub.ID.UUID(), priceRow(t, a.world, prices["option-19"])
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price), "the renewal bills the price")
 		require.Equal(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
 			"its MRR takes the price, and adds nothing while no source has recorded its start")
 		require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'level'", id), "no level until DataLink's history states its start")
 		require.Zero(t, mrrCount(t, a.world, a.alpha.MerchantID().UUID(), "mrr_ln", "subscription_id = $2", id), "in no movement until then")
-		require.Equal(t, 1, recoveryCount(t, a.world, "subscriptions", "id = $2 AND terms_source = 'ccbill_renewal:0912233445500000101' AND terms_cadence_hours = 720", id),
+		require.Equal(t, 1, recoveryCount(t, a.world, "subscriptions", "id = $2 AND terms_source = 'ccbill_renewal:912233445500000101' AND terms_cadence_hours = 720", id),
 			"the renewal states the schedule")
 
 		// CCBill's next renewal bills the schedule the first one stated.
 		next := now
 		ccbillRenewal(t, a, "0223344556600000101", "0912233445500000102", "19.00", next, 30)
-		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["0912233445500000102"])
+		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["912233445500000102"])
 		require.Equal(t, 2, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price))
 		sub = onlySubscription(t, a.alpha, alice)
 		require.NotNil(t, sub.CurrentPeriodEndsAt)

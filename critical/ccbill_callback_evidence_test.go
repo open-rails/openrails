@@ -162,7 +162,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "the rebill no read lists is raised")
 		f := found[0]
-		require.Equal(t, forged, f.SubjectKey)
+		require.Equal(t, forged[1:], f.SubjectKey)
 		require.Equal(t, "high", f.Severity)
 		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
 		local, _ := f.Evidence["local"].(map[string]any)
@@ -172,7 +172,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Equal(t, ccbillProvider, local["rail_subscription_id"])
 		require.Equal(t, "10000000", fmt.Sprint(local["amount"]))
 		require.Equal(t, "USD", local["currency"])
-		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[forged], "detection only: the payment is kept")
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[forged[1:]], "detection only: the payment is kept")
 
 		c.later(time.Hour)
 		again := c.unconfirmed(t)
@@ -190,6 +190,27 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Empty(t, c.unconfirmed(t))
 	})
 
+	t.Run("OR-J38-S137/a-rebill-datalink-lists-without-the-callbacks-leading-zero-is-one-payment", func(t *testing.T) {
+		c := startCallbackEvidence(t, "945280", false, dueAgo)
+		at := c.clock.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+		// CCBill's callback pads the rebill's id with a zero; DataLink lists
+		// the number.
+		c.rebill(t, genuine, at)
+		c.feed.addRebill(genuine[1:], at)
+		c.refresh()
+		c.later(37 * time.Hour)
+		paid := ccbillPayments(t, c.world, c.alice)
+		require.Len(t, paid, 2, "the sale and the rebill, each once: %v", paid)
+		require.EqualValues(t, 10_000_000, paid[genuine[1:]])
+		require.Empty(t, c.unconfirmed(t), "the listing confirms the callback")
+		findings, err := c.alpha.ListFindings(t.Context(), billing.FindingListParams{})
+		require.NoError(t, err)
+		for _, f := range findings.Items {
+			require.NotEqual(t, "consistency.duplicate.provider_charge", f.Type, "no second charge: %+v", f)
+			require.False(t, f.Change != nil && f.Change.Kind == billing.ChangeRefundChargeAfterCancel, "nothing to refund: %+v", f)
+		}
+	})
+
 	t.Run("OR-J38-S88/a-rebill-listed-late-raises-nothing-and-a-listing-resolves-a-raised-one", func(t *testing.T) {
 		c := startCallbackEvidence(t, "945280", false, dueAgo)
 		now := c.clock.Now().UTC().Truncate(time.Second)
@@ -203,7 +224,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		c.later(35 * time.Hour)
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "only the rebill no read lists")
-		require.Equal(t, forged, found[0].SubjectKey)
+		require.Equal(t, forged[1:], found[0].SubjectKey)
 
 		// A later read that lists it resolves it.
 		c.feed.addRebill(forged, c.clock.Now().UTC().Add(30*time.Minute))
@@ -288,7 +309,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Greater(t, c.clock.Now().Sub(now), 37*time.Hour)
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1)
-		require.Equal(t, forged, found[0].SubjectKey)
+		require.Equal(t, forged[1:], found[0].SubjectKey)
 		require.Equal(t, "high", found[0].Severity)
 	})
 
@@ -302,6 +323,6 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		c.later(37 * time.Hour)
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "a listing under another subscription confirms nothing")
-		require.Equal(t, genuine, found[0].SubjectKey)
+		require.Equal(t, genuine[1:], found[0].SubjectKey)
 	})
 }

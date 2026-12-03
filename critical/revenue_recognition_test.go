@@ -397,7 +397,7 @@ func TestRevenueRecognition(t *testing.T) {
 		status, body := ccbillNotice(t, a, "NewSaleSuccess", sale)
 		require.Equal(t, http.StatusOK, status, body)
 		var late uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND transaction_id='0812233445566778831'",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND transaction_id='812233445566778831'",
 			a.alpha.MerchantID().UUID()).Scan(&late))
 		require.Empty(t, invoiceServices(t, a.world, abandoned.ID.UUID()))
 		require.Len(t, invoiceServices(t, a.world, card.ID.UUID()), 1)

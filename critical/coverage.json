@@ -6856,6 +6856,36 @@
       "id": "OR-J23-S73",
       "journey": "J23",
       "name": "Two gates racing long jobs on a small prepaid balance overshoot by at most what the other admits in about four sync intervals plus one request a gate, whatever the jobs run for"
+    },
+    {
+      "id": "OR-J15-S138",
+      "journey": "J15",
+      "name": "An NMI schedule on the 31st adopted while its next charge is February's 28th counts months from the 28th: NMI's charges on the 28th and the 31st each renew a cycle of its price, paid, and no off-cadence finding is raised from NMI's next date"
+    },
+    {
+      "id": "OR-J38-S136",
+      "journey": "J38",
+      "name": "A CCBill rebill at half past one UTC, the evening before in CCBill's Arizona, names CCBill's own renewal and next dates, a day behind the charge's UTC day: for members the book ended, whose first terms the rebill states, it answers 200, revives each and bills it, and its terms bill every 30 days from CCBill's renewal day, with or without a renewalDate"
+    },
+    {
+      "id": "OR-J38-S137",
+      "journey": "J38",
+      "name": "CCBill's callback pads a rebill's transaction id with a leading zero and DataLink lists it as a number: both name one payment, so a refresh after the callback books no second charge, raises no unconfirmed rebill and recommends no refund"
+    },
+    {
+      "id": "OR-J38-S138",
+      "journey": "J38",
+      "name": "A CCBill rebill whose renewalDate is the day after its charge's UTC day, for a member the book ended, answers 200, revives and bills the member, and its terms bill from the charge's own day, never after the charge that renews it"
+    },
+    {
+      "id": "OR-J38-S139",
+      "journey": "J38",
+      "name": "A 7-day price on a CCBill option billing every 8 days: the first rebill, its next date a day off the cadence, is CCBill's own calendar and raises nothing; the second, off the accepted cadence, raises one life.schedule.off_cadence finding, is booked as CCBill dates it and pays through CCBill's next date, never answering 500"
+    },
+    {
+      "id": "OR-J38-S140",
+      "journey": "J38",
+      "name": "CCBill's retry moves a member's billing date two days on: its rebill, a 30-day cycle from its renewal date, renews the cycle it was due for on its price, re-anchors the accepted terms from CCBill's next date (the earlier anchor a terms change), pays through that next date and raises no off-cadence finding"
     }
   ]
 }

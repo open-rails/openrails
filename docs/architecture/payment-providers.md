@@ -151,8 +151,9 @@ keyed by the provider bill they record (`invoices.source_kind`,
 - Because a CCBill callback is unsigned and applied as sent, the provider
   refresh checks it afterwards and only reports; it never changes access or
   money. Every CCBill DataLink read (the full read and each paced day) stamps
-  each callback rebill it lists under its subscription (transaction id and
-  subscription id compared without leading zeros) with
+  each callback rebill it lists under its subscription (a CCBill transaction
+  id is kept as its number, `ccbill.TransactionID`, since callbacks pad it
+  with a zero and DataLink does not; subscription ids compare without them) with
   `payment_attempts.provider_listed_at`. A rebill a read lists before its
   callback is the read's own to record: its attempt is `observed_via`
   `pull`, and the callback adds nothing to check. After its reads each

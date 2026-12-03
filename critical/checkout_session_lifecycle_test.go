@@ -196,7 +196,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 				require.NotNil(t, session.Payment.PaymentID)
 				retried, err := a.alpha.GetPayment(t.Context(), *session.Payment.PaymentID)
 				require.NoError(t, err)
-				require.Equal(t, sale["transactionId"], retried.TransactionID)
+				require.Equal(t, "812233445566778831", retried.TransactionID, "its sale, as CCBill numbers it")
 				subscription := onlySubscription(t, a.alpha, customerOf(a.alice))
 				if held {
 					require.Equal(t, billing.CheckoutSessionExpired, session.Status)

@@ -135,6 +135,7 @@ func (d *WebhookDispatcher) ccbillService(ctx context.Context, accountID string,
 	if ccbillConfig.ClientAccNum == "" || ccbillConfig.ClientSubAcc == "" {
 		return nil, fmt.Errorf("ccbill webhook rejected: armed account %q is not a valid clientAccnum-clientSubacc pair", proc.EffectiveAccountID())
 	}
+	data.EventBody = canonicalCCBillTransaction(data.EventBody)
 	return &CCBillWebhookService{
 		Clock:                        d.Clock,
 		Data:                         data,
@@ -275,4 +276,21 @@ func stripeEventNeedsPaymentState(eventType string) bool {
 
 func webhookSignatureVerified(event *WebhookMessage) bool {
 	return event != nil && event.SignatureValid != nil && *event.SignatureValid
+}
+
+// canonicalCCBillTransaction spells the body's transactionId as
+// ccbill.TransactionID does, so a callback and a DataLink read name one
+// charge alike.
+func canonicalCCBillTransaction(body json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	var id string
+	if json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["transactionId"], &id) != nil {
+		return body
+	}
+	fields["transactionId"], _ = json.Marshal(ccbill.TransactionID(id))
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return out
 }

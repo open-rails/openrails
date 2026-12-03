@@ -219,7 +219,7 @@ func TestOrphans(t *testing.T) {
 		status, body = ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, reservation, subscription, sale))
 		require.Equal(t, http.StatusOK, status, body)
 		require.Eventually(t, func() bool {
-			return recoveryCount(t, a.world, "payments", "transaction_id = '"+payments.VoidTransactionID(sale)+"'") == 1
+			return recoveryCount(t, a.world, "payments", "transaction_id = '"+payments.VoidTransactionID(sale[1:])+"'") == 1
 		}, 30*time.Second, 50*time.Millisecond, "the void reverses the sale")
 		sub := onlySubscription(t, a.alpha, customerOf(a.alice))
 		require.Equal(t, billing.SubscriptionCanceled, sub.Status, "a voided sale grants nothing")

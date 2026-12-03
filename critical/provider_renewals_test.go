@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -183,6 +184,49 @@ func TestProviderRenewals(t *testing.T) {
 		after, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, mar31, *after.CurrentPeriodEndsAt, "paid through the 31st again")
+	})
+
+	t.Run("OR-J15-S138/an-nmi-month-end-schedule-adopted-on-the-28th-bills-the-31st-on-its-price", func(t *testing.T) {
+		start := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+		jan31, feb28, mar31 := time.Date(2026, time.January, 31, 0, 0, 0, 0, time.UTC), time.Date(2026, time.February, 28, 0, 0, 0, 0, time.UTC), time.Date(2026, time.March, 31, 0, 0, 0, 0, time.UTC)
+		a, p := newNMIWorld(t, func(w *world) { advanceTo(w, start) })
+		p.core.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Months: 1})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-monthly", DisplayName: "NMI monthly", Entitlements: []string{"nmi:member"}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-monthly", PSP: "nmi", PlanID: "monthly", Currency: "USD"})
+		require.NoError(t, err)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		book := billing.DeclaredBilling{AsOf: start, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+		// A schedule on the 31st, adopted while its next charge is the 28th,
+		// the 31st clamped: its terms count months from the 28th.
+		nmiMember(t, p, &book, price.ID, customer, "month-end", func(s *nmimock.Schedule) {
+			s.Plan, s.Days, s.Months, s.CalendarAnchor, s.NextBilling = "monthly", 0, 1, jan31, feb28
+		})
+		imported, err := a.alpha.ImportBilling(t.Context(), book)
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+		settleImport(t, a.world)
+		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, listed.Items, 1)
+		sub := listed.Items[0]
+
+		// NMI charges on the 28th, then on the 31st; each is read after.
+		for _, due := range []time.Time{feb28, mar31} {
+			advanceTo(a.world, due.Add(time.Hour))
+			require.NotEmpty(t, p.core.RunDue())
+			require.NoError(t, p.persist(t.Context()))
+			a.clock.Advance(time.Hour)
+			require.NoError(t, worldVerifier(a.world).ReadTransactionsWindow(t.Context(), a.alpha.MerchantID(), sub.PSPID.UUID(), start.Add(-time.Hour), a.clock.Now()))
+		}
+		cycles := cycleInvoices(t, a, sub.ID)
+		require.Len(t, cycles, 2, "each charge renews a cycle of its price")
+		for _, c := range cycles {
+			require.Equal(t, "paid", c.status)
+		}
+		found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.schedule.off_cadence"})
+		require.NoError(t, err)
+		require.Empty(t, found.Items, "NMI's next date is no announcement of a cadence")
 	})
 
 	t.Run("OR-J15-S128/a-reversed-nmi-cycle-is-decided-once-and-never-collected", func(t *testing.T) {
@@ -377,11 +421,11 @@ func TestProviderRenewals(t *testing.T) {
 		// the read records its payment.
 		c.feed.addRebill(genuine, at)
 		c.refresh()
-		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[genuine], "the read records the rebill it lists")
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[genuine[1:]], "the read records the rebill it lists")
 		c.rebill(t, genuine, at)
 		c.later(37 * time.Hour)
 		require.Empty(t, c.unconfirmed(t))
-		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[genuine], "recorded once")
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[genuine[1:]], "recorded once")
 	})
 
 	t.Run("OR-J38-S130/a-rebill-callback-applied-twice-that-no-read-lists-is-raised", func(t *testing.T) {
@@ -394,14 +438,14 @@ func TestProviderRenewals(t *testing.T) {
 		// no read recorded.
 		_, err := c.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{c.schema, "webhook_events"}.Sanitize()+" WHERE merchant_id = $1 AND event_id = $2", c.alpha.MerchantID().UUID(), forged)
 		require.NoError(t, err)
-		_, err = c.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{c.schema, "idempotency_keys"}.Sanitize()+" WHERE merchant_id = $1 AND idempotency_key = $2", c.alpha.MerchantID().UUID(), forged)
+		_, err = c.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{c.schema, "idempotency_keys"}.Sanitize()+" WHERE merchant_id = $1 AND idempotency_key = $2", c.alpha.MerchantID().UUID(), forged[1:])
 		require.NoError(t, err)
 		c.rebill(t, forged, at)
 		c.later(37 * time.Hour)
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "a redelivery is no listing")
-		require.Equal(t, forged, found[0].SubjectKey)
-		payments, err := c.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: c.alice, TransactionID: forged})
+		require.Equal(t, forged[1:], found[0].SubjectKey)
+		payments, err := c.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: c.alice, TransactionID: forged[1:]})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "recorded once")
 	})
@@ -465,11 +509,14 @@ func (c *ccbillRebill) oneRenewal(t *testing.T, transactions ...string) billing.
 	renewal := renewals.Items[0]
 	tried, err := c.a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: c.sub, RenewalDueAt: renewal.DueAt})
 	require.NoError(t, err)
-	var got []string
+	var want, got []string
+	for _, id := range transactions {
+		want = append(want, ccbill.TransactionID(id))
+	}
 	for _, attempt := range tried.Items {
 		got = append(got, attempt.TransactionID)
 	}
-	require.ElementsMatch(t, transactions, got)
+	require.ElementsMatch(t, want, got)
 	return renewal
 }
 

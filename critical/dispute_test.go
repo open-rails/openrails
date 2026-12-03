@@ -750,8 +750,8 @@ func disputeCCBillFallback(t *testing.T) {
 				require.Len(t, findings.Items, 1)
 				finding := findings.Items[0]
 				require.Equal(t, "high", finding.Severity)
-				require.Equal(t, "ccbill:chargeback_unmatched:chargeback:0812233445566779999:"+payment.PSPID.UUID().String(), finding.SubjectKey)
-				require.Contains(t, *finding.RecommendedAction, "CCBill chargeback 0812233445566779999 (25.00 USD, subscription 0334455667788990011) names no recorded charge that can hold it")
+				require.Equal(t, "ccbill:chargeback_unmatched:chargeback:812233445566779999:"+payment.PSPID.UUID().String(), finding.SubjectKey)
+				require.Contains(t, *finding.RecommendedAction, "CCBill chargeback 812233445566779999 (25.00 USD, subscription 0334455667788990011) names no recorded charge that can hold it")
 				require.Contains(t, *finding.RecommendedAction, "OpenRails books nothing for it and will not book it later")
 				require.Contains(t, *finding.RecommendedAction, "the subscription was canceled and its access ended")
 				require.Contains(t, *finding.RecommendedAction, "review the chargeback in CCBill (OpenRails has no command to attach a CCBill chargeback to a charge)")

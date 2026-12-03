@@ -73,7 +73,7 @@ func TestProviderReads(t *testing.T) {
 		var amount int64
 		var due *time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT currency, amount, renewal_due_at FROM "+pgx.Identifier{a.schema, "payment_attempts"}.Sanitize()+
-			" WHERE merchant_id = $1 AND transaction_id = $2", a.alpha.MerchantID().UUID(), declined).Scan(&currency, &amount, &due))
+			" WHERE merchant_id = $1 AND transaction_id = $2", a.alpha.MerchantID().UUID(), declined[1:]).Scan(&currency, &amount, &due))
 		require.Nil(t, currency, "CCBill states no currency for the decline, so the attempt records none")
 		require.Zero(t, amount, "nor the price's amount")
 		require.NotNil(t, due, "the decline attempted a renewal")
