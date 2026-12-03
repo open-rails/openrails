@@ -165,12 +165,17 @@ func coordinate(ctx context.Context, plan Plan, out string) error {
 				res.Posting = e.runPosting(ctx)
 			case "storage":
 				res.Storage = e.runStorage(ctx)
+			case "scale":
+				res.Worlds[name] = e.runScale(ctx)
 			default:
 				res.Errors = append(res.Errors, "unknown world "+name)
 			}
 		}()
 		logf("world %s: done in %s", name, time.Since(start).Round(time.Second))
 		_ = writeJSON(filepath.Join(out, "results.json"), res)
+	}
+	if failed := res.failures(); len(failed) > 0 {
+		return fmt.Errorf("%d checks or errors failed: %s", len(failed), strings.Join(failed[:min(len(failed), 20)], "; "))
 	}
 	return nil
 }
@@ -197,10 +202,14 @@ type child struct {
 	err    error
 }
 
-func (e *env) start(name string, args ...string) (*child, error) {
+// start runs this binary with args, adding env to the environment.
+func (e *env) start(name string, env []string, args ...string) (*child, error) {
 	// A child's lifetime is its own: stop, kill or the parent's death ends it.
 	cmd := exec.CommandContext(context.Background(), e.self, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	logFile, err := os.OpenFile(filepath.Join(e.out, name+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, err
@@ -288,13 +297,41 @@ func (c *child) terminate(timeout time.Duration) {
 
 // fleet is a world's gate processes.
 type fleet struct {
-	e        *env
-	world    *WorldResult
-	ms       []MerchantPlan // the main processes' merchants, the hot one first
+	e     *env
+	world *WorldResult
+	ms    []MerchantPlan // the main processes' merchants, the hot one first
+	// procs is how many main processes serve each merchant: its rate is
+	// split evenly over them. The hot merchant's customers make
+	// customerRate requests a second each; a ramp step lasts stepSeconds.
+	procs        map[string]int
+	customerRate float64
+	stepSeconds  int
+	// env is added to every gate process's environment; meter, when set,
+	// measures the services' work at each ramp step.
+	env      []string
+	meter    *meter
 	children []*child
 	specs    []gateSpec
 	mu       sync.Mutex
 	phase    string
+}
+
+// newFleet is a fleet whose every main process serves every merchant of
+// ms, as the plan's hot merchant ramps.
+func newFleet(e *env, w *WorldResult, ms []MerchantPlan) *fleet {
+	f := &fleet{e: e, world: w, ms: ms, procs: map[string]int{}, customerRate: e.plan.CustomerRate, stepSeconds: e.plan.StepSeconds}
+	for _, m := range ms {
+		f.procs[m.Slug] = e.plan.Processes
+	}
+	return f
+}
+
+// active is how many of m's customers its rate keeps busy.
+func (f *fleet) active(m MerchantPlan, rate float64) int {
+	if m.Slug != f.ms[0].Slug {
+		return m.Customers
+	}
+	return activeCustomers(m.Customers, f.customerRate, rate)
 }
 
 func (f *fleet) add(spec gateSpec, name string) error {
@@ -302,7 +339,7 @@ func (f *fleet) add(spec gateSpec, name string) error {
 	if err := writeJSON(path, spec); err != nil {
 		return err
 	}
-	c, err := f.e.start(name, "gates", path)
+	c, err := f.e.start(name, f.env, "gates", path)
 	if err != nil {
 		return err
 	}
@@ -351,16 +388,17 @@ func (f *fleet) endPhase() {
 }
 
 // rates sets every main merchant's rate, the hot one's to hot, split
-// evenly over the main processes.
+// evenly over the processes serving it.
 func (f *fleet) rates(hot float64) {
-	n := float64(f.e.plan.Processes)
 	r, active := map[string]float64{}, map[string]int{}
-	for _, m := range f.ms {
-		r[m.Slug] = m.Rate / n
-		active[m.Slug] = f.e.plan.active(m, m.Rate)
+	for i, m := range f.ms {
+		rate := m.Rate
+		if i == 0 {
+			rate = hot
+		}
+		r[m.Slug] = rate / float64(max(f.procs[m.Slug], 1))
+		active[m.Slug] = f.active(m, rate)
 	}
-	r[f.ms[0].Slug] = hot / n
-	active[f.ms[0].Slug] = f.e.plan.active(f.ms[0], hot)
 	f.send(control{Op: "rates", Rates: r, Active: active})
 }
 
@@ -370,7 +408,7 @@ func (f *fleet) rates(hot float64) {
 func (f *fleet) cooldown(ctx context.Context, schema string, ids []billing.MerchantID, least time.Duration) float64 {
 	start := time.Now()
 	sleepCtx(ctx, least)
-	limit := int64(2 * f.offered(f.e.plan.Hot.Rate))
+	limit := int64(2 * f.offered(f.ms[0].Rate))
 	for time.Since(start) < 4*time.Minute && ctx.Err() == nil {
 		var captured int64
 		for _, m := range f.ms {
@@ -551,13 +589,29 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 	return grantAll(ctx, c, grants)
 }
 
+// grantAll makes grants in batches, a few at a time.
 func grantAll(ctx context.Context, c *openrails.Client, grants []billing.CreateCreditGrantParams) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
 	for batch := range slices.Chunk(grants, billing.MaxBatchItems) {
-		if _, err := c.CreateCreditGrants(ctx, batch); err != nil {
-			return fmt.Errorf("grants: %w", err)
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
 		}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			if _, err := c.CreateCreditGrants(ctx, batch); err != nil {
+				cancel(fmt.Errorf("grants: %w", err))
+			}
+		})
 	}
-	return nil
+	wg.Wait()
+	return context.Cause(ctx)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
@@ -569,11 +623,17 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 
 // docker runs a docker command, for the ClickHouse outage.
 func docker(ctx context.Context, args ...string) error {
+	_, err := dockerOutput(ctx, args...)
+	return err
+}
+
+// dockerOutput is a docker command's output, stdout and stderr together.
+func dockerOutput(ctx context.Context, args ...string) (string, error) {
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("docker %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("docker %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	return string(out), nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {

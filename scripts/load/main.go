@@ -1,9 +1,9 @@
 // Command load qualifies OpenRails' usage gate and usage path under load: the
 // SDK gate over HTTP against the standalone server and against the embedded
 // engine, on PostgreSQL, Redis and ClickHouse. It writes raw results
-// (results.json) and a summary (summary.md).
+// (results.json) and a summary (summary.md), and fails when a check does.
 //
-//	load run -out DIR [-plan plan.json] [-ramp 2000,4000] [-heavy-rows N] [-worlds http,embedded,posting,storage]
+//	load run -out DIR [-plan plan.json] [-ramp 2000,4000] [-scale-ramp 4000,10000] [-heavy-rows N] [-worlds http,embedded,posting,storage,scale]
 //
 // run starts the server and gate processes it needs as children of the same
 // binary (load serve, load gates). It needs disposable services only: every
@@ -63,8 +63,9 @@ func runCmd(ctx context.Context, args []string) error {
 	out := fs.String("out", "", "directory for results.json, summary.md and process logs")
 	planFile := fs.String("plan", "", "JSON plan overriding the defaults")
 	ramp := fs.String("ramp", "", "hot merchant rates to step through, events/s (comma separated)")
+	scaleRamp := fs.String("scale-ramp", "", "the scale world's hot merchant rates, events/s (comma separated)")
 	heavy := fs.Int64("heavy-rows", -1, "usage events of the heavy customer in the posting world")
-	worlds := fs.String("worlds", "", "worlds to run: http,embedded,posting,storage")
+	worlds := fs.String("worlds", "", "worlds to run: http,embedded,posting,storage,scale")
 	step := fs.Int("step-seconds", 0, "seconds per ramp step")
 	_ = fs.Parse(args)
 	if *out == "" {
@@ -85,12 +86,19 @@ func runCmd(ctx context.Context, args []string) error {
 	env(&plan.RedisURL, "OPENRAILS_LOAD_REDIS_URL")
 	env(&plan.ClickHouse, "OPENRAILS_LOAD_CLICKHOUSE_ADDR")
 	env(&plan.ClickHouseContainer, "OPENRAILS_LOAD_CLICKHOUSE_CONTAINER")
-	if *ramp != "" {
-		r, err := parseInts(*ramp)
-		if err != nil {
-			return fmt.Errorf("-ramp: %w", err)
+	env(&plan.PostgresContainer, "OPENRAILS_LOAD_POSTGRES_CONTAINER")
+	for _, r := range []struct {
+		flag, value string
+		dst         *[]int
+	}{{"-ramp", *ramp, &plan.Ramp}, {"-scale-ramp", *scaleRamp, &plan.Scale.Ramp}} {
+		if r.value == "" {
+			continue
 		}
-		plan.Ramp = r
+		v, err := parseInts(r.value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", r.flag, err)
+		}
+		*r.dst = v
 	}
 	if *heavy >= 0 {
 		plan.HeavyRows = *heavy

@@ -14,6 +14,12 @@ func summarize(r *Results) string {
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	p("# OpenRails load qualification")
 	p("")
+	if failed := r.failures(); len(failed) > 0 {
+		p("Gate: **FAIL**, %d failed: %s.", len(failed), strings.Join(failed, "; "))
+	} else {
+		p("Gate: pass, every check held.")
+	}
+	p("")
 	p("Run %s to %s on %s (%s CPUs, %s). A GitHub-hosted runner is shared hardware: treat latency and saturation as noisy first numbers, not a baseline.",
 		r.Started.Format("2006-01-02 15:04Z"), r.Finished.Format("15:04Z"), r.Host["cpu"], r.Host["cpus"], strings.TrimSpace(strings.TrimPrefix(r.Host["memory"], "MemTotal:")))
 	p("")
@@ -24,9 +30,11 @@ func summarize(r *Results) string {
 	p("PostgreSQL: %s.", strings.Join(settings, ", "))
 	p("")
 	plan := r.Plan
-	p("Workload: %d gate processes per world, each with one gate per merchant and every customer spread over all of them. Hot merchant at %.0f events/s from %d customers (%.1f requests/s each), ramped through %v with its active customers growing at that rate up to %d; %d other merchants at %.0f events/s each from all their customers; requests of %d to %d units at %d micros a unit; tickets open %.0f ms on average, %.0f%% for 2 to 6 s; %d draining customers a merchant funded %d micros at %.0f requests/s.",
-		plan.Processes, plan.Hot.Rate, plan.active(plan.Hot, plan.Hot.Rate), plan.CustomerRate, plan.Ramp, plan.Hot.Customers, len(plan.Normal), firstRate(plan), plan.Units[0], plan.Units[1], plan.UnitPrice, plan.WorkMeanMS, 100*plan.LongShare, plan.DrainCustomers, plan.DrainFunding, plan.DrainRate)
-	p("")
+	if r.Worlds["http"] != nil || r.Worlds["embedded"] != nil {
+		p("Workload: %d gate processes per world, each with one gate per merchant and every customer spread over all of them. Hot merchant at %.0f events/s from %d customers (%.1f requests/s each), ramped through %v with its active customers growing at that rate up to %d; %d other merchants at %.0f events/s each from all their customers; requests of %d to %d units at %d micros a unit; tickets open %.0f ms on average, %.0f%% for 2 to 6 s; %d draining customers a merchant funded %d micros at %.0f requests/s.",
+			plan.Processes, plan.Hot.Rate, plan.active(plan.Hot, plan.Hot.Rate), plan.CustomerRate, plan.Ramp, plan.Hot.Customers, len(plan.Normal), firstRate(plan), plan.Units[0], plan.Units[1], plan.UnitPrice, plan.WorkMeanMS, 100*plan.LongShare, plan.DrainCustomers, plan.DrainFunding, plan.DrainRate)
+		p("")
+	}
 	if len(r.Errors) > 0 {
 		p("Run errors: %s", strings.Join(r.Errors, "; "))
 		p("")
@@ -36,7 +44,7 @@ func summarize(r *Results) string {
 	p("")
 	p("| world | check | ok | detail |")
 	p("|---|---|---|---|")
-	for _, name := range []string{"http", "embedded"} {
+	for _, name := range rampWorlds {
 		if w := r.Worlds[name]; w != nil {
 			for _, c := range w.Checks {
 				p("| %s | %s | %s | %s |", name, c.Name, okMark(c.OK), c.Detail)
@@ -57,13 +65,16 @@ func summarize(r *Results) string {
 	}
 	p("")
 
-	for _, name := range []string{"http", "embedded"} {
+	for _, name := range rampWorlds {
 		w := r.Worlds[name]
 		if w == nil {
 			continue
 		}
 		p("## %s world (%s)", name, w.Mode)
 		p("")
+		if name == "scale" {
+			scaleWorkload(p, plan.Scale)
+		}
 		if len(w.Errors) > 0 {
 			p("Errors: %s", strings.Join(w.Errors, "; "))
 			p("")
@@ -72,11 +83,16 @@ func summarize(r *Results) string {
 			p("Gate process errors (first %d): %s", min(5, len(w.ProcErrors)), strings.Join(w.ProcErrors[:min(5, len(w.ProcErrors))], "; "))
 			p("")
 		}
-		p("### Decisions in the steady phase, by path and outcome")
+		// The scale world has no steady phase: its last step stands in.
+		focus := "steady"
+		if name == "scale" && len(w.Steps) > 0 {
+			focus = stepPhase(w.Steps[len(w.Steps)-1].Rate)
+		}
+		p("### Decisions in the %s phase, by path and outcome", focus)
 		p("")
-		decisionTable(p, w, "steady")
+		decisionTable(p, w, focus)
 		p("")
-		p("Miss rate (decisions decided on the server, cold or held for a sync), steady phase: %s", missRates(w, "steady"))
+		p("Miss rate (decisions decided on the server, cold or held for a sync), %s phase: %s", focus, missRates(w, focus))
 		p("")
 		p("### Syncs (client-observed, including ClickHouse's async-insert wait)")
 		p("")
@@ -101,6 +117,7 @@ func summarize(r *Results) string {
 			p("")
 			p("Saturation: %s. Back at the base rates, the settlement backlog settled in %.0f s (-1: not within four minutes).", w.Saturation, w.CooldownSeconds)
 			p("")
+			loadTables(p, w.Steps)
 		}
 		if o := w.Overshoot; o != nil {
 			p("### Overshoot")
@@ -181,6 +198,89 @@ func summarize(r *Results) string {
 		storageSection(p, st)
 	}
 	return b.String()
+}
+
+// rampWorlds are the worlds of gate processes, in the summary's order.
+var rampWorlds = []string{"http", "embedded", "scale"}
+
+func scaleWorkload(p func(string, ...any), sp ScalePlan) {
+	normal := 0.0
+	for _, m := range sp.Normal {
+		normal += m.Rate
+	}
+	p("Workload: hot merchant of %d customers at %.0f requests/s each as its rate grows, all of them past %.0f events/s, ramped through %v for %d s a step on %d gate processes (at most %d events/s each, GOMAXPROCS %d) over HTTP to one server (%d Postgres connections); %d other merchants at %.0f events/s in all on %d processes of their own; %d draining customers of the hot merchant. Postgres's writes are held to the %d step's.",
+		sp.Hot.Customers, sp.CustomerRate, float64(sp.Hot.Customers)*sp.CustomerRate, sp.Ramp, sp.StepSeconds, sp.hotProcesses(), sp.ProcessRate, sp.GateMaxProcs, sp.PoolConns,
+		len(sp.Normal), normal, sp.NormalProcesses, sp.DrainCustomers, sp.Reference)
+	p("")
+}
+
+// loadTables are what Postgres and ClickHouse did at each metered step,
+// per second unless stated, and per stored usage event.
+func loadTables(p func(string, ...any), steps []Step) {
+	var metered []Step
+	for _, s := range steps {
+		if s.Load != nil {
+			metered = append(metered, s)
+		}
+	}
+	if len(metered) == 0 {
+		return
+	}
+	per := func(v, events float64) string {
+		if events <= 0 {
+			return "-"
+		}
+		return fmt.Sprintf("%.2f", v/events)
+	}
+	p("### Postgres at each step")
+	p("")
+	p("Write transactions are those assigned a transaction id; commits count reads too. Tuples written are inserted, updated and deleted. Per event is per usage event stored in ClickHouse in the step, every merchant's.")
+	p("")
+	p("| hot events/s | stored events/s | warm p99 ms (step) | write xacts | commits | tuples written (ins / upd / del) | tuples per event | write xacts per 1k events | WAL MB/s | WAL B per event | full-page images | connections (active, waiting) at most | lock waits > 100 ms (longest ms) |")
+	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	for _, s := range metered {
+		l := s.Load
+		waits := "not measured"
+		if l.PGLockWaits >= 0 {
+			waits = fmt.Sprintf("%d (%.0f)", l.PGLockWaits, l.PGLockWaitMaxMS)
+		}
+		p("| %d | %.0f | %s | %.1f | %.1f | %.0f (%.0f / %.0f / %.0f) | %s | %s | %.2f | %s | %.1f | %d (%d, %d) | %s |", s.Rate, l.Stored, ms(s.WarmP99US), l.PGWriteXacts, l.PGCommits,
+			l.tuples(), l.PGInserted, l.PGUpdated, l.PGDeleted, per(l.tuples(), l.Stored), per(1000*l.PGWriteXacts, l.Stored), l.PGWALBytes/(1<<20), per(l.PGWALBytes, l.Stored),
+			l.PGWALFPI, l.PGConns, l.PGActive, l.PGLockWaiters, waits)
+	}
+	p("")
+	p("### ClickHouse at each step")
+	p("")
+	p("| hot events/s | insert queries | insert p50 / p99 ms | failed inserts | new parts (by table) | merges | most active parts in a partition | flushes | rows flushed | flush wait p50 / p99 / max ms | failed flushes | rows read by views |")
+	p("|---|---|---|---|---|---|---|---|---|---|---|---|")
+	for _, s := range metered {
+		l := s.Load
+		p("| %d | %.1f | %.0f / %.0f | %d | %s | %.1f | %d | %.1f | %.0f | %.0f / %.0f / %.0f | %d | %s |", s.Rate, l.CHInserts, l.CHInsertP50MS, l.CHInsertP99MS, l.CHInsertErrors,
+			rates(l.CHNewParts), l.CHMerges, l.CHMaxParts, l.CHFlushes, l.CHFlushRows, l.CHFlushP50MS, l.CHFlushP99MS, l.CHFlushMaxMS, l.CHFlushErrors, rates(l.CHViewRows))
+	}
+	p("")
+	for _, s := range metered {
+		if len(s.Load.Errors) > 0 {
+			p("- %d step, measurement errors: %s", s.Rate, strings.Join(s.Load.Errors, "; "))
+		}
+	}
+	p("")
+}
+
+// rates is a per-second breakdown, largest first.
+func rates(m map[string]float64) string {
+	if len(m) == 0 {
+		return "-"
+	}
+	keys := sortedKeys(m)
+	sort.SliceStable(keys, func(i, j int) bool { return m[keys[i]] > m[keys[j]] })
+	var out []string
+	var total float64
+	for _, k := range keys {
+		total += m[k]
+		out = append(out, fmt.Sprintf("%s %.1f", k, m[k]))
+	}
+	return fmt.Sprintf("%.1f: %s", total, strings.Join(out, ", "))
 }
 
 // storageSection is what each storage database holds per usage event.

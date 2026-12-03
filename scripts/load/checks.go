@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -94,8 +95,7 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 	for slug, s := range seeds {
 		bySlug[s.id.String()] = slug
 	}
-	type stored struct{ n, amount int64 }
-	final := map[string]map[string]stored{}
+	final := map[string]map[string]storedEvents{}
 	// Raw events keep their priced quantities: at a per-unit price, the
 	// amount a gate captured is the quantity times it.
 	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toString(customer_id), count(), toInt64(sum(arraySum(charges.quantity))) FROM `"+schema+"`.usage_events FINAL GROUP BY merchant_id, customer_id")
@@ -112,9 +112,9 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 			}
 			slug := bySlug[m]
 			if final[slug] == nil {
-				final[slug] = map[string]stored{}
+				final[slug] = map[string]storedEvents{}
 			}
-			final[slug][c] = stored{int64(n), quantity * e.plan.UnitPrice}
+			final[slug][c] = storedEvents{int64(n), quantity, quantity * e.plan.UnitPrice}
 		}
 		_ = rows.Close()
 	}
@@ -155,6 +155,7 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 		w.check("stored-once/"+slug, missing == 0 && extra == 0 && raw[slug] == kept && amountGap == 0,
 			"captured %d, stored %d under FINAL (%d raw); missing %d, extra %d, amount difference %d micros", captured, kept, raw[slug], missing, extra, amountGap)
 	}
+	e.checkRollups(ctx, w, schema, bySlug, final)
 	e.checkDrains(ctx, w, seeds, admin)
 	e.checkLedger(ctx, w, schema, seeds)
 	w.Rows = e.rowStats(ctx, w, schema)
@@ -162,6 +163,42 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 		w.fail("storage: %v", err)
 	}
 	w.Queries = e.queryStats(ctx, w, schema)
+}
+
+// storedEvents are a customer's raw events under FINAL: how many, their
+// charged quantity and its amount at the plan's unit price.
+type storedEvents struct{ n, quantity, amount int64 }
+
+// checkRollups compares each merchant's usage_history with its raw events,
+// both under FINAL: the events' rows count them, the charges' rows sum
+// their quantities.
+func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, bySlug map[string]string, final map[string]map[string]storedEvents) {
+	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), sumIf(requests, meter = ''), sumIf(quantity, meter != '') FROM `"+schema+"`.usage_history FINAL GROUP BY merchant_id")
+	if err != nil {
+		w.fail("rollups: %v", err)
+		return
+	}
+	type sums struct{ requests, quantity int64 }
+	got := map[string]sums{}
+	for rows.Next() {
+		var m string
+		var s sums
+		if err := rows.Scan(&m, &s.requests, &s.quantity); err != nil {
+			w.fail("rollups: %v", err)
+			break
+		}
+		got[bySlug[m]] = s
+	}
+	_ = rows.Close()
+	for _, slug := range slices.Sorted(maps.Values(bySlug)) {
+		var want sums
+		for _, s := range final[slug] {
+			want.requests += s.n
+			want.quantity += s.quantity
+		}
+		w.check("rollups-equal-raw/"+slug, got[slug] == want, "usage_history %d events, quantity %d; raw %d events, quantity %d",
+			got[slug].requests, got[slug].quantity, want.requests, want.quantity)
+	}
 }
 
 func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]*seeded, admin map[string]*openrails.Client) {
@@ -528,4 +565,131 @@ func abs(v int64) int64 {
 		return -v
 	}
 	return v
+}
+
+// The load gate each scale step is held to.
+const (
+	// writeGrowth is how far Postgres's writes may pass the reference
+	// step's: they must not grow with events.
+	writeGrowth     = 0.10
+	maxLockWaitMS   = 100
+	maxPartsInPart  = 300
+	maxFlushP99MS   = 1000
+	maxWarmP99US    = 100
+	backlogSeconds  = 2
+	backlogFloorSec = 3
+)
+
+// pgWrite is one measure of Postgres's writes; growth under slack a second
+// is housekeeping that runs whatever the event rate.
+type pgWrite struct {
+	name  string
+	of    func(*StepLoad) float64
+	slack float64
+}
+
+var pgWrites = []pgWrite{
+	{"write transactions/s", func(l *StepLoad) float64 { return l.PGWriteXacts }, 5},
+	{"tuples written/s", (*StepLoad).tuples, 50},
+	{"WAL bytes/s", func(l *StepLoad) float64 { return l.PGWALBytes }, 256 << 10},
+}
+
+// backlogGrew reports a step whose hot backlog grew by more than
+// backlogSeconds of its traffic to more than backlogFloorSec of it.
+func (st Step) backlogGrew() bool {
+	return st.BacklogEnd-st.BacklogStart > backlogSeconds*int64(st.Rate) && st.BacklogEnd > backlogFloorSec*int64(st.Rate)
+}
+
+// checkScale holds every step of the scale world's ramp to the load gate;
+// stopped is why the ramp ended early, if it did.
+func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
+	var ref *StepLoad
+	for _, st := range w.Steps {
+		if st.Rate == sp.Reference {
+			ref = st.Load
+		}
+	}
+	ran := map[int]bool{}
+	for _, st := range w.Steps {
+		ran[st.Rate] = true
+		name := func(check string) string { return fmt.Sprintf("step-%d/%s", st.Rate, check) }
+		w.check(name("settles"), st.BacklogStart >= 0 && st.BacklogEnd >= 0 && !st.backlogGrew(),
+			"hot backlog %d → %d events over %.0f s; stored %.0f events/s of %.0f decided", st.BacklogStart, st.BacklogEnd, st.Seconds, loadOf(st).Stored, st.Achieved)
+		w.check(name("warm-p99"), st.Warm > 0 && st.WarmP99US <= maxWarmP99US, "%d warm hot decisions, p99 %s ms (at most %s)", st.Warm, ms(st.WarmP99US), ms(maxWarmP99US))
+		l := st.Load
+		if l == nil {
+			w.check(name("measured"), false, "no load measured")
+			continue
+		}
+		if st.Rate > sp.Reference {
+			ok, detail := ref != nil, "no reference step measured"
+			if ref != nil {
+				var parts []string
+				for _, m := range pgWrites {
+					got, bound := m.of(l), max(m.of(ref)*(1+writeGrowth), m.of(ref)+m.slack)
+					ok = ok && got <= bound
+					parts = append(parts, fmt.Sprintf("%s %.0f (bound %.0f)", m.name, got, bound))
+				}
+				detail = fmt.Sprintf("%s; against the %d step's, within %.0f%%", strings.Join(parts, ", "), sp.Reference, 100*writeGrowth)
+			}
+			w.check(name("pg-writes-flat"), ok, "%s", detail)
+		}
+		w.check(name("pg-lock-waits"), l.PGLockWaits == 0, "%s", lockWaitDetail(l))
+		w.check(name("ch-parts"), l.CHMaxParts < maxPartsInPart, "at most %d active parts in a partition (under %d)", l.CHMaxParts, maxPartsInPart)
+		w.check(name("ch-flush-p99"), l.CHFlushes > 0 && l.CHFlushP99MS < maxFlushP99MS, "%.1f flushes/s, wait p99 %.0f ms (under %d), %d failed", l.CHFlushes, l.CHFlushP99MS, maxFlushP99MS, l.CHFlushErrors)
+	}
+	var missing []string
+	for _, r := range sp.Ramp {
+		if !ran[r] {
+			missing = append(missing, strconv.Itoa(r))
+		}
+	}
+	detail := fmt.Sprintf("every step of %v ran", sp.Ramp)
+	if len(missing) > 0 {
+		detail = fmt.Sprintf("steps %s did not run: %s", strings.Join(missing, ", "), stopped)
+	}
+	w.check("ramp-complete", len(missing) == 0, "%s", detail)
+}
+
+func loadOf(st Step) *StepLoad {
+	if st.Load == nil {
+		return &StepLoad{}
+	}
+	return st.Load
+}
+
+func lockWaitDetail(l *StepLoad) string {
+	if l.PGLockWaits < 0 {
+		return "not measured: " + strings.Join(l.Errors, "; ")
+	}
+	return fmt.Sprintf("%d waits past %d ms, longest %.0f ms", l.PGLockWaits, maxLockWaitMS, l.PGLockWaitMaxMS)
+}
+
+// failures are the run's failed checks and errors, each named by its world:
+// any fails the run.
+func (r *Results) failures() []string {
+	var out []string
+	add := func(world string, checks []Check, errs []string) {
+		for _, c := range checks {
+			if !c.OK {
+				out = append(out, world+": "+c.Name)
+			}
+		}
+		for _, e := range errs {
+			out = append(out, world+": "+e)
+		}
+	}
+	add("run", nil, r.Errors)
+	for _, name := range sortedKeys(r.Worlds) {
+		add(name, r.Worlds[name].Checks, r.Worlds[name].Errors)
+	}
+	if r.Posting != nil {
+		add("posting", r.Posting.Checks, r.Posting.Errors)
+	}
+	if r.Storage != nil {
+		for _, w := range r.Storage.Worlds {
+			add("storage/"+w.Name, w.Checks, w.Errors)
+		}
+	}
+	return out
 }

@@ -125,3 +125,68 @@ func TestSummaryRendersAWorld(t *testing.T) {
 		}
 	}
 }
+
+func TestLockWaitsFromThePostgresLog(t *testing.T) {
+	log := `2026-12-02 20:39:04.123 UTC [81] LOG:  process 81 still waiting for ShareLock on transaction 9001 after 100.052 ms
+2026-12-02 20:39:04.123 UTC [81] DETAIL:  Process holding the lock: 77. Wait queue: 81.
+2026-12-02 20:39:06.500 UTC [81] LOG:  process 81 acquired ShareLock on transaction 9001 after 2477.310 ms
+2026-12-02 20:39:07.000 UTC [90] LOG:  process 90 detected deadlock while waiting for ShareLock on transaction 9 after 100.000 ms
+2026-12-02 20:39:08.000 UTC [92] LOG:  process 92 still waiting for RowExclusiveLock on relation 16400 of database 5 after 101.700 ms`
+	if n, longest := lockWaitsIn(log); n != 2 || longest != 2477.310 {
+		t.Fatalf("%d waits, longest %v ms", n, longest)
+	}
+}
+
+func TestScaleGateHoldsWritesToTheReferenceStep(t *testing.T) {
+	sp := defaultPlan().Scale
+	load := func(xacts, tuples float64) *StepLoad {
+		return &StepLoad{Stored: 1000, PGWriteXacts: xacts, PGInserted: tuples, PGWALBytes: 1 << 20, PGLockWaits: 0, CHMaxParts: 12, CHFlushes: 5, CHFlushP99MS: 300}
+	}
+	steps := []Step{
+		{Rate: 4000, BacklogStart: 100, BacklogEnd: 120, Warm: 10, WarmP99US: 40, Load: load(40, 400)},
+		{Rate: 10_000, BacklogStart: 100, BacklogEnd: 90, Warm: 10, WarmP99US: 40, Load: load(40, 400)},
+		{Rate: 40_000, BacklogStart: 100, BacklogEnd: 100, Warm: 10, WarmP99US: 40, Load: load(44, 440)},
+		{Rate: 80_000, BacklogStart: 1000, BacklogEnd: 900_000, Warm: 10, WarmP99US: 400, Load: load(160, 4000)},
+	}
+	w := &WorldResult{Name: "scale", Steps: steps}
+	checkScale(w, sp, "memory")
+	ok := map[string]bool{}
+	for _, c := range w.Checks {
+		ok[c.Name] = c.OK
+	}
+	for name, want := range map[string]bool{
+		"step-10000/settles": true, "step-40000/pg-writes-flat": true, "step-40000/warm-p99": true, "step-40000/ch-flush-p99": true,
+		"step-80000/pg-writes-flat": false, "step-80000/settles": false, "step-80000/warm-p99": false, "ramp-complete": false,
+	} {
+		if got, seen := ok[name]; !seen || got != want {
+			t.Errorf("%s: ok %v (reported %v), want %v", name, got, seen, want)
+		}
+	}
+	if _, seen := ok["step-10000/pg-writes-flat"]; seen {
+		t.Error("the reference step is held to itself")
+	}
+	r := &Results{Plan: defaultPlan(), Worlds: map[string]*WorldResult{"scale": w}}
+	out := summarize(r)
+	for _, want := range []string{"Gate: **FAIL**", "### Postgres at each step", "| 40000 | 1000 | 0.04 | 44.0 |", "### ClickHouse at each step"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestScalePlanSplitsTheHotMerchant(t *testing.T) {
+	plan := defaultPlan()
+	plan.DSN, plan.ClickHouse, plan.Worlds = "postgres://x", "x:9000", []string{"scale"}
+	if err := plan.validate(); err != nil {
+		t.Fatal(err)
+	}
+	sp := plan.Scale
+	if n := sp.hotProcesses(); n != 30 {
+		t.Fatalf("%d hot gate processes, want 30 at 5,000 events/s each", n)
+	}
+	for rate, want := range map[float64]int{4000: 2000, 10_000: 5000, 80_000: 30_000, 150_000: 30_000} {
+		if got := activeCustomers(sp.Hot.Customers, sp.CustomerRate, rate); got != want {
+			t.Errorf("%v events/s: %d active customers, want %d", rate, got, want)
+		}
+	}
+}

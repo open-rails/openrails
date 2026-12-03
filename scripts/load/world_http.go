@@ -28,71 +28,33 @@ func (e *env) runHTTP(ctx context.Context) *WorldResult {
 		w.fail("reset: %v", err)
 		return w
 	}
-	addr, err := freeAddr()
-	if err != nil {
-		w.fail("port: %v", err)
-		return w
-	}
 	slugs := []string{crashSlug}
 	for _, m := range plan.merchants() {
 		slugs = append(slugs, m.Slug)
 	}
-	readyPath := filepath.Join(e.out, "http-ready.json")
-	spec := serveSpec{DSN: plan.DSN, Schema: schema, RedisURL: plan.RedisURL, ClickHouse: plan.ClickHouse, CHDatabase: schema, Addr: addr, PoolConns: 30, Merchants: slugs, Ready: readyPath}
-	specPath := filepath.Join(e.out, "http-server.json")
-	if err := writeJSON(specPath, spec); err != nil {
-		w.fail("server spec: %v", err)
-		return w
-	}
-	srv, err := e.start("http-server", "serve", specPath)
+	srv, err := e.startServer(ctx, w.Name, schema, slugs, 30)
 	if err != nil {
-		w.fail("server: %v", err)
+		w.fail("%v", err)
 		return w
 	}
-	defer srv.terminate(40 * time.Second)
-	var ready serveReady
-	deadline := time.Now().Add(150 * time.Second)
-	for readJSON(readyPath, &ready) != nil {
-		if !srv.running() || time.Now().After(deadline) || ctx.Err() != nil {
-			w.fail("server did not become ready (see http-server.log): %v", srv.err)
-			return w
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	creds := map[billing.MerchantID]openrails.RemoteCredential{}
-	for _, m := range ready.Merchants {
-		creds[m.ID] = openrails.RemoteCredential{APIKey: m.Key}
-	}
-	remote, err := openrails.NewRemote(ready.URL, openrails.RemoteOptions{Credentials: creds, Timeout: 2 * time.Minute})
-	if err != nil {
-		w.fail("remote: %v", err)
-		return w
-	}
-	defer remote.Close(context.Background())
-	admin := map[string]*openrails.Client{}
-	for slug, m := range ready.Merchants {
-		admin[slug], _ = remote.Merchant(m.ID)
-	}
+	defer srv.close()
+	ready, admin := srv.ready, srv.admin
 
 	logf("[http] seeding")
-	seeds := map[string]*seeded{}
 	sizes := map[string][2]int{crashSlug: {plan.CrashCustomers, 0}}
 	for _, m := range plan.merchants() {
 		sizes[m.Slug] = [2]int{m.Customers, plan.DrainCustomers}
 	}
-	for slug, size := range sizes {
-		s := &seeded{slug: slug, class: classOf(plan, slug), id: ready.Merchants[slug].ID, key: ready.Merchants[slug].Key}
-		if err := seed(ctx, admin[slug], plan, s, size[0], size[1]); err != nil {
-			w.fail("seed %s: %v", slug, err)
-			return w
-		}
-		seeds[slug] = s
+	seeds, err := srv.seed(ctx, plan, sizes, func(slug string) string { return classOf(plan, slug) })
+	if err != nil {
+		w.fail("%v", err)
+		return w
 	}
 	// Lots that lapse mid-run, granted before any usage, so the lapse posts
 	// all of the customer's usage before it.
 	expiring := e.grantExpiring(ctx, w, admin, seeds, 75*time.Second)
 
-	f := &fleet{e: e, world: w, ms: plan.merchants()}
+	f := newFleet(e, w, plan.merchants())
 	defer f.killRunning()
 	var specs []gateSpec
 	for p := range plan.Processes {
@@ -105,13 +67,7 @@ func (e *env) runHTTP(ctx context.Context) *WorldResult {
 		}
 		specs = append(specs, gs)
 	}
-	stopSampling := e.sample(ctx, w, schema, f.currentPhase, func() map[string]int {
-		pids := f.pids()
-		if srv.running() {
-			pids["server"] = srv.pid()
-		}
-		return pids
-	})
+	stopSampling := e.sample(ctx, w, schema, f.currentPhase, srv.withPID(f.pids))
 
 	f.rates(plan.Hot.Rate)
 	f.setPhase("warm")
@@ -182,6 +138,90 @@ func (e *env) runHTTP(ctx context.Context) *WorldResult {
 	e.checkWorld(ctx, w, schema, seeds, admin)
 	e.checkExpiring(ctx, w, schema, admin, seeds, expiring)
 	return w
+}
+
+// standalone is a world's standalone server, its merchants and an admin
+// client for each.
+type standalone struct {
+	proc   *child
+	ready  serveReady
+	remote *openrails.Remote
+	admin  map[string]*openrails.Client
+}
+
+// startServer runs the standalone server on schema with the merchants
+// slugs, each provisioned with an API key, and waits until it is ready.
+func (e *env) startServer(ctx context.Context, world, schema string, slugs []string, poolConns int32) (*standalone, error) {
+	addr, err := freeAddr()
+	if err != nil {
+		return nil, fmt.Errorf("port: %w", err)
+	}
+	plan := e.plan
+	name := world + "-server"
+	readyPath := filepath.Join(e.out, world+"-ready.json")
+	spec := serveSpec{DSN: plan.DSN, Schema: schema, RedisURL: plan.RedisURL, ClickHouse: plan.ClickHouse, CHDatabase: schema, Addr: addr, PoolConns: poolConns, Merchants: slugs, Ready: readyPath}
+	specPath := filepath.Join(e.out, name+".json")
+	if err := writeJSON(specPath, spec); err != nil {
+		return nil, fmt.Errorf("server spec: %w", err)
+	}
+	proc, err := e.start(name, nil, "serve", specPath)
+	if err != nil {
+		return nil, fmt.Errorf("server: %w", err)
+	}
+	s := &standalone{proc: proc, admin: map[string]*openrails.Client{}}
+	deadline := time.Now().Add(150 * time.Second)
+	for readJSON(readyPath, &s.ready) != nil {
+		if !proc.running() || time.Now().After(deadline) || ctx.Err() != nil {
+			s.close()
+			return nil, fmt.Errorf("server did not become ready (see %s.log): %v", name, proc.err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	creds := map[billing.MerchantID]openrails.RemoteCredential{}
+	for _, m := range s.ready.Merchants {
+		creds[m.ID] = openrails.RemoteCredential{APIKey: m.Key}
+	}
+	if s.remote, err = openrails.NewRemote(s.ready.URL, openrails.RemoteOptions{Credentials: creds, Timeout: 2 * time.Minute}); err != nil {
+		s.close()
+		return nil, fmt.Errorf("remote: %w", err)
+	}
+	for slug, m := range s.ready.Merchants {
+		s.admin[slug], _ = s.remote.Merchant(m.ID)
+	}
+	return s, nil
+}
+
+func (s *standalone) close() {
+	if s.remote != nil {
+		_ = s.remote.Close(context.Background())
+	}
+	s.proc.terminate(40 * time.Second)
+}
+
+// withPID adds the server's process to pids' while it runs.
+func (s *standalone) withPID(pids func() map[string]int) func() map[string]int {
+	return func() map[string]int {
+		out := pids()
+		if s.proc.running() {
+			out["server"] = s.proc.pid()
+		}
+		return out
+	}
+}
+
+// seed seeds each merchant of sizes with its customers and draining
+// customers, of the class classOf names.
+func (s *standalone) seed(ctx context.Context, plan Plan, sizes map[string][2]int, classOf func(string) string) (map[string]*seeded, error) {
+	seeds := map[string]*seeded{}
+	for _, slug := range sortedKeys(sizes) {
+		m := s.ready.Merchants[slug]
+		sd := &seeded{slug: slug, class: classOf(slug), id: m.ID, key: m.Key}
+		if err := seed(ctx, s.admin[slug], plan, sd, sizes[slug][0], sizes[slug][1]); err != nil {
+			return nil, fmt.Errorf("seed %s: %w", slug, err)
+		}
+		seeds[slug] = sd
+	}
+	return seeds, nil
 }
 
 func classOf(plan Plan, slug string) string {

@@ -60,7 +60,7 @@ func (e *env) runEmbedded(ctx context.Context) *WorldResult {
 		}
 		seeds[m.Slug] = s
 	}
-	f := &fleet{e: e, world: w, ms: ms}
+	f := newFleet(e, w, ms)
 	defer f.killRunning()
 	var specs []gateSpec
 	for p := range plan.Processes {
