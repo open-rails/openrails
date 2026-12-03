@@ -16,7 +16,7 @@ var opsRoutes = []Route{
 		Doc: "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, " +
 			"and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip " +
 			"says when it releases, a day after it tripped (EndsAt)."},
-	{Method: POST, Path: "/v1/merchant/destructive-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearDestructiveHold", Level: LevelUpdate, Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: incidentClear,
+	{Method: POST, Path: "/v1/merchant/destructive-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearDestructiveHold", Level: LevelUpdate, Person: true, Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: incidentClear,
 		Doc: "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; " +
 			"a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the " +
 			"merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage too, " +

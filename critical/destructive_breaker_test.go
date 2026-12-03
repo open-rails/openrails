@@ -474,19 +474,21 @@ func TestDestructiveBreaker(t *testing.T) {
 			clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
 
 			// Not by the person who tripped it, an application, or an
-			// application naming a manager as its invoker.
+			// application naming a manager as its invoker: the route takes a
+			// person.
 			manager, managerToken := configManager(t, a)
 			for _, c := range []struct {
 				who, credential string
 				headers         []map[string]string
+				code            billing.ErrorCode
 			}{
-				{"the triggering person", a.aliceToken, nil},
-				{"an application", a.alphaKey.Secret, nil},
-				{"an application acting for a manager", a.alphaKey.Secret, []map[string]string{{"X-Actor-ID": manager.ID, "X-Invoker-ID": manager.ID}}},
+				{"the triggering person", a.aliceToken, nil, billing.CodePermissionRequired},
+				{"an application", a.alphaKey.Secret, nil, billing.CodePersonRequired},
+				{"an application acting for a manager", a.alphaKey.Secret, []map[string]string{{"X-Actor-ID": manager.ID, "X-Invoker-ID": manager.ID}}, billing.CodePersonRequired},
 			} {
 				status, raw := a.request(t, "POST", clear, c.credential, reason, c.headers...)
 				require.Equal(t, http.StatusForbidden, status, "%s: %s", c.who, raw)
-				require.Contains(t, string(raw), `"code":"permission_required"`, c.who)
+				require.Contains(t, string(raw), `"code":"`+string(c.code)+`"`, c.who)
 			}
 			// Nor by the host naming the person who tripped it.
 			self, err := a.alpha.ActingFor(trigger)
