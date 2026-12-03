@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	merchantctx "github.com/open-rails/openrails/internal/merchant"
@@ -254,7 +255,7 @@ func TestServerFixture(t *testing.T) {
 		client, err := remote.Merchant(created.MerchantID)
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
-		token, err := client.CreateCustomerToken(t.Context(), billing.CustomerTokenParams{CustomerID: customer, Email: slug + "@critical.invalid", EmailVerified: true})
+		token, err := client.Customers().CreateToken(t.Context(), billing.CustomerTokenParams{CustomerID: customer, Email: slug + "@critical.invalid", EmailVerified: true})
 		require.NoError(t, err)
 		directoryKey, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "directory provisioner", Role: owner, ProvisionsFor: app.ID})
 		require.NoError(t, err)
@@ -397,7 +398,7 @@ func TestServerFixture(t *testing.T) {
 			case "customer-token":
 				id, err := billing.ParseCustomerID(cmd.ID)
 				require.NoError(t, err)
-				token, err := clients[cmd.Merchant].CreateCustomerToken(t.Context(), billing.CustomerTokenParams{CustomerID: id})
+				token, err := clients[cmd.Merchant].Customers().CreateToken(t.Context(), billing.CustomerTokenParams{CustomerID: id})
 				require.NoError(t, err)
 				result.Result = token
 			case "soft-delete":
@@ -413,7 +414,8 @@ func TestServerFixture(t *testing.T) {
 			case "create-product":
 				var p billing.CreateProductParams
 				require.NoError(t, json.Unmarshal(cmd.Body, &p))
-				value, err := clients[cmd.Merchant].CreateProduct(t.Context(), p)
+				var value *billing.Product
+				err := embedded.Send(t.Context(), clients[cmd.Merchant], "POST /v1/catalog/products", nil, "", p, &value)
 				result.Result = value
 				if err != nil {
 					result.Error = err.Error()

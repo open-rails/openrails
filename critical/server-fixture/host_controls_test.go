@@ -174,7 +174,7 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		// `openrails merchant writes` does: a new merchant is readonly.
 		shop, merr := srv.Engine().Merchant(mid)
 		if err = merr; err == nil {
-			result, err = shop.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWrites(cmd.ID)), Reason: "critical operator"})
+			result, err = shop.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWrites(cmd.ID)), Reason: "critical operator"})
 		}
 	case "host-delete":
 		result, err = srv.DeleteMerchant(t.Context(), mid)
