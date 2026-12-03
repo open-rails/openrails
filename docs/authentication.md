@@ -20,7 +20,7 @@ Customers are your app's users. OpenRails gives them no account and no sign-in o
 
 | Mode | Credential at `/v1/me` | Issued by | Carries | Bound to the merchant by |
 |---|---|---|---|---|
-| Embedded | your app's own session credential, on your mount | your app's auth | who your `Routes.Auth` says the user is | its `BoundScope`, else the merchant whose declared `Issuer` signed it |
+| Embedded | your app's own session credential, on your mount | your app's auth | who your `Routes.Auth` says the user is | the scope it is bound to (`auth.Bound`), else the merchant whose declared `Issuer` signed it |
 | Standalone | an `openrails:self` access token whose `aud` is the server's resource, its `public_url` | (a) your app's issuer, or (b) the server's token endpoint, for an assertion your backend signs | `sub` (the customer), the scope and verified contact claims; no permissions | the trusted issuer: its remote application's merchant |
 | SaaS | the same token, for the platform's resource | (b) the platform's token endpoint, for an assertion signed with a key registered under **Integration → Customer tokens**, or (a) an issuer registered there | the same | the merchant the key or issuer is registered under |
 

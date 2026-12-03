@@ -545,7 +545,7 @@ if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Dimensions: map[stri
 | `Flush` | sync now and wait for settlement |
 | `Close` | send pending usage and close the usage stream, clearing its usage holds |
 
-`NewGate(client, GateDeps{…})` starts one; a handle made with `ActingFor` or `WithTx` is refused. Without the event store, every `Admit` but a strict one answers `409 event_store_required`.
+`NewGate(client, GateDeps{…})` starts one; a handle made with `Client.ActingFor` or `Client.WithTx` is refused. Without the event store, every `Admit` but a strict one answers `409 event_store_required`.
 
 ### Ticket
 
@@ -581,8 +581,8 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 
 | Method | Use it to |
 |---|---|
-| `Start` | start billing by the hour; on a `WithTx` handle, in your transaction |
-| `Stop` | stop it and post the rest; on a `WithTx` handle, in your transaction |
+| `Start` | start billing by the hour; on a `Client.WithTx` handle, in your transaction |
+| `Stop` | stop it and post the rest; on a `Client.WithTx` handle, in your transaction |
 | `Get` | what one has charged so far |
 | `List` | charges, newest first; `Depleted` finds those to stop |
 

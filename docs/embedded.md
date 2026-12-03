@@ -289,7 +289,7 @@ whose permissions `Auth` knows. The mount strips ambient cookies: browsers send
 credentials in `Authorization`. Customer and public routes answer any origin
 without credentials; staff routes send no CORS headers. In-process `Client`
 calls pass through none of this and count against no rate limit. Point each
-PSP's webhooks at `{Prefix}/v1/webhooks/{rail}/{account_id}`, or a CCBill PSP's with a webhook token at `{Prefix}/v1/webhooks/ccbill/{account_id}/{token}` ([CCBill](client.md#ccbill)); keep that path out of your own request logs.
+PSP's webhooks at `{Prefix}/v1/webhooks/{rail}/{account_id}`, or a CCBill PSP's with a webhook token at `{Prefix}/v1/webhooks/ccbill/{account_id}/{token}` ([CCBill](merchant-configuration.md#ccbill)); keep that path out of your own request logs.
 
 ## Auth
 
