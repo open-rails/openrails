@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -39,8 +40,10 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 	if len(customers) == 0 {
 		return out, nil
 	}
-	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		q := s.db.Gen(ctx)
+	// One snapshot: a posting between the balance and the pending usage would
+	// count its usage in neither.
+	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		s, q := s.WithDatabase(s.db.NewWithPgxTx(tx)), gen.New(tx)
 		type key struct {
 			customer uuid.UUID
 			currency string

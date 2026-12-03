@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -36,6 +37,13 @@ func (a Args) Token() string { return a.MerchantID.String() + "/delivery/" + a.D
 func (Args) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", MaxAttempts: 25}
 }
+
+// RecheckAfter is how old an envelope's first send may be before its
+// delivery checks which of its events the store already holds, inserting only
+// the rest: past the tokens a table keeps (eventstore.DedupWindow inserts,
+// soon at a high insert rate) a repeated insert would count again. Raw
+// events are kept Config.ClickHouse.EventsKeptDays, which bounds the check.
+const RecheckAfter = time.Minute
 
 // ErrPending means a quota read could undercount accepted usage.
 var ErrPending = fmt.Errorf("%w: accepted usage is awaiting delivery", eventstore.ErrUnavailable)
@@ -97,7 +105,17 @@ func Deliver(ctx context.Context, database *db.DB, args Args) error {
 		if ledger == nil {
 			return errors.New("usage delivery: no usage ledger is bound")
 		}
-		insert := func() error { return store.InsertUsage(ctx, args.Token(), events) }
+		insert := func() error {
+			take := events
+			if time.Since(row.CreatedAt) > RecheckAfter {
+				stored, err := store.StoredUsageEvents(ctx, events)
+				if err != nil {
+					return err
+				}
+				take = slices.DeleteFunc(slices.Clone(events), func(e eventstore.UsageEvent) bool { return stored[e.EventID] })
+			}
+			return store.InsertUsage(ctx, args.Token(), take)
+		}
 		if err := ledger.StoreUsage(ctx, q, args.MerchantID, events, insert); err != nil {
 			return err
 		}

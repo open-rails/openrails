@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // Usage is counted in the event store: intake stamps and locks no customer,
@@ -133,6 +134,65 @@ func TestUsageCounting(t *testing.T) {
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's own invoice: %s", invoice.Usage.PeriodEndsAt)
 		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, day, invoice))
 		balance(t, w.alpha, customer, 700, 0, 700)
+	})
+
+	t.Run("OR-J24-S107/an-anchor-moved-mid-period-bills-the-periods-usage-once", func(t *testing.T) {
+		a, _, customer := usageBillingWorld(t, true)
+		bill := billDate(a.clock.Now())
+		anchor := dayOfMonth(bill, 5)
+		fleet := quietFleet(t, a.world)
+		// $30 reaches the credit line: the period so far is billed at once.
+		oneUsage(t, a.alpha, usageInput(customer, "before-the-move", 3))
+		runUsageDue(t, fleet)
+		require.Len(t, usageInvoices(t, a.alpha, customer), 1)
+		// The anchor moves the period's end from the 25th to the 5th: later
+		// usage of the period is stamped with the new end, the same start.
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{UsageBilling: []billing.UsageBillingAccountUpdate{
+			{Currency: "USD", BillingAnchor: catalog.Value(anchor)}}})
+		require.NoError(t, err)
+		oneUsage(t, a.alpha, usageInput(customer, "after-the-move", 1))
+		a.clock.advanceTo(anchor.Add(time.Hour))
+		runUsageDue(t, fleet)
+		require.Len(t, usageInvoices(t, a.alpha, customer), 2)
+		// A month on, past the moved period's old end and the read window
+		// after it, the next period bills only its own usage.
+		oneUsage(t, a.alpha, usageInput(customer, "next-period", 1))
+		next := dayOfMonth(anchor.Add(24*time.Hour), 5)
+		a.clock.advanceTo(next.Add(time.Hour))
+		runUsageDue(t, fleet)
+		invoices := usageInvoices(t, a.alpha, customer)
+		require.Len(t, invoices, 3)
+		require.EqualValues(t, 10_000_000, invoices[0].Total, "the next period's unit, and nothing of the moved period again")
+		var billed int64
+		for _, inv := range invoices {
+			billed += inv.Total
+		}
+		require.EqualValues(t, 50_000_000, billed, "five units, each once")
+	})
+
+	t.Run("OR-J24-S108/a-delivery-retried-after-its-insert-token-was-forgotten-counts-once", func(t *testing.T) {
+		w, conn := exactlyOnceWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
+		// The store takes the envelope and the reply is lost: it stays.
+		conn.loseAck.Store(1)
+		require.Error(t, deliver(t.Context(), w, args))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		// Every table forgets the token: it keeps one, and another merchant's
+		// insert takes its place. The envelope's first send is minutes old.
+		for _, table := range []string{"usage_events", "usage_periods", "usage_history", "limit_usage"} {
+			require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE `"+w.schema+"`."+table+" MODIFY SETTING non_replicated_deduplication_window = 1"))
+		}
+		usageMeter(t, w.beta, 1)
+		settleUsage(t, w.beta, newStream(), numbered(1, usageInput(billing.CustomerID(uuid.New()), "pushes-the-token-out", 1))...)
+		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+" SET created_at = created_at - interval '10 minutes' WHERE merchant_id = $1 AND id = $2",
+			args.MerchantID, args.DeliveryID)
+		require.NoError(t, err)
+		// Delivered again, it leaves out the events the store holds.
+		require.NoError(t, deliver(t.Context(), w, args))
+		require.Zero(t, pendingDeliveries(t, w))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "each event once in every table")
+		balance(t, w.alpha, customer, 997, 3, 1000)
 	})
 }
 

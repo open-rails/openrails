@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -189,17 +188,28 @@ func (v balanceView) project(line lowBalanceLine) balanceProjection {
 	return p
 }
 
-// ApplyBalanceAction evaluates the spendable balance after the transaction's writes
-// and records eligible alerts together with those writes.
+// ApplyBalanceAction evaluates the spendable balance after the transaction's
+// writes and records eligible alerts together with those writes. An account
+// with usage awaiting posting has pending usage in the event store, which no
+// commit reads: its check runs once the transaction has committed
+// (CheckUsageBalances).
 func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, change db.BalanceChange) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(change.MerchantID))
+	switch _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency}); {
+	case err == nil:
+		return checkAfterCommit(ctx, q, UsageBalancesArgs{MerchantID: change.MerchantID, Expired: change.Expired,
+			Accounts: []UsageAccount{{Customer: change.CustomerID, Currency: change.Currency}}})
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	return s.applyBalanceAction(ctx, q, change)
+}
+
+// applyBalanceAction is ApplyBalanceAction's check, pending usage read
+// through the store when the account has any.
+func (s *MoneyService) applyBalanceAction(ctx context.Context, q *gen.Queries, change db.BalanceChange) error {
 	svc := s.WithDatabase(s.db.InTx(q))
 	bal, err := svc.deriveBalance(ctx, q, change.MerchantID, change.CustomerID, change.Currency)
-	if errors.Is(err, eventstore.ErrUnavailable) {
-		// Pending usage is the event store's: with it out of reach the
-		// check waits for the next change, and what moved the balance stands.
-		return nil
-	}
 	if err != nil {
 		return err
 	}

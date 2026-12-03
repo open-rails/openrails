@@ -268,22 +268,21 @@ func (s *Store) buckets(ctx context.Context, what string, f HistoryFilter, sql s
 }
 
 // PeriodUsage is a customer's usage of one meter cell under one price
-// version in a pricing period: a running total of usage_periods, or what of
-// it occurred before an instant.
+// version in a pricing period, named by its start: a running total of
+// usage_periods, or what of it occurred before an instant.
 type PeriodUsage struct {
 	CustomerID       billing.CustomerID
 	Currency         string
 	PeriodStartsAt   time.Time
-	PeriodEndsAt     time.Time
 	Meter, Cell      string
 	PriceID          uuid.UUID
 	Quantity, Stated int64
 }
 
 // UsagePeriods are the customers' running totals in a currency of the
-// pricing periods that end after endedAfter, by meter cell and price
-// version: what postings price, less what they took.
-func (s *Store) UsagePeriods(ctx context.Context, customers []billing.CustomerID, currency string, endedAfter time.Time) ([]PeriodUsage, error) {
+// pricing periods that start at or after startedFrom, by meter cell and
+// price version: what postings price, less what they took.
+func (s *Store) UsagePeriods(ctx context.Context, customers []billing.CustomerID, currency string, startedFrom time.Time) ([]PeriodUsage, error) {
 	if len(customers) == 0 {
 		return nil, nil
 	}
@@ -291,18 +290,18 @@ func (s *Store) UsagePeriods(ctx context.Context, customers []billing.CustomerID
 	if err != nil {
 		return nil, err
 	}
-	sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, period_ends_at, meter, cell, price_id, sum(quantity), sum(stated)
+	sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated)
 FROM {database}.usage_periods
-WHERE merchant_id = %s AND customer_id IN (%s) AND currency = %s AND meter != '' AND period_ends_at > %s
-GROUP BY customer_id, currency, period_starts_at, period_ends_at, meter, cell, price_id`,
-		mid, customerList(customers), stringLiteral(currency), timeLiteral(endedAfter))
-	return s.periodRows(ctx, "read usage periods", sql, true)
+WHERE merchant_id = %s AND customer_id IN (%s) AND currency = %s AND meter != '' AND period_starts_at >= %s
+GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`,
+		mid, customerList(customers), stringLiteral(currency), timeLiteral(startedFrom))
+	return s.periodRows(ctx, "read usage periods", sql)
 }
 
 // UsageBefore is what of one customer's usage in a currency, in the pricing
 // periods that start at or after periodsFrom, occurred before at: history's
 // quarter hours before at's, and raw events of the quarter hour at falls in
-// (which must still be kept). Rows carry no period end.
+// (which must still be kept).
 func (s *Store) UsageBefore(ctx context.Context, customer billing.CustomerID, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
@@ -312,20 +311,20 @@ func (s *Store) UsageBefore(ctx context.Context, customer billing.CustomerID, cu
 	bucket := at.Truncate(HistoryBucket)
 	where := fmt.Sprintf("merchant_id = %s AND customer_id = %s AND currency = %s AND period_starts_at >= %s",
 		mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(currency), timeLiteral(periodsFrom))
-	sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, toDateTime64(0, 6, 'UTC'), meter, cell, price_id, sum(quantity), sum(stated)
+	sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated)
 FROM {database}.usage_history
 WHERE %s AND meter != '' AND bucket_at >= %s AND bucket_at < %s
 GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, where, timeLiteral(periodsFrom.Truncate(HistoryBucket)), timeLiteral(bucket))
-	out, err := s.periodRows(ctx, "read usage history", sql, false)
+	out, err := s.periodRows(ctx, "read usage history", sql)
 	if err != nil || !at.After(bucket) {
 		return out, err
 	}
-	sql = fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, toDateTime64(0, 6, 'UTC'), charges.meter AS meter, charges.cell AS cell,
+	sql = fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell,
        charges.price_id AS price_id, toInt128(sum(charges.quantity)), toInt128(sum(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges
 WHERE %s AND occurred_at >= %s AND occurred_at < %s
 GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, where, timeLiteral(bucket), timeLiteral(at))
-	raw, err := s.periodRows(ctx, "read usage events", sql, false)
+	raw, err := s.periodRows(ctx, "read usage events", sql)
 	return append(out, raw...), err
 }
 
@@ -346,27 +345,22 @@ func (s *Store) UsagePositions(ctx context.Context, customer billing.CustomerID,
 	if currency != "" {
 		w = append(w, "currency = "+stringLiteral(currency))
 	}
-	sql := `SELECT customer_id, currency, period_starts_at, toDateTime64(0, 6, 'UTC'), meter, cell, price_id, sum(quantity), sum(stated)
+	sql := `SELECT customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated)
 FROM {database}.usage_history WHERE ` + strings.Join(w, " AND ") + `
 GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`
-	return s.periodRows(ctx, "read usage history", sql, false)
+	return s.periodRows(ctx, "read usage history", sql)
 }
 
-func (s *Store) periodRows(ctx context.Context, what, sql string, ends bool) ([]PeriodUsage, error) {
+func (s *Store) periodRows(ctx context.Context, what, sql string) ([]PeriodUsage, error) {
 	var out []PeriodUsage
 	err := s.query(ctx, what, sql, func(rows interface{ Scan(...any) error }) error {
 		var r PeriodUsage
 		var customer uuid.UUID
 		var quantity, stated big.Int
-		if err := rows.Scan(&customer, &r.Currency, &r.PeriodStartsAt, &r.PeriodEndsAt, &r.Meter, &r.Cell, &r.PriceID, &quantity, &stated); err != nil {
+		if err := rows.Scan(&customer, &r.Currency, &r.PeriodStartsAt, &r.Meter, &r.Cell, &r.PriceID, &quantity, &stated); err != nil {
 			return err
 		}
 		r.CustomerID, r.PeriodStartsAt = billing.CustomerID(customer), r.PeriodStartsAt.UTC()
-		if ends {
-			r.PeriodEndsAt = r.PeriodEndsAt.UTC()
-		} else {
-			r.PeriodEndsAt = time.Time{}
-		}
 		r.Quantity, r.Stated = saturate(&quantity), saturate(&stated)
 		out = append(out, r)
 		return nil
@@ -381,6 +375,37 @@ func customerList(customers []billing.CustomerID) string {
 	}
 	slices.Sort(who)
 	return strings.Join(slices.Compact(who), ", ")
+}
+
+// StoredUsageEvents are which of events the store already holds as raw
+// events (FINAL): a delivery that may have outlived its insert token leaves
+// them out.
+func (s *Store) StoredUsageEvents(ctx context.Context, events []UsageEvent) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if len(events) == 0 {
+		return out, nil
+	}
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	customers := make([]billing.CustomerID, 0, len(events))
+	ids := make([]string, 0, len(events))
+	for _, e := range events {
+		customers = append(customers, e.CustomerID)
+		ids = append(ids, uuidLiteral(e.EventID))
+	}
+	sql := fmt.Sprintf(`SELECT event_id FROM {database}.usage_events FINAL WHERE merchant_id = %s AND customer_id IN (%s) AND event_id IN (%s)`,
+		mid, customerList(customers), strings.Join(ids, ", "))
+	err = s.query(ctx, "read stored usage events", sql, func(rows interface{ Scan(...any) error }) error {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		out[id] = true
+		return nil
+	})
+	return out, err
 }
 
 // UsageExists reports whether the merchant has usage of any of eventTypes:

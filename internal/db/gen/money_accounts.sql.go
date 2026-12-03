@@ -94,7 +94,7 @@ func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapa
 
 const getMoneyAccount = `-- name: GetMoneyAccount :one
 
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 LIMIT 1
 `
@@ -132,6 +132,7 @@ func (q *Queries) GetMoneyAccount(ctx context.Context, arg GetMoneyAccountParams
 		&i.UsageMinimumInvoiceAmount,
 		&i.UsageDueAt,
 		&i.UsagePostDueAt,
+		&i.UsagePostCheckedAt,
 		&i.LowAlertedAt,
 		&i.DepletedAlertedAt,
 		&i.CreatedAt,
@@ -338,7 +339,7 @@ func (q *Queries) ListCustomersBalances(ctx context.Context, arg ListCustomersBa
 }
 
 const listCustomersMoneyAccounts = `-- name: ListCustomersMoneyAccounts :many
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
 ORDER BY customer_id, currency
 LIMIT $3::int
@@ -379,6 +380,7 @@ func (q *Queries) ListCustomersMoneyAccounts(ctx context.Context, arg ListCustom
 			&i.UsageMinimumInvoiceAmount,
 			&i.UsageDueAt,
 			&i.UsagePostDueAt,
+			&i.UsagePostCheckedAt,
 			&i.LowAlertedAt,
 			&i.DepletedAlertedAt,
 			&i.CreatedAt,
@@ -427,7 +429,7 @@ func (q *Queries) ListMoneyAccountCurrencies(ctx context.Context, arg ListMoneyA
 }
 
 const listMoneyAccountsByCustomer = `-- name: ListMoneyAccountsByCustomer :many
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND (billing_mode IS NOT NULL OR usage_billing_anchor IS NOT NULL)
 ORDER BY currency
 `
@@ -467,6 +469,7 @@ func (q *Queries) ListMoneyAccountsByCustomer(ctx context.Context, arg ListMoney
 			&i.UsageMinimumInvoiceAmount,
 			&i.UsageDueAt,
 			&i.UsagePostDueAt,
+			&i.UsagePostCheckedAt,
 			&i.LowAlertedAt,
 			&i.DepletedAlertedAt,
 			&i.CreatedAt,
@@ -541,7 +544,7 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 }
 
 const lockMoneyAccount = `-- name: LockMoneyAccount :one
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 FOR NO KEY UPDATE
 `
@@ -576,6 +579,7 @@ func (q *Queries) LockMoneyAccount(ctx context.Context, arg LockMoneyAccountPara
 		&i.UsageMinimumInvoiceAmount,
 		&i.UsageDueAt,
 		&i.UsagePostDueAt,
+		&i.UsagePostCheckedAt,
 		&i.LowAlertedAt,
 		&i.DepletedAlertedAt,
 		&i.CreatedAt,

@@ -27,21 +27,27 @@ import (
 // restored from an older copy) is read as what posted: nothing is credited
 // back, and the posting says so.
 
+// UsageReadLag is how long a read of the event store may miss an insert it
+// acknowledged (a replica catching up): a posting that found nothing to post
+// dequeues its account only when a check this long after finds nothing
+// either.
+const UsageReadLag = 10 * time.Minute
+
 // UsageInvoiceGrace is how long after a pricing period's end the period-end
 // posting takes its usage and issues its invoice: late usage dated in the
 // period still makes it. A forced cut, a usage-terms bill date and an
 // explicit close bill at once.
 const UsageInvoiceGrace = time.Hour
 
-// usageOpenSince is the earliest period end usage is still read for: a
-// period that ended before it takes no new usage (retention.UsageIngestWindow)
-// and its posted positions are deleted (retention.UsageTotals).
+// usageOpenSince is the earliest period start usage is still read for: no
+// usage reaches a period that started before it, and its posted positions
+// are deleted (retention.UsageTotals).
 func usageOpenSince(now time.Time) time.Time { return now.Add(-retention.UsageTotals) }
 
 // customerUsage is one customer's usage in a currency: the store's running
-// totals and the posted positions, by period, meter cell and price version.
+// totals and the posted positions, by period (its start), meter cell and
+// price version.
 type customerUsage struct {
-	ends   map[time.Time]time.Time
 	total  periodTotals
 	posted periodTotals
 	// below are the lines whose store total is under what posted.
@@ -54,14 +60,14 @@ type customerUsage struct {
 func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, now time.Time) (map[uuid.UUID]*customerUsage, error) {
 	out := make(map[uuid.UUID]*customerUsage, len(customers))
 	for _, c := range customers {
-		out[c] = &customerUsage{ends: map[time.Time]time.Time{}, total: periodTotals{}, posted: periodTotals{}}
+		out[c] = &customerUsage{total: periodTotals{}, posted: periodTotals{}}
 	}
 	store := s.eventStore(q)
 	if len(customers) == 0 || store == nil {
 		return out, nil
 	}
 	since := usageOpenSince(now)
-	posted, err := q.ListUsagePositions(ctx, gen.ListUsagePositionsParams{MerchantID: merchantID, CustomerIds: customers, Currency: currency, EndedAfter: since})
+	posted, err := q.ListUsagePositions(ctx, gen.ListUsagePositionsParams{MerchantID: merchantID, CustomerIds: customers, Currency: currency, StartedFrom: since})
 	if err != nil {
 		return nil, err
 	}
@@ -70,9 +76,7 @@ func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID
 		if u == nil {
 			continue
 		}
-		period := r.PeriodStartsAt.UTC()
-		u.ends[period] = r.PeriodEndsAt.UTC()
-		u.posted.add(period, lineKey{r.MeterKey, r.Cell, r.PriceID}, r.Quantity, r.Stated)
+		u.posted.add(r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}, r.Quantity, r.Stated)
 	}
 	ids := make([]billing.CustomerID, len(customers))
 	for i, c := range customers {
@@ -87,9 +91,7 @@ func (s *MoneyService) readUsage(ctx context.Context, q *gen.Queries, merchantID
 		if u == nil {
 			continue
 		}
-		period := r.PeriodStartsAt
-		u.ends[period] = r.PeriodEndsAt
-		u.total.add(period, lineKey{r.Meter, r.Cell, r.PriceID}, r.Quantity, r.Stated)
+		u.total.add(r.PeriodStartsAt, lineKey{r.Meter, r.Cell, r.PriceID}, r.Quantity, r.Stated)
 	}
 	for _, u := range out {
 		u.settle()
@@ -218,8 +220,12 @@ func (s *MoneyService) PendingUsage(ctx context.Context, q *gen.Queries, merchan
 // its priced usage counts in, due an hour's grace after the end of the
 // usage's earliest period, holding the accounts already queued by key share:
 // a posting, which locks its account for update, either finished before the
-// store took the usage or waits for this transaction and then sees it. Then
-// it checks the accounts' balances: alerts and the collection threshold.
+// store took the usage or waits for this transaction and then sees it. Those
+// balances (alerts, the collection threshold) are checked once it has
+// committed. The insert is last: nothing that can fail for any reason but
+// PostgreSQL's runs between it and the commit, so a store that took the
+// usage is never asked to take it again but by a late retry, which leaves
+// out the events it holds (usagedelivery.RecheckAfter).
 func (s *MoneyService) StoreUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, events []eventstore.UsageEvent, insert func() error) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	due := map[account]time.Time{}
@@ -243,21 +249,21 @@ func (s *MoneyService) StoreUsage(ctx context.Context, q *gen.Queries, merchantI
 	if err := queueUsage(ctx, q, merchantID, s.now(), accounts, func(a account) time.Time { return due[a] }); err != nil {
 		return err
 	}
-	if err := insert(); err != nil {
-		return err
-	}
 	changed := make([]UsageAccount, len(accounts))
 	for i, a := range accounts {
 		changed[i] = UsageAccount{Customer: a.customer, Currency: a.currency}
 	}
-	return s.FinishUsageActions(ctx, q, changed)
+	if err := checkAfterCommit(ctx, q, UsageBalancesArgs{MerchantID: merchantID, Accounts: changed, Usage: true}); err != nil {
+		return err
+	}
+	return insert()
 }
 
 // queueUsage queues each account's usage for posting, due when due says.
 // Most accounts are already queued due no later: those are only held, by
 // key share, so a posting (which locks the row for update) waits for this
-// transaction, and deliveries never wait on each other. The rest are
-// written.
+// transaction, and deliveries never wait on each other. The rest, and those
+// a posting marked checked, are written.
 func queueUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, now time.Time, accounts []account, due func(account) time.Time) error {
 	byCurrency := map[string][]uuid.UUID{}
 	var currencies []string
@@ -273,14 +279,16 @@ func queueUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, now t
 		if err != nil {
 			return err
 		}
-		have := make(map[uuid.UUID]time.Time, len(held))
+		have := make(map[uuid.UUID]gen.ShareUsagePostingRow, len(held))
 		for _, h := range held {
-			have[h.CustomerID] = h.DueAt
+			have[h.CustomerID] = h
 		}
 		write := gen.QueueUsagePostingParams{MerchantID: merchantID, Currency: currency, Now: now}
 		for _, c := range byCurrency[currency] {
 			d := due(account{c, currency})
-			if h, ok := have[c]; ok && !d.Before(h) {
+			// A checked account is written: its mark is cleared, so the
+			// posting that found nothing does not dequeue it.
+			if h, ok := have[c]; ok && !h.Checked && !d.Before(h.DueAt) {
 				continue
 			}
 			write.CustomerIds, write.DueAts = append(write.CustomerIds, c), append(write.DueAts, d)

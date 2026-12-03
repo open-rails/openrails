@@ -293,9 +293,9 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	from := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	var period, ends time.Time
-	if err := e.ch.QueryRow(ctx, fmt.Sprintf("SELECT period_starts_at, period_ends_at FROM `%s`.usage_periods WHERE merchant_id = toUUID('%s') AND customer_id = toUUID('%s') LIMIT 1",
-		database, merchant, customer)).Scan(&period, &ends); err != nil {
+	var period time.Time
+	if err := e.ch.QueryRow(ctx, fmt.Sprintf("SELECT period_starts_at FROM `%s`.usage_events WHERE merchant_id = toUUID('%s') AND customer_id = toUUID('%s') LIMIT 1",
+		database, merchant, customer)).Scan(&period); err != nil {
 		return fmt.Errorf("the heavy customer's period: %w", err)
 	}
 	if period.After(from) {
@@ -304,13 +304,13 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	spread := max(int64(now.Sub(from).Seconds())-60, 1)
 	back := fmt.Sprintf("toIntervalSecond(number %% %d)", spread)
 	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_intake (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, "+
-		"stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, period_ends_at, dimensions, metadata, stated, charged, forgiven, "+
+		"stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
 		"`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`) "+
 		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, source, concat(source_id, '-', toString(number)), "+
-		"stream_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, ingested_at, period_starts_at, toDateTime64('%[6]s', 6, 'UTC'), dimensions, metadata, stated, charged, forgiven, "+
+		"stream_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
 		"charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated "+
 		"FROM `%[1]s`.usage_events AS src CROSS JOIN numbers(%[3]d) AS num WHERE src.merchant_id = toUUID('%[4]s') AND src.customer_id = toUUID('%[5]s')",
-		database, back, n, merchant, customer, ends.UTC().Format("2006-01-02 15:04:05.000000"))
+		database, back, n, merchant, customer)
 	if err := e.ch.Exec(ctx, q); err != nil {
 		return err
 	}

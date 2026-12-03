@@ -14,7 +14,7 @@ SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, sqlc.arg(currency)::text, m.d
 FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(due_ats)::timestamptz[]) AS m(customer_id, due_at)
 ORDER BY m.customer_id
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
-    usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), updated_at = EXCLUDED.updated_at;
+    usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), usage_post_checked_at = NULL, updated_at = EXCLUDED.updated_at;
 
 -- name: ShareUsagePosting :many
 -- A delivery's hold on the queued accounts of its customers in a currency,
@@ -23,7 +23,7 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
 -- may have stored usage, and later deliveries store theirs after it commits,
 -- then queue the account again. Deliveries and spends never wait on each
 -- other here.
-SELECT customer_id, usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
+SELECT customer_id, usage_post_due_at::timestamptz AS due_at, (usage_post_checked_at IS NOT NULL)::boolean AS checked FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND currency = sqlc.arg(currency)::text
   AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND usage_post_due_at IS NOT NULL
 ORDER BY customer_id
@@ -31,7 +31,7 @@ FOR KEY SHARE;
 
 -- name: LockUsagePosting :one
 -- FOR UPDATE: it waits for the deliveries holding the account by key share.
-SELECT usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
+SELECT usage_post_due_at::timestamptz AS due_at, usage_post_checked_at FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
   AND usage_post_due_at IS NOT NULL
 FOR UPDATE;
@@ -42,9 +42,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND usage_post_due_at IS NOT NULL;
 
 -- name: SetUsagePostingDue :exec
--- NULL dequeues the account: nothing is left to post.
+-- NULL dequeues the account: nothing is left to post. checked_at is when a
+-- posting found nothing to post while it stays queued.
 UPDATE billing.money_accounts
-SET usage_post_due_at = sqlc.narg(due_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+SET usage_post_due_at = sqlc.narg(due_at)::timestamptz, usage_post_checked_at = sqlc.narg(checked_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
 -- name: ListDueUsagePostings :many
@@ -59,17 +60,19 @@ ORDER BY u.usage_post_due_at, u.merchant_id, u.customer_id, u.currency
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListUsagePositions :many
--- Customers' posted positions in a currency, of the pricing periods that end
--- after ended_after: what postings took of the event store's totals.
-SELECT customer_id, period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated
+-- Customers' posted positions in a currency, of the pricing periods that
+-- start at or after started_from: what postings took of the event store's
+-- totals.
+SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated
 FROM billing.usage_totals
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND currency = sqlc.arg(currency)::text
-  AND period_ends_at > sqlc.arg(ended_after)::timestamptz
+  AND period_starts_at >= sqlc.arg(started_from)::timestamptz
 ORDER BY customer_id, period_starts_at, meter_key, cell, price_id;
 
 -- name: SetUsagePositions :exec
 -- A posting records the running totals it took, in key order, under the
 -- customer's lock: the next posting takes the event store's total less them.
+-- A period is its start; its end is the one the posting billed.
 INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
     quantity, stated, updated_at)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
@@ -79,7 +82,7 @@ FROM unnest(sqlc.arg(period_starts_ats)::timestamptz[], sqlc.arg(period_ends_ats
     AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated)
 ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id
 ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id) DO UPDATE SET
-    quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at;
+    period_ends_at = EXCLUDED.period_ends_at, quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at;
 
 -- name: ListUsagePriceVersions :many
 -- The price versions usage was priced under: each prices its own quantity

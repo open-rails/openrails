@@ -98,7 +98,7 @@ FROM (
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE (sqlc.narg(after)::uuid IS NULL OR ut.merchant_id > sqlc.narg(after)::uuid)
-        AND ut.period_ends_at < sqlc.arg(usage_totals_cutoff)::timestamptz
+        AND ut.period_starts_at < sqlc.arg(usage_totals_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
 ) q
 ORDER BY q.mid
@@ -224,15 +224,15 @@ WHERE (s.merchant_id, s.id) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- A period's posted positions once its late usage window closed: nothing
--- reads the period after it.
+-- A period's posted positions once no usage can reach it
+-- (retention.UsageTotals after its start): nothing reads it after.
 -- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
 WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
     SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.period_ends_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.period_ends_at
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.period_starts_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.period_starts_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );

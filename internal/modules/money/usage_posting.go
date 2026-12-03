@@ -131,11 +131,15 @@ type usageAccount struct {
 	currency           string
 	now                time.Time
 	queued             bool
-	draft              *gen.BillingInvoice
+	// checked is when a posting last found nothing to post, the account
+	// still queued.
+	checked *time.Time
+	draft   *gen.BillingInvoice
 }
 
-// lockUsage takes the customer's lock and its queued account's (every intake
-// of the customer finished, and later ones wait), then its draft.
+// lockUsage takes the customer's lock and its queued account's (every
+// delivery of the customer's usage finished, and later ones wait), then its
+// draft.
 func (s *MoneyService) lockUsage(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
 	a := &usageAccount{merchant: merchantID, customer: customer, currency: currency, now: s.now()}
 	// The merchant's configuration is read before the balance moves: a first
@@ -148,9 +152,9 @@ func (s *MoneyService) lockUsage(ctx context.Context, q *gen.Queries, merchantID
 		return nil, err
 	}
 	key := gen.LockUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}
-	switch _, err := q.LockUsagePosting(ctx, key); {
+	switch row, err := q.LockUsagePosting(ctx, key); {
 	case err == nil:
-		a.queued = true
+		a.queued, a.checked = true, row.UsagePostCheckedAt
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, err
 	}
@@ -362,10 +366,8 @@ func (s *MoneyService) post(ctx context.Context, q *gen.Queries, a *usageAccount
 		return false, err
 	}
 	u := p.usage
-	if len(u.below) > 0 && s.db.Log != nil {
-		// No evidence, no action: the store holds less than posted, so the
-		// posted positions stand and nothing is credited back.
-		s.db.Log.WarnContext(ctx, "usage posting: the event store's total is below what posted", "customer_id", a.customer, "currency", a.currency, "lines", len(u.below))
+	if len(u.below) > 0 {
+		s.storeBehindPostings(ctx, a, u.below)
 	}
 	// Before a cut a posting takes what occurred before it: history's quarter
 	// hours and the raw events of the last.
@@ -400,7 +402,10 @@ func (s *MoneyService) post(ctx context.Context, q *gen.Queries, a *usageAccount
 				posted.set(period, k, was.quantity, was.stated)
 			}
 		}
-		ends[period] = u.ends[period]
+		// A period is its start; its end is the account's now.
+		if _, ends[period], err = s.PricingPeriod(ctx, q, a.merchant, a.customer, a.currency, period); err != nil {
+			return false, err
+		}
 	}
 	if len(ends) > 0 {
 		versions, err := loadVersions(ctx, q, a.merchant, u.versionIDs())
@@ -428,6 +433,18 @@ func (s *MoneyService) post(ctx context.Context, q *gen.Queries, a *usageAccount
 		moved = true
 	}
 	return moved, s.recordPositions(ctx, q, a, u, taken, ends)
+}
+
+// storeBehindPostings reports a store whose totals are below what posted
+// (restored from an older copy). No evidence, no action: the posted
+// positions stand, nothing posts or is credited back until the store passes
+// them.
+func (s *MoneyService) storeBehindPostings(ctx context.Context, a *usageAccount, below []periodQuantity) {
+	// HOOK: raise the incident usage.store_behind_postings here once the
+	// incident registry has that type; until then, the log line.
+	if s.db.Log != nil {
+		s.db.Log.WarnContext(ctx, "usage posting: the event store's total is below what posted", "customer_id", a.customer, "currency", a.currency, "lines", len(below))
+	}
 }
 
 // usageBefore is what of the account's usage in the periods that began
@@ -477,9 +494,17 @@ func (s *MoneyService) recordPositions(ctx context.Context, q *gen.Queries, a *u
 	return q.SetUsagePositions(ctx, arg)
 }
 
-// reschedule leaves the account due at the end of its draft's period, or of
-// the period a new draft would take; dequeued with neither.
+// reschedule leaves a queued account due an hour's grace after the end of its
+// draft's period, or of the period a new draft would take. With neither it
+// is dequeued only when a check UsageReadLag after the first that found
+// nothing finds nothing either: until then it stays queued, marked checked,
+// because a store read can miss an insert it acknowledged for a while, and a
+// delivery clears the mark. An account not queued is left as it is: a
+// delivery may be queueing it.
 func (s *MoneyService) reschedule(ctx context.Context, q *gen.Queries, a *usageAccount) error {
+	if !a.queued {
+		return nil
+	}
 	p, err := s.pending(ctx, q, a)
 	if err != nil {
 		return err
@@ -488,12 +513,18 @@ func (s *MoneyService) reschedule(ctx context.Context, q *gen.Queries, a *usageA
 	if err != nil {
 		return err
 	}
-	var due *time.Time
-	if ok {
-		due = ptr(end.Add(UsageInvoiceGrace))
+	arg := gen.SetUsagePostingDueParams{Now: a.now, MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency}
+	switch {
+	case ok:
+		arg.DueAt = ptr(end.Add(UsageInvoiceGrace))
+	case a.checked == nil || a.now.Sub(*a.checked) < UsageReadLag:
+		checked := a.now
+		if a.checked != nil {
+			checked = *a.checked
+		}
+		arg.DueAt, arg.CheckedAt = ptr(checked.Add(UsageReadLag)), &checked
 	}
-	return q.SetUsagePostingDue(ctx, gen.SetUsagePostingDueParams{DueAt: due, Now: a.now,
-		MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+	return q.SetUsagePostingDue(ctx, arg)
 }
 
 // takeRunningCharge moves c's posting to the posting's instant, no later
@@ -825,7 +856,7 @@ func (s *MoneyService) openDraftFor(ctx context.Context, q *gen.Queries, a *usag
 	if err != nil {
 		return err
 	}
-	a.draft = &draft
+	a.draft, a.queued, a.checked = &draft, true, nil
 	// Due at its period's end and grace, whatever pends.
 	return q.SetUsagePostingDue(ctx, gen.SetUsagePostingDueParams{DueAt: ptr(end.Add(UsageInvoiceGrace)), Now: a.now, MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
 }

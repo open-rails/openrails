@@ -68,8 +68,8 @@ DELETE FROM billing.usage_totals t
 WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
     SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = $1::uuid AND e.period_ends_at < $2::timestamptz
-    ORDER BY e.period_ends_at
+    WHERE e.merchant_id = $1::uuid AND e.period_starts_at < $2::timestamptz
+    ORDER BY e.period_starts_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
@@ -81,8 +81,8 @@ type DeleteClosedUsageTotalsParams struct {
 	RowLimit   int32
 }
 
-// A period's posted positions once its late usage window closed: nothing
-// reads the period after it.
+// A period's posted positions once no usage can reach it
+// (retention.UsageTotals after its start): nothing reads it after.
 func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedUsageTotalsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteClosedUsageTotals, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -480,7 +480,7 @@ FROM (
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
-        AND ut.period_ends_at < $14::timestamptz
+        AND ut.period_starts_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q
 ORDER BY q.mid

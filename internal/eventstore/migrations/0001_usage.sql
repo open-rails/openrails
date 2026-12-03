@@ -26,7 +26,6 @@ CREATE TABLE IF NOT EXISTS {database}.usage_intake (
     admitted_at DateTime64(6, 'UTC'),
     ingested_at DateTime64(6, 'UTC'),
     period_starts_at DateTime64(6, 'UTC'),
-    period_ends_at DateTime64(6, 'UTC'),
     dimensions Map(LowCardinality(String), Int64),
     metadata String,
     stated Nullable(Int64),
@@ -86,17 +85,16 @@ SELECT merchant_id, event_id, customer_id, currency, event_type, invoker, invoke
 FROM {database}.usage_intake;
 
 -- Usage per pricing period, kept indefinitely: per customer, currency,
--- period, meter cell and price version, the running total a posting prices
--- (quantity; stated, a dynamic price's amounts) and the requests that took
--- it. Pending usage is this less what postings took (PostgreSQL's
--- usage_totals). A row with no meter counts the period's events and its
--- failed ones.
+-- period (by its start: its end is the account's, in PostgreSQL), meter cell
+-- and price version, the running total a posting prices (quantity; stated, a
+-- dynamic price's amounts) and the requests that took it. Pending usage is
+-- this less what postings took (PostgreSQL's usage_totals). A row with no
+-- meter counts the period's events and its failed ones.
 CREATE TABLE IF NOT EXISTS {database}.usage_periods (
     merchant_id UUID,
     customer_id UUID,
     currency LowCardinality(String),
     period_starts_at DateTime64(6, 'UTC'),
-    period_ends_at DateTime64(6, 'UTC'),
     meter LowCardinality(String),
     cell String,
     price_id UUID,
@@ -106,17 +104,17 @@ CREATE TABLE IF NOT EXISTS {database}.usage_periods (
     failed_requests Int64
 ) ENGINE = SummingMergeTree((quantity, stated, requests, failed_requests))
 PARTITION BY toYYYYMM(period_starts_at)
-ORDER BY (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter, cell, price_id)
+ORDER BY (merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 100000, replicated_deduplication_window = 100000,
     replicated_deduplication_window_seconds = 604800;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_periods_events_mv TO {database}.usage_periods AS
-SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
+SELECT merchant_id, customer_id, currency, period_starts_at, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
        toInt128(0) AS quantity, toInt128(ifNull(stated, 0)) AS stated, toInt64(1) AS requests, toInt64(outcome = 'failed') AS failed_requests
 FROM {database}.usage_intake;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_periods_charges_mv TO {database}.usage_periods AS
-SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
+SELECT merchant_id, customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
        toInt128(charges.quantity) AS quantity, toInt128(charges.stated) AS stated, toInt64(1) AS requests, toInt64(0) AS failed_requests
 FROM {database}.usage_intake
 ARRAY JOIN charges;

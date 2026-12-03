@@ -55,7 +55,7 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
         THEN GREATEST(a.usage_period_starts_at, EXCLUDED.usage_period_starts_at) ELSE a.usage_period_starts_at END,
     usage_next_bill_at = COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
     usage_due_at = LEAST(a.usage_due_at, COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
-RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at
+RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at
 `
 
 type EnsureUsageBillingAccountParams struct {
@@ -99,6 +99,7 @@ func (q *Queries) EnsureUsageBillingAccount(ctx context.Context, arg EnsureUsage
 		&i.UsageMinimumInvoiceAmount,
 		&i.UsageDueAt,
 		&i.UsagePostDueAt,
+		&i.UsagePostCheckedAt,
 		&i.LowAlertedAt,
 		&i.DepletedAlertedAt,
 		&i.CreatedAt,

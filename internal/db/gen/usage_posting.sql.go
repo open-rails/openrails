@@ -159,10 +159,10 @@ func (q *Queries) ListQueuedUsageAccounts(ctx context.Context, arg ListQueuedUsa
 }
 
 const listUsagePositions = `-- name: ListUsagePositions :many
-SELECT customer_id, period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated
+SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated
 FROM billing.usage_totals
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND currency = $3::text
-  AND period_ends_at > $4::timestamptz
+  AND period_starts_at >= $4::timestamptz
 ORDER BY customer_id, period_starts_at, meter_key, cell, price_id
 `
 
@@ -170,13 +170,12 @@ type ListUsagePositionsParams struct {
 	MerchantID  uuid.UUID
 	CustomerIds []uuid.UUID
 	Currency    string
-	EndedAfter  time.Time
+	StartedFrom time.Time
 }
 
 type ListUsagePositionsRow struct {
 	CustomerID     uuid.UUID
 	PeriodStartsAt time.Time
-	PeriodEndsAt   time.Time
 	MeterKey       string
 	Cell           string
 	PriceID        uuid.UUID
@@ -184,14 +183,15 @@ type ListUsagePositionsRow struct {
 	Stated         int64
 }
 
-// Customers' posted positions in a currency, of the pricing periods that end
-// after ended_after: what postings took of the event store's totals.
+// Customers' posted positions in a currency, of the pricing periods that
+// start at or after started_from: what postings took of the event store's
+// totals.
 func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositionsParams) ([]ListUsagePositionsRow, error) {
 	rows, err := q.db.Query(ctx, listUsagePositions,
 		arg.MerchantID,
 		arg.CustomerIds,
 		arg.Currency,
-		arg.EndedAfter,
+		arg.StartedFrom,
 	)
 	if err != nil {
 		return nil, err
@@ -203,7 +203,6 @@ func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositions
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.PeriodStartsAt,
-			&i.PeriodEndsAt,
 			&i.MeterKey,
 			&i.Cell,
 			&i.PriceID,
@@ -287,7 +286,7 @@ func (q *Queries) LockUsageEventTypes(ctx context.Context, arg LockUsageEventTyp
 }
 
 const lockUsagePosting = `-- name: LockUsagePosting :one
-SELECT usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
+SELECT usage_post_due_at::timestamptz AS due_at, usage_post_checked_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
   AND usage_post_due_at IS NOT NULL
 FOR UPDATE
@@ -299,12 +298,17 @@ type LockUsagePostingParams struct {
 	Currency   string
 }
 
+type LockUsagePostingRow struct {
+	DueAt              time.Time
+	UsagePostCheckedAt *time.Time
+}
+
 // FOR UPDATE: it waits for the deliveries holding the account by key share.
-func (q *Queries) LockUsagePosting(ctx context.Context, arg LockUsagePostingParams) (time.Time, error) {
+func (q *Queries) LockUsagePosting(ctx context.Context, arg LockUsagePostingParams) (LockUsagePostingRow, error) {
 	row := q.db.QueryRow(ctx, lockUsagePosting, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var due_at time.Time
-	err := row.Scan(&due_at)
-	return due_at, err
+	var i LockUsagePostingRow
+	err := row.Scan(&i.DueAt, &i.UsagePostCheckedAt)
+	return i, err
 }
 
 const queueUsagePosting = `-- name: QueueUsagePosting :exec
@@ -314,7 +318,7 @@ SELECT $1::uuid, m.customer_id, $2::text, m.due_at, $3::timestamptz, $3::timesta
 FROM unnest($4::uuid[], $5::timestamptz[]) AS m(customer_id, due_at)
 ORDER BY m.customer_id
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
-    usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), updated_at = EXCLUDED.updated_at
+    usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), usage_post_checked_at = NULL, updated_at = EXCLUDED.updated_at
 `
 
 type QueueUsagePostingParams struct {
@@ -355,7 +359,7 @@ FROM unnest($5::timestamptz[], $6::timestamptz[], $7::text[], $8::text[],
     AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated)
 ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id
 ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id) DO UPDATE SET
-    quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at
+    period_ends_at = EXCLUDED.period_ends_at, quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at
 `
 
 type SetUsagePositionsParams struct {
@@ -374,6 +378,7 @@ type SetUsagePositionsParams struct {
 
 // A posting records the running totals it took, in key order, under the
 // customer's lock: the next posting takes the event store's total less them.
+// A period is its start; its end is the one the posting billed.
 func (q *Queries) SetUsagePositions(ctx context.Context, arg SetUsagePositionsParams) error {
 	_, err := q.db.Exec(ctx, setUsagePositions,
 		arg.MerchantID,
@@ -393,22 +398,25 @@ func (q *Queries) SetUsagePositions(ctx context.Context, arg SetUsagePositionsPa
 
 const setUsagePostingDue = `-- name: SetUsagePostingDue :exec
 UPDATE billing.money_accounts
-SET usage_post_due_at = $1::timestamptz, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND currency = $5::text
+SET usage_post_due_at = $1::timestamptz, usage_post_checked_at = $2::timestamptz, updated_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND customer_id = $5::uuid AND currency = $6::text
 `
 
 type SetUsagePostingDueParams struct {
 	DueAt      *time.Time
+	CheckedAt  *time.Time
 	Now        time.Time
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
 }
 
-// NULL dequeues the account: nothing is left to post.
+// NULL dequeues the account: nothing is left to post. checked_at is when a
+// posting found nothing to post while it stays queued.
 func (q *Queries) SetUsagePostingDue(ctx context.Context, arg SetUsagePostingDueParams) error {
 	_, err := q.db.Exec(ctx, setUsagePostingDue,
 		arg.DueAt,
+		arg.CheckedAt,
 		arg.Now,
 		arg.MerchantID,
 		arg.CustomerID,
@@ -435,7 +443,7 @@ func (q *Queries) ShareUsageEventTypes(ctx context.Context, arg ShareUsageEventT
 }
 
 const shareUsagePosting = `-- name: ShareUsagePosting :many
-SELECT customer_id, usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
+SELECT customer_id, usage_post_due_at::timestamptz AS due_at, (usage_post_checked_at IS NOT NULL)::boolean AS checked FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND currency = $2::text
   AND customer_id = ANY($3::uuid[]) AND usage_post_due_at IS NOT NULL
 ORDER BY customer_id
@@ -451,6 +459,7 @@ type ShareUsagePostingParams struct {
 type ShareUsagePostingRow struct {
 	CustomerID uuid.UUID
 	DueAt      time.Time
+	Checked    bool
 }
 
 // A delivery's hold on the queued accounts of its customers in a currency,
@@ -468,7 +477,7 @@ func (q *Queries) ShareUsagePosting(ctx context.Context, arg ShareUsagePostingPa
 	var items []ShareUsagePostingRow
 	for rows.Next() {
 		var i ShareUsagePostingRow
-		if err := rows.Scan(&i.CustomerID, &i.DueAt); err != nil {
+		if err := rows.Scan(&i.CustomerID, &i.DueAt, &i.Checked); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

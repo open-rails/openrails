@@ -25,7 +25,8 @@ const (
 
 // UsageEvent is one settled usage item as intake takes it in; its merchant is
 // the context's. usage_events keeps what was reported, its identity and its
-// meter cells; PeriodEndsAt and Limits only feed the rollups.
+// meter cells; Limits only feed the rollups, and PeriodEndsAt, which the
+// store does not keep, dates the posting the delivery queues.
 type UsageEvent struct {
 	// EventID is the intake identity: StreamEventID of (merchant, stream, n), or
 	// RequestEventID of the request id.
@@ -76,7 +77,7 @@ type UsageLimit struct {
 }
 
 const insertUsage = "INSERT INTO {database}.usage_intake (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
-	"invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, period_ends_at, " +
+	"invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, " +
 	"dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, " +
 	"`charges.quantity`, `charges.stated`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
@@ -116,7 +117,7 @@ func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEve
 		}
 		if err := batch.Append(uuid.UUID(mid), e.EventID, uuid.UUID(e.CustomerID), e.Currency, e.EventType, e.Invoker,
 			e.InvokerType, string(e.Outcome), e.Source, e.SourceID, e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
-			e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), e.PeriodEndsAt.UTC(), dimensions, e.Metadata, e.Stated, e.Charged, e.Forgiven,
+			e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated, e.Charged, e.Forgiven,
 			c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
 		}

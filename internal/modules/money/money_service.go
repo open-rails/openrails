@@ -128,8 +128,15 @@ func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer billi
 	}
 	tenantID := tid.UUID()
 	customerID := customer.UUID()
-	// A read without the lock: writers read again under it.
-	return s.deriveBalance(ctx, s.db.Gen(ctx), tenantID, customerID, cur)
+	// A read without the lock, in one snapshot (a posting between the balance
+	// and the pending usage would count its usage in neither); writers read
+	// again under the lock.
+	var out *models.MoneyBalance
+	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).deriveBalance(ctx, gen.New(tx), tenantID, customerID, cur)
+		return err
+	})
+	return out, err
 }
 
 // AdmissionCapacity is the affordability snapshot consumed by the SQL
@@ -611,22 +618,26 @@ func (s *MoneyService) lockBalance(ctx context.Context, q *gen.Queries, customer
 // deriveBalance reads a balance: the customer's account balance, its pending
 // usage and what its running charges accrued, all in PostgreSQL. A posting
 // reads the accrual as of the instant it posts through.
+//
+// Pending usage is read before the balance: outside a lock or a snapshot, a
+// posting that commits between the two then counts its usage twice, never
+// in neither.
 func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, customerID uuid.UUID, cur string) (*models.MoneyBalance, error) {
+	now := s.now()
+	unposted, err := balance.ReadUnposted(ctx, q, s, tenantID, customerID, cur, now, s.accruedAsOf())
+	if err != nil {
+		return nil, err
+	}
 	// A balance read never opens one: none is a zero balance.
 	row, found, err := s.balances(q, tenantID).Get(ctx, customerID, cur)
 	if err != nil {
 		return nil, err
 	}
-	now := s.now()
 	out := &models.MoneyBalance{MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now}
 	if !found {
 		return out, nil
 	}
 	out.Balance = row.Balance
-	unposted, err := balance.ReadUnposted(ctx, q, s, tenantID, customerID, cur, now, s.accruedAsOf())
-	if err != nil {
-		return nil, err
-	}
 	out.Pending, out.Accrued = unposted.Pending, unposted.Accrued
 	return out, nil
 }

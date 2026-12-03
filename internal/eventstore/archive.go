@@ -55,12 +55,12 @@ type rollup struct {
 }
 
 var rollups = []rollup{
-	{ArchivePeriods, []string{"customer_id", "currency", "period_starts_at", "period_ends_at", "meter", "cell", "price_id", "quantity", "stated", "requests", "failed_requests"},
-		[]kind{kindUUID, kindText, kindTime, kindTime, kindText, kindText, kindUUID, kindInt128, kindInt128, kindInt, kindInt},
-		`SELECT customer_id, currency, period_starts_at, period_ends_at, meter, cell, price_id, sum(quantity), sum(stated), sum(requests), sum(failed_requests)
+	{ArchivePeriods, []string{"customer_id", "currency", "period_starts_at", "meter", "cell", "price_id", "quantity", "stated", "requests", "failed_requests"},
+		[]kind{kindUUID, kindText, kindTime, kindText, kindText, kindUUID, kindInt128, kindInt128, kindInt, kindInt},
+		`SELECT customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), sum(requests), sum(failed_requests)
 FROM {database}.usage_periods WHERE merchant_id = %s
-GROUP BY customer_id, currency, period_starts_at, period_ends_at, meter, cell, price_id
-ORDER BY customer_id, currency, period_starts_at, period_ends_at, meter, cell, price_id`},
+GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id
+ORDER BY customer_id, currency, period_starts_at, meter, cell, price_id`},
 	{ArchiveHistory, []string{"customer_id", "bucket_at", "currency", "event_type", "meter", "cell", "price_id", "period_starts_at",
 		"requests", "quantity", "stated", "failed_requests", "failed_amount", "forgiven"},
 		[]kind{kindUUID, kindTime, kindText, kindText, kindText, kindText, kindUUID, kindTime, kindInt, kindInt128, kindInt128, kindInt, kindInt, kindInt},

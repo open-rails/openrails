@@ -64,9 +64,10 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return out, err
 	}
-	database := s.rt.DB
-	err = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		q := database.Gen(ctx)
+	// One snapshot: a posting between a balance and its pending usage would
+	// count that usage in neither.
+	err = s.rt.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		database, q := s.rt.DB.NewWithPgxTx(tx), gen.New(tx)
 		reader, err := s.limitReader(ctx, database, q, mid.UUID(), customer.UUID(), s.now())
 		if err != nil {
 			return err
@@ -75,7 +76,7 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer billing.Custo
 		if err != nil {
 			return err
 		}
-		balances, err := s.moneyService().BalanceLimits(ctx, q, customer.UUID())
+		balances, err := s.moneyService().WithDatabase(database).BalanceLimits(ctx, q, customer.UUID())
 		if err != nil {
 			return err
 		}

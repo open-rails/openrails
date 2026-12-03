@@ -2,21 +2,93 @@ package money
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
 // UsageAccount is one customer's balance in a currency that usage moved.
 type UsageAccount struct {
-	Customer uuid.UUID
-	Currency string
+	Customer uuid.UUID `json:"customer_id"`
+	Currency string    `json:"currency"`
+}
+
+// KindUsageBalances checks balances whose pending usage is the event
+// store's.
+const KindUsageBalances = "openrails.usage_balances"
+
+// UsageBalancesArgs are balances to check after the transaction that moved
+// them: their alerts and next balance deadline, and for usage (Usage) the
+// collection threshold. Pending usage is the event store's, so no commit
+// reads it: the check runs once the transaction committed, and in this job
+// when that fails or the transaction is a host's, retried while the store is
+// out of reach.
+type UsageBalancesArgs struct {
+	MerchantID uuid.UUID      `json:"merchant_id"`
+	Accounts   []UsageAccount `json:"accounts"`
+	Usage      bool           `json:"usage,omitempty"`
+	Expired    bool           `json:"expired,omitempty"`
+}
+
+func (UsageBalancesArgs) Kind() string { return KindUsageBalances }
+
+func (UsageBalancesArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "billing", MaxAttempts: 25}
+}
+
+// checkAfterCommit checks balances once q's transaction has committed, in a
+// transaction of its own, pending usage read from the event store: no commit
+// reads it. A check that fails is queued as a job and retried; where this
+// package does not commit q's transaction the job is queued in it.
+func checkAfterCommit(ctx context.Context, q *gen.Queries, args UsageBalancesArgs) error {
+	if len(args.Accounts) == 0 {
+		return nil
+	}
+	root, ok := db.UsageLedgerOf(q).(*MoneyService)
+	if ok && db.AfterCommit(q, func(ctx context.Context) { root.checkNow(ctx, args) }) {
+		return nil
+	}
+	return queueBalanceCheck(ctx, q, args)
+}
+
+// checkNow checks balances in a transaction of its own; one that fails is
+// queued as a job.
+func (s *MoneyService) checkNow(ctx context.Context, args UsageBalancesArgs) {
+	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
+	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.CheckUsageBalances(ctx, s.db.NewWithPgxTx(tx), args)
+	})
+	if err == nil {
+		return
+	}
+	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return queueBalanceCheck(ctx, gen.New(tx), args) })
+	if err != nil && s.db.Log != nil {
+		s.db.Log.ErrorContext(ctx, "usage balances: a check failed and could not be queued", "merchant_id", args.MerchantID, logx.Err(err))
+	}
+}
+
+// queueBalanceCheck queues a check of balances in q's transaction; a
+// process with no River producer checks nothing.
+func queueBalanceCheck(ctx context.Context, q *gen.Queries, args UsageBalancesArgs) error {
+	if len(args.Accounts) == 0 {
+		return nil
+	}
+	_, err := db.InsertRiverJobWith(ctx, q, args, nil)
+	if errors.Is(err, db.ErrNoRiverProducer) {
+		return nil
+	}
+	return err
 }
 
 // ViewCapacities are many customers' capacities in one currency as views
@@ -86,58 +158,65 @@ func (s *MoneyService) standings(ctx context.Context, q *gen.Queries, merchantID
 	return out, queued, nil
 }
 
-// FinishUsageActions checks the balances usage moved, in the transaction
-// that moved them: their alerts, and whether what they owe and their pending
-// usage reach the collection threshold.
+// FinishUsageActions checks the balances usage moved once the transaction
+// has committed (CheckUsageBalances): their alerts, and whether what they owe
+// and their pending usage reach the collection threshold.
 func (s *MoneyService) FinishUsageActions(ctx context.Context, q *gen.Queries, changed []UsageAccount) error {
-	if len(changed) == 0 {
-		return nil
-	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	merchantID := mid.UUID()
+	return checkAfterCommit(ctx, q, UsageBalancesArgs{MerchantID: mid.UUID(), Accounts: changed, Usage: true})
+}
+
+// CheckUsageBalances checks balances in txDB's transaction, pending usage
+// read from the event store: each one's alerts and next balance deadline,
+// and for usage the collection threshold. With args.Usage only the accounts
+// that can cross an alert are checked: a first usage opens a zero balance.
+func (s *MoneyService) CheckUsageBalances(ctx context.Context, txDB *db.DB, args UsageBalancesArgs) error {
+	merchantID := args.MerchantID
+	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
+	svc, q := s.WithDatabase(txDB), txDB.Gen(ctx)
 	byCurrency := map[string][]uuid.UUID{}
-	for _, a := range changed {
+	for _, a := range args.Accounts {
 		if !slices.Contains(byCurrency[a.Currency], a.Customer) {
 			byCurrency[a.Currency] = append(byCurrency[a.Currency], a.Customer)
 		}
 	}
-	for _, currency := range slices.Sorted(func(yield func(string) bool) {
-		for c := range byCurrency {
-			if !yield(c) {
-				return
-			}
-		}
-	}) {
+	for _, currency := range slices.Sorted(maps.Keys(byCurrency)) {
 		customers := byCurrency[currency]
 		slices.SortFunc(customers, compareUUID)
-		accounts, err := q.ListUsageBalanceAccounts(ctx, gen.ListUsageBalanceAccountsParams{
-			MerchantID: merchantID, Currency: currency, CustomerIds: customers,
-		})
-		if err != nil {
-			return err
-		}
-		for _, customer := range accounts {
-			if err := db.MarkBalanceChanged(ctx, q, merchantID, customer, currency); err != nil {
+		alerted := customers
+		if args.Usage {
+			var err error
+			if alerted, err = q.ListUsageBalanceAccounts(ctx, gen.ListUsageBalanceAccountsParams{
+				MerchantID: merchantID, Currency: currency, CustomerIds: customers,
+			}); err != nil {
 				return err
 			}
 		}
-		_, billed, err := s.usageBillingConfig(ctx, currency)
+		for _, c := range alerted {
+			if err := svc.applyBalanceAction(ctx, q, db.BalanceChange{MerchantID: merchantID, CustomerID: c, Currency: currency, Expired: args.Expired}); err != nil {
+				return err
+			}
+		}
+		if !args.Usage {
+			continue
+		}
+		_, billed, err := svc.usageBillingConfig(ctx, currency)
 		if err != nil {
 			return err
 		}
 		if billed == nil {
 			continue
 		}
-		balances, err := s.capacities(ctx, q, merchantID, customers, currency)
+		balances, err := svc.capacities(ctx, q, merchantID, customers, currency)
 		if err != nil {
 			return err
 		}
 		for _, c := range customers {
 			if u := balances[c].Pending; u > 0 {
-				if err := s.requestUsageBilling(ctx, q, c, currency, max(u-max(balances[c].Balance, 0), 0)); err != nil {
+				if err := svc.requestUsageBilling(ctx, q, c, currency, max(u-max(balances[c].Balance, 0), 0)); err != nil {
 					return err
 				}
 			}
