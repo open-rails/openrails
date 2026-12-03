@@ -51,7 +51,7 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
-	t.Run("OR-J04-S120/postgres-loss-fails-readiness-and-river-recovers-with-bounded-logs", func(t *testing.T) {
+	t.Run("OR-J04-S121/postgres-loss-fails-readiness-and-river-recovers-with-bounded-logs", func(t *testing.T) {
 		w := newWorld(t)
 		dsn, err := url.Parse(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 		require.True(t, err == nil && dsn.Host != "", "the PostgreSQL fixture uses a URL")

@@ -4444,8 +4444,8 @@
     "OR-J04-S119": [
       "TestHostDeps/OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe"
     ],
-    "OR-J04-S120": [
-      "TestHostDeps/OR-J04-S120/postgres-loss-fails-readiness-and-river-recovers-with-bounded-logs"
+    "OR-J04-S121": [
+      "TestHostDeps/OR-J04-S121/postgres-loss-fails-readiness-and-river-recovers-with-bounded-logs"
     ],
     "OR-J15-S137": [
       "TestWithoutLeases/OR-J15-S137/prune-never-removes-a-row-that-landed-while-it-read-the-provider"
