@@ -130,7 +130,7 @@ type Runtime struct {
 	insertProducer *river.Client[pgx.Tx]
 	RiverClient    *river.Client[pgx.Tx]
 
-	SubscriptionService      *subscriptions.SubscriptionService
+	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	NotificationService      *subscriptions.NotificationService

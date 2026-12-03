@@ -40,7 +40,7 @@ var (
 // AdminSubscriptionService handles administrative subscription operations
 type AdminSubscriptionService struct {
 	destructiveAdmissions *destructive.Admissions
-	SubscriptionService   *SubscriptionService
+	SubscriptionRepo      *SubscriptionRepo
 	ProductService        *catalog.ProductService
 	PriceService          *catalog.PriceService
 	EntitlementService    *entitlements.EntitlementService
@@ -83,7 +83,7 @@ type AdminSubscriptionResponse struct {
 // ListSubscriptions is one page of the merchant's subscriptions matching f,
 // newest first, with their prices and products.
 func (s *AdminSubscriptionService) ListSubscriptions(ctx context.Context, f GetSubscriptionsFilters, page billing.PageRequest) (billing.ListPage[*AdminSubscriptionResponse], error) {
-	subs, err := s.SubscriptionService.ListSubscribers(ctx, f, page)
+	subs, err := s.SubscriptionRepo.ListSubscribers(ctx, f, page)
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, err
 	}
@@ -95,10 +95,10 @@ func (s *AdminSubscriptionService) ListSubscriptions(ctx context.Context, f GetS
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, fmt.Errorf("failed to load subscription prices: %w", err)
 	}
-	if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), subs.Items); err != nil {
+	if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), subs.Items); err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, err
 	}
-	dunning, err := DunningViews(ctx, s.SubscriptionService.Database(), s.postures, subs.Items, prices)
+	dunning, err := DunningViews(ctx, s.SubscriptionRepo.Database(), s.postures, subs.Items, prices)
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, fmt.Errorf("failed to load subscription dunning: %w", err)
 	}
@@ -133,7 +133,7 @@ func (s *AdminSubscriptionService) attachProducts(ctx context.Context, subs []*m
 	if len(ids) == 0 {
 		return nil
 	}
-	d := s.SubscriptionService.Database()
+	d := s.SubscriptionRepo.Database()
 	rows, err := d.Gen(ctx).ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: mid.UUID(), Ids: ids})
 	if err != nil {
 		return fmt.Errorf("load subscription products: %w", err)
@@ -155,7 +155,7 @@ func (s *AdminSubscriptionService) attachProducts(ctx context.Context, subs []*m
 // requireSubscription loads a subscription or returns the typed not-found
 // refusal; raw driver errors never travel beneath it.
 func (s *AdminSubscriptionService) requireSubscription(ctx context.Context, subscriptionID uuid.UUID) (*models.Subscription, error) {
-	subscription, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	subscription, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return nil, ErrSubscriptionNotFound
@@ -172,7 +172,7 @@ func (s *AdminSubscriptionService) GetSubscriptionByID(ctx context.Context, subs
 		return nil, err
 	}
 
-	if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), []*models.Subscription{subscription}); err != nil {
+	if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), []*models.Subscription{subscription}); err != nil {
 		return nil, err
 	}
 	response := &AdminSubscriptionResponse{Subscription: subscription}
@@ -185,7 +185,7 @@ func (s *AdminSubscriptionService) GetSubscriptionByID(ctx context.Context, subs
 		return nil, err
 	}
 
-	dunning, err := DunningViews(ctx, s.SubscriptionService.Database(), s.postures, []*models.Subscription{subscription}, map[uuid.UUID]*models.Price{subscription.PriceID: response.Price})
+	dunning, err := DunningViews(ctx, s.SubscriptionRepo.Database(), s.postures, []*models.Subscription{subscription}, map[uuid.UUID]*models.Price{subscription.PriceID: response.Price})
 	if err != nil {
 		return nil, fmt.Errorf("load subscription dunning: %w", err)
 	}
@@ -276,7 +276,7 @@ func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *model
 	case sub.CollectionPolicy == models.CollectionPolicyEngine && !sub.Status.Live() && sub.Status != models.StatusCanceled:
 		return ErrSubscriptionNotActive
 	case sub.Rail == models.RailSolana && sub.Status != models.StatusCanceled:
-		submitted, err := s.SubscriptionService.Database().Gen(ctx).HasSubmittedSolanaPull(ctx, gen.HasSubmittedSolanaPullParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+		submitted, err := s.SubscriptionRepo.Database().Gen(ctx).HasSubmittedSolanaPull(ctx, gen.HasSubmittedSolanaPullParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 		if err != nil {
 			return err
 		}
@@ -301,7 +301,7 @@ func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *model
 	if sub.Status == models.StatusActive {
 		return nil
 	}
-	moving, err := rebillInFlight(ctx, s.SubscriptionService.Database(), sub)
+	moving, err := rebillInFlight(ctx, s.SubscriptionRepo.Database(), sub)
 	if err == nil && moving {
 		err = ErrSubscriptionNotActive
 	}
@@ -324,7 +324,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 		if err != nil {
 			return err
 		}
-		return destructive.RunLocal(ctx, s.SubscriptionService.Database(), s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
+		return destructive.RunLocal(ctx, s.SubscriptionRepo.Database(), s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: string(destructive.CancelSubscription), Subscription: subscription.ID}); err != nil {
 				return false, err
 			}
@@ -366,7 +366,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 		return err
 	}
 	observed := subscription.Lifecycle()
-	if err := destructive.RunLocal(ctx, s.SubscriptionService.Database(), s.destructiveAdmissions, command, func(ctx context.Context, tx pgx.Tx, txdb *db.DB) (bool, error) {
+	if err := destructive.RunLocal(ctx, s.SubscriptionRepo.Database(), s.destructiveAdmissions, command, func(ctx context.Context, tx pgx.Tx, txdb *db.DB) (bool, error) {
 		changed := false
 		err := func() error {
 			var err error
@@ -462,7 +462,7 @@ func CancellationCommand(ctx context.Context, sub *models.Subscription, reason s
 
 // NewAdminSubscriptionService creates a new AdminSubscriptionService
 func NewAdminSubscriptionService(
-	subscriptionService *SubscriptionService,
+	subscriptionRepo *SubscriptionRepo,
 	productService *catalog.ProductService,
 	priceService *catalog.PriceService,
 	entitlementService *entitlements.EntitlementService,
@@ -472,7 +472,7 @@ func NewAdminSubscriptionService(
 	clocks ...clockwork.Clock,
 ) *AdminSubscriptionService {
 	return &AdminSubscriptionService{
-		SubscriptionService: subscriptionService,
+		SubscriptionRepo:    subscriptionRepo,
 		ProductService:      productService,
 		PriceService:        priceService,
 		EntitlementService:  entitlementService,

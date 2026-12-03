@@ -94,13 +94,6 @@ SELECT * FROM billing.subscriptions WHERE subscriptions.merchant_id = sqlc.arg(m
   AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC;
 
--- name: GetLatestSubscriptionByCustomer :one
-SELECT * FROM billing.subscriptions sub
-WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.customer_id = $1
-  AND sub.deleted_at IS NULL
-ORDER BY sub.created_at DESC
-LIMIT 1;
-
 -- name: GetLifecycleSubscriptionByCustomerAndProduct :one
 -- NULLS FIRST prioritizes indefinite subscriptions.
 SELECT * FROM billing.subscriptions sub
@@ -161,14 +154,6 @@ SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = sqlc.arg(psp_id)::uuid
   AND sub.provider_order_ref = sqlc.arg(provider_order_ref)::text AND sub.deleted_at IS NULL
 LIMIT 1;
-
--- name: ListActiveSubscriptionsByCustomer :many
-SELECT * FROM billing.subscriptions sub
-WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND sub.customer_id = sqlc.arg(customer_id)::uuid
-  AND sub.status = 'active'
-  AND sub.deleted_at IS NULL
-ORDER BY sub.created_at DESC;
 
 -- name: ListStripeSubscriptionIDsByRef :many
 -- The live subscriptions a Stripe subscription id names on one PSP.
@@ -318,16 +303,6 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND sub.deleted_at IS NULL
 ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
-
--- name: GetLifecycleSubscriptionByCustomerAndTierGroup :one
-SELECT sub.* FROM billing.subscriptions sub
-JOIN billing.products prod ON prod.id = sub.product_id
-WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND prod.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.customer_id = $1
-  AND sub.status IN ('active', 'pending', 'past_due', 'awaiting_method')
-  AND prod.tier_group = $2
-  AND sub.deleted_at IS NULL
-ORDER BY sub.current_period_ends_at DESC NULLS FIRST
-LIMIT 1;
 
 -- name: ListSubscriptionsPaidByMethods :many
 -- The subscriptions the cards pay: as their own card, or as the customer's

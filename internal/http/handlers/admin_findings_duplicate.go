@@ -38,7 +38,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	if err != nil {
 		return err
 	}
-	if r.State.DB == nil || r.State.AdminSubscriptionService == nil || r.State.SubscriptionService == nil || r.State.PaymentService == nil {
+	if r.State.DB == nil || r.State.AdminSubscriptionService == nil || r.State.SubscriptionRepo == nil || r.State.PaymentService == nil {
 		return errors.New("subscription and payment services unavailable")
 	}
 	if r.State.DestructiveAdmissions == nil {
@@ -49,11 +49,11 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	if err != nil {
 		return err
 	}
-	dup, err := r.State.SubscriptionService.GetByID(ctx, dupID.UUID())
+	dup, err := r.State.SubscriptionRepo.GetByID(ctx, dupID.UUID())
 	if err != nil {
 		return paramErrorf("duplicate subscription %s not found", dupID)
 	}
-	kept, err := r.State.SubscriptionService.GetByID(ctx, keptID.UUID())
+	kept, err := r.State.SubscriptionRepo.GetByID(ctx, keptID.UUID())
 	if err != nil {
 		return paramErrorf("kept subscription %s not found", keptID)
 	}

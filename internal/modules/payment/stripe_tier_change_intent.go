@@ -240,14 +240,14 @@ func (r *stripeStepRun) save(name string, step *stripeTierChangeStep) error {
 func (*StripeTierChangeIntentHandler) CommitsTerminalOutcome() bool { return true }
 
 func (h *StripeTierChangeIntentHandler) advance(ctx context.Context, in gen.BillingProviderIntent, send bool) intents.Outcome {
-	if h.Purchases == nil || h.Purchases.SubscriptionService == nil {
+	if h.Purchases == nil || h.Purchases.SubscriptionRepo == nil {
 		return intents.Parked("tier change service unavailable")
 	}
 	p, _, err := decodeStripeTierChange(in)
 	if err != nil {
-		return commitTierRefusal(ctx, h.Purchases.SubscriptionService.Database(), in, intents.Terminal(err.Error()), h.Purchases.now())
+		return commitTierRefusal(ctx, h.Purchases.SubscriptionRepo.Database(), in, intents.Terminal(err.Error()), h.Purchases.now())
 	}
-	store := intents.NewStore(h.Purchases.SubscriptionService.Database())
+	store := intents.NewStore(h.Purchases.SubscriptionRepo.Database())
 	// Always reload progress: a preceding submission may have committed its
 	// receipt immediately before this lease was reclaimed.
 	current, err := store.Get(ctx, in.ID)
@@ -276,7 +276,7 @@ func (h *StripeTierChangeIntentHandler) refusedOutcome(ctx context.Context, in g
 	if progress.Schedule != nil && progress.Schedule.Schedule != nil && step == progress.Phases {
 		reason += " (schedule " + progress.Schedule.Schedule.ID + " keeps the current price and releases at period end)"
 	}
-	return commitTierRefusal(ctx, h.Purchases.SubscriptionService.Database(), in, intents.TerminalWithEvidence(reason, progress.evidence()), h.Purchases.now())
+	return commitTierRefusal(ctx, h.Purchases.SubscriptionRepo.Database(), in, intents.TerminalWithEvidence(reason, progress.evidence()), h.Purchases.now())
 }
 
 // fence records the step's submission marker; false means another executor
@@ -363,7 +363,7 @@ func (h *StripeTierChangeIntentHandler) advanceUpgrade(r *stripeStepRun) intents
 			return intents.Retryable("price change was not submitted; execute under provider write gates")
 		}
 		if err := h.requireFrozenSubscription(r.ctx, r.p); err != nil {
-			return commitTierRefusal(r.ctx, h.Purchases.SubscriptionService.Database(), r.in, intents.Terminal(err.Error()), h.Purchases.now())
+			return commitTierRefusal(r.ctx, h.Purchases.SubscriptionRepo.Database(), r.in, intents.Terminal(err.Error()), h.Purchases.now())
 		}
 		var outcome intents.Outcome
 		var ok bool
@@ -446,7 +446,7 @@ func (h *StripeTierChangeIntentHandler) advanceDowngrade(r *stripeStepRun) inten
 			return intents.Retryable("schedule was not submitted; execute under provider write gates")
 		}
 		if err := h.requireFrozenSubscription(r.ctx, r.p); err != nil {
-			return commitTierRefusal(r.ctx, h.Purchases.SubscriptionService.Database(), r.in, intents.Terminal(err.Error()), h.Purchases.now())
+			return commitTierRefusal(r.ctx, h.Purchases.SubscriptionRepo.Database(), r.in, intents.Terminal(err.Error()), h.Purchases.now())
 		}
 		var outcome intents.Outcome
 		var ok bool
@@ -503,7 +503,7 @@ func (h *StripeTierChangeIntentHandler) advanceDowngrade(r *stripeStepRun) inten
 // requireFrozenSubscription refuses the first submission when the local
 // subscription no longer matches the frozen predecessor.
 func (h *StripeTierChangeIntentHandler) requireFrozenSubscription(ctx context.Context, p StripeTierChangePayload) error {
-	sub, err := h.Purchases.SubscriptionService.GetByID(ctx, p.SubscriptionID)
+	sub, err := h.Purchases.SubscriptionRepo.GetByID(ctx, p.SubscriptionID)
 	if err != nil {
 		return fmt.Errorf("load subscription before submission: %w", err)
 	}
@@ -527,7 +527,7 @@ func (h *StripeTierChangeIntentHandler) finalizeUpgrade(ctx context.Context, in 
 	if !ok {
 		return fmt.Errorf("price change receipt for %s carries no billing period", receipt.ID)
 	}
-	database := h.Purchases.SubscriptionService.Database()
+	database := h.Purchases.SubscriptionRepo.Database()
 	now := h.Purchases.now()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		bound := database.NewWithPgxTx(tx)
@@ -572,7 +572,7 @@ func (h *StripeTierChangeIntentHandler) finalizeUpgrade(ctx context.Context, in 
 }
 
 func (h *StripeTierChangeIntentHandler) finalizeDowngrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, outcome intents.Outcome) error {
-	database := h.Purchases.SubscriptionService.Database()
+	database := h.Purchases.SubscriptionRepo.Database()
 	now := h.Purchases.now()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		bound := database.NewWithPgxTx(tx)
@@ -630,7 +630,7 @@ func (h *StripeTierChangeIntentHandler) result(p StripeTierChangePayload, progre
 // by its exact id and must match the frozen operation; non-execution is
 // refused while the provider shows the step's effect.
 func (h *StripeTierChangeIntentHandler) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
-	if h.Purchases == nil || h.Purchases.SubscriptionService == nil {
+	if h.Purchases == nil || h.Purchases.SubscriptionRepo == nil {
 		return intents.Outcome{}, errors.New("tier change service unavailable")
 	}
 	p, progress, err := decodeStripeTierChange(in)
@@ -734,7 +734,7 @@ func (h *StripeTierChangeIntentHandler) Resolve(ctx context.Context, in gen.Bill
 		step.Schedule = &state
 	}
 	step.Resolution = resolution.Record(h.Purchases.now())
-	if err := intents.NewStore(h.Purchases.SubscriptionService.Database()).RecordProgress(ctx, in.ID, map[string]any{name: step}); err != nil {
+	if err := intents.NewStore(h.Purchases.SubscriptionRepo.Database()).RecordProgress(ctx, in.ID, map[string]any{name: step}); err != nil {
 		return intents.Outcome{}, fmt.Errorf("persist resolved %s step: %w", name, err)
 	}
 	return h.advance(ctx, in, false), nil
@@ -752,7 +752,7 @@ func (h *StripeTierChangeIntentHandler) ResolveUnsent(ctx context.Context, in ge
 	if progress.Update != nil || progress.Schedule != nil || progress.Phases != nil {
 		return intents.Outcome{}, intents.RejectResolution("a submission fence exists; only the verifier or an exact receipt can close this operation")
 	}
-	return commitTierRefusal(ctx, h.Purchases.SubscriptionService.Database(), in, intents.Terminal("operator released the never-submitted tier change: "+resolution.Reason), h.Purchases.now()), nil
+	return commitTierRefusal(ctx, h.Purchases.SubscriptionRepo.Database(), in, intents.Terminal("operator released the never-submitted tier change: "+resolution.Reason), h.Purchases.now()), nil
 }
 
 // enqueueStripeTierChange records the frozen operation and runs it inline.

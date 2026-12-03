@@ -99,7 +99,7 @@ type SubscriptionConvergeWorker struct {
 
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
@@ -165,7 +165,7 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 			Prober:                       prober,
 			PriceService:                 w.PriceService,
 			ProductService:               w.ProductService,
-			SubscriptionService:          w.SubscriptionService,
+			SubscriptionRepo:             w.SubscriptionRepo,
 			SubscriptionLifecycleService: w.SubscriptionLifecycleService,
 			PaymentService:               w.PaymentService,
 			MoneyService:                 w.MoneyService,
@@ -193,7 +193,7 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 			Rail:                         args.Rail,
 			NMIClient:                    client,
 			PriceService:                 w.PriceService,
-			SubscriptionService:          w.SubscriptionService,
+			SubscriptionRepo:             w.SubscriptionRepo,
 			SubscriptionLifecycleService: w.SubscriptionLifecycleService,
 			PaymentService:               w.PaymentService,
 			MoneyService:                 w.MoneyService,

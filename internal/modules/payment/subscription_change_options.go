@@ -21,10 +21,10 @@ import (
 // why. Staff pass the subscription's customer as user, and every preview is
 // then a staff change: one that waits for the next renewal.
 func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscriptionID uuid.UUID, user *CustomerIdentity, staff bool) ([]billing.SubscriptionChangeOption, error) {
-	if s.SubscriptionService == nil || s.ProductService == nil || s.PriceService == nil {
+	if s.SubscriptionRepo == nil || s.ProductService == nil || s.PriceService == nil {
 		return nil, errors.New("subscription change services unavailable")
 	}
-	sub, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if customer, _ := billing.ParseCustomerID(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
 	}

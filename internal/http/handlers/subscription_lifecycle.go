@@ -126,7 +126,7 @@ func AdminResumeSubscription(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	sub, err := r.State.SubscriptionService.GetByID(r.Request.Context(), id)
+	sub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), id)
 	if err != nil {
 		writeSubscriptionLoadError(r, err)
 		return
@@ -354,7 +354,7 @@ func ownSubscription(r *httprequest.Request) (string, *models.Subscription, bool
 	if !ok {
 		return "", nil, false
 	}
-	sub, err := r.State.SubscriptionService.GetByID(r.Request.Context(), id)
+	sub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), id)
 	if err != nil {
 		writeSubscriptionLoadError(r, err)
 		return "", nil, false

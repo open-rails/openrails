@@ -37,7 +37,7 @@ import (
 
 type RailPaymentMethodService struct {
 	BasisTheoryTransport http.RoundTripper
-	SubscriptionService  subscriptionReader
+	SubscriptionRepo     subscriptionReader
 	MerchantSecrets      merchants.MerchantSecretReader
 	// NMIClients is the runtime's single PSP-scoped NMI factory; nil builds
 	// one from Config.
@@ -157,11 +157,11 @@ func (e *PaymentMethodError) Unwrap() error {
 
 func NewRailPaymentMethodService(sub subscriptionReader, dbx *db.DB, cfg *billing.Config, clocks ...clockwork.Clock) *RailPaymentMethodService {
 	return &RailPaymentMethodService{
-		SubscriptionService: sub,
-		Config:              cfg,
-		DB:                  dbx,
-		clock:               timeutil.FirstClock(clocks...),
-		Log:                 dbx.Log,
+		SubscriptionRepo: sub,
+		Config:           cfg,
+		DB:               dbx,
+		clock:            timeutil.FirstClock(clocks...),
+		Log:              dbx.Log,
 	}
 }
 
@@ -715,10 +715,10 @@ func (s *RailPaymentMethodService) countLiveSubscriptionsUsingPaymentMethod(ctx 
 			subs = append(subs, sub)
 		}
 	} else {
-		if s.SubscriptionService == nil {
+		if s.SubscriptionRepo == nil {
 			return 0, errors.New("subscription service is not configured")
 		}
-		fallback, _, err := s.SubscriptionService.GetPaginatedByUserID(ctx, pm.CustomerID.String(), 1, 1000)
+		fallback, _, err := s.SubscriptionRepo.GetPaginatedByUserID(ctx, pm.CustomerID.String(), 1, 1000)
 		if err != nil {
 			return 0, err
 		}

@@ -59,7 +59,7 @@ type WebhookDispatcher struct {
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
 	NotificationService          *subscriptions.NotificationService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	PaymentService               *payments.PaymentService
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	ProfileRepo                  *identity.Customers
@@ -144,7 +144,7 @@ func (d *WebhookDispatcher) ccbillService(ctx context.Context, accountID string,
 		ProductService:               d.ProductService,
 		PriceService:                 d.PriceService,
 		NotificationService:          d.NotificationService,
-		SubscriptionService:          d.SubscriptionService,
+		SubscriptionRepo:             d.SubscriptionRepo,
 		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
 		ProfileRepo:                  d.ProfileRepo,
 		PaymentService:               d.PaymentService,
@@ -192,7 +192,7 @@ func (d *WebhookDispatcher) nmiWebhookService() *NMIWebhookService {
 		PriceService:         d.PriceService,
 		ProductService:       d.ProductService,
 		Rail:                 string(models.RailNMI),
-		SubscriptionService:  d.SubscriptionService,
+		SubscriptionRepo:     d.SubscriptionRepo,
 		PaymentService:       d.PaymentService,
 		MoneyService:         d.MoneyService,
 		DeduplicationService: d.DeduplicationService,
@@ -241,7 +241,7 @@ func (d *WebhookDispatcher) stripeService(paymentState *payments.HTTPStripePayme
 		DB:                           d.DB,
 		PriceService:                 d.PriceService,
 		ProductService:               d.ProductService,
-		SubscriptionService:          d.SubscriptionService,
+		SubscriptionRepo:             d.SubscriptionRepo,
 		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
 
 		PaymentService:       d.PaymentService,

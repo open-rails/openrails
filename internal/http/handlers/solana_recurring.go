@@ -67,7 +67,7 @@ type solanaResolvedPlanTerms struct {
 }
 
 func authorizeSolanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID) (*models.Subscription, error) {
-	if r.State.SubscriptionService == nil || r.State.PriceService == nil || r.State.ProductService == nil {
+	if r.State.SubscriptionRepo == nil || r.State.PriceService == nil || r.State.ProductService == nil {
 		return nil, api.Coded(billing.CodeServiceUnavailable, "subscriptions are not configured")
 	}
 	scope, ok := r.CustomerScope()
@@ -76,7 +76,7 @@ func authorizeSolanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID)
 	}
 
 	// Authorize: the acting user must own the OLD lifecycle subscription.
-	oldSub, err := r.State.SubscriptionService.GetByID(r.Request.Context(), subscriptionID)
+	oldSub, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return nil, api.Coded(billing.CodeSubscriptionNotFound, "")

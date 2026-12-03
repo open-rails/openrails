@@ -55,7 +55,7 @@ type CCBillWebhookService struct {
 	ProductService               *catalog.ProductService
 	PriceService                 *catalog.PriceService
 	NotificationService          *subscriptions.NotificationService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	ProfileRepo                  *identitydir.Customers
 	PaymentService               *payments.PaymentService
@@ -457,7 +457,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 	railSubID := strings.TrimSpace(data.SubscriptionID)
 	transactionID := strings.TrimSpace(data.TransactionID)
 	if railSubID != "" {
-		sub, err := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), railSubID)
+		sub, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), railSubID)
 		if err == nil {
 			s.Log.InfoContext(ctx, "CCBill NewSaleSuccess for a held membership; no-op", "subscription_id", sub.ID, "rail_subscription_id", railSubID, "transaction_id", transactionID)
 			return nil
@@ -702,9 +702,8 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(txdb)
-		productService := catalog.NewProductService(txdb)
 		entitlementService := entitlements.NewEntitlementService(txdb, s.Clock)
-		subService := subscriptions.NewSubscriptionService(txdb, priceService, productService, s.Clock)
+		subRepo := subscriptions.NewSubscriptionRepo(txdb, s.Clock)
 
 		subscription, err := subscriptions.NewSubscriptionRepo(txdb).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), originalSubscriptionID)
 		if err != nil {
@@ -830,7 +829,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			return fmt.Errorf("failed to validate subscription: %w", err)
 		}
 
-		if err = subService.Update(ctx, subscription); err != nil {
+		if err = subRepo.Update(ctx, subscription); err != nil {
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
 
@@ -1025,11 +1024,9 @@ func (s *CCBillWebhookService) handleCustomerDataUpdate(ctx context.Context) err
 
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
-		priceService := catalog.NewPriceService(txdb)
-		productService := catalog.NewProductService(txdb)
-		subService := subscriptions.NewSubscriptionService(txdb, priceService, productService, s.Clock)
+		subRepo := subscriptions.NewSubscriptionRepo(txdb, s.Clock)
 
-		sub, err := subService.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), pSubscriptionID)
+		sub, err := subRepo.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), pSubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", pSubscriptionID)

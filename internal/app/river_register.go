@@ -158,7 +158,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		NMIResolver:                  r.CollectionResolver,
 		PriceService:                 r.PriceService,
 		ProductService:               r.ProductService,
-		SubscriptionService:          r.SubscriptionService,
+		SubscriptionRepo:             r.SubscriptionRepo,
 		SubscriptionLifecycleService: r.SubscriptionLifecycleService,
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
@@ -454,7 +454,7 @@ func (r *Runtime) validateBillingWorkerRuntime() error {
 	if r.Config == nil {
 		return fmt.Errorf("billing worker runtime config is required")
 	}
-	if r.SubscriptionService == nil {
+	if r.SubscriptionRepo == nil {
 		return fmt.Errorf("billing worker runtime subscription service is required")
 	}
 	if r.CustomerSubscriptionService == nil {

@@ -135,7 +135,7 @@ func seatIncreaseQuote(sub *models.Subscription, charged *uuid.UUID, current *mo
 }
 
 func (s *PurchaseService) processEngineUpgrade(ctx context.Context, req *SubscriptionChangeRequest, user *CustomerIdentity, c *changeTarget) (*TierChangeResponse, error) {
-	paid, err := periodKept(ctx, s.SubscriptionService.Database(), c.sub, c.currentPrice.Currency)
+	paid, err := periodKept(ctx, s.SubscriptionRepo.Database(), c.sub, c.currentPrice.Currency)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ func (s *PurchaseService) addEngineSeats(ctx context.Context, req *SubscriptionC
 	if terms.Amount > 0 {
 		return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
 	}
-	database := s.SubscriptionService.Database()
+	database := s.SubscriptionRepo.Database()
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := database.NewWithPgxTx(tx)
 		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: c.sub.MerchantID, ID: c.sub.CustomerID}); err != nil {
@@ -190,7 +190,7 @@ func (s *PurchaseService) enqueueEngineChange(ctx context.Context, req *Subscrip
 	if err != nil {
 		return nil, err
 	}
-	if s.Intents == nil || s.Lifecycle == nil || s.Config == nil || s.SubscriptionService == nil {
+	if s.Intents == nil || s.Lifecycle == nil || s.Config == nil || s.SubscriptionRepo == nil {
 		return nil, errors.New("engine subscription change services unavailable")
 	}
 	ctx = db.WithPSPID(ctx, sub.PspID)
@@ -201,7 +201,7 @@ func (s *PurchaseService) enqueueEngineChange(ctx context.Context, req *Subscrip
 	if terms.Adds != nil {
 		reason = "customer seat increase"
 	}
-	database := s.SubscriptionService.Database()
+	database := s.SubscriptionRepo.Database()
 	var operation gen.BillingProviderIntent
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := database.NewWithPgxTx(tx)
@@ -303,7 +303,7 @@ func (s *PurchaseService) scheduleEngineChange(ctx context.Context, c *changeTar
 		return nil, err
 	}
 	sub := c.sub
-	err = subscriptions.NewSubscriptionRepo(s.SubscriptionService.Database()).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
+	err = subscriptions.NewSubscriptionRepo(s.SubscriptionRepo.Database()).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
 		ExpectedPriceID: sub.PriceID, ExpectedQuantity: subscriptions.CloneQuantity(sub.Quantity), ExpectedPending: sub.Pending,
 		PriceID: next.ID, Quantity: quantity, Staff: c.staff,
 	}, s.now())
@@ -331,7 +331,7 @@ func (s *PurchaseService) cancelEngineChange(ctx context.Context, c *changeTarge
 	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
 		return nil, ErrTierChangePeriodUnknown
 	}
-	err := subscriptions.NewSubscriptionRepo(s.SubscriptionService.Database()).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
+	err := subscriptions.NewSubscriptionRepo(s.SubscriptionRepo.Database()).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
 		ExpectedPriceID: sub.PriceID, ExpectedQuantity: subscriptions.CloneQuantity(sub.Quantity), ExpectedPending: sub.Pending,
 		PriceID: sub.PriceID, Quantity: subscriptions.CloneQuantity(sub.Quantity), Staff: c.staff,
 	}, s.now())
@@ -440,7 +440,7 @@ func previewEngineCancel(resp *TierChangePreviewResponse, c *changeTarget) (*Tie
 
 // previewEngineUpgrade quotes exactly what processEngineUpgrade charges.
 func (s *PurchaseService) previewEngineUpgrade(ctx context.Context, resp *TierChangePreviewResponse, c *changeTarget) (*TierChangePreviewResponse, error) {
-	paid, err := periodKept(ctx, s.SubscriptionService.Database(), c.sub, c.currentPrice.Currency)
+	paid, err := periodKept(ctx, s.SubscriptionRepo.Database(), c.sub, c.currentPrice.Currency)
 	if err != nil {
 		return nil, err
 	}

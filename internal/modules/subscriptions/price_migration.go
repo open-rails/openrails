@@ -109,7 +109,7 @@ type MigrationPushes interface {
 type PriceMigrationService struct {
 	db            *db.DB
 	prices        *catalog.PriceService
-	subscriptions *SubscriptionService
+	subscriptions *SubscriptionRepo
 	config        *merchantconfig.Store
 	stripe        *StripeService
 	nmi           *NMIPlanPusher
@@ -118,7 +118,7 @@ type PriceMigrationService struct {
 	Log           *slog.Logger
 }
 
-func NewPriceMigrationService(d *db.DB, prices *catalog.PriceService, subscriptions *SubscriptionService, config *merchantconfig.Store, stripe *StripeService, nmi *NMIPlanPusher, clock clockwork.Clock) *PriceMigrationService {
+func NewPriceMigrationService(d *db.DB, prices *catalog.PriceService, subscriptions *SubscriptionRepo, config *merchantconfig.Store, stripe *StripeService, nmi *NMIPlanPusher, clock clockwork.Clock) *PriceMigrationService {
 	return &PriceMigrationService{db: d, prices: prices, subscriptions: subscriptions, config: config, stripe: stripe, nmi: nmi, clock: timeutil.FirstClock(clock), Log: d.Log}
 }
 

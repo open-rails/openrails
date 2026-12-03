@@ -221,7 +221,7 @@ func (s *Service) RevokeAgreement(ctx context.Context, customer billing.Customer
 // revokeRecurring cancels the agreement's subscription at the period's end,
 // as the customer's own cancel does, then revokes the agreement.
 func (s *Service) revokeRecurring(ctx context.Context, customer billing.CustomerID, m gen.BillingMandate) (*billing.Subscription, error) {
-	sub, err := s.rt.SubscriptionService.GetByID(ctx, *m.SubscriptionID)
+	sub, err := s.rt.SubscriptionRepo.GetByID(ctx, *m.SubscriptionID)
 	if err != nil {
 		return nil, err
 	}
@@ -420,10 +420,10 @@ func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer bi
 	if err != nil {
 		return err
 	}
-	if rt.SubscriptionService == nil {
+	if rt.SubscriptionRepo == nil {
 		return fmt.Errorf("subscription service unavailable")
 	}
-	current, err := rt.SubscriptionService.GetByID(ctx, sub.ID)
+	current, err := rt.SubscriptionRepo.GetByID(ctx, sub.ID)
 	if err != nil {
 		return err
 	}

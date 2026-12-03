@@ -313,11 +313,10 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 	}
 
 	priceService := catalog.NewPriceService(dbb)
-	productService := catalog.NewProductService(dbb)
 	entitlementService := entitlements.NewEntitlementService(dbb, s.Clock())
 	entitlementService.SetClock(s.Clock()) // Propagate clock for testing
 	notificationRepo := NewNotificationService(dbb)
-	subService := NewSubscriptionService(dbb, priceService, productService, s.Clock())
+	subRepo := NewSubscriptionRepo(dbb, s.Clock())
 
 	var price *models.Price
 	var err error
@@ -341,7 +340,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 
 	var existingPendingSub *models.Subscription
 	if params.RailSubscriptionID != nil && strings.TrimSpace(*params.RailSubscriptionID) != "" {
-		found, err := subService.subscriptionRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(params.Rail), strings.TrimSpace(*params.RailSubscriptionID))
+		found, err := subRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(params.Rail), strings.TrimSpace(*params.RailSubscriptionID))
 		if err != nil && !db.IsNotFound(err) {
 			return nil, nil, fmt.Errorf("failed to check existing subscription by rail subscription ID: %w", err)
 		}
@@ -391,7 +390,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			if err := validateCompletedPayment(existingPayment, expectedAmount, expectedCurrency); err != nil {
 				return nil, nil, err
 			}
-			existingSubscription, err := subService.subscriptionRepo.GetByIDForUpdate(ctx, *existingPayment.SubscriptionID)
+			existingSubscription, err := subRepo.GetByIDForUpdate(ctx, *existingPayment.SubscriptionID)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to load subscription for duplicate payment transaction: %w", err)
 			}
@@ -424,7 +423,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 	// customer holds, as its provider bills it either way. A CCBill sale is
 	// CCBill's however it began: one for a held product lands beside it, a
 	// duplicate to cancel.
-	activeSub, err := subService.GetActiveOrPendingByUserIDAndProductID(ctx, params.UserID, price.ProductID)
+	activeSub, err := subRepo.GetActiveOrPendingByUserIDAndProductID(ctx, params.UserID, price.ProductID)
 	if err != nil && !db.IsNotFound(err) {
 		return nil, nil, fmt.Errorf("failed to check existing subscriptions: %w", err)
 	}
@@ -476,7 +475,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		existingPendingSub.EndedAt = nil
 		existingPendingSub.MarkLifecycleDecision(lifecycle.Name(lifecycle.InitialPaid{}))
 
-		if err := subService.Update(ctx, existingPendingSub); err != nil {
+		if err := subRepo.Update(ctx, existingPendingSub); err != nil {
 			return nil, nil, fmt.Errorf("failed to update subscription: %w", err)
 		}
 		s.Log.DebugContext(ctx, "Activating existing pending subscription record for membership creation", "subscription_id", existingPendingSub.ID, "user_id", existingPendingSub.CustomerID.String(), "price_id", existingPendingSub.PriceID, "rail", existingPendingSub.Rail, "rail_subscription_id", existingPendingSub.RailSubscriptionID, "period_start", periodStartsAt, "period_end", periodEndsAt)
@@ -547,7 +546,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 				subscription.CurrentPeriodStartsAt = &start
 			}
 		}
-		if err := subService.Create(ctx, subscription); err != nil {
+		if err := subRepo.Create(ctx, subscription); err != nil {
 			return nil, nil, fmt.Errorf("failed to create subscription: %w", err)
 		}
 		// A successor keeps the checkout that won its customer, before any
@@ -1279,13 +1278,11 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
-		priceService := catalog.NewPriceService(txdb)
-		productService := catalog.NewProductService(txdb)
-		subService := NewSubscriptionService(txdb, priceService, productService, s.Clock())
+		subRepo := NewSubscriptionRepo(txdb, s.Clock())
 		entitlementService := entitlements.NewEntitlementService(txdb, s.Clock())
 		entitlementService.SetClock(s.Clock())
 
-		subscription, err := subService.subscriptionRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(params.Rail), railSubID)
+		subscription, err := subRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(params.Rail), railSubID)
 		if err != nil {
 			return fmt.Errorf("failed to get subscription for reactivation: %w", err)
 		}
@@ -1318,7 +1315,7 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		}
 		subscription.CurrentPeriodStartsAt = periodStartsAt
 		subscription.CurrentPeriodEndsAt = &periodEndsAt
-		if err := subService.Update(ctx, subscription); err != nil {
+		if err := subRepo.Update(ctx, subscription); err != nil {
 			return fmt.Errorf("failed to update reactivated subscription: %w", err)
 		}
 
@@ -1388,17 +1385,15 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		return nil, errors.New("transaction DB is required")
 	}
 
-	priceService := catalog.NewPriceService(txDB)
-	productService := catalog.NewProductService(txDB)
 	notificationRepo := NewNotificationService(txDB)
-	subService := NewSubscriptionService(txDB, priceService, productService, s.Clock())
+	subRepo := NewSubscriptionRepo(txDB, s.Clock())
 
 	var observed *models.Subscription
 	var err error
 	if params.SubscriptionID != nil {
-		observed, err = subService.subscriptionRepo.GetByID(ctx, *params.SubscriptionID)
+		observed, err = subRepo.GetByID(ctx, *params.SubscriptionID)
 	} else if params.RailSubscriptionID != nil && params.Rail != nil {
-		observed, err = subService.subscriptionRepo.GetByPSPSubscriptionID(ctx, string(*params.Rail), *params.RailSubscriptionID)
+		observed, err = subRepo.GetByPSPSubscriptionID(ctx, string(*params.Rail), *params.RailSubscriptionID)
 	} else {
 		return nil, fmt.Errorf("either subscription_id or rail details must be provided")
 	}
@@ -1414,9 +1409,9 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	}
 	var subscription *models.Subscription
 	if params.SubscriptionID != nil {
-		subscription, err = subService.subscriptionRepo.GetByIDForUpdate(ctx, *params.SubscriptionID)
+		subscription, err = subRepo.GetByIDForUpdate(ctx, *params.SubscriptionID)
 	} else {
-		subscription, err = subService.subscriptionRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(*params.Rail), *params.RailSubscriptionID)
+		subscription, err = subRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(*params.Rail), *params.RailSubscriptionID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("subscription not found: %w", err)
@@ -1812,13 +1807,11 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		db := db.NewWithPgxTx(s.Log, tx)
-		priceService := catalog.NewPriceService(db)
-		productService := catalog.NewProductService(db)
 		notificationRepo := NewNotificationService(db)
-		subService := NewSubscriptionService(db, priceService, productService, s.Clock())
+		subRepo := NewSubscriptionRepo(db, s.Clock())
 		entSvc := s.newLifecycleEntitlementService(db)
 
-		subscription, err := subService.subscriptionRepo.GetByIDForUpdate(ctx, subscriptionID)
+		subscription, err := subRepo.GetByIDForUpdate(ctx, subscriptionID)
 		if err != nil {
 			s.Log.WarnContext(ctx, "Failed to locate subscription for expiration", logx.Err(err))
 			return fmt.Errorf("subscription not found: %w", err)
@@ -1838,7 +1831,7 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 		subscription.EndedAt = &now
 		subscription.CanceledAt = &now
 
-		if err := subService.Update(ctx, subscription); err != nil {
+		if err := subRepo.Update(ctx, subscription); err != nil {
 			s.Log.ErrorContext(ctx, "Failed to update subscription during expiration", logx.Err(err), "subscription_id", subscription.ID)
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
@@ -1919,12 +1912,11 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		db := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(db)
-		productService := catalog.NewProductService(db)
 		notificationRepo := NewNotificationService(db)
-		subService := NewSubscriptionService(db, priceService, productService, s.Clock())
+		subRepo := NewSubscriptionRepo(db, s.Clock())
 		entSvc := s.newLifecycleEntitlementService(db)
 
-		subscription, err := subService.subscriptionRepo.GetByIDForUpdate(ctx, *params.SubscriptionID)
+		subscription, err := subRepo.GetByIDForUpdate(ctx, *params.SubscriptionID)
 		if err != nil {
 			s.Log.WarnContext(ctx, "Failed to locate subscription for failure flow", logx.Err(err))
 			return fmt.Errorf("subscription not found: %w", err)
@@ -2108,7 +2100,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			}
 		}
 
-		if err := subService.Update(ctx, subscription); err != nil {
+		if err := subRepo.Update(ctx, subscription); err != nil {
 			s.Log.ErrorContext(ctx, "Failed to update subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}

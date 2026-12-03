@@ -49,7 +49,7 @@ type StripeWebhookService struct {
 	DB                           *db.DB
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
@@ -1332,10 +1332,10 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 }
 
 func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx context.Context, subscriptionID uuid.UUID, original *models.Payment, disputeID string) error {
-	if s.SubscriptionService == nil || s.SubscriptionLifecycleService == nil || original == nil {
+	if s.SubscriptionRepo == nil || s.SubscriptionLifecycleService == nil || original == nil {
 		return nil
 	}
-	sub, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		return fmt.Errorf("load stripe subscription for won dispute recovery: %w", err)
 	}

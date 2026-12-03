@@ -171,7 +171,7 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	if deps.Runtime.CollectionService == nil {
 		return nil, fmt.Errorf("server runtime collection service is required")
 	}
-	if deps.Runtime.SubscriptionService == nil {
+	if deps.Runtime.SubscriptionRepo == nil {
 		return nil, fmt.Errorf("server runtime subscription service is required")
 	}
 	if deps.Runtime.CustomerSubscriptionService == nil {

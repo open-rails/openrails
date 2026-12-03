@@ -48,7 +48,7 @@ type TierChangePreviewResponse = billing.SubscriptionChangePreview
 // PurchaseService handles unified purchase for subscriptions and one-time purchases
 type PurchaseService struct {
 	StripeClients            *stripeapi.Factory
-	SubscriptionService      *subscriptions.SubscriptionService
+	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	PaymentService           *payments.PaymentService
@@ -95,7 +95,7 @@ func (s *PurchaseService) now() time.Time { return timeutil.FirstClock(s.clock).
 
 // NewPurchaseService creates a new PurchaseService
 func NewPurchaseService(logger *slog.Logger,
-	subscriptionService *subscriptions.SubscriptionService,
+	subscriptionRepo *subscriptions.SubscriptionRepo,
 	productService *catalog.ProductService,
 	priceService *catalog.PriceService,
 	paymentService *payments.PaymentService,
@@ -108,7 +108,7 @@ func NewPurchaseService(logger *slog.Logger,
 ) *PurchaseService {
 	clock := timeutil.FirstClock(clocks...)
 	service := &PurchaseService{
-		SubscriptionService:      subscriptionService,
+		SubscriptionRepo:         subscriptionRepo,
 		ProductService:           productService,
 		PriceService:             priceService,
 		PaymentService:           paymentService,

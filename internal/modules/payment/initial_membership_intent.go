@@ -67,10 +67,10 @@ func (h *InitialMembershipIntentHandler) CheckRelevance(context.Context, gen.Bil
 	return intents.StillRelevant(), nil
 }
 func (h *InitialMembershipIntentHandler) database() *db.DB {
-	if h.Purchases == nil || h.Purchases.SubscriptionService == nil {
+	if h.Purchases == nil || h.Purchases.SubscriptionRepo == nil {
 		return nil
 	}
-	return h.Purchases.SubscriptionService.Database()
+	return h.Purchases.SubscriptionRepo.Database()
 }
 func (h *InitialMembershipIntentHandler) client(ctx context.Context, in gen.BillingProviderIntent, p InitialMembershipPayload) (*nmi.NMIClient, error) {
 	var client *nmi.NMIClient
@@ -287,7 +287,7 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	if !scheduled {
 		refs := []string{intents.EvidenceString(in, "provider_subscription_id")}
 		if refs[0] == "" {
-			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Purchases.SubscriptionService, client, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
+			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Purchases.SubscriptionRepo, client, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
 			if err != nil {
 				return intents.Ambiguous(err.Error())
 			}
@@ -633,12 +633,6 @@ func nativeEnrollmentCanonicalPrice(ctx context.Context, d *db.DB, p InitialMemb
 	return canonical.ID, nil
 }
 
-// railSubscriptionReader is the local-lookup surface the roster scan needs
-// (satisfied by *subscriptions.SubscriptionService).
-type railSubscriptionReader interface {
-	GetByPSPSubscriptionID(ctx context.Context, provider, railSubscriptionID string) (*models.Subscription, error)
-}
-
 type rosterMatches struct {
 	// registered rows carry THIS operation's order id locally: exact evidence.
 	registered []string
@@ -648,7 +642,7 @@ type rosterMatches struct {
 
 // scanRemoteSubscriptions scans the NMI recurring roster for subscriptions on
 // (vault, plan) and classifies them by local evidence.
-func scanRemoteSubscriptions(ctx context.Context, subs railSubscriptionReader, client *nmi.NMIClient, provider, railCustomerRef, planID, orderID string) (rosterMatches, error) {
+func scanRemoteSubscriptions(ctx context.Context, subs *subscriptions.SubscriptionRepo, client *nmi.NMIClient, provider, railCustomerRef, planID, orderID string) (rosterMatches, error) {
 	var out rosterMatches
 	cursor := ""
 	for {

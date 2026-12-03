@@ -48,7 +48,7 @@ type StripeConvergeService struct {
 	Prober                       *subscriptions.HTTPStripeLivenessProber
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
@@ -81,7 +81,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		return uuid.Nil, fmt.Errorf("stripe converge: fetch %s: %w", railSubID, err)
 	}
 
-	sub, err := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
+	sub, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
 	if err != nil {
 		if !db.IsNotFound(err) {
 			return uuid.Nil, fmt.Errorf("stripe converge: load local subscription: %w", err)
@@ -106,7 +106,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 			return sub.CustomerID, err
 		}
 		// Reload: the mirror facts may have moved price/cancel marks.
-		if reloaded, rerr := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
+		if reloaded, rerr := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
 			sub = reloaded
 		}
 		// A charge Stripe made after a final cancel is a refund proposal,
@@ -241,7 +241,7 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		return sub.CustomerID, s.keepDeferred(ctx, sub, rec, price, deferred[price], now)
 	}
 	if ended {
-		landed, err := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
+		landed, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
 		if err != nil {
 			return sub.CustomerID, fmt.Errorf("stripe converge: reload %s: %w", railSubID, err)
 		}

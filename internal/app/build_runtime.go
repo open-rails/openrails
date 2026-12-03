@@ -352,7 +352,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		TrustedProxies: iputil.ParseTrustedProxies(cfg.TrustedProxies),
 		RailConfigs:    railConfigs,
 
-		SubscriptionService:      serviceInstances.SubscriptionService,
+		SubscriptionRepo:         serviceInstances.SubscriptionRepo,
 		ProductService:           serviceInstances.ProductService,
 		PriceService:             serviceInstances.PriceService,
 		NotificationService:      serviceInstances.NotificationService,
@@ -570,8 +570,8 @@ func nilRedis(c redis.UniversalClient) bool {
 
 type servicesInstances struct {
 	// HyperSwitchErr is why the HyperSwitch deployment is not served.
-	HyperSwitchErr      error
-	SubscriptionService *subscriptions.SubscriptionService
+	HyperSwitchErr   error
+	SubscriptionRepo *subscriptions.SubscriptionRepo
 	// Idempotency claims request keys.
 	Idempotency *idempotency.Store
 
@@ -647,20 +647,14 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	)
 	subscriptionLifecycleService.SetConfig(cfg)
 
-	subscriptionService := subscriptions.NewSubscriptionService(
-		database,
-		priceService,
-		productService,
-		clock,
-	)
+	subscriptionRepo := subscriptions.NewSubscriptionRepo(database, clock)
 
 	// Price migrations push to Stripe and to NMI gateway schedules through
 	// the per-merchant client resolver.
-	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionService, merchantconfig.NewStore(database),
+	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionRepo, merchantconfig.NewStore(database),
 		&subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
 
-	railPMService := paymentmethods.NewRailPaymentMethodService(subscriptionService, database, cfg, clock)
-	subscriptionService.RailPaymentMethodService = railPMService
+	railPMService := paymentmethods.NewRailPaymentMethodService(subscriptionRepo, database, cfg, clock)
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, payment.IdempotencyTTL, payment.IdempotencyLease)
 	if err != nil {
 		return nil, err
@@ -672,7 +666,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 
 	postures := controls.View{DB: database}
 	userSubscriptionService := subscriptions.NewCustomerSubscriptionService(database.Log,
-		subscriptionService,
+		subscriptionRepo,
 		productService,
 		priceService,
 		paymentService,
@@ -684,7 +678,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	)
 
 	adminSubscriptionService := subscriptions.NewAdminSubscriptionService(
-		subscriptionService,
+		subscriptionRepo,
 		productService,
 		priceService,
 		entitlementService,
@@ -708,7 +702,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		PriceService:                 priceService,
 		ProductService:               productService,
 		NotificationService:          notificationService,
-		SubscriptionService:          subscriptionService,
+		SubscriptionRepo:             subscriptionRepo,
 		PaymentService:               paymentService,
 		SubscriptionLifecycleService: subscriptionLifecycleService,
 		ProfileRepo:                  usernameResolver,
@@ -722,7 +716,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 
 	// Create purchase service for unified purchase endpoint
 	purchaseService := payment.NewPurchaseService(database.Log,
-		subscriptionService,
+		subscriptionRepo,
 		productService,
 		priceService,
 		paymentService,
@@ -758,7 +752,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 
 	return &servicesInstances{
 		HyperSwitchErr:               hyperSwitchErr,
-		SubscriptionService:          subscriptionService,
+		SubscriptionRepo:             subscriptionRepo,
 		ProductService:               productService,
 		PriceService:                 priceService,
 		NotificationService:          notificationService,

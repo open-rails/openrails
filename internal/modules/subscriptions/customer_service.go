@@ -45,7 +45,7 @@ var (
 
 // CustomerSubscriptionService handles a customer's own subscription operations.
 type CustomerSubscriptionService struct {
-	SubscriptionService *SubscriptionService
+	SubscriptionRepo    *SubscriptionRepo
 	ProductService      *catalog.ProductService
 	PriceService        *catalog.PriceService
 	PaymentService      *payments.PaymentService
@@ -124,7 +124,7 @@ func (r *CustomerSubscriptionResponse) EvaluationTime() time.Time {
 
 // GetCustomerSubscription retrieves a customer's current subscription with enriched data.
 func (s *CustomerSubscriptionService) GetCustomerSubscription(ctx context.Context, userID string) (*CustomerSubscriptionResponse, error) {
-	subscription, err := s.SubscriptionService.GetActiveSubscription(ctx, userID)
+	subscription, err := s.SubscriptionRepo.GetActiveSubscription(ctx, userID)
 	switch {
 	case err == nil:
 		resp := &CustomerSubscriptionResponse{Subscription: subscription}
@@ -148,7 +148,7 @@ func (s *CustomerSubscriptionService) GetCustomerSubscription(ctx context.Contex
 
 // GetCustomerSubscriptionByID retrieves a subscription by ID with ownership verification and enriched data
 func (s *CustomerSubscriptionService) GetCustomerSubscriptionByID(ctx context.Context, userID string, subscriptionID uuid.UUID) (*CustomerSubscriptionResponse, error) {
-	subscription, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	subscription, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return nil, ErrSubscriptionNotFound
@@ -180,7 +180,7 @@ func (s *CustomerSubscriptionService) ListCustomerSubscriptions(ctx context.Cont
 		return billing.ListPage[*CustomerSubscriptionResponse]{}, ErrSubscriptionNotFound
 	}
 	f.CustomerID = customer
-	subs, err := s.SubscriptionService.ListSubscribers(ctx, f, page)
+	subs, err := s.SubscriptionRepo.ListSubscribers(ctx, f, page)
 	if err != nil {
 		return billing.ListPage[*CustomerSubscriptionResponse]{}, fmt.Errorf("failed to list subscriptions: %w", err)
 	}
@@ -208,8 +208,8 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 		}
 		applySubscriptionAccess(responses, active)
 	}
-	if s.SubscriptionService != nil && s.SubscriptionService.Database() != nil {
-		if err := LoadScheduledChanges(ctx, s.SubscriptionService.Database(), subscriptionsOf(responses)); err != nil {
+	if s.SubscriptionRepo != nil && s.SubscriptionRepo.Database() != nil {
+		if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), subscriptionsOf(responses)); err != nil {
 			return err
 		}
 	}
@@ -244,7 +244,7 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 		}
 		subs = append(subs, resp.Subscription)
 	}
-	dunning, err := DunningViews(ctx, s.SubscriptionService.Database(), s.postures, subs, prices)
+	dunning, err := DunningViews(ctx, s.SubscriptionRepo.Database(), s.postures, subs, prices)
 	if err != nil {
 		return fmt.Errorf("load subscription dunning: %w", err)
 	}
@@ -267,7 +267,7 @@ func subscriptionsOf(responses []*CustomerSubscriptionResponse) []*models.Subscr
 // through its durable intent before the next billing. reason is the system's,
 // kept on the cancel decision.
 func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Context, userID string, subscriptionID uuid.UUID, reason string) error {
-	subscription, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
+	subscription, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return ErrSubscriptionNotFound
@@ -283,9 +283,9 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 
 	// OpenRails collects these renewals itself: the local cancel stops them.
 	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana {
-		lifecycle := NewSubscriptionLifecycleService(s.SubscriptionService.Database(), s.ProductService, s.PriceService, s.EntitlementService, s.NotificationService, s.PaymentService, s.Clock())
+		lifecycle := NewSubscriptionLifecycleService(s.SubscriptionRepo.Database(), s.ProductService, s.PriceService, s.EntitlementService, s.NotificationService, s.PaymentService, s.Clock())
 		var held *destructive.HeldError
-		err := s.SubscriptionService.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := s.SubscriptionRepo.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := s.admitCancel(ctx, tx, subscription); err != nil {
 				if errors.As(err, &held) {
 					return nil
@@ -360,7 +360,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	// Persist the cancellation; any durable remote intent (deferred NMI delete,
 	// CCBill remote cancel) is enqueued IN THE SAME TRANSACTION.
 	var held *destructive.HeldError
-	if err := s.SubscriptionService.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	if err := s.SubscriptionRepo.Database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.admitCancel(ctx, tx, subscription); err != nil {
 			if errors.As(err, &held) {
 				return nil
@@ -489,7 +489,7 @@ func (s *CustomerSubscriptionService) activeProductAccess(ctx context.Context, u
 
 // NewCustomerSubscriptionService creates a new CustomerSubscriptionService
 func NewCustomerSubscriptionService(logger *slog.Logger,
-	subscriptionService *SubscriptionService,
+	subscriptionRepo *SubscriptionRepo,
 	productService *catalog.ProductService,
 	priceService *catalog.PriceService,
 	paymentService *payments.PaymentService,
@@ -501,7 +501,7 @@ func NewCustomerSubscriptionService(logger *slog.Logger,
 ) *CustomerSubscriptionService {
 	return &CustomerSubscriptionService{
 		NMIResolver:         nmiResolver,
-		SubscriptionService: subscriptionService,
+		SubscriptionRepo:    subscriptionRepo,
 		ProductService:      productService,
 		PriceService:        priceService,
 		PaymentService:      paymentService,

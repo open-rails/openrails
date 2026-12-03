@@ -68,7 +68,7 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	ctx, cancel := r.Budget(15 * time.Second)
 	defer cancel()
 
-	subscription, err := r.State.SubscriptionService.GetByID(ctx, subscriptionID)
+	subscription, err := r.State.SubscriptionRepo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			r.ErrorCode(billing.CodeResourceNotFound, "Subscription not found")
