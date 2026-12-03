@@ -3,106 +3,90 @@
 -- CROSS-MERCHANT: merchants holding at least one row past a retention cutoff.
 -- Ids only; every delete runs per merchant in bounded batches. Capped: a job
 -- is bounded work and the next continues after the last merchant handled.
+-- Each EXISTS probes one existing (merchant_id, <ts>) index per merchant.
 -- name: ListRetentionWorkMerchants :many
-SELECT q.mid AS merchant_id
-FROM (
-    (SELECT DISTINCT we.merchant_id AS mid
-       FROM billing.webhook_events we
-      WHERE (sqlc.narg(after)::uuid IS NULL OR we.merchant_id > sqlc.narg(after)::uuid)
-        AND we.completed_at < sqlc.arg(webhook_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT pa.merchant_id AS mid
-       FROM billing.payment_attempts pa
-      WHERE (sqlc.narg(after)::uuid IS NULL OR pa.merchant_id > sqlc.narg(after)::uuid)
-        AND pa.attempted_at < sqlc.arg(attempt_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT sc.merchant_id AS mid
-       FROM billing.subscription_changes sc
-      WHERE (sqlc.narg(after)::uuid IS NULL OR sc.merchant_id > sqlc.narg(after)::uuid)
-        AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz AND sc.kind NOT IN ('terms', 'pending_change')
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT ca.merchant_id AS mid
-       FROM billing.provider_intents ca
-      WHERE (sqlc.narg(after)::uuid IS NULL OR ca.merchant_id > sqlc.narg(after)::uuid)
-        AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
-        AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
-        AND ca.expires_at < sqlc.arg(abandoned_collection_cutoff)::timestamptz
-        AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT c.merchant_id AS mid
-       FROM billing.checkout_sessions c
-      WHERE (sqlc.narg(after)::uuid IS NULL OR c.merchant_id > sqlc.narg(after)::uuid)
-        AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
-        AND c.expired_at < sqlc.arg(abandoned_checkout_cutoff)::timestamptz
-        AND NOT EXISTS (
-            SELECT 1 FROM billing.provider_intents ca
-            WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
-        )
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT wh.merchant_id AS mid
-       FROM billing.webhook_health_daily wh
-      WHERE (sqlc.narg(after)::uuid IS NULL OR wh.merchant_id > sqlc.narg(after)::uuid)
-        AND wh.day_at < sqlc.arg(counter_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT rf.merchant_id AS mid
-       FROM billing.operator_findings rf
-      WHERE (sqlc.narg(after)::uuid IS NULL OR rf.merchant_id > sqlc.narg(after)::uuid)
-        AND rf.resolved_at IS NOT NULL
-        AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(finding_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT pi.merchant_id AS mid
-       FROM billing.provider_intents pi
-      WHERE (sqlc.narg(after)::uuid IS NULL OR pi.merchant_id > sqlc.narg(after)::uuid)
-        AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
-        AND pi.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT kr.merchant_id AS mid
-       FROM billing.operator_finding_records kr
-      WHERE (sqlc.narg(after)::uuid IS NULL OR kr.merchant_id > sqlc.narg(after)::uuid)
-        AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction') AND kr.last_seen_at < sqlc.arg(kept_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT lw.merchant_id AS mid
-       FROM billing.limit_windows lw
-      WHERE (sqlc.narg(after)::uuid IS NULL OR lw.merchant_id > sqlc.narg(after)::uuid)
-        AND lw.source_id IS NULL AND lw.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT cs.merchant_id AS mid
-       FROM billing.consumptions cs
-      WHERE (sqlc.narg(after)::uuid IS NULL OR cs.merchant_id > sqlc.narg(after)::uuid)
-        AND cs.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT us.merchant_id AS mid
-       FROM billing.usage_streams us
-      WHERE (sqlc.narg(after)::uuid IS NULL OR us.merchant_id > sqlc.narg(after)::uuid)
-        AND us.last_sync_at < sqlc.arg(replay_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT la.merchant_id AS mid
-       FROM billing.limit_windows la
-      WHERE (sqlc.narg(after)::uuid IS NULL OR la.merchant_id > sqlc.narg(after)::uuid)
-        AND la.source_id IS NOT NULL AND la.window_starts_at < sqlc.arg(replay_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
-    (SELECT DISTINCT ut.merchant_id AS mid
-       FROM billing.usage_totals ut
-      WHERE (sqlc.narg(after)::uuid IS NULL OR ut.merchant_id > sqlc.narg(after)::uuid)
-        AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < sqlc.arg(usage_totals_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-) q
-ORDER BY q.mid
+SELECT m.id AS merchant_id
+FROM billing.merchants m
+WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
+  AND (
+    EXISTS (
+        SELECT 1 FROM billing.webhook_events we
+        WHERE we.merchant_id = m.id AND we.completed_at < sqlc.arg(webhook_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.payment_attempts pa
+        WHERE pa.merchant_id = m.id AND pa.attempted_at < sqlc.arg(attempt_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.subscription_changes sc
+        WHERE sc.merchant_id = m.id AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz
+          AND sc.kind NOT IN ('terms', 'pending_change')
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.provider_intents ca
+        WHERE ca.merchant_id = m.id
+          AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+          AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
+          AND ca.expires_at < sqlc.arg(abandoned_collection_cutoff)::timestamptz
+          AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.checkout_sessions c
+        WHERE c.merchant_id = m.id
+          AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
+          AND c.expired_at < sqlc.arg(abandoned_checkout_cutoff)::timestamptz
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.provider_intents ca
+              WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
+          )
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.webhook_health_daily wh
+        WHERE wh.merchant_id = m.id AND wh.day_at < sqlc.arg(counter_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.operator_findings rf
+        WHERE rf.merchant_id = m.id AND rf.resolved_at IS NOT NULL
+          AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(finding_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.provider_intents pi
+        WHERE pi.merchant_id = m.id
+          AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
+          AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
+          AND pi.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.operator_finding_records kr
+        WHERE kr.merchant_id = m.id AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction')
+          AND kr.last_seen_at < sqlc.arg(kept_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.limit_windows lw
+        WHERE lw.merchant_id = m.id AND lw.source_id IS NULL
+          AND lw.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.consumptions cs
+        WHERE cs.merchant_id = m.id AND cs.window_ends_at < sqlc.arg(limit_window_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.usage_streams us
+        WHERE us.merchant_id = m.id AND us.last_sync_at < sqlc.arg(replay_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.limit_windows la
+        WHERE la.merchant_id = m.id AND la.source_id IS NOT NULL
+          AND la.window_starts_at < sqlc.arg(replay_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.usage_totals ut
+        WHERE ut.merchant_id = m.id
+          AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
+          AND ut.period_ends_at < sqlc.arg(usage_totals_cutoff)::timestamptz
+    )
+  )
+ORDER BY m.id
 LIMIT sqlc.arg(merchant_limit)::int;
 
 -- Row retention. Each statement deletes one bounded batch, oldest first, of

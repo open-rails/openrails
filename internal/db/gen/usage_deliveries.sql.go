@@ -62,6 +62,48 @@ func (q *Queries) DeleteUsageDelivery(ctx context.Context, arg DeleteUsageDelive
 	return err
 }
 
+const deleteUsageDeliveryIfUnchanged = `-- name: DeleteUsageDeliveryIfUnchanged :execrows
+DELETE FROM billing.usage_deliveries
+WHERE merchant_id = $1 AND id = $2 AND sha256(events) = $3::bytea
+`
+
+type DeleteUsageDeliveryIfUnchangedParams struct {
+	MerchantID   uuid.UUID
+	ID           uuid.UUID
+	EventsSha256 []byte
+}
+
+func (q *Queries) DeleteUsageDeliveryIfUnchanged(ctx context.Context, arg DeleteUsageDeliveryIfUnchangedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUsageDeliveryIfUnchanged, arg.MerchantID, arg.ID, arg.EventsSha256)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const getUsageDelivery = `-- name: GetUsageDelivery :one
+SELECT merchant_id, id, stream_id, customer_ids, events, created_at FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2
+`
+
+type GetUsageDeliveryParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) GetUsageDelivery(ctx context.Context, arg GetUsageDeliveryParams) (BillingUsageDelivery, error) {
+	row := q.db.QueryRow(ctx, getUsageDelivery, arg.MerchantID, arg.ID)
+	var i BillingUsageDelivery
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.StreamID,
+		&i.CustomerIds,
+		&i.Events,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const hasPendingUsageDeliveries = `-- name: HasPendingUsageDeliveries :one
 SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE merchant_id = $1)
 `

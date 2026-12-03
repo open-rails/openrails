@@ -27,8 +27,11 @@ func (w UsageErasureWorker) Work(ctx context.Context, job *river.Job[usageerasur
 		return nil
 	}
 	return w.DB.RunInMerchantScope(ctx, billing.MerchantID(job.Args.MerchantID), "usage erasure", func(ctx context.Context) error {
-		return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return usageerasure.Erase(ctx, gen.New(tx), store, job.Args.MerchantID, job.Args.CustomerID)
-		})
+		if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return usageerasure.ErasePending(ctx, gen.New(tx), job.Args.MerchantID, job.Args.CustomerID)
+		}); err != nil {
+			return err
+		}
+		return store.EraseCustomer(ctx, billing.CustomerID(job.Args.CustomerID))
 	})
 }

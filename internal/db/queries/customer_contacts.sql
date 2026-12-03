@@ -24,11 +24,36 @@ ORDER BY (lower(c.contact_user_name) = lower(sqlc.arg(query)::text) OR lower(c.c
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: EraseCustomerContact :exec
--- Clear the kept contact, dated no earlier than its erasure so an older
--- report cannot restore it.
+-- Clear the kept contact and invoice billing contacts, dated no earlier than
+-- its erasure so an older report cannot restore the contact.
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-  contact_directory_updated_at = GREATEST(contact_directory_updated_at, sqlc.arg(erased_at)::timestamptz), contact_updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid AND contact_updated_at IS NOT NULL;
+  contact_directory_updated_at = GREATEST(contact_directory_updated_at, sqlc.arg(erased_at)::timestamptz), contact_updated_at = now(),
+  invoice_billing_contacts = NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
+-- name: EraseCustomerPaymentMethodBillingDetails :exec
+-- Clear stored cardholder billing details for the erased customer.
+UPDATE billing.payment_methods
+SET billing_details = NULL, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND billing_details IS NOT NULL;
+
+-- name: EraseCustomerInvoiceBillingContacts :exec
+-- Clear billing contacts copied onto the customer's invoices while preserving
+-- the usage-invoice non-null array invariant.
+UPDATE billing.invoices
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+
+-- name: EraseCustomerImportRecordContacts :exec
+-- Strip personal contact facts from imported roster records referencing the
+-- erased customer.
+UPDATE billing.import_records
+SET facts = facts - 'email' - 'username', updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (customer_id = sqlc.arg(customer_id)::uuid OR manual_customer_id = sqlc.arg(customer_id)::uuid)
+  AND (facts ? 'email' OR facts ? 'username');
 
 -- name: RecordCustomerContactClaims :exec
 -- Apply the first claims once. Later claims must be as recent as the kept

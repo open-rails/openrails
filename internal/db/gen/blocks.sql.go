@@ -621,11 +621,19 @@ func (q *Queries) RedactKeptFacts(ctx context.Context, arg RedactKeptFactsParams
 
 const releaseBlockedOperations = `-- name: ReleaseBlockedOperations :many
 
-UPDATE billing.provider_intents
-SET blocked_by = NULL, next_attempt_at = LEAST(next_attempt_at, $1::timestamptz), updated_at = now()
-WHERE ($2::boolean OR merchant_id = $3::uuid)
-  AND blocked_by = $4::text
-RETURNING merchant_id, id
+WITH batch AS (
+    SELECT merchant_id, id FROM billing.provider_intents
+    WHERE ($2::boolean OR merchant_id = $3::uuid)
+      AND blocked_by = $4::text
+    ORDER BY merchant_id, id
+    LIMIT $5::int
+    FOR UPDATE
+)
+UPDATE billing.provider_intents pi
+SET blocked_by = NULL, next_attempt_at = LEAST(pi.next_attempt_at, $1::timestamptz), updated_at = now()
+FROM batch
+WHERE pi.merchant_id = batch.merchant_id AND pi.id = batch.id
+RETURNING pi.merchant_id, pi.id
 `
 
 type ReleaseBlockedOperationsParams struct {
@@ -633,6 +641,7 @@ type ReleaseBlockedOperationsParams struct {
 	Everywhere bool
 	MerchantID uuid.UUID
 	Cause      string
+	RowLimit   int32
 }
 
 type ReleaseBlockedOperationsRow struct {
@@ -642,16 +651,17 @@ type ReleaseBlockedOperationsRow struct {
 
 // Work blocked on a cause (provider_intents.blocked_by, psp_reads.blocked_by)
 // and the truth of the causes whose truth is a row (blocks.Cause).
-// Clears the merchant's operations blocked by cause, each due now, and
-// returns them for their wakes. everywhere releases every merchant's: a
-// CROSS-MERCHANT release of a deployment-wide cause (the deployment's
-// breaker).
+// Clears a bounded batch of the merchant's operations blocked by cause, each
+// due now, and returns them in deterministic id order for their wakes.
+// everywhere releases every merchant's: a CROSS-MERCHANT release of a
+// deployment-wide cause (the deployment's breaker).
 func (q *Queries) ReleaseBlockedOperations(ctx context.Context, arg ReleaseBlockedOperationsParams) ([]ReleaseBlockedOperationsRow, error) {
 	rows, err := q.db.Query(ctx, releaseBlockedOperations,
 		arg.Now,
 		arg.Everywhere,
 		arg.MerchantID,
 		arg.Cause,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err

@@ -163,6 +163,21 @@ func (c *resultCache) put(ctx context.Context, key string, res *Result) {
 // lockPoll is how often a process waiting on another's computation looks.
 const lockPoll = 50 * time.Millisecond
 
+// computeLockTTL bounds how long a single computation holds its cross-replica
+// Redis lock so a crashed replica cannot stall other replicas for CacheTTL.
+const computeLockTTL = 30 * time.Second
+
+// computeUnlockTimeout bounds the Redis unlock call after compute finishes so
+// a hung Redis cannot wedge the local singleflight flight indefinitely.
+const computeUnlockTimeout = 2 * time.Second
+
+// releaseLock deletes KEYS[1] only if it still holds our attempt's token ARGV[1].
+var releaseLock = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0`)
+
 // do answers key from the cache, or computes it once: a caller finding the
 // key computing in this process waits for it, and with Redis one finding it
 // computing elsewhere waits until it lands or the lock lapses. A waiter
@@ -201,12 +216,19 @@ func (c *resultCache) do(ctx context.Context, key string, compute func(context.C
 func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(context.Context) (*Result, error)) (*Result, error) {
 	if c.rdb != nil {
 		lock := key + ":computing"
+		token := uuid.NewString()
 		for {
-			taken, err := c.rdb.SetNX(ctx, lock, "1", CacheTTL).Result()
-			if err != nil || taken {
-				if taken {
-					defer c.rdb.Del(context.WithoutCancel(ctx), lock)
-				}
+			taken, err := c.rdb.SetNX(ctx, lock, token, computeLockTTL).Result()
+			if err != nil {
+				// Redis failed: fall back to computing locally.
+				break
+			}
+			if taken {
+				defer func() {
+					unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), computeUnlockTimeout)
+					defer cancel()
+					_ = releaseLock.Run(unlockCtx, c.rdb, []string{lock}, token).Err()
+				}()
 				break
 			}
 			select {

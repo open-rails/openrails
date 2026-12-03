@@ -130,7 +130,7 @@ FOR UPDATE;
 -- customer reference on a payment method or PSP customer of that PSP.
 SELECT (EXISTS(SELECT 1 FROM billing.subscriptions s
           WHERE s.merchant_id=f.merchant_id AND s.psp_id=f.psp_id AND s.rail=f.rail
-            AND s.rail_subscription_key=billing.rail_subscription_key(f.rail, f.cause_key))
+            AND s.rail_subscription_key=billing.rail_subscription_key(f.rail, f.cause_key) AND s.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.payment_methods pm
           WHERE pm.merchant_id=f.merchant_id AND pm.psp_id=f.psp_id AND pm.rail_customer_ref=f.evidence->'remote'->>'customer_id')
      OR EXISTS(SELECT 1 FROM billing.psp_customers pc
@@ -145,7 +145,7 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = sqlc.arg(id)::uuid 
 SELECT p.live::boolean AS live,
     (EXISTS(SELECT 1 FROM billing.subscriptions s
             WHERE s.merchant_id=p.merchant_id AND s.psp_id=p.id AND sqlc.narg(subscription_ref)::text IS NOT NULL
-              AND s.rail_subscription_key=billing.rail_subscription_key(p.rail, sqlc.narg(subscription_ref)::text))
+              AND s.rail_subscription_key=billing.rail_subscription_key(p.rail, sqlc.narg(subscription_ref)::text) AND s.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.payment_methods pm
             WHERE pm.merchant_id=p.merchant_id AND pm.psp_id=p.id AND sqlc.narg(customer_ref)::text IS NOT NULL
               AND pm.rail_customer_ref=sqlc.narg(customer_ref)::text)
@@ -157,13 +157,13 @@ SELECT p.live::boolean AS live,
               AND b.plan_id=sqlc.narg(plan_id)::text)
      OR EXISTS(SELECT 1 FROM billing.payments pay
             WHERE pay.merchant_id=p.merchant_id AND pay.psp_id=p.id AND sqlc.narg(transaction_id)::text IS NOT NULL
-              AND pay.transaction_id=sqlc.narg(transaction_id)::text)
+              AND pay.transaction_id=sqlc.narg(transaction_id)::text AND pay.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.invoices o
             WHERE o.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND o.id=sqlc.narg(reference_id)::uuid)
      OR EXISTS(SELECT 1 FROM billing.provider_intents i
             WHERE i.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND i.id=sqlc.narg(reference_id)::uuid)
      OR EXISTS(SELECT 1 FROM billing.subscriptions s
-            WHERE s.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND s.id=sqlc.narg(reference_id)::uuid)
+            WHERE s.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND s.id=sqlc.narg(reference_id)::uuid AND s.deleted_at IS NULL)
     )::boolean AS named
 FROM billing.psps p
 WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
@@ -305,7 +305,7 @@ ORDER BY p.created_at, p.id;
 -- Open pull.charge.unconfirmed findings of the PSP whose payment a read has
 -- since listed under its subscription.
 SELECT f.id FROM billing.operator_findings f
-JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.cause_key
+JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.cause_key AND p.deleted_at IS NULL
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id)::uuid
   AND f.finding_type = 'pull.charge.unconfirmed' AND f.resolved_at IS NULL
@@ -637,6 +637,7 @@ WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > sqlc.arg(after_mer
                AND i.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
                AND CASE WHEN i.status = 'pending' AND i.last_failure_reason IS NULL THEN i.next_attempt_at ELSE i.created_at END <= sqlc.arg(stuck_before)::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.product_access e WHERE e.merchant_id = m.id AND e.deleted_at IS NULL
+               AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > sqlc.arg(lapsed_since)::timestamptz
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= sqlc.arg(now)::timestamptz))
 ORDER BY m.id

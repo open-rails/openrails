@@ -70,32 +70,59 @@ func ReleaseEverywhere(ctx context.Context, q *gen.Queries, cause Cause, now tim
 	return release(ctx, q, uuid.Nil, cause, now, true)
 }
 
+// releaseBatchLimit caps each batched release update and bulk wake insert.
+const releaseBatchLimit = 500
+
 func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, now time.Time, everywhere bool) (int, error) {
 	if cause.Orphans() {
 		return 0, ReleaseOrphans(ctx, q, merchantID, cause)
 	}
-	rows, err := q.ReleaseBlockedOperations(ctx, gen.ReleaseBlockedOperationsParams{Now: now.UTC(), Everywhere: everywhere, MerchantID: merchantID, Cause: string(cause)})
-	if err != nil {
-		return 0, fmt.Errorf("release %s: %w", cause, err)
-	}
-	// uuidv7: id order is creation order.
-	slices.SortFunc(rows, func(a, b gen.ReleaseBlockedOperationsRow) int {
-		if c := strings.Compare(a.MerchantID.String(), b.MerchantID.String()); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID.String(), b.ID.String())
-	})
+	seenMerchants := map[uuid.UUID]struct{}{}
 	merchants := []uuid.UUID{}
-	if merchantID != uuid.Nil {
-		merchants = append(merchants, merchantID)
-	}
-	for _, row := range rows {
-		// Without a producer the overdue scan queues its wake.
-		if _, err := db.InsertRiverJobWith(ctx, q, wake.Args{MerchantID: row.MerchantID, IntentID: row.ID, Released: true}, wake.Opts(now)); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
-			return 0, fmt.Errorf("release %s: wake %s: %w", cause, row.ID, err)
+	addMerchant := func(id uuid.UUID) {
+		if _, ok := seenMerchants[id]; ok {
+			return
 		}
-		if !slices.Contains(merchants, row.MerchantID) {
-			merchants = append(merchants, row.MerchantID)
+		seenMerchants[id] = struct{}{}
+		merchants = append(merchants, id)
+	}
+	if merchantID != uuid.Nil {
+		addMerchant(merchantID)
+	}
+	totalReleased := 0
+	opts := wake.Opts(now)
+	for {
+		rows, err := q.ReleaseBlockedOperations(ctx, gen.ReleaseBlockedOperationsParams{
+			Now: now.UTC(), Everywhere: everywhere, MerchantID: merchantID, Cause: string(cause), RowLimit: releaseBatchLimit,
+		})
+		if err != nil {
+			return 0, fmt.Errorf("release %s: %w", cause, err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		// uuidv7: id order is creation order.
+		slices.SortFunc(rows, func(a, b gen.ReleaseBlockedOperationsRow) int {
+			if c := strings.Compare(a.MerchantID.String(), b.MerchantID.String()); c != 0 {
+				return c
+			}
+			return strings.Compare(a.ID.String(), b.ID.String())
+		})
+		jobs := make([]river.InsertManyParams, 0, len(rows))
+		for _, row := range rows {
+			jobs = append(jobs, river.InsertManyParams{
+				Args:       wake.Args{MerchantID: row.MerchantID, IntentID: row.ID, Released: true},
+				InsertOpts: opts,
+			})
+			addMerchant(row.MerchantID)
+		}
+		// Without a producer the overdue scan queues their wakes.
+		if _, err := db.InsertManyRiverJobsWith(ctx, q, jobs); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+			return 0, fmt.Errorf("release %s: wake batch: %w", cause, err)
+		}
+		totalReleased += len(rows)
+		if len(rows) < releaseBatchLimit {
+			break
 		}
 	}
 	reads, err := q.ReleaseBlockedReads(ctx, gen.ReleaseBlockedReadsParams{Now: now.UTC(), Everywhere: everywhere, MerchantID: merchantID, Cause: string(cause)})
@@ -106,9 +133,7 @@ func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 		if err := pspreads.Wake(ctx, q, r.MerchantID, r.PspID); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 			return 0, fmt.Errorf("release %s: wake the reads of %s: %w", cause, r.PspID, err)
 		}
-		if !slices.Contains(merchants, r.MerchantID) {
-			merchants = append(merchants, r.MerchantID)
-		}
+		addMerchant(r.MerchantID)
 	}
 	if cause == MerchantReadonly {
 		if err := wakeNotices(ctx, q, merchantID, everywhere); err != nil {
@@ -120,7 +145,7 @@ func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 			return 0, fmt.Errorf("release %s: %w", cause, err)
 		}
 	}
-	return len(rows), nil
+	return totalReleased, nil
 }
 
 // wakeNotices makes the customer and event notices held for readonly writes

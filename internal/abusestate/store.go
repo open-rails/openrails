@@ -138,7 +138,7 @@ func (s *Store) Claim(ctx context.Context, key string, now, next time.Time) (tim
 	if ms := time.UnixMilli(next.UnixMilli()).UTC(); ms.Before(next) {
 		next = ms.Add(time.Millisecond)
 	}
-	keep := 2 * next.Sub(now) // the record outlives its slot; the instant decides
+	keep := max(2*next.Sub(now), time.Second) // the record outlives its slot; the instant decides
 	if held, ok := s.slots.held(key, now.UnixMilli(), s.now()); ok {
 		return time.UnixMilli(held).UTC(), false
 	}
@@ -264,21 +264,25 @@ func (s *Store) Put(ctx context.Context, key string, value []byte, ttl time.Dura
 	s.values.put(key, value, now.Add(ttl), now)
 }
 
+// keepValue is Keep in Redis: store ARGV[1] for ARGV[2] ms if KEYS[1] is absent,
+// and always return the value held under KEYS[1] atomically.
+var keepValue = redis.NewScript(`
+local kept = redis.call('GET', KEYS[1])
+if kept ~= false then return kept end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+return ARGV[1]`)
+
 // Keep holds value under key for ttl unless key holds one, and returns the
 // value key holds: every caller before its ttl ends reads the first one kept.
 func (s *Store) Keep(ctx context.Context, key string, value []byte, ttl time.Duration) []byte {
 	now := s.now()
 	if s.redis() {
-		err := s.rdb.SetNX(ctx, key, value, ttl).Err()
+		px := max(ttl.Milliseconds(), 1)
+		kept, err := keepValue.Run(ctx, s.rdb, []string{key}, value, px).Text()
 		if err == nil {
-			var kept []byte
-			if kept, err = s.rdb.Get(ctx, key).Bytes(); err == nil {
-				return kept
-			}
+			return []byte(kept)
 		}
-		if !errors.Is(err, redis.Nil) {
-			s.fail(ctx, err)
-		}
+		s.fail(ctx, err)
 	}
 	return s.values.keep(key, value, now.Add(ttl), now)
 }

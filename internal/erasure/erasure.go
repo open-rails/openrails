@@ -68,7 +68,8 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		return fmt.Errorf("erasure: an erasure names no customer: %w", err)
 	}
 	ctx = merchant.WithID(ctx, billing.MerchantID(action.MerchantID))
-	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var eraseStoreInline bool
+	if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		// Dated by its arrival, so an older report cannot restore it.
 		if err := q.EraseCustomerContact(ctx, gen.EraseCustomerContactParams{MerchantID: action.MerchantID, CustomerID: customer, ErasedAt: action.AdmittedAt}); err != nil {
@@ -77,14 +78,33 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		if err := q.EraseCustomerCheckoutAttribution(ctx, gen.EraseCustomerCheckoutAttributionParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
-		if err := eraseUsage(ctx, q, action.MerchantID, customer); err != nil {
+		if err := q.EraseCustomerPaymentMethodBillingDetails(ctx, gen.EraseCustomerPaymentMethodBillingDetailsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
+		if err := q.EraseCustomerInvoiceBillingContacts(ctx, gen.EraseCustomerInvoiceBillingContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
+		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
+		inline, err := eraseUsage(ctx, q, action.MerchantID, customer)
+		if err != nil {
+			return err
+		}
+		eraseStoreInline = inline
 		if err := a.FinishTx(ctx, tx, action.MerchantID, action.ID, destructive.OutcomeSucceeded, ""); err != nil {
 			return err
 		}
 		return eventlog.EraseCustomer(ctx, q, action.MerchantID, customer)
-	})
+	}); err != nil {
+		return err
+	}
+	if eraseStoreInline {
+		if store := d.EventStore(); store != nil {
+			return store.EraseCustomer(ctx, billing.CustomerID(customer))
+		}
+	}
+	return nil
 }
 
 // Drain runs the merchant's waiting erasures as far as its erasure scope's
@@ -109,16 +129,20 @@ func Drain(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing
 
 // eraseUsage queues the erasure of the customer's usage from the event
 // store with the rest: its events keep their quantities and money, and lose
-// who invoked them and what they carried. Without a River producer it runs
-// at once.
-func eraseUsage(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID) error {
+// who invoked them and what they carried. Without a River producer it redacts
+// pending deliveries in tx and reports inline=true so the caller erases the
+// event store after commit.
+func eraseUsage(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID) (bool, error) {
 	store := db.EventStoreOf(q)
 	if store == nil {
-		return nil
+		return false, nil
 	}
 	_, err := db.InsertRiverJobWith(ctx, q, usageerasure.Args{MerchantID: mid, CustomerID: customer}, nil)
 	if errors.Is(err, db.ErrNoRiverProducer) {
-		return usageerasure.Erase(ctx, q, store, mid, customer)
+		if err := usageerasure.ErasePending(ctx, q, mid, customer); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
-	return err
+	return false, err
 }

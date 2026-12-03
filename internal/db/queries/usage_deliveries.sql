@@ -9,11 +9,18 @@ WHERE merchant_id = $1 AND stream_id = $2
 ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: GetUsageDelivery :one
+SELECT * FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2;
+
 -- name: LockUsageDelivery :one
 SELECT * FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UPDATE;
 
 -- name: DeleteUsageDelivery :exec
 DELETE FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2;
+
+-- name: DeleteUsageDeliveryIfUnchanged :execrows
+DELETE FROM billing.usage_deliveries
+WHERE merchant_id = $1 AND id = $2 AND sha256(events) = sqlc.arg(events_sha256)::bytea;
 
 -- name: PendingUsageDeliveryCustomers :many
 SELECT DISTINCT ids.customer_id::uuid AS customer_id

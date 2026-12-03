@@ -37,14 +37,21 @@ func (Args) InsertOpts() river.InsertOpts {
 	}}}
 }
 
-// Erase erases the customer's usage from store under its spend lock in q's
-// transaction: no intake adds to its events while they are cleared. A
-// customer with no row has no usage to wait for.
-func Erase(ctx context.Context, q *gen.Queries, store *eventstore.Store, merchantID, customer uuid.UUID) error {
+// ErasePending redacts the customer's pending usage deliveries under its spend
+// lock in q's transaction so no intake adds to its unredacted events before
+// commit. Callers then erase the event store outside the Postgres transaction.
+func ErasePending(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID) error {
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if err := usagedelivery.Erase(ctx, q, merchantID, customer); err != nil {
+	return usagedelivery.Erase(ctx, q, merchantID, customer)
+}
+
+// Erase redacts pending deliveries in q's transaction and erases the customer
+// from store. Prefer ErasePending followed by store.EraseCustomer after commit
+// so ClickHouse mutations never run inside a PostgreSQL transaction.
+func Erase(ctx context.Context, q *gen.Queries, store *eventstore.Store, merchantID, customer uuid.UUID) error {
+	if err := ErasePending(ctx, q, merchantID, customer); err != nil {
 		return err
 	}
 	return store.EraseCustomer(ctx, billing.CustomerID(customer))

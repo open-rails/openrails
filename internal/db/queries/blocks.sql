@@ -2,15 +2,23 @@
 -- and the truth of the causes whose truth is a row (blocks.Cause).
 
 -- name: ReleaseBlockedOperations :many
--- Clears the merchant's operations blocked by cause, each due now, and
--- returns them for their wakes. everywhere releases every merchant's: a
--- CROSS-MERCHANT release of a deployment-wide cause (the deployment's
--- breaker).
-UPDATE billing.provider_intents
-SET blocked_by = NULL, next_attempt_at = LEAST(next_attempt_at, sqlc.arg(now)::timestamptz), updated_at = now()
-WHERE (sqlc.arg(everywhere)::boolean OR merchant_id = sqlc.arg(merchant_id)::uuid)
-  AND blocked_by = sqlc.arg(cause)::text
-RETURNING merchant_id, id;
+-- Clears a bounded batch of the merchant's operations blocked by cause, each
+-- due now, and returns them in deterministic id order for their wakes.
+-- everywhere releases every merchant's: a CROSS-MERCHANT release of a
+-- deployment-wide cause (the deployment's breaker).
+WITH batch AS (
+    SELECT merchant_id, id FROM billing.provider_intents
+    WHERE (sqlc.arg(everywhere)::boolean OR merchant_id = sqlc.arg(merchant_id)::uuid)
+      AND blocked_by = sqlc.arg(cause)::text
+    ORDER BY merchant_id, id
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE
+)
+UPDATE billing.provider_intents pi
+SET blocked_by = NULL, next_attempt_at = LEAST(pi.next_attempt_at, sqlc.arg(now)::timestamptz), updated_at = now()
+FROM batch
+WHERE pi.merchant_id = batch.merchant_id AND pi.id = batch.id
+RETURNING pi.merchant_id, pi.id;
 
 -- name: ReleaseBlockedReads :many
 -- Clears the merchant's PSP reads blocked by cause, each due now, and

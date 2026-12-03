@@ -364,112 +364,94 @@ func (q *Queries) ListExpiredKeptFacts(ctx context.Context, arg ListExpiredKeptF
 
 const listRetentionWorkMerchants = `-- name: ListRetentionWorkMerchants :many
 
-SELECT q.mid AS merchant_id
-FROM (
-    (SELECT DISTINCT we.merchant_id AS mid
-       FROM billing.webhook_events we
-      WHERE ($1::uuid IS NULL OR we.merchant_id > $1::uuid)
-        AND we.completed_at < $2::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT pa.merchant_id AS mid
-       FROM billing.payment_attempts pa
-      WHERE ($1::uuid IS NULL OR pa.merchant_id > $1::uuid)
-        AND pa.attempted_at < $4::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT sc.merchant_id AS mid
-       FROM billing.subscription_changes sc
-      WHERE ($1::uuid IS NULL OR sc.merchant_id > $1::uuid)
-        AND sc.occurred_at < $5::timestamptz AND sc.kind NOT IN ('terms', 'pending_change')
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT ca.merchant_id AS mid
-       FROM billing.provider_intents ca
-      WHERE ($1::uuid IS NULL OR ca.merchant_id > $1::uuid)
-        AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
-        AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
-        AND ca.expires_at < $6::timestamptz
-        AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT c.merchant_id AS mid
-       FROM billing.checkout_sessions c
-      WHERE ($1::uuid IS NULL OR c.merchant_id > $1::uuid)
-        AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
-        AND c.expired_at < $7::timestamptz
-        AND NOT EXISTS (
-            SELECT 1 FROM billing.provider_intents ca
-            WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
-        )
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT wh.merchant_id AS mid
-       FROM billing.webhook_health_daily wh
-      WHERE ($1::uuid IS NULL OR wh.merchant_id > $1::uuid)
-        AND wh.day_at < $8::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT rf.merchant_id AS mid
-       FROM billing.operator_findings rf
-      WHERE ($1::uuid IS NULL OR rf.merchant_id > $1::uuid)
-        AND rf.resolved_at IS NOT NULL
-        AND GREATEST(rf.resolved_at, rf.last_seen_at) < $9::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT pi.merchant_id AS mid
-       FROM billing.provider_intents pi
-      WHERE ($1::uuid IS NULL OR pi.merchant_id > $1::uuid)
-        AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
-        AND pi.updated_at < $10::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT kr.merchant_id AS mid
-       FROM billing.operator_finding_records kr
-      WHERE ($1::uuid IS NULL OR kr.merchant_id > $1::uuid)
-        AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction') AND kr.last_seen_at < $11::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT lw.merchant_id AS mid
-       FROM billing.limit_windows lw
-      WHERE ($1::uuid IS NULL OR lw.merchant_id > $1::uuid)
-        AND lw.source_id IS NULL AND lw.window_ends_at < $12::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT cs.merchant_id AS mid
-       FROM billing.consumptions cs
-      WHERE ($1::uuid IS NULL OR cs.merchant_id > $1::uuid)
-        AND cs.window_ends_at < $12::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT us.merchant_id AS mid
-       FROM billing.usage_streams us
-      WHERE ($1::uuid IS NULL OR us.merchant_id > $1::uuid)
-        AND us.last_sync_at < $13::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT la.merchant_id AS mid
-       FROM billing.limit_windows la
-      WHERE ($1::uuid IS NULL OR la.merchant_id > $1::uuid)
-        AND la.source_id IS NOT NULL AND la.window_starts_at < $13::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT ut.merchant_id AS mid
-       FROM billing.usage_totals ut
-      WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
-        AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < $14::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-) q
-ORDER BY q.mid
-LIMIT $3::int
+SELECT m.id AS merchant_id
+FROM billing.merchants m
+WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
+  AND (
+    EXISTS (
+        SELECT 1 FROM billing.webhook_events we
+        WHERE we.merchant_id = m.id AND we.completed_at < $2::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.payment_attempts pa
+        WHERE pa.merchant_id = m.id AND pa.attempted_at < $3::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.subscription_changes sc
+        WHERE sc.merchant_id = m.id AND sc.occurred_at < $4::timestamptz
+          AND sc.kind NOT IN ('terms', 'pending_change')
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.provider_intents ca
+        WHERE ca.merchant_id = m.id
+          AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+          AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
+          AND ca.expires_at < $5::timestamptz
+          AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.checkout_sessions c
+        WHERE c.merchant_id = m.id
+          AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
+          AND c.expired_at < $6::timestamptz
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.provider_intents ca
+              WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
+          )
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.webhook_health_daily wh
+        WHERE wh.merchant_id = m.id AND wh.day_at < $7::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.operator_findings rf
+        WHERE rf.merchant_id = m.id AND rf.resolved_at IS NOT NULL
+          AND GREATEST(rf.resolved_at, rf.last_seen_at) < $8::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.provider_intents pi
+        WHERE pi.merchant_id = m.id
+          AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
+          AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
+          AND pi.updated_at < $9::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.operator_finding_records kr
+        WHERE kr.merchant_id = m.id AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction')
+          AND kr.last_seen_at < $10::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.limit_windows lw
+        WHERE lw.merchant_id = m.id AND lw.source_id IS NULL
+          AND lw.window_ends_at < $11::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.consumptions cs
+        WHERE cs.merchant_id = m.id AND cs.window_ends_at < $11::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.usage_streams us
+        WHERE us.merchant_id = m.id AND us.last_sync_at < $12::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.limit_windows la
+        WHERE la.merchant_id = m.id AND la.source_id IS NOT NULL
+          AND la.window_starts_at < $12::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.usage_totals ut
+        WHERE ut.merchant_id = m.id
+          AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
+          AND ut.period_ends_at < $13::timestamptz
+    )
+  )
+ORDER BY m.id
+LIMIT $14::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
 	After                     *uuid.UUID
 	WebhookCutoff             time.Time
-	MerchantLimit             int32
 	AttemptCutoff             time.Time
 	SubscriptionChangeCutoff  time.Time
 	AbandonedCollectionCutoff time.Time
@@ -481,17 +463,18 @@ type ListRetentionWorkMerchantsParams struct {
 	LimitWindowCutoff         time.Time
 	ReplayCutoff              time.Time
 	UsageTotalsCutoff         time.Time
+	MerchantLimit             int32
 }
 
 // Retention sweep: due-work discovery.
 // CROSS-MERCHANT: merchants holding at least one row past a retention cutoff.
 // Ids only; every delete runs per merchant in bounded batches. Capped: a job
 // is bounded work and the next continues after the last merchant handled.
+// Each EXISTS probes one existing (merchant_id, <ts>) index per merchant.
 func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetentionWorkMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listRetentionWorkMerchants,
 		arg.After,
 		arg.WebhookCutoff,
-		arg.MerchantLimit,
 		arg.AttemptCutoff,
 		arg.SubscriptionChangeCutoff,
 		arg.AbandonedCollectionCutoff,
@@ -503,6 +486,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.LimitWindowCutoff,
 		arg.ReplayCutoff,
 		arg.UsageTotalsCutoff,
+		arg.MerchantLimit,
 	)
 	if err != nil {
 		return nil, err

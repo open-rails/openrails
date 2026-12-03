@@ -744,6 +744,7 @@ WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > $1::uuid
                AND i.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
                AND CASE WHEN i.status = 'pending' AND i.last_failure_reason IS NULL THEN i.next_attempt_at ELSE i.created_at END <= $5::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.product_access e WHERE e.merchant_id = m.id AND e.deleted_at IS NULL
+               AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > $6::timestamptz
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= $7::timestamptz))
 ORDER BY m.id
@@ -1792,7 +1793,7 @@ const pSPForeignObjectCheck = `-- name: PSPForeignObjectCheck :one
 SELECT p.live::boolean AS live,
     (EXISTS(SELECT 1 FROM billing.subscriptions s
             WHERE s.merchant_id=p.merchant_id AND s.psp_id=p.id AND $1::text IS NOT NULL
-              AND s.rail_subscription_key=billing.rail_subscription_key(p.rail, $1::text))
+              AND s.rail_subscription_key=billing.rail_subscription_key(p.rail, $1::text) AND s.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.payment_methods pm
             WHERE pm.merchant_id=p.merchant_id AND pm.psp_id=p.id AND $2::text IS NOT NULL
               AND pm.rail_customer_ref=$2::text)
@@ -1804,13 +1805,13 @@ SELECT p.live::boolean AS live,
               AND b.plan_id=$3::text)
      OR EXISTS(SELECT 1 FROM billing.payments pay
             WHERE pay.merchant_id=p.merchant_id AND pay.psp_id=p.id AND $4::text IS NOT NULL
-              AND pay.transaction_id=$4::text)
+              AND pay.transaction_id=$4::text AND pay.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.invoices o
             WHERE o.merchant_id=p.merchant_id AND $5::uuid IS NOT NULL AND o.id=$5::uuid)
      OR EXISTS(SELECT 1 FROM billing.provider_intents i
             WHERE i.merchant_id=p.merchant_id AND $5::uuid IS NOT NULL AND i.id=$5::uuid)
      OR EXISTS(SELECT 1 FROM billing.subscriptions s
-            WHERE s.merchant_id=p.merchant_id AND $5::uuid IS NOT NULL AND s.id=$5::uuid)
+            WHERE s.merchant_id=p.merchant_id AND $5::uuid IS NOT NULL AND s.id=$5::uuid AND s.deleted_at IS NULL)
     )::boolean AS named
 FROM billing.psps p
 WHERE p.merchant_id=$6::uuid AND p.id=$7::uuid
@@ -1902,7 +1903,7 @@ func (q *Queries) ProposalRailIDRecorded(ctx context.Context, arg ProposalRailID
 const proposalSubjectIsLocal = `-- name: ProposalSubjectIsLocal :one
 SELECT (EXISTS(SELECT 1 FROM billing.subscriptions s
           WHERE s.merchant_id=f.merchant_id AND s.psp_id=f.psp_id AND s.rail=f.rail
-            AND s.rail_subscription_key=billing.rail_subscription_key(f.rail, f.cause_key))
+            AND s.rail_subscription_key=billing.rail_subscription_key(f.rail, f.cause_key) AND s.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.payment_methods pm
           WHERE pm.merchant_id=f.merchant_id AND pm.psp_id=f.psp_id AND pm.rail_customer_ref=f.evidence->'remote'->>'customer_id')
      OR EXISTS(SELECT 1 FROM billing.psp_customers pc
@@ -1999,7 +2000,7 @@ func (q *Queries) ReconcileExecutingOperations(ctx context.Context, arg Reconcil
 
 const reconcileListConfirmedUnconfirmedCharges = `-- name: ReconcileListConfirmedUnconfirmedCharges :many
 SELECT f.id FROM billing.operator_findings f
-JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.cause_key
+JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.cause_key AND p.deleted_at IS NULL
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
 WHERE f.merchant_id = $1::uuid AND f.psp_id = $2::uuid
   AND f.finding_type = 'pull.charge.unconfirmed' AND f.resolved_at IS NULL

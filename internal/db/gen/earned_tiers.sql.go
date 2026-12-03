@@ -91,7 +91,7 @@ func (q *Queries) ListDueTierAccounts(ctx context.Context, arg ListDueTierAccoun
 
 const listDueTierMerchants = `-- name: ListDueTierMerchants :many
 SELECT m.id FROM billing.merchants m
-WHERE m.id > $1::uuid AND (
+WHERE m.deleted_at IS NULL AND m.id > $1::uuid AND (
     EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_next_at <= $2::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_rules_generation < m.tier_rules_generation))
 ORDER BY m.id LIMIT $3::int
