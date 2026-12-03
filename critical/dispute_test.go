@@ -1064,7 +1064,7 @@ func disputeMetrics(t *testing.T) {
 }
 
 // thresholdIncident is the open threshold incident of program, if any.
-func thresholdIncident(t *testing.T, a *authorityWorld, psp billing.PSPID, program billing.DisputeProgram) *billing.Incident {
+func thresopenIncidentAbout(t *testing.T, a *authorityWorld, psp billing.PSPID, program billing.DisputeProgram) *billing.Incident {
 	t.Helper()
 	subject := "threshold:" + psp.String() + ":" + string(program) + ":" + a.clock.Now().UTC().Format("2006-01")
 	for _, f := range incidentsOf(t, a.alpha, incidents.Disputes, subject, "") {
@@ -1106,13 +1106,13 @@ func disputeMonitor(t *testing.T) {
 		s.chargeback(t, paid[i].ID, fmt.Sprintf("dp_monitor_%d", i))
 	}
 	waitDisputeJobs(t, s.a)
-	require.Nil(t, thresholdIncident(t, s.a, psp, billing.ProgramAcquirer), "four chargebacks are under every minimum, whatever the projection")
+	require.Nil(t, thresopenIncidentAbout(t, s.a, psp, billing.ProgramAcquirer), "four chargebacks are under every minimum, whatever the projection")
 	require.Equal(t, billing.DisputeLevelNone, standing(t, s.a, billing.ProgramAcquirer, s.a.clock.Now()).Level)
 
 	s.chargeback(t, paid[4].ID, "dp_monitor_4")
 	var warning *billing.Incident
 	eventually(t, func() bool {
-		warning = thresholdIncident(t, s.a, psp, billing.ProgramAcquirer)
+		warning = thresopenIncidentAbout(t, s.a, psp, billing.ProgramAcquirer)
 		return warning != nil
 	}, 20*time.Second, 50*time.Millisecond, "5 of 10 is past two thirds of 60%%: a high incident")
 	require.Equal(t, "high", warning.Severity)
@@ -1125,18 +1125,18 @@ func disputeMonitor(t *testing.T) {
 
 	s.chargeback(t, paid[5].ID, "dp_monitor_5")
 	eventually(t, func() bool {
-		f := thresholdIncident(t, s.a, psp, billing.ProgramAcquirer)
+		f := thresopenIncidentAbout(t, s.a, psp, billing.ProgramAcquirer)
 		return f != nil && f.Severity == "critical"
 	}, 20*time.Second, 50*time.Millisecond, "6 of 10 is the limit: the incident escalates")
 	require.Equal(t, 2, incidentNoticeJobs(t, fleet, warning.ID), "graver, it is told again")
 	require.Equal(t, billing.DisputeLevelExcessive, standing(t, s.a, billing.ProgramAcquirer, s.a.clock.Now()).Level)
-	require.NotNil(t, thresholdIncident(t, s.a, psp, billing.ProgramStripe), "Stripe's own 0.75% is passed too")
+	require.NotNil(t, thresopenIncidentAbout(t, s.a, psp, billing.ProgramStripe), "Stripe's own 0.75% is passed too")
 
 	for i := 10; i < 30; i++ {
 		s.buy(t, fmt.Sprintf("monitor-sale-%d", i))
 	}
 	eventually(t, func() bool {
-		return thresholdIncident(t, s.a, psp, billing.ProgramAcquirer) == nil
+		return thresopenIncidentAbout(t, s.a, psp, billing.ProgramAcquirer) == nil
 	}, 20*time.Second, 50*time.Millisecond, "6 of 30 is under the warning: the settled sales resolve the incident")
 }
 

@@ -82,8 +82,8 @@ func incidentByID(t *testing.T, client *openrails.Client, id billing.IncidentID)
 	return *f
 }
 
-// holdIncident is the one open incident of typ about subject at client.
-func holdIncident(t *testing.T, client *openrails.Client, typ, subject string) billing.Incident {
+// openIncidentAbout is the one open incident of typ about subject at client.
+func openIncidentAbout(t *testing.T, client *openrails.Client, typ, subject string) billing.Incident {
 	t.Helper()
 	var out []billing.Incident
 	for _, f := range incidentsOf(t, client, typ, subject, "") {
@@ -335,7 +335,7 @@ func TestBlocks(t *testing.T) {
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
 		require.Zero(t, p.core.ScheduleDeletes(schedule))
-		f := holdIncident(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed)
+		f := openIncidentAbout(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed)
 		require.EqualValues(t, 1, f.Evidence["operations"])
 
 		// Arming runs it at once, and closes the incident.
@@ -366,7 +366,7 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, billing.PaymentMethodRemovalPending, readCardRemoval(t, raw).Status)
 		require.True(t, allHeld(t, a.world, a.alpha, "nmi_vault_delete", 1, incidents.HoldControls, incidents.ControlReadonly), "the removal waits on the readonly writes")
 		require.Len(t, journal.core.Vaults(), 1, "nothing reaches NMI")
-		f := holdIncident(t, a.alpha, incidents.HoldControls, incidents.ControlReadonly)
+		f := openIncidentAbout(t, a.alpha, incidents.HoldControls, incidents.ControlReadonly)
 		require.Equal(t, map[string]any{"nmi_vault_delete": float64(1)}, f.Evidence["by_type"])
 
 		// Raising the writes runs it, with no new request.
@@ -433,7 +433,7 @@ func TestBlocks(t *testing.T) {
 			return allHeld(t, a.world, a.alpha, "nmi_delete_subscription", 1, incidents.HoldControls, incidents.ControlDisarmed)
 		}, 20*time.Second, 50*time.Millisecond, "the disarmed merchant holds the delete")
 		settleOperations(t, fleet)
-		f := holdIncident(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed)
+		f := openIncidentAbout(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed)
 
 		// The host cancels the waiting delete in process (a person-only
 		// action), the merchant still disarmed: nothing waits on the hold,

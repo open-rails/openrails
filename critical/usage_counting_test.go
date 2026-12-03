@@ -195,7 +195,7 @@ func TestUsageCounting(t *testing.T) {
 		_, parked = deliveryMarks(t, w, args)
 		require.True(t, parked, "it stays, parked, for a person")
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "nothing is inserted again")
-		incident := causeIncident(t, w.alpha, incidents.UsageDeliveryParked, stream.String()+":1-3")
+		incident := openIncidentAbout(t, w.alpha, incidents.UsageDeliveryParked, stream.String()+":1-3")
 		require.Equal(t, string(incidents.High), incident.Severity)
 		require.True(t, incident.NeedsPerson)
 		require.EqualValues(t, 3, incident.Evidence["events"])
