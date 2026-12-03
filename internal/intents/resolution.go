@@ -137,6 +137,10 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 		return row, fmt.Errorf("%w: %s", ErrResolutionUnsupported, row.IntentType)
 	}
 	now := r.now()
+	// Bound before the claim: a failure leaves nothing claimed.
+	if ctx, err = r.bindIntentAction(ctx, row); err != nil {
+		return row, err
+	}
 	claimed, ok, err := r.Store.ClaimUnknownByID(ctx, id, r.lease())
 	if err != nil {
 		return row, err
@@ -145,10 +149,6 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 		return row, ErrResolutionBusy
 	}
 	ctx = pinIntentAddress(ctx, claimed)
-	ctx, err = r.bindIntentAction(ctx, claimed)
-	if err != nil {
-		return claimed, err
-	}
 	ctx = context.WithValue(ctx, operatorResolutionContextKey{}, resolution.Record(now))
 	logEntry := r.resolutionLog(ctx, claimed, resolution)
 	ctx, stopBeat := r.renewClaimWhile(ctx, logEntry, claimed)
@@ -173,6 +173,10 @@ func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderInten
 		return row, fmt.Errorf("%w (status=%s)", ErrResolutionNotUnknown, row.Status)
 	}
 	now := r.now()
+	ctx, err := r.bindIntentAction(ctx, row)
+	if err != nil {
+		return row, err
+	}
 	claimed, ok, err := r.Store.ClaimNowByID(ctx, row.ID, now, r.lease())
 	if err != nil {
 		return row, err
@@ -181,10 +185,6 @@ func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderInten
 		return row, ErrResolutionBusy
 	}
 	ctx = pinIntentAddress(ctx, claimed)
-	ctx, err = r.bindIntentAction(ctx, claimed)
-	if err != nil {
-		return claimed, err
-	}
 	ctx = context.WithValue(ctx, operatorResolutionContextKey{}, resolution.Record(now))
 	logEntry := r.resolutionLog(ctx, claimed, resolution)
 	ctx, stopBeat := r.renewClaimWhile(ctx, logEntry, claimed)

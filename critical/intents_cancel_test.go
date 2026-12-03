@@ -164,6 +164,64 @@ func TestIntentsCancel(t *testing.T) {
 		require.Equal(t, "pending", left, "a dry run cancels nothing")
 	})
 
+	t.Run("OR-J43-S18/a-cancel-releases-a-held-refund-and-leaves-collections-and-what-may-have-been-sent", func(t *testing.T) {
+		s := newSales(t)
+		w := s.a.world
+		paid := s.buy(t, "j43-s18-sale")
+		// A staff refund held while writes are readonly is canceled: never
+		// sent, it releases what it reserved and the charge is refundable again.
+		setWritePosture(t, w, "readonly", s.a.alpha.MerchantID())
+		held, err := s.a.alpha.Payments().Refund(t.Context(), "j43-s18-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Issued by mistake"})
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentPending, held.Status)
+		refund := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
+		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(refund)}, Reason: "issued by mistake"})
+		require.NoError(t, err)
+		require.Len(t, canceled.Canceled, 1)
+		released, err := s.a.alpha.Payments().Get(t.Context(), held.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentFailed, released.Status, "the canceled refund's reservation is released")
+		setWritePosture(t, w, "full", s.a.alpha.MerchantID())
+		_, err = s.a.alpha.Payments().Refund(t.Context(), "j43-s18-again", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "The refund meant"})
+		require.NoError(t, err, "the whole charge is refundable again")
+
+		// Waiting operations a cancel leaves: a refund past its send fence, a
+		// tier change past a step's, and a bill's collection.
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), s.a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		seed := func(kind string, evidence map[string]any, collects bool) billing.ProviderIntentID {
+			t.Helper()
+			raw, err := json.Marshal(evidence)
+			require.NoError(t, err)
+			var customer, invoice, amount, currency, bound any
+			if collects {
+				customer, invoice, amount, currency, bound = paid.CustomerID.UUID(), paid.InvoiceID.UUID(), int64(10_000_000), "USD", time.Now()
+			}
+			var id uuid.UUID
+			require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+				" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, result_evidence, customer_id, invoice_id, amount, currency, bound_at)"+
+				" VALUES ($1, 'stripe', $2, $3, 'pending', now() + interval '1 day', 'admin', $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+				s.a.alpha.MerchantID().UUID(), kind, "critical-"+uuid.NewString(), psps.Items[0].ID.UUID(), raw, customer, invoice, amount, currency, bound).Scan(&id))
+			return billing.ProviderIntentID(id)
+		}
+		left := []billing.ProviderIntentID{
+			seed(intents.TypeStripeRefund, map[string]any{"refund_sent_at": time.Now().UTC().Format(time.RFC3339Nano)}, false),
+			seed("stripe_tier_change", map[string]any{"update": map[string]any{"submitted_at": time.Now().UTC()}}, false),
+			seed(intents.TypeInvoiceCollection, map[string]any{}, true),
+		}
+		canceled, err = invoke[*billing.ProviderIntentCancelResult](t.Context(), s.a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: left, Reason: "set aside"})
+		require.NoError(t, err)
+		require.Empty(t, canceled.Canceled)
+		require.Len(t, canceled.Skipped, len(left))
+		for _, id := range left {
+			var status string
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+				s.a.alpha.MerchantID().UUID(), id.UUID()).Scan(&status))
+			require.Equal(t, "pending", status, id)
+		}
+	})
+
 	t.Run("OR-J43-S17/a-revive-keeps-a-persons-cancel-and-clears-an-earlier-approval", func(t *testing.T) {
 		a, _ := newNMIWorld(t)
 		page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})

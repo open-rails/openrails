@@ -58,8 +58,9 @@ const cancelBatch = 500
 
 // Cancel supersedes the merchant's intents the filter names that are not
 // executing and never reached their provider, each recording who canceled it
-// and why (canceled_*, which a revive keeps, and its reason). An intent in
-// flight, unknown or past a submission fence is left and reported. A
+// and why (canceled_*, which a revive keeps, and its reason); a refund's
+// reservation is released. An intent in flight, unknown, past a fence or a
+// collection is left and reported. A
 // destructive action whose last live effect it cancels finishes with what its
 // other effects did. A later producer of the same intent may queue it again.
 func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, error) {
@@ -140,17 +141,28 @@ func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, er
 	}
 }
 
+// cancelFences are the marks an intent type writes before its provider call:
+// one carrying any may have reached its provider.
+var cancelFences = []string{
+	"initial_submitted", "sale_submitted", "submitted_at", // collections, memberships, rebills
+	refundSentKey, confirmationSubmitted,
+	"proration", "schedule_update", // an NMI upgrade's steps
+	"update", "schedule", "phases", // a Stripe tier change's steps
+}
+
 // Cancelable reports an intent an operator may cancel: waiting, never past a
-// submission fence, never a collection.
+// fence, never a collection (a renewal's, or one an invoice or checkout
+// session is bound to: its bill would be left processing).
 func Cancelable(in gen.BillingProviderIntent) bool {
-	if in.Status != StatusPending && in.Status != StatusFailedRetryable || in.IntentType == subscriptions.TypeSubscriptionCollection {
+	if in.Status != StatusPending && in.Status != StatusFailedRetryable || in.IntentType == subscriptions.TypeSubscriptionCollection ||
+		in.InvoiceID != nil || in.CheckoutSessionID != nil {
 		return false
 	}
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) > 0 && json.Unmarshal(in.ResultEvidence, &evidence) != nil {
 		return false
 	}
-	for _, fence := range []string{"initial_submitted", "sale_submitted", "submitted_at"} {
+	for _, fence := range cancelFences {
 		if _, ok := evidence[fence]; ok {
 			return false
 		}
@@ -164,15 +176,20 @@ func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, 
 	var canceled []gen.BillingProviderIntent
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		rows, err := q.CancelProviderIntents(ctx, gen.CancelProviderIntentsParams{Reason: note, CanceledBy: string(by), CancelReason: reason, MerchantID: mid, Ids: ids})
+		rows, err := q.CancelProviderIntents(ctx, gen.CancelProviderIntentsParams{Reason: note, CanceledBy: string(by), CancelReason: reason, MerchantID: mid, Ids: ids, Fences: cancelFences})
 		if err != nil {
 			return fmt.Errorf("intents: cancel: %w", err)
 		}
 		actions := map[uuid.UUID]bool{}
+		superseded := make([]uuid.UUID, 0, len(rows))
 		for _, row := range rows {
+			superseded = append(superseded, row.ID)
 			if row.DestructiveActionID != nil {
 				actions[*row.DestructiveActionID] = true
 			}
+		}
+		if _, err := q.ReleaseCanceledRefundReservations(ctx, gen.ReleaseCanceledRefundReservationsParams{MerchantID: mid, Ids: superseded}); err != nil {
+			return fmt.Errorf("intents: release canceled refunds: %w", err)
 		}
 		for action := range actions {
 			if err := finishCanceledAction(ctx, tx, mid, action); err != nil {

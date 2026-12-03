@@ -403,6 +403,34 @@ func TestSingleOwnership(t *testing.T) {
 		require.Equal(t, 1, windows(t, a, addonProduct), "and delivers nothing twice")
 	})
 
+	t.Run("OR-J08-S103/a-free-line-owned-meanwhile-beside-a-paid-line-refunds-nothing", func(t *testing.T) {
+		a, p := ownershipWorld(t)
+		freeProduct, free := soleProduct(t, a, "free-perk", 0, nil, nil)
+		paidProduct, paid := soleProduct(t, a, "paid-pack", 5_000_000, nil, nil)
+		cart := newCheckout(t, a, "phone", free, paid)
+		page := startHosted(t, a, cart, "phone-pay")
+		a.clock.Advance(16 * time.Minute)
+		// Meanwhile the customer takes the free product alone, paid as created.
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(free), ExpectedTotal: ptr(int64(0))},
+			map[string]string{"Idempotency-Key": "laptop"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status, string(raw))
+		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
+		require.NoError(t, err)
+		settled, err := a.alpha.Checkouts().Get(t.Context(), cart.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionComplete, settled.Status)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *settled.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Equal(t, 1, windows(t, a, freeProduct), "the free product is not delivered twice")
+		require.Equal(t, 1, windows(t, a, paidProduct), "the paid product is delivered")
+		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "paid-pack:owned"))
+		// The owned line cost nothing: nothing is refunded or reported.
+		holds(t, func() bool { return len(stripeRefunds(t, p)) == 0 }, time.Second, 100*time.Millisecond, "the paid line's charge is kept")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, "", ""))
+	})
+
 	t.Run("OR-J08-S98/an-open-bill-blocks-nothing-and-its-late-payment-is-refunded-as-owned", func(t *testing.T) {
 		a, p := ownershipWorld(t)
 		product, price := soleProduct(t, a, "billed", 5_000_000, nil, nil)
