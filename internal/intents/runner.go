@@ -843,11 +843,14 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 // A held write must not strand a possibly submitted operation in an execute
 // state. Redispatch it through Verify, which can record positive receipts while
 // the write gate remains closed, without issuing another provider mutation; a
-// readback that proves it unsent then blocks it. Any other waits on the
-// merchant's writes that hold it.
+// readback that proves it unsent then blocks it. A collection tried before is
+// read back so; one on its first claim never reached its provider and, like
+// any other write, waits on the hold of the merchant's writes, which then
+// names it.
 func (r *Runner) holdForWritePosture(ctx context.Context, logger *slog.Logger, stats *Stats, in gen.BillingProviderIntent, now time.Time, hold holds.Hold) {
 	submitted, malformed := hasSubmissionEvidence(in)
-	if in.IntentType == "subscription_collection" || in.IntentType == TypeInvoiceCollection || submitted || malformed != nil {
+	collection := in.IntentType == "subscription_collection" || in.IntentType == TypeInvoiceCollection
+	if collection && in.Attempts > 1 || submitted || malformed != nil {
 		writeCtx, cancel := LedgerWriteContext(ctx)
 		defer cancel()
 		if err := r.Store.MarkUnknown(r.transitionContext(writeCtx), in, now, hold.Reason, nil); err != nil {

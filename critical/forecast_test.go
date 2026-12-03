@@ -495,14 +495,15 @@ func TestPendingActions(t *testing.T) {
 	t.Run("OR-J06-S96/under-readonly-nothing-executes-a-released-operation-waits-for-writes-above-readonly", func(t *testing.T) {
 		w := newPendingWorld(t)
 		setPosture(t, w.a, "readonly")
-		// Limited no longer holds them: readonly does, once they meet the gate again.
+		// Readonly holds every write; the renewals stay parked on the limited
+		// hold, which readonly writes keep in force.
 		runRegistered(t, w.fleet, "openrails.hold_recheck", 1)
 		wakeOperations(t, w.fleet)
 		settleOperations(t, w.fleet)
 		alice := w.held(t, w.a.aliceToken)[w.alice.ID]
 		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, alice.Blockers)
 		writes := providerWrites(w.p, *w.schedule.RailSubscriptionID)
-		status, out, raw := w.act(t, incidents.ControlReadonly, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "release before lifting readonly"})
+		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "release before lifting readonly"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.IncidentActionCompleted, out.Done[0].Outcome)
 		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, w.held(t, w.a.aliceToken)[w.alice.ID].Blockers, "released, readonly still holds it")
