@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -99,7 +100,7 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		CancelType:            cancelType,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
-		GatewayResponse:       s.Metadata,
+		ProviderOrderRef:      normalize.OptionalString(s.ProviderOrderRef),
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,
 	}, nil
@@ -135,7 +136,7 @@ func (r *SubscriptionRepo) Create(ctx context.Context, s *models.Subscription) e
 	if s.CollectionPolicy == "" {
 		s.CollectionPolicy = models.CollectionPolicyProvider
 	}
-	s.LifecycleRev, s.RowVersion = 0, 0
+	s.RowVersion = 0
 	s.RememberLifecycle()
 	return convergejob.Queue(ctx, r.db, tid, s.CustomerID)
 }
@@ -222,7 +223,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		CancelType:            cancelType,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
-		GatewayResponse:       s.Metadata,
 		Quantity:              models.IntPtrTo32(s.Quantity),
 		UpdatedAt:             s.UpdatedAt,
 		ExpectedVersion:       s.RowVersion,
@@ -231,13 +231,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	by.ProviderEnd, by.CancelReason = providerEnded, s.CancelReason()
 	if s.LifecycleChanged() {
 		// Status, paid period and cancellation change only in a named
-		// lifecycle decision, against the revision it was decided on.
+		// lifecycle decision, against the row version it was decided on.
 		if s.LifecycleDecision() == "" {
 			return fmt.Errorf("%w: subscription %s (caller %s)", ErrLifecycleUndecided, s.ID, callerName(2))
 		}
-		dp := decidedParams(p, s.LifecycleRev)
 		rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.UpdateSubscriptionDecided(ctx, dp)
+			return q.UpdateSubscriptionAt(ctx, p)
 		})
 		if err != nil {
 			return fmt.Errorf("save %s decision on subscription %s (caller %s): %w", s.LifecycleDecision(), s.ID, callerName(2), err)
@@ -267,7 +266,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 			return err
 		}
 		stopped := s.StoppedBilling()
-		s.LifecycleRev++
 		s.RowVersion++
 		s.RememberLifecycle()
 		if err := convergejob.Queue(ctx, r.db, scopeMerchantID, s.CustomerID); err != nil || !stopped {
@@ -296,33 +294,24 @@ func (r *SubscriptionRepo) LockTierChangeTx(ctx context.Context, txDB *db.DB, id
 	return NewSubscriptionRepo(txDB).GetByIDForUpdate(ctx, id)
 }
 
-// SaveSolanaTierChangeTx records the confirmation result in the caller's transaction.
+// SaveSolanaTierChangeTx records a confirmed Solana plan change on the
+// subscription it replaced, in the caller's transaction.
 func (r *SubscriptionRepo) SaveSolanaTierChangeTx(ctx context.Context, txDB *db.DB, id uuid.UUID, receipt *models.SolanaTierChangeReceipt) error {
-	repo := NewSubscriptionRepo(txDB)
-	// Re-read after cancellation so its lifecycle fields and revision are retained.
-	sub, err := repo.GetByIDForUpdate(ctx, id)
-	if err != nil {
-		return err
-	}
-	metadata := make(map[string]json.RawMessage)
-	if len(sub.Metadata) != 0 {
-		if err := json.Unmarshal(sub.Metadata, &metadata); err != nil {
-			return err
-		}
-	}
-	if metadata == nil {
-		metadata = make(map[string]json.RawMessage)
-	}
 	encoded, err := json.Marshal(receipt)
 	if err != nil {
 		return err
 	}
-	metadata["solana_tier_change_receipt"] = encoded
-	sub.Metadata, err = json.Marshal(metadata)
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	return repo.UpdateAt(ctx, sub, sub.UpdatedAt)
+	rows, err := subscriptionlog.Write(ctx, txDB.Gen(ctx), mid.UUID(), []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.SetSubscriptionTierChangeReceipt(ctx, gen.SetSubscriptionTierChangeReceiptParams{MerchantID: mid.UUID(), ID: id, Receipt: encoded})
+	})
+	if err == nil && len(rows) == 0 {
+		err = fmt.Errorf("%w: subscription %s", ErrSubscriptionMoved, id)
+	}
+	return err
 }
 
 var (
@@ -626,11 +615,11 @@ func (r *SubscriptionRepo) getByPSPSubscriptionID(ctx context.Context, rail, rai
 	return r.oneWithDetails(ctx, row, false)
 }
 
-// GetByGatewayOrder reads the subscription whose gateway response names the
-// order reference.
-func (r *SubscriptionRepo) GetByGatewayOrder(ctx context.Context, rail, orderID string) (*models.Subscription, error) {
-	if strings.TrimSpace(orderID) == "" {
-		return nil, errors.New("gateway order reference is required")
+// GetByProviderOrderRef reads the subscription whose enrollment sale carried
+// the NMI order reference.
+func (r *SubscriptionRepo) GetByProviderOrderRef(ctx context.Context, orderRef string) (*models.Subscription, error) {
+	if strings.TrimSpace(orderRef) == "" {
+		return nil, errors.New("provider order reference is required")
 	}
 	merchantID, err := merchant.Require(ctx)
 	if err != nil {
@@ -640,12 +629,8 @@ func (r *SubscriptionRepo) GetByGatewayOrder(ctx context.Context, rail, orderID 
 	if err != nil {
 		return nil, err
 	}
-	row, err := r.db.Gen(ctx).GetSubscriptionByGatewayOrder(ctx, gen.GetSubscriptionByGatewayOrderParams{
-		MerchantID: merchantID.UUID(),
-		PspID:      pspID,
-		Rail:       strings.TrimSpace(rail),
-		OrderID:    strings.TrimSpace(orderID),
-	})
+	row, err := r.db.Gen(ctx).GetSubscriptionByProviderOrderRef(ctx, gen.GetSubscriptionByProviderOrderRefParams{
+		MerchantID: merchantID.UUID(), PspID: pspID, ProviderOrderRef: strings.TrimSpace(orderRef)})
 	if err != nil {
 		return nil, err
 	}
@@ -971,15 +956,4 @@ func (r *SubscriptionRepo) ListDueResumedSubscriptions(ctx context.Context, now 
 		out = append(out, *s)
 	}
 	return out, nil
-}
-
-func decidedParams(p gen.UpdateSubscriptionAtParams, rev int64) gen.UpdateSubscriptionDecidedParams {
-	return gen.UpdateSubscriptionDecidedParams{
-		ID: p.ID, PriceID: p.PriceID, ProductID: p.ProductID, AccessDurationHoursSnapshot: p.AccessDurationHoursSnapshot, ProviderAccessDefaultSnapshot: p.ProviderAccessDefaultSnapshot, Status: p.Status,
-		StartedAt: p.StartedAt, EndedAt: p.EndedAt, CurrentPeriodStartsAt: p.CurrentPeriodStartsAt, CurrentPeriodEndsAt: p.CurrentPeriodEndsAt,
-		Rail: p.Rail, RailSubscriptionID: p.RailSubscriptionID, PaymentMethodID: p.PaymentMethodID,
-		CancelType: p.CancelType, CanceledAt: p.CanceledAt,
-		DeletionScheduledAt: p.DeletionScheduledAt, GatewayResponse: p.GatewayResponse, Quantity: p.Quantity,
-		UpdatedAt: p.UpdatedAt, MerchantID: p.MerchantID, ExpectedRev: rev, ExpectedVersion: p.ExpectedVersion,
-	}
 }

@@ -1,5 +1,5 @@
 // Package subscriptionlog writes what a subscription write changed, in the
-// writer's transaction: its change log (status, price, card and retry
+// writer's transaction: its change log (status, price and card
 // changes), the pending import end a decided cancel supersedes, its
 // verification, the stored-card check it needs, the park it closes, its MRR
 // facts and cancel decisions (mrrhistory), its revenue schedules' end (books)
@@ -172,8 +172,8 @@ func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	return nil
 }
 
-// billingChanges records a change of the subscription's price, of its own
-// card and of its retry schedule.
+// billingChanges records a change of the subscription's price and of its own
+// card.
 func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	if old == nil {
 		return nil
@@ -337,20 +337,6 @@ func RenewalMissed(ctx context.Context, q *gen.Queries, merchantID, subscription
 		return false, fmt.Errorf("record renewal missed of %s: %w", subscriptionID, err)
 	}
 	return n == 1, nil
-}
-
-// CardVersion records a change to a card as a change of every live
-// subscription renewing on it, attributed to by (else to source).
-func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID uuid.UUID, kind, source string, by Attribution) error {
-	origin, executor := by.Origin, by.Executor
-	if origin == "" {
-		origin = source
-	}
-	if executor == "" {
-		executor = source
-	}
-	return q.RecordCardVersionChanges(ctx, gen.RecordCardVersionChangesParams{MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID,
-		Kind: kind, Origin: text(origin), Actor: text(by.Actor), Executor: text(executor), OperationID: by.OperationID})
 }
 
 // DefaultCardChanged records a customer's default card moving from one card

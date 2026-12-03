@@ -9,7 +9,7 @@ INSERT INTO billing.subscriptions (
     access_duration_hours_snapshot, provider_access_default_snapshot, status, started_at,
     ended_at, current_period_starts_at, current_period_ends_at, rail,
     rail_subscription_id, payment_method_id,
-    cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
+    cancel_type, canceled_at, deletion_scheduled_at, provider_order_ref,
     created_at, updated_at, psp_id, collection_policy, card_subscription, quantity,
     unverified_reason, tier_group
 ) SELECT
@@ -21,7 +21,7 @@ INSERT INTO billing.subscriptions (
     sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
     sqlc.narg(payment_method_id),
     sqlc.narg(cancel_type), sqlc.narg(canceled_at),
-    sqlc.narg(deletion_scheduled_at), sqlc.narg(gateway_response),
+    sqlc.narg(deletion_scheduled_at), sqlc.narg(provider_order_ref)::text,
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     sqlc.arg(psp_id)::uuid,
@@ -31,9 +31,18 @@ INSERT INTO billing.subscriptions (
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = $3 FOR SHARE)
 RETURNING *;
 
+-- name: SetSubscriptionTierChangeReceipt :many
+-- The confirmed Solana plan change that replaced the subscription, written
+-- once in its confirmation's transaction.
+UPDATE billing.subscriptions SET tier_change_receipt = sqlc.arg(receipt)::jsonb, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL
+RETURNING *;
+
 -- name: UpdateSubscriptionAt :many
 -- Full-column update (nil pointers CLEAR fields like canceled_at) against the
--- row version it was read at: a stale image never reverts a change.
+-- row version it was read at: a stale image never reverts a change. A
+-- lifecycle decision (status, paid period, cancellation) is this write too,
+-- named in Go (SubscriptionRepo.UpdateAt).
 UPDATE billing.subscriptions SET
     price_id = sqlc.narg(price_id)::uuid,
     product_id = sqlc.arg(product_id)::uuid,
@@ -55,7 +64,6 @@ UPDATE billing.subscriptions SET
     deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
     -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
     provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
-    gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
     unverified_reason = CASE WHEN sqlc.arg(status)::text = 'unverified'
         THEN COALESCE(CASE WHEN subscriptions.status = 'unverified' THEN subscriptions.unverified_reason END, 'awaiting_provider') END,
@@ -63,45 +71,6 @@ UPDATE billing.subscriptions SET
     row_version = row_version + 1,
     updated_at = sqlc.arg(updated_at)
 WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND row_version = sqlc.arg(expected_version)
-  AND deleted_at IS NULL
-RETURNING *;
-
--- name: UpdateSubscriptionDecided :many
--- A lifecycle decision: the full-row write that may change status, paid period
--- and cancellation, against the revision it was decided on. Nil pointers clear
--- fields like canceled_at on reactivation.
-UPDATE billing.subscriptions SET
-    price_id = sqlc.narg(price_id)::uuid,
-    product_id = sqlc.arg(product_id)::uuid,
-    access_duration_hours_snapshot = sqlc.narg(access_duration_hours_snapshot)::int,
-    provider_access_default_snapshot = sqlc.arg(provider_access_default_snapshot)::boolean,
-    status = sqlc.arg(status),
-    started_at = sqlc.narg(started_at)::timestamptz,
-    ended_at = sqlc.narg(ended_at),
-    current_period_starts_at = sqlc.narg(current_period_starts_at),
-    current_period_ends_at = sqlc.narg(current_period_ends_at),
-    rail = sqlc.arg(rail),
-    -- An image keeps the stored spelling of the same provider id: only a
-    -- provider contact respells it (RespellSubscription).
-    rail_subscription_id = CASE WHEN billing.rail_subscription_key(sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_subscription_id)::text, '')) = subscriptions.rail_subscription_key
-        THEN subscriptions.rail_subscription_id ELSE NULLIF(sqlc.arg(rail_subscription_id)::text, '') END,
-    payment_method_id = sqlc.narg(payment_method_id),
-    cancel_type = sqlc.narg(cancel_type),
-    canceled_at = sqlc.narg(canceled_at),
-    deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
-    -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
-    provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
-    gateway_response = sqlc.narg(gateway_response),
-    quantity = sqlc.narg(quantity)::int,
-    unverified_reason = CASE WHEN sqlc.arg(status)::text = 'unverified'
-        THEN COALESCE(CASE WHEN subscriptions.status = 'unverified' THEN subscriptions.unverified_reason END, 'awaiting_provider') END,
-    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = sqlc.arg(product_id)::uuid FOR SHARE),
-    row_version = row_version + 1,
-    updated_at = sqlc.arg(updated_at),
-    lifecycle_rev = lifecycle_rev + 1
-WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND lifecycle_rev = sqlc.arg(expected_rev)
   AND row_version = sqlc.arg(expected_version)
   AND deleted_at IS NULL
 RETURNING *;
@@ -186,12 +155,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
   AND rail_subscription_id <> sqlc.arg(rail_subscription_id)::text
 RETURNING *;
 
--- name: GetSubscriptionByGatewayOrder :one
+-- name: GetSubscriptionByProviderOrderRef :one
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = sqlc.arg(psp_id)::uuid
-  AND sub.rail = sqlc.arg(rail)::text
-  AND sub.gateway_response ->> 'order_id' = sqlc.arg(order_id)::text
-  AND sub.deleted_at IS NULL
+  AND sub.provider_order_ref = sqlc.arg(provider_order_ref)::text AND sub.deleted_at IS NULL
 LIMIT 1;
 
 -- name: ListActiveSubscriptionsByCustomer :many

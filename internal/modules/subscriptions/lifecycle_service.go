@@ -516,11 +516,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms.PaymentMethodID); err != nil {
 				return nil, nil, err
 			}
-			metadata, err := json.Marshal(params.PaymentMetadata)
-			if err != nil {
-				return nil, nil, fmt.Errorf("accepted membership metadata: %w", err)
-			}
-			subscription.Metadata = metadata
+			subscription.ProviderOrderRef = params.ProviderOrderRef
 			// A card not stored waits for one; at the period's end the due pass
 			// opens the renewal invoice waiting for it, with the window's end.
 			if terms.AwaitingMethod {
@@ -1487,7 +1483,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		revokeSources = []models.AccessSourceType{models.AccessSourceSubscription, models.AccessSourceGrace}
 	}
 
-	previousRevision := subscription.LifecycleRev
+	previous := subscription.Lifecycle()
 	if err := s.ApplyLocalCancellation(ctx, txDB, subscription, LocalCancellation{
 		EndedAt:       endAt,
 		CancelType:    params.CancelType,
@@ -1516,7 +1512,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 			}
 		}
 	}
-	if subscription.LifecycleRev == previousRevision {
+	if subscription.Lifecycle() == previous {
 		return result, nil // the locked lifecycle already reflects this cancellation
 	}
 	s.Log.DebugContext(ctx, "Updated subscription record during cancellation", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "ended_at", subscription.EndedAt, "period_end", subscription.CurrentPeriodEndsAt)
@@ -1536,10 +1532,11 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 			reason = PremiumEndReasonUnknown
 		}
 	}
-	// The committed revision identifies this cancellation, including retries
-	// after rollback and a later revoke of a period-end cancellation.
+	// The row version the decision wrote identifies this cancellation,
+	// including retries after rollback and a later revoke of a period-end
+	// cancellation.
 	notification := &models.NotificationEvent{
-		ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("canceled:%d", subscription.LifecycleRev)),
+		ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("canceled:%d", subscription.RowVersion)),
 		CustomerID: subscription.CustomerID,
 		EventType:  models.NotificationPremiumEnded,
 		Data:       billing.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
@@ -1867,7 +1864,7 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 		}
 
 		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("expired:%d", subscription.LifecycleRev)),
+			ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("expired:%d", subscription.RowVersion)),
 			CustomerID: subscription.CustomerID,
 			EventType:  models.NotificationPremiumEnded,
 			Data:       billing.NotificationData{Reason: string(PremiumEndReasonExpired), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},

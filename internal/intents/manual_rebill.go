@@ -204,7 +204,7 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if paid {
 			return errRebillSuperseded
 		}
-		terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, h.now(), nil)
+		terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, h.now())
 		if err != nil {
 			return err
 		}

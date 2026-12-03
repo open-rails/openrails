@@ -386,6 +386,6 @@ func (s *SubscriptionService) GetByPSPSubscriptionID(ctx context.Context, rail, 
 	return s.subscriptionRepo.GetByPSPSubscriptionID(ctx, rail, railSubscriptionID)
 }
 
-func (s *SubscriptionService) GetByGatewayOrder(ctx context.Context, rail, invoiceID string) (*models.Subscription, error) {
-	return s.subscriptionRepo.GetByGatewayOrder(ctx, rail, invoiceID)
+func (s *SubscriptionService) GetByProviderOrderRef(ctx context.Context, orderRef string) (*models.Subscription, error) {
+	return s.subscriptionRepo.GetByProviderOrderRef(ctx, orderRef)
 }

@@ -41,12 +41,13 @@ func lastCharge(t *testing.T, p *providerLedger, count int) int64 {
 }
 
 func TestRenewalAgreements(t *testing.T) {
-	t.Run("OR-J14-S06/each-paid-agreement-renews-once-and-two-refuse", func(t *testing.T) {
+	t.Run("OR-J14-S06/each-paid-period-renews-once-from-its-subscription", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-		// A second paid agreement at the same boundary: the invoice's sale, twice,
-		// a second collection of the same purchase.
+		// A second paid sale at the same boundary, a second collection of the
+		// same purchase: the renewal bills the subscription's price version for
+		// its seats, whatever its operations.
 		tag, err := a.pool.Exec(t.Context(), "INSERT INTO "+intents+` (merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status,
 			attempts, next_attempt_at, origin, origin_reason, actor, result_evidence, executed_at, psp_id, custodian_id, subject, credential,
 			customer_id, invoice_id, checkout_session_id, amount, currency, bound_at)
@@ -56,34 +57,16 @@ func TestRenewalAgreements(t *testing.T) {
 			FROM `+intents+" WHERE merchant_id = $1 AND intent_type = 'nmi_sale' AND status = 'succeeded'", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
-		a.clock.Advance(due.Sub(a.clock.Now()))
 		fleet := startFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		refused := func() []billing.Finding {
-			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.due_pass.refused"})
-			require.NoError(t, err)
-			return findings.Items
-		}
-		require.Len(t, refused(), 1, "an ambiguous agreement authorizes no charge")
-		require.Equal(t, sub.ID.UUID().String(), refused()[0].SubjectKey)
-		require.Contains(t, refused()[0].Evidence["error"], "engine paid agreement is missing or ambiguous")
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current := renewedAt(t, a, fleet, sub.ID, due, due)
+		require.EqualValues(t, 1000, lastCharge(t, p, 2), "one charge for the period")
+		refused, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.due_pass.refused"})
 		require.NoError(t, err)
-		require.Equal(t, due, *current.CurrentPeriodEndsAt)
-		require.Len(t, p.effects(t), 1)
-
-		// The invoice's sale alone renews the first period.
-		_, err = a.pool.Exec(t.Context(), "DELETE FROM "+intents+" WHERE merchant_id = $1 AND idempotency_key = 'critical:second-agreement'", a.alpha.MerchantID().UUID())
-		require.NoError(t, err)
-		// The next pass takes it again; the period still starts at the boundary.
-		current = renewedAt(t, a, fleet, sub.ID, due.Add(2*time.Minute), due)
-		require.EqualValues(t, 1000, lastCharge(t, p, 2))
-		require.Empty(t, refused(), "the refusal closes once the renewal is admitted")
-		// That renewal's collection is the next period's agreement.
+		require.Empty(t, refused.Items, "a paid period renews")
 		renewedAt(t, a, fleet, sub.ID, *current.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 		require.EqualValues(t, 1000, lastCharge(t, p, 3))
 
-		// An upgrade's initial membership is its subscription's agreement.
+		// An upgrade's subscription renews at its own price.
 		price := upgradePrice(t, a, sub)
 		a.clock.Advance(12 * time.Hour)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "agreement-upgrade"})

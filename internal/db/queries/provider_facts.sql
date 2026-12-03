@@ -14,7 +14,6 @@ UPDATE billing.subscriptions s SET provider_read_at = sqlc.arg(read_at)::timesta
     ended_at = CASE WHEN s.status = 'canceled' THEN COALESCE(s.ended_at,
         GREATEST(COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.created_at, c.first_at)), s.canceled_at, s.current_period_ends_at, c.last_at))
         ELSE s.ended_at END,
-    lifecycle_rev = s.lifecycle_rev + CASE WHEN s.status = 'canceled' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
     row_version = s.row_version + CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
     updated_at = CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL
         THEN GREATEST(s.updated_at, sqlc.arg(read_at)::timestamptz) ELSE s.updated_at END
@@ -41,7 +40,7 @@ RETURNING waiting.state::text AS prior_state, r.import_id;
 -- The start its provider's record states, where none is recorded or the
 -- evidence put it later: never after a paid bill of it.
 UPDATE billing.subscriptions s
-SET started_at = sqlc.arg(started_at)::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz
+SET started_at = sqlc.arg(started_at)::timestamptz, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.deleted_at IS NULL
   AND (s.started_at IS NULL OR s.started_at > sqlc.arg(started_at)::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
@@ -55,7 +54,7 @@ UPDATE billing.subscriptions
 SET current_period_starts_at = CASE WHEN status = 'canceled' THEN current_period_starts_at ELSE sqlc.narg(period_starts_at)::timestamptz END,
     current_period_ends_at = CASE WHEN status = 'canceled' THEN current_period_ends_at ELSE sqlc.arg(period_ends_at)::timestamptz END,
     ended_at = CASE WHEN status = 'canceled' THEN sqlc.arg(ends_at)::timestamptz ELSE ended_at END,
-    lifecycle_rev = lifecycle_rev + 1, row_version = row_version + 1, updated_at = now()
+    row_version = row_version + 1, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL
   AND status IN ('active', 'past_due', 'awaiting_method', 'unverified', 'canceled')
 RETURNING *;
@@ -65,7 +64,7 @@ RETURNING *;
 -- gave: it ends there, never before its cancel decision.
 UPDATE billing.subscriptions s
 SET ended_at = GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz)),
-    lifecycle_rev = s.lifecycle_rev + 1, row_version = s.row_version + 1,
+    row_version = s.row_version + 1,
     updated_at = GREATEST(s.updated_at, sqlc.arg(now)::timestamptz)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
   AND s.status = 'canceled' AND s.deleted_at IS NULL

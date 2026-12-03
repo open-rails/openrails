@@ -202,7 +202,7 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			if payload.FailureCount != failures {
 				return errors.New("engine admission changed the accepted failure count")
 			}
-			terms, err := PrepareEngineRenewalTerms(ctx, d, sub, payload.AcceptedAt)
+			terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, payload.AcceptedAt)
 			if err != nil {
 				return err
 			}
