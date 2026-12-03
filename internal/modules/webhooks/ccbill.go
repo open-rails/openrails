@@ -121,16 +121,6 @@ func parseCCBillAmountCents(currency, rawAmount, parseFieldName, invalidFieldNam
 	return amountCents, nil
 }
 
-func ccbillInitialChargeAmount(price *models.Price) moneyutil.Micros {
-	if price == nil {
-		return 0
-	}
-	if initialAmount, _, ok := price.GetTrial(); ok {
-		return moneyutil.Micros(initialAmount)
-	}
-	return moneyutil.Micros(price.Amount)
-}
-
 // requireCCBillCurrency is the CCBill currency ingestion boundary: its result
 // is written to a payments row, so it returns the canonical upper-case code.
 // CCBill sends the ISO-4217 numeric code; an alpha code is upper-cased.
@@ -725,12 +715,11 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		}
 
 		// Validate the billed amount matches the new price.
-		expectedAmountMicros := ccbillInitialChargeAmount(newPrice)
-		billedAmountCents, err := parseCCBillAmountCents(currencyValue, billedAmountStr, "billedInitialPrice", "billedAmount", expectedAmountMicros == 0)
+		billedAmountCents, err := parseCCBillAmountCents(currencyValue, billedAmountStr, "billedInitialPrice", "billedAmount", newPrice.Amount == 0)
 		if err != nil {
 			return err
 		}
-		expectedAmountCents, err := moneyutil.NativeToRailMinorExact(newPrice.Currency, int64(expectedAmountMicros))
+		expectedAmountCents, err := moneyutil.NativeToRailMinorExact(newPrice.Currency, newPrice.Amount)
 		if err != nil {
 			return err
 		}

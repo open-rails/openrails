@@ -769,8 +769,6 @@ CREATE TABLE billing.prices (
     updated_at timestamptz NOT NULL DEFAULT now(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     access_duration_hours integer CHECK (access_duration_hours > 0),
-    trial_unit_amount bigint CHECK (trial_unit_amount >= 0),
-    trial_duration_hours integer CHECK (trial_duration_hours > 0),
     key text NOT NULL CHECK (btrim(key) <> ''),
     revision bigint NOT NULL CHECK (revision >= 0),
     customer_amount jsonb,
@@ -798,20 +796,18 @@ CREATE TABLE billing.prices (
         OR (kind = 'metered' AND amount IS NULL AND meter_key IS NOT NULL AND metered_terms IS NOT NULL
             AND jsonb_typeof(metered_terms) = 'object'
             AND access_duration_hours IS NULL AND billing_interval_hours IS NULL AND billing_interval_months IS NULL
-            AND trial_unit_amount IS NULL AND trial_duration_hours IS NULL AND customer_amount IS NULL AND quantity IS NULL
+            AND customer_amount IS NULL AND quantity IS NULL
             AND NOT provider_owned AND NOT provider_access_default AND sell_via IS NULL)
     ),
     CONSTRAINT prices_customer_amount_terms_check CHECK (customer_amount IS NULL OR (
         jsonb_typeof(customer_amount) = 'object' AND amount = 0
-        AND billing_interval_hours IS NULL AND access_duration_hours IS NULL AND trial_unit_amount IS NULL AND trial_duration_hours IS NULL
+        AND billing_interval_hours IS NULL AND access_duration_hours IS NULL
         AND customer_amount ? 'min_amount' AND customer_amount ? 'max_amount'
         AND COALESCE((customer_amount ->> 'min_amount')::bigint > 0, false)
         AND COALESCE((customer_amount ->> 'max_amount')::bigint >= (customer_amount ->> 'min_amount')::bigint, false)
     )),
     CONSTRAINT prices_deleted_archived_check CHECK (deleted_at IS NULL OR archived),
     CONSTRAINT prices_provider_access_default_check CHECK (NOT provider_access_default OR (provider_owned AND access_duration_hours IS NULL)),
-    CONSTRAINT prices_trial_both_or_neither_check CHECK ((trial_unit_amount IS NULL) = (trial_duration_hours IS NULL)),
-    CONSTRAINT prices_trial_needs_billing_interval_check CHECK (trial_unit_amount IS NULL OR billing_interval_hours IS NOT NULL),
     CONSTRAINT prices_quantity_terms_check CHECK (quantity IS NULL OR (
         jsonb_typeof(quantity) = 'object' AND billing_interval_hours IS NOT NULL AND customer_amount IS NULL
         AND quantity ? 'min' AND quantity ? 'max'
@@ -833,7 +829,6 @@ CREATE TABLE billing.prices (
 );
 COMMENT ON TABLE billing.prices IS 'The prices a product sells at, fixed or metered, one immutable row per version; a retired price is archived or soft-deleted, never removed. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.prices.access_duration_hours IS 'Access each purchase grants; NULL: no expiry, whatever the billing cadence.';
-COMMENT ON COLUMN billing.prices.trial_unit_amount IS 'The trial price; 0 is a free trial.';
 COMMENT ON COLUMN billing.prices.key IS 'Product-local handle of the price''s version chain; one live version per key.';
 COMMENT ON COLUMN billing.prices.edits IS 'Changes made to this version in place: archived, sell_via, deleted_at or its PSP links. Its key''s revision is its versions plus their edits.';
 COMMENT ON COLUMN billing.prices.customer_amount IS 'Inclusive bounds of a customer-chosen amount; NULL: a fixed amount.';
@@ -850,7 +845,7 @@ COMMENT ON COLUMN billing.prices.currency IS 'Fixed billing currency. A metered 
 COMMENT ON COLUMN billing.prices.metered_terms IS 'Metered pricing, allowance and filter, as accepted in this price version.';
 
 CREATE UNIQUE INDEX prices_product_amount_window_key ON billing.prices
-    (merchant_id, product_id, key, amount, currency, access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, billing_interval_months, provider_access_default, quantity) NULLS NOT DISTINCT
+    (merchant_id, product_id, key, amount, currency, access_duration_hours, billing_interval_hours, customer_amount, billing_interval_months, provider_access_default, quantity) NULLS NOT DISTINCT
     WHERE kind = 'fixed';
 CREATE UNIQUE INDEX prices_active_meter_idx ON billing.prices (merchant_id, meter_key)
     WHERE kind = 'metered' AND NOT archived;

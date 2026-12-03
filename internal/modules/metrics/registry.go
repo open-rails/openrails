@@ -1353,7 +1353,7 @@ var declared = []Measure{
 		Dims:        []string{"currency", "rail", "psp", "network", "outcome"}},
 	// --- subscriptions ------------------------------------------------------------
 	{Name: "mrr", Class: ClassSnapshot, Family: FamMRR, Money: true, Unit: UnitMoney, Direction: UpIsGood, Change: "net_new_mrr",
-		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (trials count none, a cancel at period end until its end), from the MRR movements; by product_id, each product's",
+		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (a cancel at period end until its end), from the MRR movements; by product_id, each product's",
 		Formula:     "SUM(MRR movements before t); by product, SUM(its movement lines before t)",
 		Expr:        `m.delta`, ByLine: `l.delta`,
 		Dims: []string{"currency", "product_id", "product_group"}},
@@ -1737,10 +1737,10 @@ var declared = []Measure{
 		Dims:        []string{"entitlement", "product_id"}},
 }
 
-// Deferred names the measures later phases build (MRR movements, retention,
-// trials); naming one is refused as planned.
+// Deferred names the measures later phases build; naming one is refused as
+// planned.
 var Deferred = []string{
-	"trials", "trial_conversion_rate", "revenue_nrr",
+	"revenue_nrr",
 }
 
 // Caveats are documented limitations surfaced verbatim in /schema.

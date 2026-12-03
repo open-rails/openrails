@@ -56,8 +56,6 @@ type providerPriceTerms struct {
 	currency              string
 	billingIntervalHours  *int
 	billingIntervalMonths *int
-	trialUnitAmount       *int64
-	trialDurationHours    *int
 }
 
 // checkProviderPriceRail refuses a declaration its PSP's rail does not take:
@@ -68,9 +66,6 @@ func checkProviderPriceRail(pspKey, rail string, decl catalogwire.ApplyProviderP
 	case models.RailNMI:
 		if decl.PlanID == "" || len(refs) != 1 {
 			return apperr.Invalidf("PSP %q is on NMI: a provider price names its plan_id", pspKey)
-		}
-		if decl.TrialUnitAmount != nil {
-			return apperr.Invalidf("an NMI plan states no trial: declare its amount and billing_interval only")
 		}
 		if decl.UnitAmount != nil {
 			if err := moneyutil.RequireFiatCurrency(string(decl.Currency)); err != nil {
@@ -180,14 +175,12 @@ func currentTerms(current *models.Price, account merchants.PSPScope, decl catalo
 	if !ok || link[models.RailKeyPSPID] != account.ID.String() || !sameProviderRefs(link, decl.References()) {
 		return providerPriceTerms{}, nil, false
 	}
-	return providerPriceTerms{unitAmount: current.Amount, currency: current.Currency, billingIntervalHours: current.ProviderBillingInterval(), billingIntervalMonths: current.ProviderBillingMonths(),
-		trialUnitAmount: current.TrialUnitAmount, trialDurationHours: current.TrialDurationHours}, maps.Clone(link), true
+	return providerPriceTerms{unitAmount: current.Amount, currency: current.Currency, billingIntervalHours: current.ProviderBillingInterval(), billingIntervalMonths: current.ProviderBillingMonths()}, maps.Clone(link), true
 }
 
 // declaredTerms are the terms a declaration states.
 func declaredTerms(decl catalogwire.ApplyProviderPrice) providerPriceTerms {
-	return providerPriceTerms{currency: moneyutil.NormalizeCurrency(string(decl.Currency)), unitAmount: *decl.UnitAmount, billingIntervalHours: decl.BillingIntervalHours,
-		trialUnitAmount: decl.TrialUnitAmount, trialDurationHours: decl.TrialDurationHours}
+	return providerPriceTerms{currency: moneyutil.NormalizeCurrency(string(decl.Currency)), unitAmount: *decl.UnitAmount, billingIntervalHours: decl.BillingIntervalHours}
 }
 
 // termsDiffer says how an NMI plan's terms differ from declared ones; "" when
@@ -264,12 +257,12 @@ func (s *Service) providerCatalogs() *providercatalog.Catalogs {
 func providerPriceRequest(product *models.Product, key string, decl catalogwire.ApplyProviderPrice, terms providerPriceTerms, archived bool) billing.CreatePriceParams {
 	req := billing.CreatePriceParams{ProductID: billing.ProductID(product.ID), Key: key, Currency: catalogwire.Currency(terms.currency),
 		Archived: archived, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: terms.unitAmount,
-			BillingIntervalHours: terms.billingIntervalHours, TrialUnitAmount: terms.trialUnitAmount, TrialDurationHours: terms.trialDurationHours}}
+			BillingIntervalHours: terms.billingIntervalHours}}
 	if decl.AccessDurationHours.Set && !decl.AccessDurationHours.Null {
 		req.AccessDurationHours = new(decl.AccessDurationHours.Value)
 	}
 	if decl.OneOff {
-		req.BillingIntervalHours, req.TrialUnitAmount, req.TrialDurationHours = nil, nil, nil
+		req.BillingIntervalHours = nil
 	}
 	return req
 }
@@ -514,7 +507,7 @@ func (s *Service) CreateProviderPrice(ctx context.Context, params billing.Create
 func (s *Service) createProviderPrice(ctx context.Context, params billing.CreateProviderPriceParams) (*billing.Price, error) {
 	decl := catalogwire.ApplyProviderPrice{PSP: params.PSP, PlanID: params.PlanID, PriceID: params.PriceID, FlexID: params.FlexID, RecurringBillingOptionID: params.RecurringBillingOptionID,
 		Currency: params.Currency, UnitAmount: params.UnitAmount, BillingIntervalHours: params.BillingIntervalHours, AccessDurationHours: params.AccessDurationHours,
-		TrialUnitAmount: params.TrialUnitAmount, TrialDurationHours: params.TrialDurationHours, OneOff: params.OneOff, Archived: catalogwire.Value(params.Archived)}
+		OneOff: params.OneOff, Archived: catalogwire.Value(params.Archived)}
 	if err := decl.Validate(); err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}

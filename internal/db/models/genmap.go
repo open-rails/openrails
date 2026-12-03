@@ -154,8 +154,6 @@ func PriceFromGen(p gen.BillingPrice) (*Price, error) {
 		Currency:             DerefStr(p.Currency),
 		AccessDurationHours:  DerefIntPtr(p.AccessDurationHours),
 		BillingIntervalHours: DerefIntPtr(p.BillingIntervalHours),
-		TrialUnitAmount:      p.TrialUnitAmount,
-		TrialDurationHours:   DerefIntPtr(p.TrialDurationHours),
 		Key:                  p.Key,
 		ProviderOwned:        p.ProviderOwned,
 		ProviderPSPID:        p.ProviderPspID, BillingIntervalMonths: DerefIntPtr(p.BillingIntervalMonths), ProviderAccessDefault: p.ProviderAccessDefault,

@@ -517,7 +517,7 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 					return nil, req, apperr.Invalidf("archived deposit key %q is ambiguous; select a price id or include customer_amount in complete terms", key)
 				}
 			}
-			if !decl.Currency.Set || !decl.UnitAmount.Set || !decl.AccessDurationHours.Set || !decl.BillingIntervalHours.Set || !decl.TrialUnitAmount.Set || !decl.TrialDurationHours.Set {
+			if !decl.Currency.Set || !decl.UnitAmount.Set || !decl.AccessDurationHours.Set || !decl.BillingIntervalHours.Set {
 				return nil, req, apperr.Invalidf("archived price key %q is ambiguous; select a price id or complete terms", key)
 			}
 		}
@@ -531,8 +531,6 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 		req.AccessDurationHours = current.AccessDurationHours
 		req.BillingIntervalHours = current.BillingIntervalHours
 		req.BillingIntervalMonths = current.BillingIntervalMonths
-		req.TrialUnitAmount = current.TrialUnitAmount
-		req.TrialDurationHours = current.TrialDurationHours
 		req.Archived = current.Archived
 		req.SellVia = current.SellVia
 	}
@@ -597,18 +595,6 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 		if !decl.AccessDurationHours.Set && (current == nil || current.AccessDurationHours == nil || reflect.DeepEqual(current.AccessDurationHours, current.BillingIntervalHours)) {
 			hours := *req.BillingIntervalHours
 			req.AccessDurationHours = &hours
-		}
-	}
-	if decl.TrialUnitAmount.Set {
-		req.TrialUnitAmount = nil
-		if !decl.TrialUnitAmount.Null {
-			req.TrialUnitAmount = &decl.TrialUnitAmount.Value
-		}
-	}
-	if decl.TrialDurationHours.Set {
-		req.TrialDurationHours = nil
-		if !decl.TrialDurationHours.Null {
-			req.TrialDurationHours = &decl.TrialDurationHours.Value
 		}
 	}
 	if decl.Archived.Set {

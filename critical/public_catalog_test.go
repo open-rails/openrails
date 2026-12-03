@@ -739,7 +739,7 @@ products:
 		require.Equal(t, "usd", effects[0].Currency)
 		require.EqualValues(t, 2997, effects[0].Amount, "USD native units are micros; the external charge settles exact cents")
 	})
-	t.Run("OR-J05-S02/invalid-money-quantity-and-trial-cannot-create-a-price", func(t *testing.T) {
+	t.Run("OR-J05-S02/invalid-money-and-quantity-cannot-create-a-price", func(t *testing.T) {
 		t.Run("public-value-boundaries", func(t *testing.T) {
 			for _, sample := range []struct {
 				input    string
@@ -807,7 +807,6 @@ products:
 		for _, invalid := range []billing.CreatePriceParams{
 			{ProductID: product.ID, Key: "wrong-currency", Currency: "UNKNOWN", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1}},
 			{ProductID: product.ID, Key: "negative", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: -1}},
-			{ProductID: product.ID, Key: "unsupported-trial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1_000_000, TrialUnitAmount: ptr(int64(0)), TrialDurationHours: ptr(24)}},
 		} {
 			_, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", invalid)
 			require.ErrorIs(t, err, billing.ErrInvalid)

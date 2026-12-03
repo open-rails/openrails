@@ -143,7 +143,7 @@ func (m *model) objectSchema(o *object) *obj {
 	s := newObj("type", "object", "properties", props)
 	if o.t == reflect.TypeFor[catalog.ApplyPrice]() {
 		var aliases []any
-		for _, name := range []string{"access_duration", "billing_interval", "trial_duration"} {
+		for _, name := range []string{"access_duration", "billing_interval"} {
 			description := "A positive whole number of hours, days, or weeks, normalized to " + name + "_hours. Calendar units are not fixed durations."
 			if name == "billing_interval" {
 				description = "A positive fixed duration (30 days) or calendar interval (1 month, 1 year). Calendar years normalize to twelve months; month anchors use UTC and clamp only the target month."

@@ -114,7 +114,7 @@ func ValidTimebase(anchor, fromDue time.Time, hours, months int) error {
 
 // SeedSchedule freezes the future recurring agreement when an accepted initial
 // invoice is fulfilled. The caller supplies its accepted provider cadence and
-// recurring amount (which can differ from a trial's initial charge). It must
+// recurring amount (which can differ from the initial charge). It must
 // never be called to reconstruct a schedule from today's subscription period.
 func SeedSchedule(ctx context.Context, d *db.DB, invoiceID, subscriptionID uuid.UUID, firstDue time.Time, cadenceHours int, recurringAmount int64, now time.Time) error {
 	return SeedScheduleCadence(ctx, d, invoiceID, subscriptionID, firstDue, nil, cadenceHours, 0, recurringAmount, now)

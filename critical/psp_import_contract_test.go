@@ -1352,11 +1352,6 @@ func TestPSPImport(t *testing.T) {
 		silver := price("nmi-silver")
 		require.EqualValues(t, 10_000_000, silver.UnitAmount)
 		require.Equal(t, gold.ID, price("nmi-gold").ID, "confirmed terms keep the declared price")
-
-		// An NMI plan states no trial.
-		_, err = invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "gold", Key: "nmi-trial", PSP: "nmi", PlanID: "gold",
-			UnitAmount: new(int64(20_000_000)), Currency: "USD", BillingIntervalHours: new(720), TrialUnitAmount: new(int64(1_000_000)), TrialDurationHours: new(168)})
-		requireCode(t, err, billing.CodeInvalidParam)
 		require.Empty(t, iw.nmi.Unexpected())
 	})
 

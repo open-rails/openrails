@@ -254,7 +254,6 @@ const (
 	CodePriceKeyCadenceConflict  ErrorCode = "price_key_cadence_conflict"
 	CodePriceNotSellable         ErrorCode = "price_not_sellable"
 	CodeProviderPriceUnreadable  ErrorCode = "provider_price_unreadable"
-	CodeTrialUnsupportedOnRail   ErrorCode = "trial_unsupported_on_rail"
 	CodeProductTierGroupConflict ErrorCode = "product_tier_group_conflict"
 	CodeProductTierGroupInUse    ErrorCode = "product_tier_group_in_use"
 	CodeCatalogRevisionConflict  ErrorCode = "catalog_revision_conflict"
@@ -476,7 +475,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePriceKeyCadenceConflict, 409, invalid, "The product's default price key is held by a price on another cadence."},
 	{CodePriceNotSellable, 400, invalid, "None of the price's methods can sell it."},
 	{CodeProviderPriceUnreadable, 502, fault, "The provider did not answer for its prices or a price's terms; retry."},
-	{CodeTrialUnsupportedOnRail, 400, invalid, "This rail cannot run a trial first phase."},
 	{CodeProductTierGroupConflict, 409, invalid, "A customer holds live subscriptions to more than one product of the tier group."},
 	{CodeProductTierGroupInUse, 409, invalid, "The tier group cannot change while a subscription has a plan change in flight."},
 	{CodeRevisionMismatch, 409, invalid, "The object changed since the revision the edit expected; metadata.revision is the current one."},

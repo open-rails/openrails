@@ -3384,7 +3384,6 @@
           "product_not_found",
           "resource_conflict",
           "revision_mismatch",
-          "trial_unsupported_on_rail",
           "usage_meter_not_found"
         ],
         "x-openrails-error-sets": [
@@ -3541,8 +3540,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -3612,8 +3610,7 @@
           "product_not_found",
           "provider_price_unreadable",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -3680,8 +3677,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -3755,8 +3751,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -3823,8 +3818,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -3922,8 +3916,7 @@
           "price_not_sellable",
           "product_not_found",
           "resource_conflict",
-          "revision_mismatch",
-          "trial_unsupported_on_rail"
+          "revision_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -16413,26 +16406,6 @@
               }
             ]
           },
-          "trial_unit_amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "trial_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "customer_amount": {
             "oneOf": [
               {
@@ -16676,17 +16649,6 @@
               }
             ]
           },
-          "trial_duration": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A positive whole number of hours, days, or weeks, normalized to trial_duration_hours. Calendar units are not fixed durations."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "access_duration_hours": {
             "oneOf": [
               {
@@ -16700,18 +16662,6 @@
             ]
           },
           "billing_interval_hours": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 2562047
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "trial_duration_hours": {
             "oneOf": [
               {
                 "type": "integer",
@@ -16750,14 +16700,6 @@
               "required": [
                 "billing_interval",
                 "billing_interval_hours"
-              ]
-            }
-          },
-          {
-            "not": {
-              "required": [
-                "trial_duration",
-                "trial_duration_hours"
               ]
             }
           },
@@ -16938,13 +16880,6 @@
                 "type": "null"
               }
             ]
-          },
-          "trial_unit_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "trial_duration_hours": {
-            "type": "integer"
           },
           "one_off": {
             "type": "boolean"
@@ -19346,13 +19281,6 @@
               }
             ]
           },
-          "trial_unit_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "trial_duration_hours": {
-            "type": "integer"
-          },
           "one_off": {
             "type": "boolean"
           },
@@ -21513,7 +21441,6 @@
               "subscription_resumable",
               "too_many_buckets",
               "total_changed",
-              "trial_unsupported_on_rail",
               "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
@@ -22192,27 +22119,6 @@
               }
             ]
           },
-          "trial_unit_amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "trial_duration_hours": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "sell_via": {
             "type": "array",
             "items": {
@@ -22230,8 +22136,6 @@
           "access_duration_hours",
           "billing_interval_hours",
           "billing_interval_months",
-          "trial_unit_amount",
-          "trial_duration_hours",
           "sell_via"
         ]
       },
@@ -28379,7 +28283,6 @@
               "subscription_resumable",
               "too_many_buckets",
               "total_changed",
-              "trial_unsupported_on_rail",
               "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
@@ -33992,11 +33895,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The total changed. Preview it again."
-    },
-    "trial_unsupported_on_rail": {
-      "status": 400,
-      "type": "invalid_request_error",
-      "meaning": "This rail cannot run a trial first phase."
     },
     "trust_tier_pending": {
       "status": 503,

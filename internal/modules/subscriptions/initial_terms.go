@@ -20,7 +20,7 @@ type InitialMembershipTerms struct {
 	// empty and keeps the saved-card requirements.
 	Rail models.Rail `json:"rail,omitempty"`
 	// RecurringIntervalHours freezes the ongoing cadence separately from an
-	// initial trial or prorated service period. Provider schedules require it.
+	// initial prorated service period. Provider schedules require it.
 	RecurringIntervalHours  *int       `json:"recurring_interval_hours,omitempty"`
 	RecurringIntervalMonths *int       `json:"recurring_interval_months,omitempty"`
 	CalendarAnchor          *time.Time `json:"calendar_anchor,omitempty"`

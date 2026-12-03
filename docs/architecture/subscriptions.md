@@ -29,7 +29,7 @@ in the same transaction: status, paid-period, price and card changes in
 `subscription_changes` (one row per change, by `kind`), cancel decisions, verification rows, the
 stored-card check and a landed subscription's orphan records.
 
-**Enrollment.** A customer buys a recurring price through a checkout session. Once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and an engine change's membership slot (`intents.MembershipSlot`) refuses one beside any live subscription of the product, owned access, or another purchase whose payment is in progress ([ownership](checkout.md#ownership)); a provider-owned subscription (a book's, an adoption's, a CCBill sale's on an open purchase) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)); the quote refuses trial prices.
+**Enrollment.** A customer buys a recurring price through a checkout session. Once paid, `invoices.Service.fulfil` calls `CreateMembershipTx` with frozen `InitialMembershipTerms` and records a recurring `mandates` row; it is engine-owned unless the provider enrolled it (`invoices.Charge.Enrolled`). `subscriptions_customer_id_tier_group_key` and its product twin allow one live engine-owned membership per tier group, and an engine change's membership slot (`intents.MembershipSlot`) refuses one beside any live subscription of the product, owned access, or another purchase whose payment is in progress ([ownership](checkout.md#ownership)); a provider-owned subscription (a book's, an adoption's, a CCBill sale's on an open purchase) lands beside what the customer holds, as its provider bills it either way. A calendar price fixes its anchor at the first payment ([billing intervals](../client.md#catalog)).
 
 **Engine renewal.** The hourly billing pass's `openrails.dunning` scan
 (`ListDueDunningMerchants`, then `ListDueDunningSubscriptions` in each
@@ -187,7 +187,7 @@ Checks:
 ## Tests
 
 Journeys:
-- OR-J13-S01–S04: enrollment, concurrent signup, imported terms, trials.
+- OR-J13-S01–S04: enrollment, concurrent signup, imported terms, trial fields refused.
 - OR-J14-S01–S07, OR-J14-S70: boundary, concurrency, restart, frozen terms,
   process death, terms from the subscription, calendar anchor, missed renewal.
 - OR-J14-S71, S72: merchant-side NMI renewal refusals skip dunning, follow the held-renewal policy, alert the operator and wait a backoff between sends.

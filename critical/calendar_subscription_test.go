@@ -27,7 +27,6 @@ func TestCalendarSubscription(t *testing.T) {
 			{ProductID: product.ID, Key: "ambiguous", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), BillingIntervalMonths: ptr(1)}},
 			{ProductID: product.ID, Key: "zero", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(0)}},
 			{ProductID: product.ID, Key: "overflow", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1201)}},
-			{ProductID: product.ID, Key: "trial", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1), TrialUnitAmount: ptr(int64(0)), TrialDurationHours: ptr(24)}},
 			{ProductID: product.ID, Key: "solana", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1), SellVia: []catalog.SellVia{catalog.SellViaSolana}}},
 		} {
 			_, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", invalid)

@@ -97,7 +97,7 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 		}
 		fields := map[string]reflect.Type{}
 		if shape == reflect.TypeFor[ApplyFixedPrice]() || shape == reflect.TypeFor[ApplyProviderPrice]() {
-			for _, name := range []string{"amount", "access_duration", "billing_interval", "trial_duration"} {
+			for _, name := range []string{"amount", "access_duration", "billing_interval"} {
 				fields[name] = reflect.TypeFor[Field[string]]()
 			}
 		}

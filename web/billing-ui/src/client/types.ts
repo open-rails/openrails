@@ -113,8 +113,6 @@ const fixedPriceTermsSchema = z.object({
       max: z.number().int().positive(),
     })
     .nullish(),
-  trial_unit_amount: amount.nullable(),
-  trial_duration_hours: z.number().nullable(),
   sell_via: z.array(z.string()).nullish(),
 })
 

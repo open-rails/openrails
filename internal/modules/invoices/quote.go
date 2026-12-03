@@ -191,8 +191,6 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 		case line.Refusal != nil:
 		case !price.IsPurchasable() || !product.IsPurchasable():
 			line.Refusal = refusal(RefusalUnavailable, "The price is not for sale.")
-		case price.TrialUnitAmount != nil || price.TrialDurationHours != nil:
-			line.Refusal = refusal(RefusalUnavailable, "A trial price is not sold in an invoice.")
 		case price.IsRecurring() && price.Amount <= 0:
 			line.Refusal = refusal(RefusalUnavailable, "A free recurring price is not sold in an invoice.")
 		case price.IsRecurring() && InMerchantUnit(price.Currency):
@@ -265,7 +263,7 @@ func chosenAmount(price *models.Price, amount *int64) (*models.Price, *billing.L
 	switch {
 	case amount == nil:
 		return price, refusal(RefusalAmountRequired, "The customer chooses this price's amount: send one.")
-	case price.IsRecurring() || price.TrialUnitAmount != nil || price.TrialDurationHours != nil || bounds.MinAmount <= 0 || bounds.MaxAmount < bounds.MinAmount:
+	case price.IsRecurring() || bounds.MinAmount <= 0 || bounds.MaxAmount < bounds.MinAmount:
 		return price, refusal(RefusalUnavailable, "The price is not for sale.")
 	case *amount < bounds.MinAmount || *amount > bounds.MaxAmount:
 		return price, refusal(RefusalAmountInvalid, fmt.Sprintf("The amount is %d to %d.", bounds.MinAmount, bounds.MaxAmount))

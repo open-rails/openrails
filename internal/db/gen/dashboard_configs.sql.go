@@ -47,8 +47,6 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
             AND (o.id = p.id OR p.provider_owned AND o.currency = p.currency AND o.amount = p.amount
               AND o.billing_interval_hours IS NOT DISTINCT FROM p.billing_interval_hours
               AND o.billing_interval_months IS NOT DISTINCT FROM p.billing_interval_months
-              AND o.trial_unit_amount IS NOT DISTINCT FROM p.trial_unit_amount
-              AND o.trial_duration_hours IS NOT DISTINCT FROM p.trial_duration_hours
               AND o.quantity IS NOT DISTINCT FROM p.quantity)
           ORDER BY o.provider_owned, o.key, o.revision LIMIT 1) r
       WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL

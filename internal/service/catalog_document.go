@@ -136,7 +136,7 @@ func documentPrice(st *catalogObjectState) map[string]json.RawMessage {
 		out["metered"] = f["metered"]
 	} else {
 		fixed := map[string]json.RawMessage{"unit_amount": f["unit_amount"]}
-		for _, field := range []string{"billing_interval_hours", "billing_interval_months", "trial_unit_amount", "trial_duration_hours", "customer_amount", "quantity", "sell_via"} {
+		for _, field := range []string{"billing_interval_hours", "billing_interval_months", "customer_amount", "quantity", "sell_via"} {
 			if !emptyCatalogValue(f[field]) {
 				fixed[field] = f[field]
 			}
@@ -190,9 +190,6 @@ func documentProviderPrice(st *catalogObjectState) (map[string]json.RawMessage, 
 			interval = catalogJSON(hours)
 		}
 		out["currency"], out["unit_amount"], out["billing_interval_hours"] = f["currency"], f["unit_amount"], interval
-		if string(f["trial_unit_amount"]) != "null" {
-			out["trial_unit_amount"], out["trial_duration_hours"] = f["trial_unit_amount"], f["trial_duration_hours"]
-		}
 	case models.RailNMI:
 		if string(f["currency"]) != `"USD"` {
 			out["currency"] = f["currency"]

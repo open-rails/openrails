@@ -316,13 +316,12 @@ func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope
 		return ""
 	}
 	recurring := req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil
-	trial := req.TrialUnitAmount != nil || req.TrialDurationHours != nil
 	var why []string
 	if slices.Contains(req.SellVia, catalogwire.SellViaCard) {
 		card := false
 		for _, a := range accounts {
 			rail := models.Rail(a.Rail)
-			if !a.Archived && a.Declared && !a.Superseded && railreg.SellsOnLocalTerms(rail) && railreg.CanSellNew(rail, recurring, trial) && moneyutil.RequireFiatCurrency(string(req.Currency)) == nil {
+			if !a.Archived && a.Declared && !a.Superseded && railreg.SellsOnLocalTerms(rail) && railreg.CanSellNew(rail, recurring) && moneyutil.RequireFiatCurrency(string(req.Currency)) == nil {
 				card = true
 			}
 		}

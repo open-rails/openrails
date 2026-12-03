@@ -206,8 +206,6 @@ type ApplyFixedPrice struct {
 	AccessDurationHours   Field[int]            `json:"access_duration_hours,omitzero"`
 	BillingIntervalHours  Field[int]            `json:"billing_interval_hours,omitzero"`
 	BillingIntervalMonths Field[int]            `json:"billing_interval_months,omitzero"`
-	TrialUnitAmount       Field[int64]          `json:"trial_unit_amount,omitzero"`
-	TrialDurationHours    Field[int]            `json:"trial_duration_hours,omitzero"`
 	CustomerAmount        Field[CustomerAmount] `json:"customer_amount,omitzero"`
 	Quantity              Field[Quantity]       `json:"quantity,omitzero"`
 	// SellVia restricts the methods the price sells through: card (the
@@ -333,7 +331,7 @@ func (a Application) Validate() error {
 					return fmt.Errorf("price %q: %w", priceKey, err)
 				}
 			}
-			if price.UnitAmount.Set && price.UnitAmount.Value < 0 || price.TrialUnitAmount.Set && !price.TrialUnitAmount.Null && price.TrialUnitAmount.Value < 0 {
+			if price.UnitAmount.Set && price.UnitAmount.Value < 0 {
 				return fmt.Errorf("price %q: money cannot be negative", priceKey)
 			}
 			if err := syntax.ValidateSellVia(price.SellVia.Value, SellViaCard, SellViaSolana); err != nil {
@@ -349,7 +347,7 @@ func (a Application) Validate() error {
 					return fmt.Errorf("price %q: billing_interval_months must be 1 to 1200 and excludes billing_interval_hours", priceKey)
 				}
 			}
-			for _, duration := range []Field[int]{price.BillingIntervalHours, price.AccessDurationHours, price.TrialDurationHours} {
+			for _, duration := range []Field[int]{price.BillingIntervalHours, price.AccessDurationHours} {
 				if duration.Set && !duration.Null && (duration.Value <= 0 || duration.Value > syntax.MaxDurationHours) {
 					return fmt.Errorf("price %q: duration must be between 1 and %d hours or null", priceKey, syntax.MaxDurationHours)
 				}

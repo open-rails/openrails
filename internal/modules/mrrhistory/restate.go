@@ -44,11 +44,10 @@ func Restate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscripti
 	return nil
 }
 
-// span is one subscription's history to write: from its start (after any
-// trial) to its cutoff, where it adds cut (or nothing), or to its end.
+// span is one subscription's history to write: from its start to its
+// cutoff, where it adds cut (or nothing), or to its end.
 type span struct {
 	sub    *gen.BillingSubscription
-	price  *gen.BillingPrice
 	cutoff time.Time
 	cut    level
 	ends   *time.Time
@@ -157,7 +156,7 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		if err != nil {
 			return err
 		}
-		sp := &span{sub: s, price: prices[*s.PriceID], cutoff: asOf, cut: now}
+		sp := &span{sub: s, cutoff: asOf, cut: now}
 		l, hasLive := firstLive[s.ID]
 		if hasLive {
 			sp.cutoff, sp.cut = l.OccurredAt, level{currency: l.Currency, product: l.ProductID, price: l.PriceID, mrr: l.MrrBefore}
@@ -237,9 +236,6 @@ func endOf(s *gen.BillingSubscription) time.Time {
 func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*gen.BillingPrice) []historyLine {
 	s := sp.sub
 	starts := *s.StartedAt
-	if sp.price.TrialDurationHours != nil {
-		starts = starts.Add(time.Duration(*sp.price.TrialDurationHours) * time.Hour)
-	}
 	ends := sp.ends
 	adding := sp.cut.mrr > 0 && ends == nil
 	// Added MRR at its cutoff, or ended by then after it began.

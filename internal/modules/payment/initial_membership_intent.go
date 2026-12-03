@@ -626,8 +626,8 @@ func nativeEnrollmentCanonicalPrice(ctx context.Context, d *db.DB, p InitialMemb
 		return uuid.Nil, errors.New("native provider price contradicts its accepted account or plan")
 	}
 	if canonical.ProductID != original.ProductID || !reflect.DeepEqual(
-		[]any{canonical.Amount, canonical.Currency, canonical.AccessDurationHours, canonical.BillingIntervalHours, canonical.TrialUnitAmount, canonical.TrialDurationHours, canonical.CustomerAmount, canonical.Quantity},
-		[]any{original.Amount, original.Currency, original.AccessDurationHours, original.BillingIntervalHours, original.TrialUnitAmount, original.TrialDurationHours, original.CustomerAmount, original.Quantity}) {
+		[]any{canonical.Amount, canonical.Currency, canonical.AccessDurationHours, canonical.BillingIntervalHours, canonical.CustomerAmount, canonical.Quantity},
+		[]any{original.Amount, original.Currency, original.AccessDurationHours, original.BillingIntervalHours, original.CustomerAmount, original.Quantity}) {
 		return uuid.Nil, errors.New("migrated native provider price contradicts its original financial terms")
 	}
 	return canonical.ID, nil
@@ -755,8 +755,8 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 
 // recordEnrollmentMandate records the new subscription's recurring mandate.
 // It cites the card's lineage the enrollment charge used, or that charge when
-// it stored the card; without a charge (a trial or a later start) it waits for
-// its first storing transaction.
+// it stored the card; without a charge (a later start) it waits for its first
+// storing transaction.
 func recordEnrollmentMandate(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string) error {
 	lineage := p.Instrument.Mandate
 	if lineage == nil && paid {

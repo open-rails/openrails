@@ -226,7 +226,7 @@ func fieldsOf(t reflect.Type) []field {
 	// see the input aliases.
 	if t == reflect.TypeFor[catalog.ApplyPrice]() {
 		out = append(out, field{name: "amount", t: reflect.TypeFor[string](), optional: true})
-		for _, name := range []string{"access_duration", "billing_interval", "trial_duration"} {
+		for _, name := range []string{"access_duration", "billing_interval"} {
 			out = append(out, field{name: name, t: reflect.TypeFor[string](), optional: true, nullable: true})
 		}
 	}

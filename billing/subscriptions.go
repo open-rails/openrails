@@ -217,8 +217,8 @@ const (
 
 // SubscriptionMRR is a subscription's monthly recurring revenue: its price's
 // list amount normalised to a month, times its seats, in the price's
-// currency. A pending subscription, one in a trial and one that has ended add
-// zero; one canceled at period end adds its MRR until the end.
+// currency. A pending subscription and one that has ended add zero; one
+// canceled at period end adds its MRR until the end.
 type SubscriptionMRR struct {
 	Amount   int64            `json:"amount,string"`
 	Currency catalog.Currency `json:"currency"`

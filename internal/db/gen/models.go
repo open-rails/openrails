@@ -1067,9 +1067,6 @@ type BillingPrice struct {
 	MerchantID uuid.UUID
 	// Access each purchase grants; NULL: no expiry, whatever the billing cadence.
 	AccessDurationHours *int32
-	// The trial price; 0 is a free trial.
-	TrialUnitAmount    *int64
-	TrialDurationHours *int32
 	// Product-local handle of the price's version chain; one live version per key.
 	Key      string
 	Revision int64

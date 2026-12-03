@@ -39,11 +39,9 @@ const ccbillDay = 24 * time.Hour
 // ccbillOption is one CCBill billing option of a product: amount in micros
 // every days.
 type ccbillOption struct {
-	key, option  string
-	amount       int64
-	days         int
-	initial      *int64
-	initialHours *int
+	key, option string
+	amount      int64
+	days        int
 }
 
 // ccbillOptions declares a product and its CCBill billing options as
@@ -55,7 +53,7 @@ func ccbillOptions(t *testing.T, client *openrails.Client, options ...ccbillOpti
 	prices := map[string]billing.PriceID{}
 	for _, o := range options {
 		price, err := invoke[*billing.Price](t.Context(), client, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: o.key, PSP: "ccbill", RecurringBillingOptionID: o.option,
-			Currency: "USD", UnitAmount: ptr(o.amount), BillingIntervalHours: ptr(o.days * 24), TrialUnitAmount: o.initial, TrialDurationHours: o.initialHours})
+			Currency: "USD", UnitAmount: ptr(o.amount), BillingIntervalHours: ptr(o.days * 24)})
 		require.NoError(t, err)
 		prices[o.key] = price.ID
 	}
@@ -549,6 +547,43 @@ func TestCCBillRecovery(t *testing.T) {
 		// The read ends where DataLink's history does: 400 days with no row
 		// before the earliest day it answered with one.
 		requireReadBack(t, historyReads(dataLink), now, signed.Add(-400*ccbillDay))
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
+		require.Empty(t, dataLink.Unexpected())
+	})
+	t.Run("OR-J56-S11/a-ccbill-signup-whose-first-charge-differs-is-priced-by-its-recurring-terms", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		// One option bills the first charge's amount, the other the recurring.
+		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000001101", amount: 14_950_000, days: 30},
+			ccbillOption{key: "option-1995", option: "0000001102", amount: 19_950_000, days: 30})
+		now := w.clock.Now().UTC().Truncate(time.Second)
+		customer := billing.CustomerID(uuid.New())
+		// The source recorded the member's end, not its price: it left inside
+		// its first 30 days, never rebilling.
+		importCCBillBook(t, w.alpha, now, billing.DeclaredSubscription{SourceID: "0223344556600001101", Customer: customer, Product: product, Rail: "ccbill",
+			RailSubscriptionID: "0223344556600001101", End: &billing.DeclaredEnd{At: now.Add(-2 * ccbillDay)}})
+		// CCBill's signup: 19.95 for the first 30 days, then 14.95 every 30.
+		dataLink.AddSignup(ccbillmock.Signup{SubscriptionID: "0223344556600001101", Username: "member1101", Email: "member1101@critical.invalid", At: now.Add(-6 * ccbillDay),
+			Initial: "19.95", InitialDays: 30, Recurring: "14.95", RecurringDays: 30})
+
+		fleet := recoveryFleet(t, w)
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
+			require.NoError(t, err)
+			return len(jobs.Jobs) == 1
+		}, 3*time.Minute, 100*time.Millisecond, "DataLink's history is read back")
+
+		sub := ccbillSubscription(t, w, "0223344556600001101")
+		require.NotNil(t, sub.price, "its recurring terms name a price")
+		require.Equal(t, prices["option-1495"].String(), *sub.price, "the recurring 14.95 every 30 days, not the first charge's 19.95")
+		require.Zero(t, recoveryCount(t, w, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND cleared_at IS NULL AND subject_key = $2",
+			"subscription:"+sub.id.String()), "no operator is asked to pick its price")
+		// The first charge is no term of the price: DataLink's signup names
+		// no transaction, so nothing records it as a payment either.
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), w.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, payments.Items)
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 		require.Empty(t, dataLink.Unexpected())
 	})
