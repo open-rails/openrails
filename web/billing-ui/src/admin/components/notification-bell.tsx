@@ -16,15 +16,17 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "#orck/admin/components/ui/dropdown-menu"
-import type { Finding } from "#orck/client/generated/wire"
+import type { Incident } from "#orck/client/generated/wire"
 import { timeAgo } from "#orck/admin/lib/format"
 import { useMerchantConfig } from "#orck/admin/lib/capabilities"
 
-// The bell is the issues queue: the open issues that need a person, one per
-// cause, neither acknowledged nor snoozed. An issue leaves it when it is
-// resolved, by an operator or by itself, or acknowledged or snoozed. It is
-// read when the bell opens, on return to the page and on navigation, never on
-// a timer.
+// BELL_ITEMS is how many incidents the open bell lists.
+const BELL_ITEMS = 10
+
+// The bell is the open incidents that need a person, neither acknowledged nor
+// snoozed. One leaves it when it closes, by an operator or by itself, or is
+// acknowledged or snoozed. It is read when the bell opens, on return to the
+// page and on navigation, never on a timer.
 export function NotificationBell() {
   const { text: adminText } = useAdminUI()
 
@@ -35,13 +37,10 @@ export function NotificationBell() {
   const { pathname } = useLocation()
   const [open, setOpen] = React.useState(false)
   const merchantConfig = useMerchantConfig()
-  const { data: count = 0 } = useQuery({
-    ...adminQueries.unreadNotifications(),
-    enabled: merchantConfig,
-  })
-  const { data, isFetching: loading } = useQuery(
-    adminQueries.notifications(merchantConfig && open)
+  const { data: incidents = [], isPending: loading } = useQuery(
+    adminQueries.notifications(merchantConfig)
   )
+  const count = incidents.length
   const reread = React.useCallback(
     () =>
       void queryClient.invalidateQueries({
@@ -56,12 +55,12 @@ export function NotificationBell() {
     read.current = pathname
     reread()
   }, [pathname, reread])
-  const items = (data?.data ?? []).filter((f) => !f.acknowledged_at)
+  const items = incidents.slice(0, BELL_ITEMS)
   if (!merchantConfig) return null
 
-  const onItemClick = (f: Finding) => {
+  const onItemClick = (f: Incident) => {
     setOpen(false)
-    navigate(`/ops?finding=${encodeURIComponent(f.id)}`)
+    navigate(`/ops?incident=${encodeURIComponent(f.id)}`)
   }
 
   return (
@@ -149,17 +148,15 @@ export function NotificationBell() {
                   <span className="flex items-center justify-between gap-2">
                     <span className="truncate text-sm font-medium">
                       {f.label}
-                      {f.subject_count > 1 ? ` (${f.subject_count})` : ""}
+                      {f.open_items > 1 ? ` (${f.open_items})` : ""}
                     </span>
                     <span className="shrink-0 text-[11px] text-muted-foreground">
                       {timeAgo(f.opened_at)}
                     </span>
                   </span>
-                  {f.recommended_action && (
-                    <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
-                      {f.recommended_action}
-                    </span>
-                  )}
+                  <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
+                    {f.action ?? f.fix}
+                  </span>
                 </span>
               </button>
             ))

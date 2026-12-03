@@ -16,7 +16,7 @@ const acknowledgeIncidents = `-- name: AcknowledgeIncidents :many
 UPDATE billing.incidents
 SET acknowledged_at = now(), acknowledged_by = $1::text, updated_at = now()
 WHERE id = ANY($2::uuid[]) AND merchant_id IS NOT DISTINCT FROM $3::uuid AND state = 'open'
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
+RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
 `
 
 type AcknowledgeIncidentsParams struct {
@@ -48,7 +48,6 @@ func (q *Queries) AcknowledgeIncidents(ctx context.Context, arg AcknowledgeIncid
 			&i.Episode,
 			&i.Action,
 			&i.Evidence,
-			&i.ItemCount,
 			&i.ItemsDropped,
 			&i.OpenedAt,
 			&i.LastSeenAt,
@@ -239,7 +238,7 @@ SET state = $1::text,
     updated_at = now()
 WHERE id = $4::uuid AND merchant_id IS NOT DISTINCT FROM $5::uuid
   AND (state = 'open' OR ($1::text = 'resolved' AND state = 'dismissed'))
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
+RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
 `
 
 type CloseIncidentParams struct {
@@ -275,7 +274,6 @@ func (q *Queries) CloseIncident(ctx context.Context, arg CloseIncidentParams) (B
 		&i.Episode,
 		&i.Action,
 		&i.Evidence,
-		&i.ItemCount,
 		&i.ItemsDropped,
 		&i.OpenedAt,
 		&i.LastSeenAt,
@@ -298,22 +296,33 @@ func (q *Queries) CloseIncident(ctx context.Context, arg CloseIncidentParams) (B
 	return i, err
 }
 
-const countIncidentItems = `-- name: CountIncidentItems :exec
-UPDATE billing.incidents
-SET item_count = item_count + $1::int, items_dropped = items_dropped + $2::bigint
-WHERE id = $3::uuid
+const countDroppedIncidentItems = `-- name: CountDroppedIncidentItems :exec
+UPDATE billing.incidents SET items_dropped = items_dropped + $1::bigint
+WHERE id = $2::uuid
 `
 
-type CountIncidentItemsParams struct {
-	Added   int32
+type CountDroppedIncidentItemsParams struct {
 	Dropped int64
 	ID      uuid.UUID
 }
 
-// A raise stored added new items and dropped others past the cap.
-func (q *Queries) CountIncidentItems(ctx context.Context, arg CountIncidentItemsParams) error {
-	_, err := q.db.Exec(ctx, countIncidentItems, arg.Added, arg.Dropped, arg.ID)
+// A raise dropped new items past the cap.
+func (q *Queries) CountDroppedIncidentItems(ctx context.Context, arg CountDroppedIncidentItemsParams) error {
+	_, err := q.db.Exec(ctx, countDroppedIncidentItems, arg.Dropped, arg.ID)
 	return err
+}
+
+const countOpenIncidentItems = `-- name: CountOpenIncidentItems :one
+SELECT count(*)::int FROM billing.incident_items
+WHERE incident_id = $1::uuid AND cleared_at IS NULL
+`
+
+// How many items a locked incident holds open: what its cap counts.
+func (q *Queries) CountOpenIncidentItems(ctx context.Context, incidentID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countOpenIncidentItems, incidentID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const dismissIncidentItem = `-- name: DismissIncidentItem :many
@@ -374,7 +383,7 @@ func (q *Queries) DismissIncidentItem(ctx context.Context, arg DismissIncidentIt
 }
 
 const getIncident = `-- name: GetIncident :one
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
 WHERE id = $1::uuid AND merchant_id IS NOT DISTINCT FROM $2::uuid
 `
 
@@ -399,7 +408,6 @@ func (q *Queries) GetIncident(ctx context.Context, arg GetIncidentParams) (Billi
 		&i.Episode,
 		&i.Action,
 		&i.Evidence,
-		&i.ItemCount,
 		&i.ItemsDropped,
 		&i.OpenedAt,
 		&i.LastSeenAt,
@@ -423,7 +431,7 @@ func (q *Queries) GetIncident(ctx context.Context, arg GetIncidentParams) (Billi
 }
 
 const getIncidentByIdentity = `-- name: GetIncidentByIdentity :one
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
 WHERE type = $1::text AND subject = $2::text
   AND merchant_id IS NOT DISTINCT FROM $3::uuid AND psp_id IS NOT DISTINCT FROM $4::uuid
 `
@@ -456,7 +464,6 @@ func (q *Queries) GetIncidentByIdentity(ctx context.Context, arg GetIncidentById
 		&i.Episode,
 		&i.Action,
 		&i.Evidence,
-		&i.ItemCount,
 		&i.ItemsDropped,
 		&i.OpenedAt,
 		&i.LastSeenAt,
@@ -599,7 +606,7 @@ VALUES ($1::uuid, $2::text,
     $7::text, $8::jsonb, $9::uuid, $10::jsonb,
     $11::text, $12::text, $13::uuid)
 ON CONFLICT ON CONSTRAINT incidents_identity_key DO NOTHING
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
+RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
 `
 
 type InsertIncidentParams struct {
@@ -649,7 +656,6 @@ func (q *Queries) InsertIncident(ctx context.Context, arg InsertIncidentParams) 
 		&i.Episode,
 		&i.Action,
 		&i.Evidence,
-		&i.ItemCount,
 		&i.ItemsDropped,
 		&i.OpenedAt,
 		&i.LastSeenAt,
@@ -673,7 +679,7 @@ func (q *Queries) InsertIncident(ctx context.Context, arg InsertIncidentParams) 
 }
 
 const listDeploymentIncidents = `-- name: ListDeploymentIncidents :many
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents n
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents n
 WHERE n.merchant_id IS NULL
   AND n.state = COALESCE($1::text, 'open')
   AND ($2::text IS NULL OR n.type = $2::text OR (right($2::text, 2) = '.*' AND n.type LIKE left($2::text, -1) || '%'))
@@ -731,7 +737,6 @@ func (q *Queries) ListDeploymentIncidents(ctx context.Context, arg ListDeploymen
 			&i.Episode,
 			&i.Action,
 			&i.Evidence,
-			&i.ItemCount,
 			&i.ItemsDropped,
 			&i.OpenedAt,
 			&i.LastSeenAt,
@@ -853,7 +858,7 @@ func (q *Queries) ListIncidentItems(ctx context.Context, arg ListIncidentItemsPa
 }
 
 const listIncidents = `-- name: ListIncidents :many
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents n
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents n
 WHERE n.merchant_id = $1::uuid
   AND n.state = COALESCE($2::text, 'open')
   AND ($3::text IS NULL OR n.type = $3::text OR (right($3::text, 2) = '.*' AND n.type LIKE left($3::text, -1) || '%'))
@@ -917,7 +922,6 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 			&i.Episode,
 			&i.Action,
 			&i.Evidence,
-			&i.ItemCount,
 			&i.ItemsDropped,
 			&i.OpenedAt,
 			&i.LastSeenAt,
@@ -948,7 +952,7 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 }
 
 const listIncidentsByIDs = `-- name: ListIncidentsByIDs :many
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents n
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents n
 WHERE n.id = ANY($1::uuid[]) AND n.merchant_id IS NOT DISTINCT FROM $2::uuid
 ORDER BY CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id
 `
@@ -981,7 +985,6 @@ func (q *Queries) ListIncidentsByIDs(ctx context.Context, arg ListIncidentsByIDs
 			&i.Episode,
 			&i.Action,
 			&i.Evidence,
-			&i.ItemCount,
 			&i.ItemsDropped,
 			&i.OpenedAt,
 			&i.LastSeenAt,
@@ -1050,7 +1053,7 @@ func (q *Queries) ListOpenIncidentItemKeys(ctx context.Context, arg ListOpenInci
 }
 
 const listOpenIncidentsOfType = `-- name: ListOpenIncidentsOfType :many
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
 WHERE merchant_id = $1::uuid AND type = $2::text AND state = 'open'
 ORDER BY subject, id
 LIMIT $3::int
@@ -1084,7 +1087,6 @@ func (q *Queries) ListOpenIncidentsOfType(ctx context.Context, arg ListOpenIncid
 			&i.Episode,
 			&i.Action,
 			&i.Evidence,
-			&i.ItemCount,
 			&i.ItemsDropped,
 			&i.OpenedAt,
 			&i.LastSeenAt,
@@ -1278,6 +1280,23 @@ func (q *Queries) ListSettledImportItems(ctx context.Context, merchantID uuid.UU
 	return items, nil
 }
 
+const lockIncidentKeys = `-- name: LockIncidentKeys :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || k, 0))
+FROM unnest($2::text[]) AS k ORDER BY k
+`
+
+type LockIncidentKeysParams struct {
+	Scope string
+	Keys  []string
+}
+
+// Serializes raises of an exclusive type's keys, sorted, so two first
+// raises of one key under different subjects cannot both keep it open.
+func (q *Queries) LockIncidentKeys(ctx context.Context, arg LockIncidentKeysParams) error {
+	_, err := q.db.Exec(ctx, lockIncidentKeys, arg.Scope, arg.Keys)
+	return err
+}
+
 const lockIncidents = `-- name: LockIncidents :exec
 SELECT id FROM billing.incidents
 WHERE id = ANY($1::uuid[]) AND merchant_id IS NOT DISTINCT FROM $2::uuid
@@ -1368,7 +1387,7 @@ FROM (SELECT id, state FROM billing.incidents
         AND merchant_id IS NOT DISTINCT FROM $3::uuid AND psp_id IS NOT DISTINCT FROM $4::uuid
       FOR UPDATE) o
 WHERE n.id = o.id AND n.state <> 'resolved'
-RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.item_count, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
+RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
 `
 
 type ResolveIncidentOfParams struct {
@@ -1412,7 +1431,6 @@ func (q *Queries) ResolveIncidentOf(ctx context.Context, arg ResolveIncidentOfPa
 			&i.BillingIncident.Episode,
 			&i.BillingIncident.Action,
 			&i.BillingIncident.Evidence,
-			&i.BillingIncident.ItemCount,
 			&i.BillingIncident.ItemsDropped,
 			&i.BillingIncident.OpenedAt,
 			&i.BillingIncident.LastSeenAt,
@@ -1451,6 +1469,7 @@ UPDATE billing.incidents SET
     resolved_at = CASE WHEN $1::boolean THEN NULL ELSE resolved_at END,
     resolved_by = CASE WHEN $1::boolean THEN NULL ELSE resolved_by END,
     reason = CASE WHEN $1::boolean THEN NULL ELSE reason END,
+    items_dropped = CASE WHEN $1::boolean THEN 0 ELSE items_dropped END,
     approval_run_id = CASE WHEN $1::boolean THEN NULL ELSE approval_run_id END,
     acknowledged_at = CASE WHEN $1::boolean THEN NULL ELSE acknowledged_at END,
     acknowledged_by = CASE WHEN $1::boolean THEN NULL ELSE acknowledged_by END,
@@ -1468,7 +1487,7 @@ UPDATE billing.incidents SET
     last_seen_at = now(),
     updated_at = now()
 WHERE id = $13::uuid
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
+RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
 `
 
 type SeeIncidentParams struct {
@@ -1521,7 +1540,6 @@ func (q *Queries) SeeIncident(ctx context.Context, arg SeeIncidentParams) (Billi
 		&i.Episode,
 		&i.Action,
 		&i.Evidence,
-		&i.ItemCount,
 		&i.ItemsDropped,
 		&i.OpenedAt,
 		&i.LastSeenAt,
@@ -1550,7 +1568,7 @@ SET state = 'resolved', resolved_at = now(), updated_at = now()
 FROM (SELECT id, state FROM billing.incidents WHERE id = ANY($1::uuid[])) o
 WHERE n.id = o.id AND n.state <> 'resolved'
   AND NOT EXISTS (SELECT 1 FROM billing.incident_items i WHERE i.incident_id = n.id AND i.cleared_at IS NULL)
-RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.item_count, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
+RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
 `
 
 type SettleIncidentsRow struct {
@@ -1582,7 +1600,6 @@ func (q *Queries) SettleIncidents(ctx context.Context, ids []uuid.UUID) ([]Settl
 			&i.BillingIncident.Episode,
 			&i.BillingIncident.Action,
 			&i.BillingIncident.Evidence,
-			&i.BillingIncident.ItemCount,
 			&i.BillingIncident.ItemsDropped,
 			&i.BillingIncident.OpenedAt,
 			&i.BillingIncident.LastSeenAt,
@@ -1619,7 +1636,7 @@ SET snoozed_until = $1::timestamptz,
     snoozed_by = CASE WHEN $1::timestamptz IS NULL THEN NULL ELSE $2::text END,
     updated_at = now()
 WHERE id = ANY($3::uuid[]) AND merchant_id IS NOT DISTINCT FROM $4::uuid AND state = 'open'
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, item_count, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
+RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
 `
 
 type SnoozeIncidentsParams struct {
@@ -1657,7 +1674,6 @@ func (q *Queries) SnoozeIncidents(ctx context.Context, arg SnoozeIncidentsParams
 			&i.Episode,
 			&i.Action,
 			&i.Evidence,
-			&i.ItemCount,
 			&i.ItemsDropped,
 			&i.OpenedAt,
 			&i.LastSeenAt,

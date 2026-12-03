@@ -162,18 +162,21 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
 })
 
 test("console-orphaned-signup-lands-after-mapping", async ({ page }) => {
-  const fx = await fixture<{ subscription: string; finding: string }>(page)
-  await open(page, `/ops?finding=${fx.finding}`)
-  const finding = page.locator("tr", { hasText: "catalog.price.unmapped" })
-  await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
-  await expect(finding.getByRole("button", { name: "Dismiss" })).toBeVisible()
-  // The linked issue opens on the subscriptions waiting on its price.
-  const records = page.getByTestId("affected-records")
-  await expect(
-    records.locator(`li[data-subject="subscription:${fx.subscription}"]`)
-  ).toBeVisible()
+  const fx = await fixture<{ subscription: string; incident: string }>(page)
+  await open(page, `/ops?incident=${fx.incident}`)
+  const incident = page.locator("tr", { hasText: "orphan.unplaced" })
+  // Kept provider facts are neither resolved nor dismissed whole.
+  await expect(incident.getByRole("button", { name: "Resolve" })).toHaveCount(0)
+  await expect(incident.getByRole("button", { name: "Dismiss" })).toHaveCount(0)
+  // The linked incident opens on the subscriptions waiting on its price,
+  // each dismissed alone.
+  const item = page
+    .getByTestId("incident-items")
+    .locator(`li[data-item="subscription:${fx.subscription}"]`)
+  await expect(item).toBeVisible()
+  await expect(item.getByRole("button", { name: "Dismiss" })).toBeVisible()
   // Its link opens the price's Map dialog on the catalog; mapping lands them.
-  await finding.getByRole("link", { name: "Map in catalog" }).click()
+  await incident.getByRole("link", { name: "Map in catalog" }).click()
   const map = page.getByRole("dialog")
   await expect(map).toContainText("price_gold")
   await expect(map.getByTestId("map-terms")).toHaveText(/^15\.00 usd \/ 1 mo$/i)
@@ -416,8 +419,8 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
 
   // The breaker is tripped: reset it before the cancel, which it would refuse.
   await open(page, "/ops")
-  // At 1440, in the 1230px column a host mounts it in, the findings table
-  // fits: a long recommendation leaves Resolve on screen, not scrolled off.
+  // At 1440, in the 1230px column a host mounts it in, the incidents table
+  // fits: a long fix leaves Resolve on screen, not scrolled off.
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
@@ -788,15 +791,19 @@ test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
 const soft = expect.configure({ soft: true })
 
 // Idle watches what a page does while nobody touches it: its metrics reads
-// and the bell's count reads, its React commits (a DevTools hook installed
-// before it loads; React calls one in production builds too) and changes to
-// its charts' DOM.
+// and the bell's reads (a page of 100 open incidents), its React commits (a
+// DevTools hook installed before it loads; React calls one in production
+// builds too) and changes to its charts' DOM.
 async function idle(page: Page) {
   const seen = { inflight: 0, metrics: 0, bell: 0 }
   page.on("request", (request) => {
     seen.inflight++
     seen.metrics += metricsReads(request).length
-    if (new URL(request.url()).pathname === "/v1/merchant/findings/summary")
+    const url = new URL(request.url())
+    if (
+      url.pathname === "/v1/merchant/incidents" &&
+      url.searchParams.get("limit") === "100"
+    )
       seen.bell++
   })
   const done = () => seen.inflight--
@@ -1257,14 +1264,14 @@ test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
 })
 
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
-  // open: the findings that need a person, two of them raised for this case.
+  // open: the incidents that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)
   const watch = await idle(page)
   await open(page, "/ops")
   const bell = page.getByRole("button", { name: "Notifications" })
   await expect(bell).toHaveText(String(fx.open))
   await watch.settled()
-  // Opening the bell reads its count and list.
+  // Opening the bell reads it again.
   let reads = watch.seen.bell
   await bell.click()
   await soft
@@ -1274,7 +1281,7 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
     })
     .toBeGreaterThan(reads)
   await expect(page.getByRole("menu")).toContainText(
-    "Configuration names an undeclared account"
+    "Configuration OpenRails cannot use"
   )
   await page.keyboard.press("Escape")
   // So does a navigation, there and back.
@@ -1299,7 +1306,7 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
       timeout: 3_000,
     })
     .toBeGreaterThan(reads)
-  // A finding resolved here leaves the bell at once.
+  // An incident resolved here leaves the bell at once.
   await page
     .getByRole("row", { name: /accounts\/nmi\/1111111/ })
     .getByRole("button", { name: "Resolve" })
@@ -1309,7 +1316,7 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   await resolve
     .getByRole("button", { name: "Mark resolved", exact: true })
     .click()
-  await expect(page.getByText("Issue resolved")).toBeVisible()
+  await expect(page.getByText("Incident resolved")).toBeVisible()
   await soft(bell, "the bell after a resolve").toHaveText(String(fx.open - 1), {
     timeout: 3_000,
   })
@@ -1381,7 +1388,7 @@ test("console-sidebar-is-the-viewports-height-whatever-the-page", async ({
     expect(found).not.toBeNull()
     return found!
   }
-  // A short page: the findings of a merchant with none.
+  // A short page: the incidents of a merchant with none.
   await page.setViewportSize({ width: 1280, height: 600 })
   await open(page, "/ops")
   await expect(sidebar).toBeVisible()
@@ -1707,18 +1714,16 @@ test("console-duplicate-records-cancel-and-refund-or-dismiss", async ({
   page,
 }) => {
   const fx = await fixture<{
-    finding: string
+    incident: string
     approve: string
     dismiss: string
     customer: string
     kept: string
   }>(page)
-  await open(page, `/ops?finding=${fx.finding}`)
-  const finding = page.locator("tr", {
-    hasText: "consistency.subscription.duplicate",
-  })
-  // Decided record by record, never resolved whole.
-  await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
+  await open(page, `/ops?incident=${fx.incident}`)
+  const incident = page.locator("tr", { hasText: "billing.duplicate" })
+  // Decided item by item, never resolved whole.
+  await expect(incident.getByRole("button", { name: "Resolve" })).toHaveCount(0)
   const records = page.getByTestId("duplicate-records")
   const approve = records.locator(`[data-duplicate="${fx.approve}"]`)
   const dismiss = records.locator(`[data-duplicate="${fx.dismiss}"]`)
@@ -1740,7 +1745,7 @@ test("console-duplicate-records-cancel-and-refund-or-dismiss", async ({
     "2 charges, $20.00"
   )
 
-  // The X dismisses its record at once.
+  // The X dismisses its item at once, as no duplicate.
   await dismiss.getByRole("button", { name: "Dismiss" }).click()
   await expect(page.getByText("Record dismissed")).toBeVisible()
   await expect(dismiss).toHaveCount(0)
@@ -1767,20 +1772,20 @@ test("console-duplicate-records-cancel-and-refund-or-dismiss", async ({
 test("console-duplicate-records-approve-needs-customer-manage", async ({
   page,
 }) => {
-  const fx = await fixture<{ finding: string; record: string }>(page)
+  const fx = await fixture<{ incident: string; item: string }>(page)
   const record = page
     .getByTestId("duplicate-records")
-    .locator(`[data-duplicate="${fx.record}"]`)
-  // Configuration's manage dismisses a record; approving cancels and refunds,
+    .locator(`[data-duplicate="${fx.item}"]`)
+  // Configuration's manage dismisses an item; approving cancels and refunds,
   // which need customer support's manage too.
-  await open(page, `/ops?finding=${fx.finding}`)
+  await open(page, `/ops?incident=${fx.incident}`)
   await expect(record.getByTestId("duplicate-refund")).toBeVisible()
   await expect(record.getByRole("button", { name: "Dismiss" })).toBeVisible()
   await expect(
     record.getByRole("button", { name: "Cancel duplicate and refund" })
   ).toHaveCount(0)
-  // Read-only staff see the record and neither action.
-  await open(page, `/ops?finding=${fx.finding}`, "reader")
+  // Read-only staff see the item and neither action.
+  await open(page, `/ops?incident=${fx.incident}`, "reader")
   await expect(record.getByTestId("duplicate-refund")).toBeVisible()
   await expect(record.getByRole("button")).toHaveCount(0)
 })

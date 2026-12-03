@@ -63,7 +63,7 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 	}
 	args := NoticeArgs{MerchantID: after.MerchantID, IncidentID: after.ID, Episode: after.Episode, Severity: after.Severity, State: after.State}
 	// A process that binds no River (an operator command) tells no one; the
-	// incident's next transition does.
+	// next episode's notice withdraws this one's.
 	if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 		return fmt.Errorf("queue the notice of incident %s: %w", after.ID, err)
 	}

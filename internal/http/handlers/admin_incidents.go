@@ -401,7 +401,7 @@ func ResolveIncident(root RootCan, can StaffCan) func(r *httprequest.Request) {
 		var execution map[string]any
 		if req.Approve {
 			var ok bool
-			if execution, ok = approve(r, row, mid, item, reason, req.OverrideParams, can); !ok {
+			if execution, item, ok = approve(r, row, mid, item, reason, req.OverrideParams, can); !ok {
 				return
 			}
 		}
@@ -461,28 +461,42 @@ func resolveApproved(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, act
 	return incidents.Closing(ctx, q, closed)
 }
 
-// approve runs the recommendation of the incident, or of its item, with
-// overrides merged into its params, after asking can for what the action's
-// own routes need. A failed run leaves the incident open with the error as
-// its reason. It answers what completed; on a refusal it has answered.
-func approve(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, item, reason string, overrideParams json.RawMessage, can StaffCan) (map[string]any, bool) {
+// approve runs the recommendation of the incident's item (the one it holds
+// open, unless named), with overrides merged into its params, after asking
+// can for what the action's own routes need. A failed run leaves the
+// incident open with the error as its reason. It answers what completed and
+// the item; on a refusal it has answered.
+func approve(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, item, reason string, overrideParams json.RawMessage, can StaffCan) (map[string]any, string, bool) {
 	ctx := r.Request.Context()
 	q := r.State.DB.Gen(ctx)
 	if mid == uuid.Nil {
 		r.ErrorCode(billing.CodeIncidentNotActionable, "a deployment's incident carries no recommendation to approve")
-		return nil, false
+		return nil, item, false
 	}
 	evidence := map[string]any{}
 	body := row.Evidence
-	if item != "" {
+	if item == "" {
+		open, err := q.ListIncidentItems(ctx, gen.ListIncidentItemsParams{IncidentID: row.ID, RowLimit: 2})
+		if err != nil {
+			r.InternalError("load incident items failed", err)
+			return nil, item, false
+		}
+		if len(open) > 1 {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds several items: name the one to approve").WithParam("item"))
+			return nil, item, false
+		}
+		if len(open) == 1 {
+			item, body = open[0].Key, open[0].Body
+		}
+	} else {
 		it, err := q.GetOpenIncidentItem(ctx, gen.GetOpenIncidentItemParams{IncidentID: row.ID, Key: item})
 		if errors.Is(err, pgx.ErrNoRows) {
 			r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item).WithParam("item"))
-			return nil, false
+			return nil, item, false
 		}
 		if err != nil {
 			r.InternalError("load incident item failed", err)
-			return nil, false
+			return nil, item, false
 		}
 		body = it.Body
 	}
@@ -492,16 +506,16 @@ func approve(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, ite
 	rec, hasRec := recommend.FromEvidence(evidence)
 	if !hasRec {
 		r.ErrorCode(billing.CodeIncidentNotActionable, "")
-		return nil, false
+		return nil, item, false
 	}
 	keys, known := IncidentActionRoutes[rec.Action]
 	if !known {
 		r.ErrorCode(billing.CodeIncidentNotActionable, "the recommendation names an action this version does not authorize")
-		return nil, false
+		return nil, item, false
 	}
 	if err := staffCanAll(r, can, keys, 1); err != nil {
 		refuseStaffCan(r, err)
-		return nil, false
+		return nil, item, false
 	}
 	overrides, err := recommend.DecodeParams(overrideParams)
 	var params map[string]any
@@ -510,9 +524,9 @@ func approve(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, ite
 	}
 	if err != nil {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid override_params: "+err.Error()).WithParam("override_params"))
-		return nil, false
+		return nil, item, false
 	}
-	execution, execErr := executeIncidentAction(r, row, rec.Action, params, reason)
+	execution, execErr := executeIncidentAction(r, row, item, rec.Action, params, reason)
 	if execErr != nil {
 		// A partial failure: the incident stays open, the error (and what
 		// completed) appended to its reason.
@@ -522,13 +536,13 @@ func approve(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, ite
 		}
 		if _, nerr := q.AppendIncidentReason(ctx, gen.AppendIncidentReasonParams{ID: row.ID, MerchantID: mid, Note: note}); nerr != nil {
 			r.InternalError("execution failed and the failure note could not be recorded", errors.Join(execErr, nerr))
-			return nil, false
+			return nil, item, false
 		}
 		setRetryAfter(r, execErr)
 		r.APIError(incidentActionRefusal(execErr))
-		return nil, false
+		return nil, item, false
 	}
-	return execution, true
+	return execution, item, true
 }
 
 // answerIncident answers the incident as it now stands.

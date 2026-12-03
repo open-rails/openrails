@@ -16,8 +16,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// ItemCap is how many items one incident stores; a new one past it is not
-// stored, and counted (items_dropped).
+// ItemCap is how many items one incident holds open; a new one past it is
+// not stored, and counted (items_dropped), unless it is a kept provider
+// fact.
 const ItemCap = 10_000
 
 // Incident is what Raise opens, or sees again: one problem of a type about a
@@ -125,6 +126,15 @@ func Raise(ctx context.Context, q *gen.Queries, in Incident, items ...Item) (row
 
 func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Severity, items []Item, keys []string) (gen.BillingIncident, error) {
 	m := scope(in.Merchant)
+	if t.Exclusive {
+		lockScope := t.Name
+		if m != nil {
+			lockScope = m.String() + ":" + t.Name
+		}
+		if err := q.LockIncidentKeys(ctx, gen.LockIncidentKeysParams{Scope: "openrails.incident_item:" + lockScope, Keys: keys}); err != nil {
+			return gen.BillingIncident{}, fmt.Errorf("lock %s keys: %w", t.Name, err)
+		}
+	}
 	if err := q.LockIncidentsForRaise(ctx, gen.LockIncidentsForRaiseParams{Type: t.Name, Subject: in.Subject, MerchantID: m, PspID: in.PSP, Keys: keys}); err != nil {
 		return gen.BillingIncident{}, fmt.Errorf("lock %s incidents: %w", t.Name, err)
 	}
@@ -132,6 +142,24 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 	exists := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return gen.BillingIncident{}, err
+	}
+	stored := map[string]bool{}
+	if exists {
+		rows, err := q.ListIncidentItemKeys(ctx, gen.ListIncidentItemKeysParams{IncidentID: before.ID, Keys: keys})
+		if err != nil {
+			return gen.BillingIncident{}, fmt.Errorf("read %s items: %w", t.Name, err)
+		}
+		for _, r := range rows {
+			stored[r.Key] = true
+			if r.Dismissed {
+				// A dismissed item is never raised again.
+				for i := range items {
+					if items[i].Key == r.Key {
+						items[i].Cleared = true
+					}
+				}
+			}
+		}
 	}
 	open := slices.ContainsFunc(items, func(i Item) bool { return !i.Cleared })
 	if !open && (!exists || before.State == StateResolved) {
@@ -149,24 +177,21 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 		if err != nil {
 			return gen.BillingIncident{}, fmt.Errorf("open %s incident: %w", t.Name, err)
 		}
-		before = gen.BillingIncident{}
+		before, stored = gen.BillingIncident{}, map[string]bool{}
 	} else {
 		after, err = see(ctx, q, before, in, severity, open)
 		if err != nil {
 			return gen.BillingIncident{}, err
 		}
 	}
-	if err := storeItems(ctx, q, t, after, items, keys); err != nil {
+	held, err := storeItems(ctx, q, t, after, items, stored)
+	if err != nil {
 		return after, err
 	}
 	touched := []uuid.UUID{after.ID}
 	if t.Exclusive && after.State != StateResolved {
-		var open []string
-		for _, i := range items {
-			if !i.Cleared {
-				open = append(open, i.Key)
-			}
-		}
+		// Only what this incident now holds open leaves the others.
+		open := held
 		if len(open) > 0 {
 			moved, err := q.ClearItemsElsewhere(ctx, gen.ClearItemsElsewhereParams{Type: t.Name, Keys: open, IncidentID: after.ID, MerchantID: m})
 			if err != nil {
@@ -232,25 +257,27 @@ func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident
 	return row, nil
 }
 
-// storeItems records a locked incident's items: new ones past the cap are
-// counted, not stored; a dismissed one stays dismissed.
-func storeItems(ctx context.Context, q *gen.Queries, t Type, f gen.BillingIncident, items []Item, keys []string) error {
-	stored, err := q.ListIncidentItemKeys(ctx, gen.ListIncidentItemKeysParams{IncidentID: f.ID, Keys: keys})
-	if err != nil {
-		return fmt.Errorf("read %s items: %w", t.Name, err)
+// storeItems records a locked incident's items (known are the keys it
+// already stores): a new one past the cap of open items is counted, not
+// stored, except a kept provider fact, which is always kept; a dismissed one
+// stays dismissed. It answers the keys it holds open.
+func storeItems(ctx context.Context, q *gen.Queries, t Type, f gen.BillingIncident, items []Item, known map[string]bool) ([]string, error) {
+	room := -1
+	if !t.Kept {
+		n, err := q.CountOpenIncidentItems(ctx, f.ID)
+		if err != nil {
+			return nil, fmt.Errorf("count %s items: %w", t.Name, err)
+		}
+		room = max(ItemCap-int(n), 0)
 	}
-	known := make(map[string]bool, len(stored))
-	for _, s := range stored {
-		known[s.Key] = true
-	}
-	room := ItemCap - int(f.ItemCount)
+	var open []string
 	var added, dropped int
 	for _, i := range items {
 		if !known[i.Key] {
 			if i.Cleared {
 				continue
 			}
-			if added >= room {
+			if room >= 0 && added >= room {
 				dropped++
 				continue
 			}
@@ -261,13 +288,16 @@ func storeItems(ctx context.Context, q *gen.Queries, t Type, f gen.BillingIncide
 		cleared := i.Cleared || f.State == StateResolved
 		if err := q.UpsertIncidentItem(ctx, gen.UpsertIncidentItemParams{IncidentID: f.ID, MerchantID: f.MerchantID, Type: t.Name, Key: i.Key,
 			Body: i.Body, Cleared: cleared, Kept: t.Kept}); err != nil {
-			return fmt.Errorf("record %s item %q: %w", t.Name, i.Key, err)
+			return nil, fmt.Errorf("record %s item %q: %w", t.Name, i.Key, err)
+		}
+		if !cleared {
+			open = append(open, i.Key)
 		}
 	}
-	if added == 0 && dropped == 0 {
-		return nil
+	if dropped == 0 {
+		return open, nil
 	}
-	return q.CountIncidentItems(ctx, gen.CountIncidentItemsParams{ID: f.ID, Added: int32(added), Dropped: int64(dropped)})
+	return open, q.CountDroppedIncidentItems(ctx, gen.CountDroppedIncidentItemsParams{ID: f.ID, Dropped: int64(dropped)})
 }
 
 // settle resolves the locked incidents among ids left with no open item.
@@ -470,11 +500,11 @@ func Closing(ctx context.Context, q *gen.Queries, rows []Closed) error {
 func Close(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, state, actor, reason string) (row gen.BillingIncident, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
 		m := scope(merchant)
-		before, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: id, MerchantID: m})
-		if err != nil {
+		if err := q.LockIncidents(ctx, gen.LockIncidentsParams{Ids: []uuid.UUID{id}, MerchantID: m}); err != nil {
 			return err
 		}
-		if err := q.LockIncidents(ctx, gen.LockIncidentsParams{Ids: []uuid.UUID{id}, MerchantID: m}); err != nil {
+		before, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: id, MerchantID: m})
+		if err != nil {
 			return err
 		}
 		row, err = q.CloseIncident(ctx, gen.CloseIncidentParams{ID: id, MerchantID: m, State: state, ResolvedBy: text(actor), Reason: text(reason)})

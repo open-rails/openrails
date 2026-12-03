@@ -80,6 +80,11 @@ const (
 	// PaymentsFailing: new-card declines, rebill failures or provider errors
 	// spiked.
 	PaymentsFailing = "payments.failing"
+	// UsageStoreBehind: the event store's usage total for a customer's period
+	// is below what OpenRails already posted (a restore, lost ingestion), so
+	// nothing more is posted or credited for it until the store catches up.
+	// Subject: <customer>:<currency>:<period>.
+	UsageStoreBehind = "usage.store_behind_postings"
 )
 
 // The proposals: a PSP read's or a verification's change, approved or
@@ -171,6 +176,8 @@ var registry = []Type{
 		Fix: operator + "review the customer's disputes, answer the waiting protections, or act on the PSP's dispute rate."},
 	{Name: PaymentsFailing, Label: "Payments failing", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
+	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Resolver: ByCondition,
+		Fix: operator + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
 
 	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Resolver: ByCondition, Proposal: true,
 		Fix: approver + "approve recording it, or dismiss it."},

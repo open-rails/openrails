@@ -190,8 +190,6 @@ profile:
   statement_descriptor: ""
 # BillingPeriodBoundary cuts usage statement periods: fixed_interval (default), calendar_month or anniversary.
 billing_period_boundary: ""
-# AlertEmail is the one mailbox critical alerts go to.
-alert_email: ""
 # RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
 reprice_notice_window_days: 0
 # ProviderRefundAccess decides what a refund made in the provider's own dashboard does to access, on every rail: ProviderRefundRevokeOnFull (default), ProviderRefundRevokeOnAny or ProviderRefundKeep.
@@ -322,16 +320,6 @@ currencies:
     symbol: ""
     # Scale is its decimal places: 0 counts whole units, at most 6.
     scale: 0
-# AlertWebhooks are where the merchant's operational alerts are posted.
-alert_webhooks:
-    # Name labels the webhook in the merchant's configuration.
-  - name: ""
-    # URL is where alerts are posted; it is a credential.
-    url: ""
-    # Format is generic (the default), discord or slack.
-    format: ""
-    # Enabled defaults to true.
-    enabled: false
 # Messages is the merchant's messages document: which event types send its customers a message.
 messages:
   # Events are the settings of each event type, by event type.
@@ -349,6 +337,8 @@ notifications:
   secrets:
     # SigningSecret is shared with the receiving inbox: whsec_ and the base64 of 24-64 random bytes.
     signing_secret: ""
+  # Operators are the inbox user IDs (UUIDs) told of the merchant's incidents; none tells no one.
+  operators: []
 # EventNotices is where the merchant's host is told its event log has new facts.
 event_notices:
   # URL receives the notices: https, or http on a loopback host.

@@ -229,7 +229,7 @@ export const BillingAdminPages = memo(function BillingAdminPages() {
   )
 })
 
-/** The findings bell, for the host shell's top bar. */
+/** The incidents bell, for the host shell's top bar. */
 export function BillingNotifications() {
   const merchantConfig = useMerchantConfig()
   return merchantConfig ? <NotificationBell /> : null

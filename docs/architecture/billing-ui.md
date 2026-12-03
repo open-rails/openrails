@@ -33,12 +33,12 @@ npm with provenance. Guides: [frontend](../client.md#invoices-and-checkout),
 transport and TanStack Query cache. It reads `GET /v1/admin/access`
 (`src/admin/lib/capabilities.ts`), or takes the host's read as `access`, and shows only the areas the caller may use:
 customer support (customers, subscriptions, payments, invoices), catalog, merchant
-configuration (settings, ops: findings, proposals, PSP imports, records, provider
+configuration (settings, ops: incidents, proposals, PSP imports, records, provider
 prices) and metrics (dashboard, reports). Hidden areas grant nothing; the
 API checks every request. Requests go through `src/admin/lib/api` (`AdminClient`,
 `ApiError` with registry codes); most bodies use the generated wire types, while
 metrics and dashboard types are hand-written in `src/admin/lib/api/metrics.ts`. The
-bell lists open `requires_review` findings, its count a metrics query. A page names a customer by username, else email (`customerLabel`, `CustomerName` in `src/admin/components/customer-name.tsx`), never by its id, which only the customer's own page shows. Lists keep their position in the URL (`useUrlCursor`). Subscriptions show a subscription's `state` and its `terms` over a month; its page adds its renewals and billing history. Payments is one list of every charge attempt (`/v1/admin/payment-attempts`, card checks left out), each succeeded one in its payment's state, with refunded and disputed payments as tabs of their own. Findings decides a `consistency.subscription.duplicate` record by record: Cancel duplicate and refund approves it (`outcome` `approve` with its `subject_key`) after a confirmation saying what a read-only merchant holds, and its X dismisses it. Customers › Shared cards reads `GET /v1/admin/shared-cards`, and a customer's page notes a card also on another subscribed account. Destructive acts use `TypedConfirmDialog` or a
+bell lists the open incidents that need a person, neither acknowledged nor snoozed, from a page of `GET /v1/merchant/incidents`; each opens `/ops?incident=<id>`, the link a notice carries, and the ops page also takes a grouped type's `?type=<type>`. A page names a customer by username, else email (`customerLabel`, `CustomerName` in `src/admin/components/customer-name.tsx`), never by its id, which only the customer's own page shows. Lists keep their position in the URL (`useUrlCursor`). Subscriptions show a subscription's `state` and its `terms` over a month; its page adds its renewals and billing history. Payments is one list of every charge attempt (`/v1/admin/payment-attempts`, card checks left out), each succeeded one in its payment's state, with refunded and disputed payments as tabs of their own. Incidents acknowledges, snoozes, dismisses with a reason or resolves an incident, approving its recommendation when it has one; a `pull.*` incident links to its proposal, a `hold.breaker` clears with its hold, and an `orphan.unplaced` incident's kept facts are dismissed one item at a time, with a reason. A `billing.duplicate` incident about subscriptions is decided item by item: Cancel duplicate and refund resolves it approving that item (`approve` with its `item`) after a confirmation saying what a read-only merchant holds, and its X dismisses the item as no duplicate. Customers › Shared cards reads `GET /v1/admin/shared-cards`, and a customer's page notes a card also on another subscribed account. Destructive acts use `TypedConfirmDialog` or a
 counted, typed confirmation. `BillingAdmin` is content only: the host's shell owns
 navigation, the merchant and the account. `AdminShell` is that shell (one merchant
 switcher top-left with the host's New merchant page, the sidebar's sections, a top
@@ -117,7 +117,7 @@ Checks:
 Does not apply: the library owns no tables.
 
 ### 7. Work scales with activity
-Does not apply: no background jobs. An open console polls running imports and findings. Payment forms read a session or invoice while it is processing and confirm pending Solana payments.
+Does not apply: no background jobs. An open console polls running imports. Payment forms read a session or invoice while it is processing and confirm pending Solana payments.
 
 ### 8. Abuse protection
 The client retries a 429 only for a GET and only when it names its wait; the only
@@ -135,7 +135,7 @@ access, move money or write to a provider needs their count typed, and ending
 access says what the customer loses.
 
 Checks:
-- `TypedConfirmDialog` guards an import's Apply (`src/admin/pages/imports/detail.tsx`), ending a membership (`src/admin/pages/subscriptions/detail.tsx`) and deleting an alert webhook (`src/admin/pages/settings/notifications.tsx`).
+- `TypedConfirmDialog` guards an import's Apply (`src/admin/pages/imports/detail.tsx`) and ending a membership (`src/admin/pages/subscriptions/detail.tsx`).
 - OR-J38-S41: ending access states its effect; clearing a hold confirms it.
 - OR-J38-S128: an erasure hold says the waiting contact erasures run once it is cleared, permanently deleting their contacts and notification history, and that clearing it needs both configuration's and customer support's manage: the console clears every hold through the hold route, which also takes the root unlock.
 
@@ -162,4 +162,4 @@ Checks:
   browser suite against the built console.
 - Static: `pnpm critical:static` (typecheck, lint, `check-package.mjs`), the
   admin-entry check in `pnpm build`, and `pnpm contract:check`.
-- Gaps: billing-ui has no unit tests. `web/pay` has no Playwright suite of its own, and nothing in the repository runs `server/ci/paymentpage`. No browser scenario opens the catalog beyond a price's Verify, or the alert settings page, edits a dashboard, or checks the locale bundles.
+- Gaps: billing-ui has no unit tests. `web/pay` has no Playwright suite of its own, and nothing in the repository runs `server/ci/paymentpage`. No browser scenario opens the catalog beyond a price's Verify, edits a dashboard, or checks the locale bundles.

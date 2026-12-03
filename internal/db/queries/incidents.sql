@@ -60,6 +60,7 @@ UPDATE billing.incidents SET
     resolved_at = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE resolved_at END,
     resolved_by = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE resolved_by END,
     reason = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE reason END,
+    items_dropped = CASE WHEN sqlc.arg(reopen)::boolean THEN 0 ELSE items_dropped END,
     approval_run_id = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE approval_run_id END,
     acknowledged_at = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE acknowledged_at END,
     acknowledged_by = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE acknowledged_by END,
@@ -105,11 +106,21 @@ ON CONFLICT (incident_id, key) DO UPDATE SET
     END,
     updated_at = now();
 
--- name: CountIncidentItems :exec
--- A raise stored added new items and dropped others past the cap.
-UPDATE billing.incidents
-SET item_count = item_count + sqlc.arg(added)::int, items_dropped = items_dropped + sqlc.arg(dropped)::bigint
+-- name: CountOpenIncidentItems :one
+-- How many items a locked incident holds open: what its cap counts.
+SELECT count(*)::int FROM billing.incident_items
+WHERE incident_id = sqlc.arg(incident_id)::uuid AND cleared_at IS NULL;
+
+-- name: CountDroppedIncidentItems :exec
+-- A raise dropped new items past the cap.
+UPDATE billing.incidents SET items_dropped = items_dropped + sqlc.arg(dropped)::bigint
 WHERE id = sqlc.arg(id)::uuid;
+
+-- name: LockIncidentKeys :exec
+-- Serializes raises of an exclusive type's keys, sorted, so two first
+-- raises of one key under different subjects cannot both keep it open.
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(scope)::text || ':' || k, 0))
+FROM unnest(sqlc.arg(keys)::text[]) AS k ORDER BY k;
 
 -- name: ClearItemsElsewhere :many
 -- An exclusive type's item open on another of its incidents leaves it.
