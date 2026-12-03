@@ -1,0 +1,738 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"bytes"
+	"context"
+	"encoding"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/destructive"
+	httproutes "github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/stretchr/testify/require"
+)
+
+// Tenant isolation is a merchant_id or customer predicate on every query, so
+// these sweeps walk the route catalog: every route that names an object is
+// sent another party's real ids, and answers exactly as it answers ids that
+// name nothing anywhere, shows none of the owner's ids and changes none of
+// the owner's objects.
+
+// party is the real objects one merchant or one customer owns, by kind: the
+// name of the billing id type that names one ("InvoiceID"), or a name its
+// owner chose ("meter", "limit", "reference", ...).
+type party map[string][]string
+
+func (p party) add(kind string, values ...string) {
+	for _, v := range values {
+		if v != "" && !slices.Contains(p[kind], v) {
+			p[kind] = append(p[kind], v)
+		}
+	}
+}
+
+// pathKinds name what a path wildcard holds: by the wildcard itself, else by
+// the collection segment before it.
+var pathKinds = map[string]string{"{customer_id}": "CustomerID", "{price_id}": "PriceID", "{currency}": "currency"}
+
+var collectionKinds = map[string]string{
+	"invoices": "InvoiceID", "checkout-sessions": "CheckoutSessionID", "products": "ProductID", "prices": "PriceID",
+	"subscriptions": "SubscriptionID", "price-migrations": "PriceMigrationID", "product-access": "ProductAccessID",
+	"credit-grants": "CreditGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
+	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
+	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "findings": "FindingID",
+	"destructive-holds": "DestructiveHoldID", "erasure-holds": "DestructiveHoldID", "alert-webhooks": "AlertWebhookID",
+	"agreements": "MandateID", "meters": "meter", "limits": "limit", "custodians": "custodian", "running-charges": "reference",
+}
+
+// filterKinds are the query parameters that take a name, not a typed id.
+var filterKinds = map[string]string{
+	"transaction_id": "transaction", "source_id": "grant-source", "keys": "product-key", "product_key": "product-key",
+	"key": "price-key", "price_key": "price-key",
+}
+
+var billingPkg = reflect.TypeFor[billing.InvoiceID]().PkgPath()
+
+// idTypes are the uuid-backed id types a stranger's value is minted in.
+var idTypes = func() map[string]reflect.Type {
+	out := map[string]reflect.Type{}
+	for _, id := range []any{billing.CustomerID{}, billing.ProductID{}, billing.SubscriptionID{}, billing.PaymentID{}, billing.PaymentMethodID{},
+		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ConsumptionID{},
+		billing.CreditGrantID{}, billing.DestructiveHoldID{}, billing.DisputeID{}, billing.FindingID{}, billing.PriceMigrationID{},
+		billing.ProductAccessID{}, billing.ProviderIntentID{}, billing.PSPImportID{}, billing.UsageStreamID{}, billing.AlertWebhookID{}} {
+		t := reflect.TypeOf(id)
+		out[t.Name()] = t
+	}
+	return out
+}()
+
+// stranger is a value of every kind of p's that names nothing anywhere.
+func stranger(p party) party {
+	out := party{}
+	short := func() string { return strings.ReplaceAll(uuid.NewString(), "-", "")[:12] }
+	for kind := range p {
+		switch t, ok := idTypes[kind]; {
+		case ok:
+			v := reflect.New(t).Elem()
+			v.Set(reflect.ValueOf(uuid.New()).Convert(t))
+			out.add(kind, v.Interface().(fmt.Stringer).String())
+		case kind == "PriceID":
+			out.add(kind, "stranger-"+short()+":stranger:v1")
+		case kind == "RenewalID":
+			out.add(kind, billing.NewRenewalID(billing.SubscriptionID(uuid.New()), time.Now()).String())
+		case kind == "currency":
+			out.add(kind, p[kind]...)
+		default:
+			out.add(kind, "stranger-"+short())
+		}
+	}
+	return out
+}
+
+// wildcardKinds is the kind of each of route's path wildcards, in order.
+func wildcardKinds(t *testing.T, route httproutes.Route) []string {
+	t.Helper()
+	segments := strings.Split(route.Path, "/")
+	var kinds []string
+	for i, segment := range segments {
+		if !strings.HasPrefix(segment, "{") {
+			continue
+		}
+		kind := pathKinds[segment]
+		if kind == "" {
+			kind = collectionKinds[segments[i-1]]
+		}
+		require.NotEmpty(t, kind, "%s: name what %s holds in collectionKinds", route.Key(), segment)
+		kinds = append(kinds, kind)
+	}
+	return kinds
+}
+
+// paths is route's path with its wildcards filled from p, one path per
+// combination of values; missing is a kind p has none of.
+func (p party) paths(t *testing.T, route httproutes.Route) (paths []string, missing string) {
+	t.Helper()
+	paths = []string{route.Path}
+	for _, kind := range wildcardKinds(t, route) {
+		if len(p[kind]) == 0 {
+			return nil, kind
+		}
+		var next []string
+		for _, path := range paths {
+			for _, v := range p[kind] {
+				next = append(next, strings.Replace(path, routeWildcard.FindString(path), url.PathEscape(v), 1))
+			}
+		}
+		paths = next
+	}
+	return paths, ""
+}
+
+// filters pairs a query of route's for each id parameter and value of
+// owner's with the same parameter holding the stranger's value.
+func filters(t *testing.T, route httproutes.Route, owner, stranger party) [][2]url.Values {
+	t.Helper()
+	params, err := route.QueryParams()
+	require.NoError(t, err)
+	var out [][2]url.Values
+	for _, param := range params {
+		kind := filterKinds[param.Name]
+		if param.Type.PkgPath() == billingPkg {
+			kind = param.Type.Name()
+		}
+		for _, v := range owner[kind] {
+			out = append(out, [2]url.Values{{param.Name: {v}}, {param.Name: {stranger[kind][0]}}})
+		}
+	}
+	return out
+}
+
+// body is route's request with each id field p holds a kind of set to its
+// first value, and whether it set any; nil for a route without a body.
+func (p party) body(route httproutes.Route) (any, bool) {
+	if route.Request == nil {
+		return nil, false
+	}
+	v := reflect.New(reflect.TypeOf(route.Request)).Elem()
+	set := p.set(v, 0)
+	return v.Interface(), set
+}
+
+// set fills v's id fields from p, making a pointer, list or struct only to
+// hold one.
+func (p party) set(v reflect.Value, depth int) bool {
+	t := v.Type()
+	if t.PkgPath() == billingPkg && strings.HasSuffix(t.Name(), "ID") {
+		values := p[t.Name()]
+		u, ok := v.Addr().Interface().(encoding.TextUnmarshaler)
+		return len(values) > 0 && ok && u.UnmarshalText([]byte(values[0])) == nil
+	}
+	if depth > 6 {
+		return false
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		set := false
+		for i := range t.NumField() {
+			if t.Field(i).IsExported() && p.set(v.Field(i), depth+1) {
+				set = true
+			}
+		}
+		return set
+	case reflect.Pointer:
+		elem := reflect.New(t.Elem())
+		if p.set(elem.Elem(), depth+1) {
+			v.Set(elem)
+			return true
+		}
+	case reflect.Slice:
+		elem := reflect.New(t.Elem()).Elem()
+		if p.set(elem, depth+1) {
+			v.Set(reflect.Append(reflect.MakeSlice(t, 0, 1), elem))
+			return true
+		}
+	}
+	return false
+}
+
+// secrets are p's values but those of shared kinds, each also as its bare
+// UUID: what another party is never shown.
+func (p party) secrets(shared ...string) []string {
+	var out []string
+	for kind, values := range p {
+		if slices.Contains(shared, kind) {
+			continue
+		}
+		for _, v := range values {
+			out = append(out, v)
+			out = append(out, uuidPattern.FindAllString(v, -1)...)
+		}
+	}
+	return out
+}
+
+var (
+	uuidPattern    = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	instantPattern = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
+)
+
+// sweepAnswer is one route's reply, as the sweep compares it.
+type sweepAnswer struct {
+	status int
+	code   string
+	body   string
+}
+
+// isolationSweep sends routes as an intruder with an owner's real ids and
+// with a stranger's, and collects every difference.
+type isolationSweep struct {
+	a               *authorityWorld
+	owner, stranger party
+	secrets         []string
+	// as is the intruder's credential for a route; false skips it.
+	as func(httproutes.Route) (string, bool)
+	// missing counts the routes skipped for a kind the owner has none of.
+	missing  map[string]int
+	sent     int
+	problems []string
+}
+
+func newIsolationSweep(a *authorityWorld, owner party, as func(httproutes.Route) (string, bool), shared ...string) *isolationSweep {
+	return &isolationSweep{a: a, owner: owner, stranger: stranger(owner), secrets: owner.secrets(shared...), as: as, missing: map[string]int{}}
+}
+
+func (s *isolationSweep) problem(format string, args ...any) {
+	s.problems = append(s.problems, fmt.Sprintf(format, args...))
+}
+
+// send is one request of route's, normalized: values it named, every UUID
+// and every instant replaced, so two parties' answers compare.
+func (s *isolationSweep) send(t *testing.T, route httproutes.Route, credential, path string, body any, named []string) sweepAnswer {
+	t.Helper()
+	headers := map[string]string{}
+	if route.IdempotencyKey {
+		headers["Idempotency-Key"] = uuid.NewString()
+	}
+	status, raw := s.a.request(t, route.Method, path, credential, body, headers)
+	var envelope struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &envelope)
+	out := sweepAnswer{status: status, code: envelope.Error.Code}
+	if status < 300 {
+		text := string(raw)
+		for _, v := range named {
+			text = strings.ReplaceAll(text, v, "<named>")
+		}
+		text = uuidPattern.ReplaceAllString(text, "<uuid>")
+		out.body = instantPattern.ReplaceAllString(text, "<instant>")
+		for _, secret := range s.secrets {
+			if strings.Contains(string(raw), secret) {
+				s.problem("LEAK %s %s answered %d showing the owner's %s", route.Method, path, status, secret)
+			}
+		}
+	}
+	switch {
+	case status >= 500:
+		s.problem("%s %s answered %d %s: %.300s", route.Method, path, status, out.code, raw)
+	case gateRefused(status, out.code):
+		s.problem("%s %s: the gate refused the sweep's credential: %d %s", route.Method, path, status, out.code)
+	}
+	return out
+}
+
+// compare sends route once with the stranger's values and once with the
+// owner's: the two answers must be the same, a read's body included.
+func (s *isolationSweep) compare(t *testing.T, route httproutes.Route, credential, ownerPath, strangerPath string, ownerBody, strangerBody any) {
+	t.Helper()
+	s.sent++
+	theirs := s.send(t, route, credential, strangerPath, strangerBody, s.named(s.stranger))
+	ours := s.send(t, route, credential, ownerPath, ownerBody, s.named(s.owner))
+	read := route.Method == http.MethodGet || route.Level == httproutes.LevelRead
+	if ours.status == http.StatusTooManyRequests || theirs.status == http.StatusTooManyRequests {
+		return
+	}
+	if ours.status != theirs.status || ours.code != theirs.code || read && ours.body != theirs.body {
+		s.problem("LEAK %s %s answered %d %s %.300s, unlike a stranger's %d %s %.300s", route.Method, ownerPath, ours.status, ours.code, ours.body, theirs.status, theirs.code, theirs.body)
+	}
+}
+
+func (s *isolationSweep) named(p party) []string {
+	var out []string
+	for _, values := range p {
+		out = append(out, values...)
+	}
+	// Longest first, so a value inside another is replaced after it.
+	slices.SortFunc(out, func(a, b string) int { return len(b) - len(a) })
+	return out
+}
+
+// run sends every route the world mounts and as admits: each path the
+// owner's ids fill, each id filter, and each body that holds an id. Reads go
+// first, so a write cannot make two parties differ.
+func (s *isolationSweep) run(t *testing.T) {
+	t.Helper()
+	mounted := mountedKeys(t, s.a)
+	var reads, writes []httproutes.Route
+	for _, route := range httproutes.Catalog() {
+		if _, ok := s.as(route); !ok || !mounted[route.Key()] {
+			continue
+		}
+		if route.Method == http.MethodGet {
+			reads = append(reads, route)
+		} else {
+			writes = append(writes, route)
+		}
+	}
+	for _, route := range append(reads, writes...) {
+		credential, _ := s.as(route)
+		ownerPaths, missing := s.owner.paths(t, route)
+		if missing != "" {
+			s.missing[missing]++
+			continue
+		}
+		strangerPaths, _ := s.stranger.paths(t, route)
+		ownerBody, ownerSet := s.owner.body(route)
+		strangerBody, _ := s.stranger.body(route)
+		if len(wildcardKinds(t, route)) > 0 || ownerSet {
+			for i := range ownerPaths {
+				s.compare(t, route, credential, ownerPaths[i], strangerPaths[i%len(strangerPaths)], ownerBody, strangerBody)
+			}
+		}
+		if route.Method != http.MethodGet {
+			continue
+		}
+		for _, query := range filters(t, route, s.owner, s.stranger) {
+			s.compare(t, route, credential, ownerPaths[0]+"?"+query[0].Encode(), strangerPaths[0]+"?"+query[1].Encode(), nil, nil)
+		}
+	}
+	require.Greater(t, s.sent, 40, "the sweep reached the catalog's routes")
+	t.Logf("compared %d requests; skipped for a kind the owner has none of: %v", s.sent, s.missing)
+}
+
+// report fails with every difference the sweep found.
+func (s *isolationSweep) report(t *testing.T) {
+	t.Helper()
+	require.Empty(t, s.problems, "%d problems:\n%s", len(s.problems), strings.Join(s.problems, "\n"))
+}
+
+func mountedKeys(t *testing.T, a *authorityWorld) map[string]bool {
+	t.Helper()
+	routes, err := a.engine.Routes(openrails.Routes{Auth: a.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}})
+	require.NoError(t, err)
+	mounted := map[string]bool{}
+	for _, route := range routes {
+		mounted[route.Method+" "+route.Path] = true
+	}
+	return mounted
+}
+
+// snapshot is what the owner's credentials (as) read of p's objects: every
+// mounted GET whose wildcards p fills and, with lists, every one without
+// wildcards.
+func snapshot(t *testing.T, a *authorityWorld, p party, as func(httproutes.Route) (string, bool), lists bool) map[string]string {
+	t.Helper()
+	mounted := mountedKeys(t, a)
+	out := map[string]string{}
+	for _, route := range httproutes.Catalog() {
+		credential, ok := as(route)
+		if !ok || route.Method != http.MethodGet || !mounted[route.Key()] || route.IdempotencyKey {
+			continue
+		}
+		if len(wildcardKinds(t, route)) == 0 && !lists {
+			continue
+		}
+		paths, missing := p.paths(t, route)
+		if missing != "" {
+			continue
+		}
+		for _, path := range paths {
+			status, raw := a.request(t, http.MethodGet, path, credential, nil)
+			out[path] = fmt.Sprintf("%d %s", status, bytes.TrimSpace(raw))
+		}
+	}
+	return out
+}
+
+// stableSnapshot is snapshot less what changes between two reads with
+// nothing done between them, after a first that settles what a read itself
+// records.
+func stableSnapshot(t *testing.T, read func() map[string]string) map[string]string {
+	t.Helper()
+	read()
+	first, second := read(), read()
+	for path, v := range first {
+		if second[path] != v {
+			t.Logf("%s changes while nothing happens; left out", path)
+			delete(first, path)
+		}
+	}
+	require.NotEmpty(t, first)
+	return first
+}
+
+// unchanged reports each read that answers differently from before.
+func (s *isolationSweep) unchanged(before, after map[string]string) {
+	for path, v := range before {
+		if after[path] != v {
+			s.problem("EFFECT the owner's %s changed:\n  before %.400s\n  after  %.400s", path, v, after[path])
+		}
+	}
+}
+
+// listIDs is the ids of the items a list route answers credential.
+func listIDs(t *testing.T, a *authorityWorld, credential, path string) []string {
+	t.Helper()
+	status, raw := a.request(t, http.MethodGet, path, credential, nil)
+	require.Equal(t, http.StatusOK, status, "%s: %s", path, raw)
+	var page struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &page), path)
+	var out []string
+	for _, item := range page.Data {
+		out = append(out, item.ID)
+	}
+	return out
+}
+
+// buyerLimitsOff turns off the buyers' request limits, which a sweep's many
+// requests would trip; webhooks keep theirs.
+func buyerLimitsOff(w *world) {
+	w.cfg.RateLimits = billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}}
+}
+
+// alphaEstate is alpha's real objects of every kind a route names: alice's
+// Stripe membership with its invoice, payment, attempt, card and agreement,
+// an inquiry against it, an open invoice and checkout, catalog objects,
+// usage, a running charge, credit, product access, a finding, a PSP import
+// and a destructive hold.
+func alphaEstate(t *testing.T) (*authorityWorld, party) {
+	t.Helper()
+	m := newDisputedMembership(t, buyerLimitsOff)
+	a, ctx := m.a, t.Context()
+	alice := customerOf(a.alice)
+	owner := a.alphaKey.Secret
+	p := party{}
+	p.add("CustomerID", alice.String())
+	p.add("SubscriptionID", m.sub.ID.String())
+	p.add("PaymentID", m.payment.String())
+	p.add("transaction", m.charge)
+
+	m.notice(t, "evt_isolation_inquiry", "charge.dispute.created", m.dispute("dp_isolation", "warning_needs_response", "inquiry", "general"))
+	p.add("DisputeID", disputeOf(t, a, m.payment).ID.String())
+
+	extra := hostProduct(t, a.alpha, "isolation-extra")
+	_, err := a.alpha.Invoices().Create(ctx, "isolation-open", billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}})
+	require.NoError(t, err)
+	_, err = a.alpha.Checkouts().Create(ctx, "isolation-open", billing.CreateCheckoutSessionParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}})
+	require.NoError(t, err)
+
+	applyLimits(t, a.alpha, votesCatalog)
+	usageMeter(t, a.alpha, 100)
+	fund(t, a.alpha, alice, "isolation-funds", 1_000_000)
+	grants := listIDs(t, a, owner, "/v1/admin/credit-grants?customer_id="+alice.String())
+	p.add("CreditGrantID", grants...)
+	p.add("grant-source", "isolation-funds")
+	stream := newStream()
+	settleUsage(t, a.alpha, stream, numbered(1, usageInput(alice, "isolation-work", 2))...)
+	p.add("UsageStreamID", stream.String())
+	p.add("ConsumptionID", vote(t, a.alpha, alice, "isolation-vote").ID.String())
+	p.add("meter", "translation-votes", "compute")
+	p.add("limit", "votes-free")
+	_, err = a.alpha.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "isolation-running", CustomerID: alice, Currency: "USD", RatePerHour: 3600})
+	require.NoError(t, err)
+	p.add("reference", "isolation-running")
+
+	access, err := a.alpha.Access().Grant(ctx, "isolation-access", []billing.CreateProductAccessParams{
+		{CustomerID: alice, ProductID: extra.ProductID, Hours: ptr(24), Reason: billing.GrantReasonComp},
+		{CustomerID: alice, ProductID: extra.ProductID, Hours: ptr(48), Reason: billing.GrantReasonComp},
+	})
+	require.NoError(t, err)
+	require.Len(t, access, 2)
+	for _, grant := range access {
+		p.add("ProductAccessID", grant.ID.String())
+	}
+	// One revocation an hour trips alpha's breaker at the second.
+	a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(1) })
+	require.NoError(t, a.alpha.Access().Revoke(ctx, access[0].ID, billing.RevokeProductAccessParams{Reason: "isolation"}))
+	require.Error(t, a.alpha.Access().Revoke(ctx, access[1].ID, billing.RevokeProductAccessParams{Reason: "isolation"}))
+	a.setLimits(func(*destructive.Limits) {})
+	p.add("DestructiveHoldID", listIDs(t, a, owner, "/v1/merchant/destructive-holds")...)
+
+	p.add("FindingID", raiseRecommendation(t, a, "isolation:ack", recommend.Recommendation{Action: recommend.ActionAckResume}).String())
+	imported, err := invoke[*billing.PSPImport](ctx, a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
+	require.NoError(t, err)
+	p.add("PSPImportID", imported.ID.String())
+
+	p.add("InvoiceID", listIDs(t, a, owner, "/v1/admin/invoices?customer_id="+alice.String())...)
+	p.add("CheckoutSessionID", listIDs(t, a, owner, "/v1/admin/checkout-sessions?customer_id="+alice.String())...)
+	p.add("PaymentMethodID", listIDs(t, a, owner, "/v1/admin/customers/"+alice.String()+"/payment-methods")...)
+	p.add("PaymentAttemptID", listIDs(t, a, owner, "/v1/admin/payment-attempts?customer_id="+alice.String())...)
+	p.add("PSPID", listIDs(t, a, owner, "/v1/merchant/psps")...)
+	p.add("ProductID", listIDs(t, a, owner, "/v1/catalog/products")...)
+	p.add("PriceID", listIDs(t, a, owner, "/v1/catalog/prices")...)
+	p.add("RenewalID", billing.NewRenewalID(m.sub.ID, *m.sub.CurrentPeriodEndsAt).String())
+	p.add("product-key", "membership", "isolation-extra")
+	p.add("price-key", "membership-day", "isolation-extra")
+	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "DestructiveHoldID", "CreditGrantID"} {
+		require.NotEmpty(t, p[kind], "alpha has a %s", kind)
+	}
+	require.Len(t, p["InvoiceID"], 2, "the membership's paid invoice and an open one")
+	require.Len(t, p["CheckoutSessionID"], 2, "the membership's completed checkout and an open one")
+	return a, p
+}
+
+func TestIsolationSweeps(t *testing.T) {
+	t.Run("OR-J01-S44/another-merchants-real-ids-reach-nothing-on-any-route", func(t *testing.T) {
+		a, alpha := alphaEstate(t)
+		// Beta's owner key. A person's own sign-in is bound to the merchant
+		// declaring its issuer, alpha here, so the routes only a person may
+		// take are left out.
+		intruder := func(route httproutes.Route) (string, bool) {
+			switch {
+			case route.Person:
+				return "", false
+			case route.Auth == httproutes.AuthMerchant, route.Auth == httproutes.AuthSignedIn, route.Auth == httproutes.AuthApplication:
+				return a.betaKey.Secret, true
+			}
+			return "", false
+		}
+		ownerKey := func(route httproutes.Route) (string, bool) {
+			_, ok := intruder(route)
+			return a.alphaKey.Secret, ok
+		}
+		read := func() map[string]string { return snapshot(t, a, alpha, ownerKey, false) }
+		before := stableSnapshot(t, read)
+		// Customers, streams and the names a merchant gives its objects are
+		// the host's: beta may know them too.
+		s := newIsolationSweep(a, alpha, intruder, "CustomerID", "UsageStreamID", "meter", "limit", "custodian", "reference", "transaction", "grant-source", "product-key", "price-key", "currency")
+		s.run(t)
+		s.unchanged(before, read())
+		s.report(t)
+		require.Equal(t, map[string]int{"PriceMigrationID": 2}, s.missing, "alpha holds an object of every kind a route names but price migrations")
+	})
+
+	t.Run("OR-J01-S45/another-customers-real-ids-reach-nothing-on-any-me-route", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 24, buyerLimitsOff)
+		alice := customerOf(a.alice)
+		extra := hostProduct(t, a.alpha, "isolation-extra")
+		_, err := a.alpha.Invoices().Create(t.Context(), "alice-open", billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: extra.ID}}},
+			map[string]string{"Idempotency-Key": "alice-open"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		status, raw = a.request(t, http.MethodPut, "/v1/me/cart/lines/"+url.PathEscape(extra.ID.String()), a.aliceToken, billing.SetCartLineParams{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/USD", a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(int64(5_000_000))})
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		mine := party{}
+		mine.add("CustomerID", alice.String())
+		mine.add("SubscriptionID", sub.ID.String())
+		mine.add("InvoiceID", listIDs(t, a, a.aliceToken, "/v1/me/invoices")...)
+		mine.add("CheckoutSessionID", listIDs(t, a, a.aliceToken, "/v1/me/checkout-sessions")...)
+		mine.add("PaymentMethodID", listIDs(t, a, a.aliceToken, "/v1/me/payment-methods")...)
+		mine.add("MandateID", listIDs(t, a, a.aliceToken, "/v1/me/agreements")...)
+		mine.add("PaymentID", listIDs(t, a, a.aliceToken, "/v1/me/payments")...)
+		mine.add("transaction", p.effects(t)[0].ID)
+		require.Len(t, mine["InvoiceID"], 2, "the membership's paid invoice and an open one")
+		require.Len(t, mine["CheckoutSessionID"], 2, "the membership's completed checkout and an open one")
+		for _, kind := range []string{"PaymentMethodID", "MandateID", "PaymentID"} {
+			require.NotEmpty(t, mine[kind], "alice has a %s", kind)
+		}
+
+		bob := func(route httproutes.Route) (string, bool) { return a.bobToken, route.Auth == httproutes.AuthCustomer }
+		// Alice's own view of her account, and the merchant's of her
+		// objects.
+		read := func() map[string]string {
+			out := snapshot(t, a, mine, func(route httproutes.Route) (string, bool) {
+				return a.aliceToken, route.Auth == httproutes.AuthCustomer
+			}, true)
+			for path, v := range snapshot(t, a, mine, func(route httproutes.Route) (string, bool) {
+				return a.alphaKey.Secret, route.Auth == httproutes.AuthMerchant
+			}, false) {
+				out["staff "+path] = v
+			}
+			return out
+		}
+		before := stableSnapshot(t, read)
+		s := newIsolationSweep(a, mine, bob, "currency", "transaction")
+		s.run(t)
+		s.unchanged(before, read())
+		s.report(t)
+		require.Len(t, p.effects(t), 1, "nothing was charged")
+		// A cart line names a price of the merchant's, and a low-balance
+		// line a currency: neither is a customer's object.
+		require.Equal(t, map[string]int{"PriceID": 1, "currency": 1}, s.missing)
+	})
+
+	t.Run("OR-J01-S46/one-customer-id-at-two-merchants-shares-nothing", func(t *testing.T) {
+		w := newWorld(t, goldTrust)
+		ctx := t.Context()
+		customer := billing.CustomerID(uuid.New())
+		for _, client := range []*openrails.Client{w.alpha, w.beta} {
+			applyLimits(t, client, votesCatalog)
+			usageMeter(t, client, 100)
+			hostProduct(t, client, "isolation-pass")
+		}
+		fund(t, w.alpha, customer, "alpha-funds", 1000)
+		fund(t, w.beta, customer, "beta-funds", 5000)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "alpha-work", 3))...)
+		settleUsage(t, w.beta, newStream(), numbered(1, usageInput(customer, "beta-work", 7))...)
+		vote(t, w.alpha, customer, "alpha-vote")
+		_, err := w.alpha.Customers().Update(ctx, customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: "gold"}}})
+		require.NoError(t, err)
+		_, err = w.alpha.Access().Grant(ctx, "alpha-pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: limitProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		// A gate at alpha holds two units of the customer's balance there.
+		g := newGate(t, w.alpha, openrails.GateDeps{})
+		held := gateAdmit(t, g, computeWork(customer, "alpha-held", 2))
+		t.Cleanup(func() { _ = held.Release(context.Background()) })
+		gateFlush(t, g)
+		deadline := time.Now().Add(15 * time.Second)
+		for customerLimit(t, w.alpha, customer, catalog.BalanceLimit).Held != 200 {
+			require.True(t, time.Now().Before(deadline), "alpha's balance line shows the gate's hold")
+			time.Sleep(200 * time.Millisecond)
+		}
+
+		// Balances, the balance's limit line and its holds.
+		balance(t, w.alpha, customer, 700, 300, 1000)
+		balance(t, w.beta, customer, 4300, 700, 5000)
+		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
+			customerLimit(t, w.alpha, customer, catalog.BalanceLimit))
+		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
+			customerLimit(t, w.beta, customer, catalog.BalanceLimit), "alpha's hold is not beta's")
+		// Allowances: alpha's vote is not beta's, nor beta's alpha's.
+		require.EqualValues(t, 1, voteLine(t, w.alpha, customer).Used)
+		require.EqualValues(t, 0, voteLine(t, w.beta, customer).Used)
+		vote(t, w.beta, customer, "beta-vote")
+		require.EqualValues(t, 1, voteLine(t, w.beta, customer).Used)
+		require.EqualValues(t, 1, voteLine(t, w.alpha, customer).Used)
+		// Usage reads, series and the metrics' customer filter.
+		window := [2]time.Time{w.clock.Now().Add(-time.Hour), w.clock.Now().Add(time.Hour)}
+		for client, amount := range map[*openrails.Client]int64{w.alpha: 300, w.beta: 700} {
+			report, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
+			require.NoError(t, err)
+			require.Equal(t, amount, computed(report.Rows), "usage report")
+			series, err := invoke[*billing.UsageSeries](ctx, client, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
+				GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
+			require.NoError(t, err)
+			var total int64
+			for _, bucket := range series.Buckets {
+				total += computed(bucket.Rows)
+			}
+			require.Equal(t, amount, total, "usage series")
+			require.Equal(t, amount, usageChargedOn(t, client, customer, w.clock.Now())["charged"], "usage_charged filtered to the customer")
+		}
+		// Entitlements and trust.
+		for client, granted := range map[*openrails.Client]bool{w.alpha: true, w.beta: false} {
+			check, err := client.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"isolation-pass:owned"}})
+			require.NoError(t, err)
+			require.Equal(t, granted, check.Entitlements["isolation-pass:owned"])
+		}
+		levels := func(client *openrails.Client) []string {
+			read, err := client.Customers().Get(ctx, customer)
+			require.NoError(t, err)
+			var out []string
+			for _, level := range read.TrustLevels {
+				out = append(out, level.TrustLevel+"/"+string(level.Source))
+			}
+			return out
+		}
+		require.Contains(t, levels(w.alpha), "gold/"+string(billing.TrustLevelExplicit))
+		require.NotContains(t, levels(w.beta), "gold/"+string(billing.TrustLevelExplicit), "alpha's trust in the customer is not beta's")
+	})
+}
+
+// computed is the amount of a usage report's compute rows.
+func computed(rows []billing.UsageRow) int64 {
+	var total int64
+	for _, row := range rows {
+		if row.Key == "compute" {
+			total += row.Amount
+		}
+	}
+	return total
+}
+
+// usageChargedOn is client's usage_charged in USD for customer on day's UTC
+// day, by charge.
+func usageChargedOn(t *testing.T, client *openrails.Client, customer billing.CustomerID, day time.Time) map[string]int64 {
+	t.Helper()
+	date := day.UTC().Format(time.DateOnly)
+	result, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"usage_charged"}, By: []string{"charge"},
+		Filters: map[string][]string{"customer": {customer.String()}, "currency": {"USD"}}, Range: &billing.MetricsRange{From: date, To: date}})
+	require.NoError(t, err)
+	columns := map[string]int{}
+	for i, c := range result.Columns {
+		columns[c.Name] = i
+	}
+	out := map[string]int64{}
+	for _, row := range result.Rows {
+		var n int64
+		_, err := fmt.Sscan(fmt.Sprint(row[columns["usage_charged"]]), &n)
+		require.NoError(t, err)
+		out[fmt.Sprint(row[columns["charge"]])] += n
+	}
+	return out
+}

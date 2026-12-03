@@ -4,10 +4,9 @@ package critical_test
 
 import (
 	"encoding/base64"
-	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +16,8 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	httproutes "github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,47 +40,33 @@ func TestAuthorityBoundaries(t *testing.T) {
 		_, err = stale.Customers().Update(t.Context(), billing.CustomerID(uuid.New()), billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 	})
-	t.Run("OR-J01-S02/missing-and-malformed-credential-create-nothing", func(t *testing.T) {
-		a := newAuthorityWorld(t)
-		rawContract, err := os.ReadFile("http_contract.json")
-		require.NoError(t, err)
-		var contract struct {
-			Operations []struct{ Method, Path, Auth, Feature string }
-		}
-		require.NoError(t, json.Unmarshal(rawContract, &contract))
-		routes, err := a.engine.Routes(openrails.Routes{Auth: a.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}})
-		require.NoError(t, err)
-		mounted := map[string]bool{}
-		for _, route := range routes {
-			mounted[route.Method+" "+route.Path] = true
-		}
-		parameter := regexp.MustCompile(`\{[^}]+\}`)
-		checked, mandatory := 0, 0
-		for _, operation := range contract.Operations {
-			if operation.Auth == "public" || operation.Auth == "provider_signature" {
-				continue
-			}
-			key := operation.Method + " " + operation.Path
-			if operation.Feature == "" {
-				mandatory++
-			}
-			if !mounted[key] {
-				require.NotEmpty(t, operation.Feature, "mandatory protected operation was not mounted: %s", key)
-				continue // Enabled optional profiles own their additional gate probes.
-			}
-			checked++
-			path := parameter.ReplaceAllString(operation.Path, "11111111-1111-4111-8111-111111111111")
-			for _, credential := range []string{"", "not-a-valid-credential"} {
-				status, raw := a.request(t, operation.Method, path, credential, map[string]any{})
-				require.Equal(t, http.StatusUnauthorized, status, key+": "+string(raw))
+	t.Run("OR-J01-S02/every-route-refuses-a-missing-malformed-or-foreign-credential", func(t *testing.T) {
+		// The payment world arms Stripe, so its customer routes mount; one
+		// with Vault-held configuration mounts the configuration edits.
+		a, _ := newPaymentWorld(t)
+		probed := credentialSweep(t, a)
+		t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
+		t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
+		vault := vaulttest.New(t)
+		edits := newAuthorityWorld(t, func(w *world) {
+			w.cfg.Vault = vault.Config()
+			w.deps.Vault = vault.Client()
+		})
+		maps.Copy(probed, credentialSweep(t, edits))
+		for _, route := range httproutes.Catalog() {
+			if takesCredential(route) && !probed[route.Key()] {
+				require.NotEqual(t, httproutes.Always, route.When, "%s needs no feature, yet no world mounts it", route.Key())
+				t.Logf("%s is mounted with %s, which neither world configures", route.Key(), route.When)
 			}
 		}
-		require.NotZero(t, mandatory, "the reviewed contract must include the protected core")
-		require.GreaterOrEqual(t, checked, mandatory, "every mandatory protected operation must be exercised")
-		t.Logf("exercised missing and malformed credentials on %d reviewed mounted operations (%d mandatory core operations)", checked, mandatory)
-		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{})
-		require.NoError(t, err)
-		require.Empty(t, products.Items)
+		for _, w := range []*authorityWorld{a, edits} {
+			products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), w.alpha, "ListProducts", billing.ProductListParams{})
+			require.NoError(t, err)
+			require.Empty(t, products.Items)
+			invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), w.alpha, "ListInvoices", billing.InvoiceListParams{})
+			require.NoError(t, err)
+			require.Empty(t, invoices.Items)
+		}
 	})
 	t.Run("OR-J01-S03/expired-and-revoked-credentials-fail-closed", func(t *testing.T) {
 		a := newAuthorityWorld(t)
@@ -204,4 +191,44 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"authentication_unavailable"`)
 	})
 
+}
+
+// takesCredential reports a route whose gate admits a credential.
+func takesCredential(route httproutes.Route) bool {
+	return route.Auth != httproutes.AuthPublic && route.Auth != httproutes.AuthProvider
+}
+
+// credentialSweep sends every route a's server mounts that takes a
+// credential with none, with a string that is no credential and with an
+// unsigned token, each answered 401, and a customer route with the
+// merchant's own application key, answered 403: a credential, but no
+// customer's. It answers the routes it sent.
+func credentialSweep(t *testing.T, a *authorityWorld) map[string]bool {
+	t.Helper()
+	routes, err := a.engine.Routes(openrails.Routes{Auth: a.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}})
+	require.NoError(t, err)
+	mounted := map[string]bool{}
+	for _, route := range routes {
+		mounted[route.Method+" "+route.Path] = true
+	}
+	unsigned := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"`+a.alice.ID+`","iss":"`+authtest.Issuer+`"}`)) + "."
+	probed := map[string]bool{}
+	for _, route := range httproutes.Catalog() {
+		if !takesCredential(route) || !mounted[route.Key()] {
+			continue
+		}
+		probed[route.Key()] = true
+		for _, credential := range []string{"", "not-a-valid-credential", unsigned} {
+			status, code := probeRoute(t, a, route, credential)
+			require.Equal(t, http.StatusUnauthorized, status, "%s admitted %q: %s", route.Key(), credential, code)
+		}
+		if route.Auth == httproutes.AuthCustomer {
+			status, code := probeRoute(t, a, route, a.alphaKey.Secret)
+			require.Equal(t, http.StatusForbidden, status, "%s admitted an application key: %s", route.Key(), code)
+			require.Equal(t, string(billing.CodeInvokerScopedPrincipal), code, route.Key())
+		}
+	}
+	require.Greater(t, len(probed), 150, "the catalog's credentialed routes are mounted and sent")
+	return probed
 }
