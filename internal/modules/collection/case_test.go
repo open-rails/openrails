@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -74,5 +75,51 @@ func TestDeclineFollowsTheCurrentPolicy(t *testing.T) {
 	}
 	if d, _ := Decline(five, c, Answer{Decline: hard, At: *c.NextAttemptAt}); d.Outcome != Exhausted {
 		t.Fatalf("retry 5's decline: %+v; want the case spent", d)
+	}
+}
+
+// A valid sub-hour usage invoice (such as a 10-minute threshold invoice) floors
+// to MinRetryCycleHours instead of truncating to 0 and failing with
+// ErrUnknownCycle. Degenerate periods still report 0 / ErrUnknownCycle.
+func TestSubHourUsageInvoiceCycleHoursAndDecline(t *testing.T) {
+	start := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	end := start.Add(10 * time.Minute)
+	soft := decline.ClassifyEvidence(decline.Evidence{Rail: "stripe", Code: "insufficient_funds"})
+
+	threshold := Case{Due: end, PeriodStart: start, PeriodEnd: end}
+	if got := threshold.CycleHours(); got != MinRetryCycleHours {
+		t.Fatalf("10m usage invoice CycleHours() = %d, want %d", got, MinRetryCycleHours)
+	}
+	d, err := Decline(DefaultPolicy, threshold, Answer{Decline: soft, At: end})
+	if err != nil {
+		t.Fatalf("10m usage invoice Decline: unexpected error %v", err)
+	}
+	if d.Outcome != Retry || d.Case.Declines != 1 || d.Case.NextAttemptAt == nil || !d.Case.NextAttemptAt.Equal(end.Add(24*time.Hour)) {
+		t.Fatalf("10m usage invoice Decline = %+v, want Retry at +24h", d)
+	}
+
+	// Absent period (merchant invoice) still defaults to MonthlyCycleHours.
+	merchantBill := Case{Due: end}
+	if got := merchantBill.CycleHours(); got != MonthlyCycleHours {
+		t.Fatalf("absent-period invoice CycleHours() = %d, want %d", got, MonthlyCycleHours)
+	}
+
+	// Degenerate periods and sub-hour renewals remain unknown (ErrUnknownCycle).
+	for _, tc := range []struct {
+		name string
+		c    Case
+	}{
+		{"equal endpoints", Case{Due: start, PeriodStart: start, PeriodEnd: start}},
+		{"inverted endpoints", Case{Due: start, PeriodStart: end, PeriodEnd: start}},
+		{"missing start", Case{Due: end, PeriodEnd: end}},
+		{"missing end", Case{Due: start, PeriodStart: start}},
+		{"sub-hour renewal", Case{Due: end, PeriodStart: start, PeriodEnd: end, Renewal: true}},
+	} {
+		if got := tc.c.CycleHours(); got != 0 {
+			t.Errorf("%s: CycleHours() = %d, want 0", tc.name, got)
+		}
+		if _, err := Decline(DefaultPolicy, tc.c, Answer{Decline: soft, At: end}); !errors.Is(err, ErrUnknownCycle) {
+			t.Errorf("%s: Decline error = %v, want ErrUnknownCycle", tc.name, err)
+		}
 	}
 }
