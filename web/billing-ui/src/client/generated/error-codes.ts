@@ -391,7 +391,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   trust_tier_pending: { status: 503, type: "api_error", meaning: "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly." },
   unknown_field: { status: 400, type: "invalid_request_error", meaning: "The JSON body names a field the route does not accept; param is the field." },
   unsupported_media_type: { status: 415, type: "invalid_request_error", meaning: "The request body is not application/json." },
-  usage_events_expired: { status: 400, type: "invalid_request_error", meaning: "Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start." },
+  usage_events_expired: { status: 400, type: "invalid_request_error", meaning: "Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start." },
   usage_meter_invalid: { status: 400, type: "invalid_request_error", meaning: "The meter definition is invalid." },
   usage_meter_not_found: { status: 404, type: "invalid_request_error", meaning: "The usage meter does not exist." },
   usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field." },

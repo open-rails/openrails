@@ -37,7 +37,7 @@ func (s *MoneyService) UsageBuckets(ctx context.Context, f eventstore.HistoryFil
 }
 
 // UsageEvents reads raw usage by invoker as UsageHistory reads history, by
-// f.Zone's days or by quarter hour when nil: back eventstore.EventsKept.
+// f.Zone's days or by quarter hour when nil: back Store.EventsKept.
 func (s *MoneyService) UsageEvents(ctx context.Context, f eventstore.HistoryFilter) ([]eventstore.UsageBucket, error) {
 	return s.history(ctx, true, f)
 }

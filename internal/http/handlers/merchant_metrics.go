@@ -47,7 +47,7 @@ func MerchantMetricsQuery(r *httprequest.Request) {
 			}
 			res, err := svc.Execute(r.Request.Context(), plan)
 			if err != nil {
-				r.InternalError("metrics query failed", err)
+				writeRefusal(r, err, "metrics query failed")
 				return
 			}
 			r.JSON(http.StatusOK, res)

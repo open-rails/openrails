@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net/url"
 	"strconv"
 	"strings"
@@ -183,6 +184,10 @@ func ValidateValues(p Profile, values []*string) error {
 				if x < 1 {
 					return bad()
 				}
+			}
+		case "numeric":
+			if x, ok := new(big.Int).SetString(v, 10); !ok || x.String() != v {
+				return bad()
 			}
 		case "boolean":
 			if v != "true" && v != "false" {

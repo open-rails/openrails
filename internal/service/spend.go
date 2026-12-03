@@ -163,8 +163,8 @@ func readUsageParams(params billing.GetUsageParams, now func() time.Time) (usage
 // largest first, then by key in byte order. Amounts are the prices intake
 // took; a volume tier's fall is the report's Discount, so the rows less it
 // sum to what posts. By event type or meter it reads the history in the
-// event store; by invoker the raw events, kept eventstore.EventsKept, and a
-// window that starts before them is refused.
+// event store; by invoker the raw events, kept as long as the store keeps
+// them, and a window that starts before them is refused.
 func (s *Service) GetUsage(ctx context.Context, customer identity.CustomerID, params billing.GetUsageParams) (*billing.Usage, error) {
 	if customer.IsZero() {
 		return nil, fmt.Errorf("customer_id required")
@@ -317,10 +317,10 @@ func (s *Service) usageRows(ctx context.Context, by billing.UsageGroupBy, f even
 		}
 		return s.moneyService().UsageHistory(ctx, f)
 	}
-	if kept := s.now().UTC().Add(-eventstore.EventsKept); f.From.Before(kept) {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeUsageEventsExpired,
-			fmt.Sprintf("usage by invoker reads raw usage events, kept %d days: from must be %s or later; group by event_type or meter to read further back",
-				int(eventstore.EventsKept.Hours()/24), kept.Format(time.RFC3339))).WithParam("from")
+	if s.rt != nil && s.rt.EventStore != nil {
+		if err := s.rt.EventStore.RequireEventsKept(s.now(), f.From); err != nil {
+			return nil, err
+		}
 	}
 	return s.moneyService().UsageEvents(ctx, f)
 }

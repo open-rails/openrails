@@ -27,11 +27,12 @@
 // webhook_health_daily 13 months.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
-// usage_events 90 days after occurred_at (the owner's choice), limit_usage a
-// day after its window ends (a window without an end stays). usage_history,
-// by UTC quarter hour, has no TTL and names no invoker (a customer's erasure
-// clears the raw events'); a merchant purge deletes its rows. What posted is
-// in PostgreSQL, permanently, and no posting reads the store's rollups.
+// usage_events the deployment's Config.ClickHouse.EventsKeptDays (7 by
+// default, the owner's choice) after ingestion, limit_usage a day after its
+// window ends (a window without an end stays). usage_periods and
+// usage_history have no TTL and name no invoker (a customer's erasure clears
+// the raw events'); a merchant purge deletes their rows. What posted is in
+// PostgreSQL, permanently, and no posting reads the store's rollups.
 // The usage delivery payload is state and is deleted after acknowledgment.
 //
 // The cleanup job (openrails.cleanup_expired_data) deletes 1,000 rows per

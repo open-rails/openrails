@@ -36,7 +36,7 @@ var opsRoutes = []Route{
 		Responses: []Reply{{200, billing.AdminAccess{}}}, Bind: adminAccess},
 	{Method: POST, Path: "/v1/metrics/query", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetrics",
 		Doc:     "QueryMetrics runs one metrics query.",
-		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("event_store_required", "metrics_query_invalid", "service_unavailable"), Handler: h(handlers.MerchantMetricsQuery)},
+		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("event_store_required", "metrics_query_invalid", "service_unavailable", "usage_events_expired"), Handler: h(handlers.MerchantMetricsQuery)},
 	{Method: POST, Path: "/v1/metrics/batch", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetricsBatch",
 		Doc: "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own " +
 			"line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first " +

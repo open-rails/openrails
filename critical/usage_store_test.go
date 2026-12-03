@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
 	"github.com/riverqueue/river"
@@ -162,13 +161,16 @@ func meteredPolicy(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// storeCounts are what the store counts of alpha's usage: raw events,
-// history's requests and the metered spend units.
-func storeCounts(t *testing.T, w *world) [3]uint64 {
+// storeCounts are what each table of the store counts of alpha's usage, read
+// as stored (no FINAL): raw events, history's and the periods' requests, and
+// the metered spend units. With merges held (holdMerges) a copy any table
+// took twice shows.
+func storeCounts(t *testing.T, w *world) [4]uint64 {
 	t.Helper()
-	return [3]uint64{storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"),
-		storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"),
-		storeCount(t, w, "SELECT toUInt64(sum(units)) FROM {db}.limit_usage FINAL WHERE merchant_id = {m} AND limit_key = 'hourly'")}
+	return [4]uint64{storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"),
+		storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"),
+		storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = ''"),
+		storeCount(t, w, "SELECT toUInt64(sum(units)) FROM {db}.limit_usage WHERE merchant_id = {m} AND limit_key = 'hourly'")}
 }
 
 type downRow struct{}
@@ -186,6 +188,7 @@ func requireUnavailable(t *testing.T, err error) {
 func TestUsageStore(t *testing.T) {
 	t.Run("OR-J24-S47/committed-usage-survives-a-crash-and-recovers-without-a-resend", func(t *testing.T) {
 		w := newWorld(t, meteredPolicy)
+		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
 		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
@@ -196,7 +199,7 @@ func TestUsageStore(t *testing.T) {
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
 		balance(t, w.alpha, customer, 997, 3, 1000)
-		require.Equal(t, [3]uint64{}, storeCounts(t, w))
+		require.Equal(t, [4]uint64{}, storeCounts(t, w))
 
 		// A separate stream cannot read an incomplete allowance. Its other
 		// customer still gets a view.
@@ -211,16 +214,12 @@ func TestUsageStore(t *testing.T) {
 		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, failed)})
 		requireUnavailable(t, err)
 
-		// Deliver part of the committed payload in a different batch before
-		// the worker retries the full envelope.
-		var payload []byte
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT events FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-			" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&payload))
-		var events []eventstore.UsageEvent
-		require.NoError(t, json.Unmarshal(payload, &events))
+		// An attempt of the envelope reached ClickHouse before the crash; the
+		// worker delivers it again under the same token.
+		envelope, events := pendingDelivery(t, w, stream)
 		require.Len(t, events, 3)
 		store := engine.Graph(w.engine).Runtime.DB.EventStore()
-		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), events[:2]))
+		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), envelope.Token(), events))
 		fleet := quietFleet(t, w)
 		require.Eventually(t, func() bool {
 			var pending int
@@ -228,17 +227,17 @@ func TestUsageStore(t *testing.T) {
 				" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&pending)
 			return err == nil && pending == 0
 		}, 10*time.Second, 20*time.Millisecond, "the worker acknowledges delivery without a client resend")
-		require.Equal(t, [3]uint64{3, 3, 3}, storeCounts(t, w))
-		count := storeCount(t, w, "SELECT toUInt64(sum(amount)) FROM {db}.usage_history FINAL WHERE merchant_id = {m}")
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		count := storeCount(t, w, "SELECT toUInt64(sum(amount)) FROM {db}.usage_history WHERE merchant_id = {m}")
 		require.EqualValues(t, 3, count)
 
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 997, 3, 1000)
-		require.Equal(t, [3]uint64{3, 3, 3}, storeCounts(t, w))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		recovered := syncUsage(t, w.alpha, query)
 		require.NotNil(t, recovered.LimitSets[0])
 		settleUsage(t, w.alpha, stream, numbered(4, usageInput(customer, "next", 1))...)
-		require.Equal(t, [3]uint64{4, 4, 4}, storeCounts(t, w))
+		require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w))
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 996, 0, 996)
@@ -253,27 +252,29 @@ func TestUsageStore(t *testing.T) {
 			conn = &refusingInserts{Conn: w.deps.ClickHouse}
 			w.deps.ClickHouse = conn
 		})
+		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		usageMeter(t, w.alpha, 1)
 		stream := newStream()
-		// ClickHouse applies the projections, then the client loses its
-		// acknowledgment. The request retries the same accepted usage.
+		// ClickHouse applies every view, then the client loses its
+		// acknowledgment. The request delivers the envelope again, under its
+		// token, and every table already holds it.
 		conn.loseAck.Store(1)
 		settleUsage(t, w.alpha, stream, unitItems(customer, 1, 3)...)
 		require.Zero(t, conn.loseAck.Load())
 		balance(t, w.alpha, customer, 997, 3, 1000)
-		require.Equal(t, [3]uint64{3, 3, 3}, storeCounts(t, w))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 
 		conn.refuse.Store(1 << 20)
 		retry := unitItems(customer, 4, 2)
 		settleUsage(t, w.alpha, stream, retry...)
 		balance(t, w.alpha, customer, 995, 5, 1000)
-		require.Equal(t, [3]uint64{3, 3, 3}, storeCounts(t, w))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		conn.refuse.Store(0)
 		settleUsage(t, w.alpha, stream, retry...)
 		balance(t, w.alpha, customer, 995, 5, 1000)
-		require.Equal(t, [3]uint64{5, 5, 5}, storeCounts(t, w))
+		require.Equal(t, [4]uint64{5, 5, 5, 5}, storeCounts(t, w))
 	})
 
 	t.Run("OR-J24-S48/while-clickhouse-is-out-of-reach-usage-settles-nothing-and-balances-read-and-move", func(t *testing.T) {
@@ -668,11 +669,7 @@ products:
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: queued})
 		require.Error(t, err)
 		balance(t, a.alpha, customer, 700, 300, 1000)
-		var payload []byte
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT events FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-			" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&payload))
-		var delayed []eventstore.UsageEvent
-		require.NoError(t, json.Unmarshal(payload, &delayed))
+		envelope, delayed := pendingDelivery(t, w, stream)
 		require.Len(t, delayed, 1)
 
 		// The store's part is a job River retries until the store answers.
@@ -682,11 +679,12 @@ products:
 		conn.refuse.Store(0)
 		settleUsage(t, a.alpha, stream, queued...)
 		store := engine.Graph(w.engine).Runtime.DB.EventStore()
-		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), delayed), "an older attempt reaches the store late")
+		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), envelope.Token(), delayed),
+			"an older attempt of the envelope, made before the erasure, reaches the store late: its token was taken")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR metadata != '')"))
-		require.EqualValues(t, 3, storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history FINAL WHERE merchant_id = {m}"), "quantities stay")
-		require.EqualValues(t, 300, storeCount(t, w, "SELECT toUInt64(sum(amount)) FROM {db}.usage_history FINAL WHERE merchant_id = {m}"), "and what it cost")
+		require.EqualValues(t, 3, storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}"), "quantities stay")
+		require.EqualValues(t, 300, storeCount(t, w, "SELECT toUInt64(sum(amount)) FROM {db}.usage_history WHERE merchant_id = {m}"), "and what it cost")
 		balance(t, a.alpha, customer, 700, 300, 1000)
 	})
 
@@ -713,11 +711,7 @@ products:
 		var pending *billing.StatusError
 		require.ErrorAs(t, err, &pending)
 		require.Equal(t, "usage_deliveries", pending.Metadata["table"])
-		var payload []byte
-		require.NoError(t, source.pool.QueryRow(t.Context(), "SELECT events FROM "+pgx.Identifier{source.schema, "usage_deliveries"}.Sanitize()+
-			" WHERE merchant_id=$1 AND stream_id=$2", source.alpha.MerchantID().UUID(), stream.UUID()).Scan(&payload))
-		var committed []eventstore.UsageEvent
-		require.NoError(t, json.Unmarshal(payload, &committed))
+		_, committed := pendingDelivery(t, source, stream)
 		require.Len(t, committed, 1)
 		settleUsage(t, source.alpha, stream, usage...)
 		balance(t, source.alpha, customer, 700, 300, 1000)
@@ -808,15 +802,14 @@ products:
 		require.NoError(t, err)
 		balance(t, client, customer, 700, 300, 1000)
 		require.EqualValues(t, 1, storeCount(t, target, events))
-		store := engine.Graph(target.engine).Runtime.DB.EventStore()
-		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), client.MerchantID()), committed))
-		require.EqualValues(t, 1, storeCount(t, target, events))
-		// Restored contributions keep their identity through another delivery.
+		// Every rollup arrives as the source holds it.
 		for _, q := range []string{
-			"SELECT toUInt64(sum(requests)) FROM {db}.usage_history FINAL WHERE meter = '' AND merchant_id = ",
-			"SELECT toUInt64(sum(quantity)) FROM {db}.usage_history FINAL WHERE merchant_id = ",
-			"SELECT toUInt64(sum(amount)) FROM {db}.usage_history FINAL WHERE merchant_id = ",
-			"SELECT toUInt64(sum(units)) FROM {db}.limit_usage FINAL WHERE merchant_id = ",
+			"SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE meter = '' AND merchant_id = ",
+			"SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = ",
+			"SELECT toUInt64(sum(amount)) FROM {db}.usage_history WHERE merchant_id = ",
+			"SELECT toUInt64(sum(quantity)) FROM {db}.usage_periods WHERE merchant_id = ",
+			"SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = ",
+			"SELECT toUInt64(sum(units)) FROM {db}.limit_usage WHERE merchant_id = ",
 		} {
 			require.Equal(t, storeCount(t, source, q+merchantLiteral), storeCount(t, target, q+merchantLiteral), q)
 		}
