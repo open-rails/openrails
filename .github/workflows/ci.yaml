@@ -30,7 +30,7 @@ env:
   GOMAXPROCS: "2"
   GOFLAGS: -p=4
 
-# Tiers (scripts/ci-scope.py):
+# Tiers (the Scope job):
 #   light   a PR into rc/**: the suites its changes reach, no critical journeys.
 #   queue   a merge group of rc/**'s merge queue: the light suites over the
 #           group's combined changes (and every critical journey once switched on).
@@ -62,23 +62,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      tier: ${{ steps.scope.outputs.tier }}
-      core: ${{ steps.scope.outputs.core }}
-      runtime: ${{ steps.scope.outputs.runtime }}
-      browser: ${{ steps.scope.outputs.browser }}
-      chart: ${{ steps.scope.outputs.chart }}
-      security: ${{ steps.scope.outputs.security }}
-      artifacts: ${{ steps.scope.outputs.artifacts }}
-      critical: ${{ steps.scope.outputs.critical }}
-      shards: ${{ steps.scope.outputs.shards }}
-      base_sha: ${{ steps.scope.outputs.base_sha }}
+      tier: ${{ steps.plan.outputs.tier }}
+      core: ${{ steps.suites.outputs.core }}
+      runtime: ${{ steps.suites.outputs.runtime }}
+      browser: ${{ steps.suites.outputs.browser }}
+      chart: ${{ steps.suites.outputs.chart }}
+      security: ${{ steps.suites.outputs.security }}
+      artifacts: ${{ steps.suites.outputs.artifacts }}
+      critical: ${{ steps.suites.outputs.critical }}
+      shards: ${{ steps.suites.outputs.shards }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
+      # The tier, and the verified base the light, queue and push tiers compare
+      # against; a push without one (a new branch or a force push) selects
+      # every suite.
       - name: Verify the candidate and plan its tier
-        id: scope
+        id: plan
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref }}
@@ -90,10 +93,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          plan=(python3 scripts/ci-scope.py --github-output "$GITHUB_OUTPUT")
+          base=
           case "$EVENT" in
             workflow_dispatch)
-              if [[ -n "$CRITICAL" ]]; then plan+=(--tier focused --critical "$CRITICAL"); else plan+=(--tier full); fi
+              tier=full
+              if [[ -n "${CRITICAL// }" ]]; then
+                tier=focused
+                for item in $CRITICAL; do
+                  [[ "$item" =~ ^(J[0-9]{2}|OR-J[0-9]{2}-S[0-9]{2,})$ ]] || { echo "::error::not a journey or scenario: $item"; exit 1; }
+                done
+              fi
               ;;
             pull_request)
               [[ "$GITHUB_REF" == refs/pull/*/merge ]]
@@ -103,11 +112,11 @@ jobs:
               git check-ref-format "refs/heads/$BASE_REF"
               echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
               if [[ "$BASE_REF" == rc/* ]]; then
-                plan+=(--tier light --base "$BASE_SHA" --head "$GITHUB_SHA")
+                tier=light base="$BASE_SHA"
               else
                 # Nothing heavy starts for a pull request master will refuse.
                 bash scripts/ci-source-branch.sh "$GITHUB_REPOSITORY" "$HEAD_REPOSITORY" "$HEAD_REF"
-                plan+=(--tier full)
+                tier=full
               fi
               ;;
             merge_group)
@@ -115,13 +124,13 @@ jobs:
               [[ "$BASE_REF" == refs/heads/rc/* ]] || { echo "Only rc/** has a merge queue: $BASE_REF" >&2; exit 1; }
               test "$HEAD_SHA" = "$GITHUB_SHA"
               git merge-base --is-ancestor "$BASE_SHA" HEAD
-              plan+=(--tier queue --base "$BASE_SHA" --head "$GITHUB_SHA")
+              tier=queue base="$BASE_SHA"
               ;;
             push)
               # The pushed range; a new branch or a force push selects every suite.
-              plan+=(--tier push --head "$GITHUB_SHA")
+              tier=push
               if [[ ! "$BASE_SHA" =~ ^0+$ ]] && git merge-base --is-ancestor "$BASE_SHA" HEAD 2>/dev/null; then
-                plan+=(--base "$BASE_SHA")
+                base="$BASE_SHA"
                 {
                   echo "## Push check of ${GITHUB_REF_NAME}: ${BASE_SHA:0:9}..${GITHUB_SHA:0:9}"
                   echo '```'
@@ -137,8 +146,118 @@ jobs:
               exit 1
               ;;
           esac
-          "${plan[@]}" | tee "$RUNNER_TEMP/plan.json"
-          cat "$RUNNER_TEMP/plan.json" >> "$GITHUB_STEP_SUMMARY"
+          [[ -z "$base" || "$base" =~ ^[0-9a-f]{40}$ ]]
+          printf 'tier=%s\nbase=%s\n' "$tier" "$base" >> "$GITHUB_OUTPUT"
+      # Deliberately coarse: shared or unknown inputs fan out to every suite.
+      # git mode (no token) over base..head; renames are a deletion and an
+      # addition, and a deletion selects everything.
+      - name: Changed inputs
+        id: changes
+        if: ${{ steps.plan.outputs.base != '' }}
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          base: ${{ steps.plan.outputs.base }}
+          ref: ${{ github.sha }}
+          token: ""
+          predicate-quantifier: some-with-excludes
+          filters: |
+            any:
+              - "**"
+            # Every suite and the artifact builds.
+            full:
+              - deleted|unmerged: "**"
+              - Dockerfile
+              - .dockerignore
+              - .goreleaser.yaml
+            artifacts:
+              - ".github/**"
+              - "scripts/**"
+              - "tools/**"
+              - "**/{go.mod,go.sum,package.json,pnpm-lock.yaml,package-lock.json,yarn.lock,Chart.lock}"
+            # Dependencies, generated API, schema, CI and the shared SDK client
+            # cross every boundary.
+            shared:
+              - ".github/**"
+              - "scripts/**"
+              - "tools/**"
+              - "api/**"
+              - "docs/api/**"
+              - "migrations/**"
+              - "internal/db/**"
+              - "**/generated/**"
+              - "**/*.sql"
+              - "**/{go.mod,go.sum,package.json,pnpm-lock.yaml,package-lock.json,yarn.lock,Chart.lock}"
+              - "web/billing-ui/src/{client,api,types,hooks}/**"
+              - web/billing-ui/src/index.ts
+              - "web/{billing-ui,pay,console}/src/**/{api,client,types,hooks,services,store,stores}/**"
+              - "web/{billing-ui,pay,console}/src/**/*{[aA][pP][iI],[cC][lL][iI][eE][nN][tT],[rR][eE][qQ][uU][eE][sS][tT],[fF][eE][tT][cC][hH]}*"
+              - "!web/**/*.md"
+            # Browser and security only.
+            isolated:
+              - "web/{billing-ui,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "web/{billing-ui,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+            # Core, browser and security.
+            examples:
+              - "examples/**"
+            # The chart and security.
+            chart:
+              - "deploy/helm/openrails/**"
+            # Anything else is every source suite; documentation and the
+            # license reach none.
+            unclassified:
+              - "**"
+              - "!LICENSE"
+              - "!*.md"
+              - "!docs/**/*.md"
+              - "!web/**/*.md"
+              - "!compatibility/**/*.md"
+              - "!.claude/CLAUDE.md"
+              - "!web/{billing-ui,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "!web/{billing-ui,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "!examples/**"
+              - "!deploy/helm/openrails/**"
+      - name: Select the suites and the critical runs
+        id: suites
+        env:
+          TIER: ${{ steps.plan.outputs.tier }}
+          BASE: ${{ steps.plan.outputs.base }}
+          CHANGES: ${{ toJSON(steps.changes.outputs) }}
+          CRITICAL: ${{ inputs.critical }}
+          # The whole suite runs on this many runners.
+          CRITICAL_SHARDS: 8
+        run: |
+          set -euo pipefail
+          on() { [[ "$(jq -r --arg f "$1" '.[$f] // "false"' <<<"$CHANGES")" == true ]]; }
+          all=false
+          if [[ "$TIER" == full || ( "$TIER" != focused && -z "$BASE" ) ]] || { [[ -n "$BASE" ]] && { ! on any || on full; }; }; then
+            all=true
+          fi
+          source=false core=false runtime=false browser=false chart=false security=false artifacts=false
+          if [[ "$TIER" != focused ]]; then
+            if [[ "$all" == true ]]; then
+              core=true runtime=true browser=true chart=true security=true artifacts=true
+            else
+              { on shared || on unclassified; } && source=true
+              [[ "$source" == true ]] && core=true runtime=true browser=true chart=true security=true
+              on examples && core=true browser=true security=true
+              on isolated && browser=true security=true
+              on chart && chart=true security=true
+              on artifacts && artifacts=true
+            fi
+          fi
+          # A push never calls the publishing workflows.
+          [[ "$TIER" != push ]] || artifacts=false
+          case "$TIER" in
+            focused) critical="$(echo $CRITICAL)" shards='["selected"]' ;;
+            full | queue) critical=all shards="[$(seq -s, -f "\"%g/$CRITICAL_SHARDS\"" 1 "$CRITICAL_SHARDS")]" ;;
+            # A matrix needs a value even when its job is skipped.
+            *) critical= shards='["none"]' ;;
+          esac
+          {
+            printf 'core=%s\nruntime=%s\nbrowser=%s\nchart=%s\nsecurity=%s\nartifacts=%s\n' "$core" "$runtime" "$browser" "$chart" "$security" "$artifacts"
+            printf 'critical=%s\nshards=%s\n' "$critical" "$shards"
+          } | tee -a "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+          echo "tier=$TIER; changed: $(jq -r '.changes // "[]"' <<<"$CHANGES")" >> "$GITHUB_STEP_SUMMARY"
 
   # The shared scanner (open-rails/helpers): hidden or obfuscated code in the
   # tree. It runs in CI only, on every tier but a focused dispatch.
@@ -416,7 +535,7 @@ jobs:
             web/pay/pnpm-lock.yaml
       - run: bash scripts/check.sh browser
 
-  # The whole suite on CRITICAL_SHARDS runners (scripts/ci-scope.py), or a
+  # The whole suite on CRITICAL_SHARDS runners (the Scope job), or a
   # focused selection on one.
   critical:
     name: Critical journeys ${{ matrix.shard }}
