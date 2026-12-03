@@ -87,7 +87,7 @@ func TestUsageCounting(t *testing.T) {
 		require.Zero(t, lowNotices(t, w, customer))
 		// The store's total takes the available balance to the line.
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "crossing", 1))...)
-		require.Eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 10*time.Second, 50*time.Millisecond, "the crossing is told")
+		eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 10*time.Second, 50*time.Millisecond, "the crossing is told")
 		checkLowActions(t, w, customer, 1)
 		balance(t, w.alpha, customer, 600, 400, 1000)
 	})
@@ -102,7 +102,7 @@ func TestUsageCounting(t *testing.T) {
 		// at once.
 		oneUsage(t, a.alpha, usageInput(customer, "crossing", 1))
 		now := a.clock.Now()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			due := usageDueAt(t, a.world, customer)
 			return due != nil && !due.After(now)
 		}, 10*time.Second, 50*time.Millisecond, "the crossing pulls the account's check to now")
