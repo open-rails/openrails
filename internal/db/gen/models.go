@@ -491,6 +491,75 @@ type BillingImportRecord struct {
 	UpdatedAt   time.Time
 }
 
+// Problems that need a person, or that OpenRails is repairing: one row per problem type and subject (a cause, a PSP, a configuration key...), each opening an episode, closing when its last item clears or someone resolves or dismisses it. A merchant's, or the deployment's when merchant_id is NULL. Retention: resolved incidents are deleted 12 months (366 days) after they were resolved and last seen.
+type BillingIncident struct {
+	ID         uuid.UUID
+	MerchantID *uuid.UUID
+	// The problem type (internal/incidents registry): its severity, who resolves it, and the holds and actions it declares.
+	Type  string
+	Rail  *string
+	PspID *uuid.UUID
+	// What the incident is about within its type and PSP: empty for one per type and PSP, else a cause key, a configuration key or a record.
+	Subject  string
+	Severity string
+	// open; resolved (its cause cleared, or a person resolved it); dismissed (a person accepted it, with reason: it stays dismissed while its items stay open, and resolves when they clear).
+	State string
+	// Whether the episode waits on a person; false while OpenRails repairs it. Only an open episode that needs a person is told (a notice); a closed one keeps its last value.
+	NeedsPerson bool
+	Episode     int32
+	// What to do about it, in the raiser's words.
+	Action *string
+	// The latest evidence: provider, local, remote, intent, resolution; never a person's details or card data.
+	Evidence []byte
+	// Items stored; a new item past the cap is not stored and counts in items_dropped.
+	ItemCount    int32
+	ItemsDropped int64
+	OpenedAt     time.Time
+	LastSeenAt   time.Time
+	ResolvedAt   *time.Time
+	// Who resolved or dismissed it; NULL when OpenRails did.
+	ResolvedBy *string
+	// Why a person resolved or dismissed it; a failed approval's error.
+	Reason         *string
+	AcknowledgedAt *time.Time
+	AcknowledgedBy *string
+	// Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.
+	SnoozedUntil *time.Time
+	SnoozedBy    *string
+	// The PSP read that last raised a pull.* proposal: a complete read resolves those it did not raise.
+	LastSeenRun *uuid.UUID
+	// A pull.* proposal's change, what approving it executes; NULL when only dismissing resolves it.
+	Change []byte
+	// What raised a pull.* proposal: a PSP read (pull) or a by-id read of an uncertain record (verification).
+	Source *string
+	// SHA-256 of the change's kind and evidence; a dismissed proposal opens again only with another digest.
+	EvidenceDigest *string
+	// The approval run that applied the proposal.
+	ApprovalRunID *uuid.UUID
+	// The import an import.review incident names; NULL once it is deleted.
+	ImportID  *uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// The records (subscriptions, payments, operations, provider facts...) an incident is about, each open until it clears; the incident resolves when its last item clears. A body is redacted: provider ids, codes and amounts, never a person's details or card data. An orphan's item keeps the provider fact its cause holds (blocks.Keep). Retention: deleted with their incident; a kept body is dropped when its item is placed, and 540 days after it was last seen, its open item then clearing.
+type BillingIncidentItem struct {
+	IncidentID uuid.UUID
+	MerchantID *uuid.UUID
+	// The incident's type, for lookups of an item by type.
+	Type string
+	// The record, in the raiser's words: a subscription, payment, operation or provider object.
+	Key        string
+	Body       []byte
+	LastSeenAt time.Time
+	ClearedAt  *time.Time
+	// When a person dismissed the item: it stays cleared, and its key seen again raises nothing.
+	DismissedAt *time.Time
+	DismissedBy *string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 // Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a period's usage): its total in one currency, frozen once issued (a draft usage invoice's grows as its period's usage posts), and its payment state. Retention: permanent, never pruned.
 type BillingInvoice struct {
 	MerchantID uuid.UUID
@@ -820,86 +889,6 @@ type BillingMrrLog struct {
 	Origin *string
 	// Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.
 	RiskReason *string
-}
-
-// Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one incident per cause, with its alerts and resolution; its records are in operator_finding_records. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
-type BillingOperatorFinding struct {
-	ID          uuid.UUID
-	MerchantID  uuid.UUID
-	FindingType string
-	Rail        *string
-	// Part of the identity; a pull.* finding's absence is proven only by a complete read of this PSP.
-	PspID *uuid.UUID
-	// What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.
-	CauseKey string
-	Severity string
-	// Whether the episode needs a person; false while OpenRails repairs it. Open while resolved_at is NULL.
-	RequiresReview    bool
-	RecommendedAction *string
-	// A pass resolves the findings it did not see again.
-	LastSeenRun *uuid.UUID
-	LastSeenAt  time.Time
-	ResolvedAt  *time.Time
-	Resolution  *string
-	// Notes from a manual resolution, and an approve's failures.
-	OperatorNotes *string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	// Optional keys: provider, local, remote, intent, resolution.
-	Evidence []byte
-	// Who resolved it by hand; NULL for an automatic resolution.
-	ResolvedBy *string
-	NotifiedAt *time.Time
-	// The severity notified_episode alerted at; a graver one alerts again.
-	NotifiedSeverity *string
-	// A pull.* proposal's change and what approving it executes; NULL on findings only dismissing resolves. A proposal is its own finding of one record.
-	Change []byte
-	// What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).
-	Source *string
-	// SHA-256 of the change's kind and evidence; a dismissed proposal returns only with another digest.
-	EvidenceDigest *string
-	// The approval run that applied the proposal.
-	ApprovalRunID *uuid.UUID
-	// The import an import.* finding names; NULL once it is deleted.
-	ImportID *uuid.UUID
-	// 1 when first opened, one more each time it reopens.
-	Episode int32
-	// When the current episode opened.
-	OpenedAt time.Time
-	// When the previous episode closed; reopening soon after one that alerted is a flap.
-	PreviousResolvedAt *time.Time
-	// When this episode's alert became pending; it is sent after the digest window.
-	AlertPendingAt *time.Time
-	// The episode last alerted, or claimed silently.
-	NotifiedEpisode *int32
-	// The episode a person acknowledged.
-	AcknowledgedEpisode *int32
-	AcknowledgedAt      *time.Time
-	AcknowledgedBy      *string
-	// Hides snoozed_episode until then, unless it grows graver than snoozed_severity.
-	SnoozedUntil    *time.Time
-	SnoozedEpisode  *int32
-	SnoozedSeverity *string
-	SnoozedBy       *string
-}
-
-// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. An orphan's record keeps a provider fact for its cause (blocks.Keep), an event's or charge's body as its provider ids, amounts and codes, never a person's details. Retention: deleted with their finding; a kept body is dropped when its record is placed, and 540 days after it was last seen, its open record then clearing.
-type BillingOperatorFindingRecord struct {
-	MerchantID uuid.UUID
-	FindingID  uuid.UUID
-	// The finding's type, for lookups of a record by type.
-	FindingType string
-	// The affected record: a subscription, payment, intent or provider object, in the raiser's words.
-	SubjectKey string
-	LastSeenAt time.Time
-	ClearedAt  *time.Time
-	// The record's own evidence as last seen.
-	Evidence  []byte
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	// When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.
-	DismissedAt *time.Time
-	DismissedBy *string
 }
 
 // Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: its collection and payment attempts are the record of trying, and of a decline. What a payment bought is its invoice's lines. Retention: permanent, never pruned.

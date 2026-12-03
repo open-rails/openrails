@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
 )
@@ -132,9 +132,8 @@ func heldByArming(ctx context.Context, d *db.DB, merchantID uuid.UUID) blocks.Ca
 	return ""
 }
 
-// raiseTerminalHeld records a terminal outcome a hold refused as a standing
-// finding on d, the caller's transaction, and alerts the merchant's operator
-// once per case.
+// raiseTerminalHeld records a terminal outcome a hold refused as an item of
+// the merchant's held endings, on d, the caller's transaction.
 func (s *SubscriptionLifecycleService) raiseTerminalHeld(ctx context.Context, d *db.DB, sub *models.Subscription, held TerminalHold, action string, extra map[string]any, now time.Time) error {
 	facts := map[string]any{"subscription_id": sub.ID, "collection_policy": sub.CollectionPolicy, "status": sub.Status, "refusal": held.Reason, "remedy": held.Remedy}
 	maps.Copy(facts, extra)
@@ -142,8 +141,8 @@ func (s *SubscriptionLifecycleService) raiseTerminalHeld(ctx context.Context, d 
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: sub.MerchantID, FindingType: FindingTerminalHeld, SubjectKey: sub.ID.String(),
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: sub.MerchantID, Type: incidents.RenewalStalled, Subject: TerminalHeld,
+		Action: action, Evidence: evidence}, incidents.Item{Key: sub.ID.String(), Body: evidence})
 	if err != nil {
 		return fmt.Errorf("record held terminal outcome for %s: %w", sub.ID, err)
 	}

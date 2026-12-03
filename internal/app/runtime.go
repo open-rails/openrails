@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -43,7 +44,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
@@ -167,8 +167,9 @@ type Runtime struct {
 	checkoutOrigin atomic.Pointer[string]
 	// paymentDomains are the (PSP, host) registrations known queued.
 	paymentDomains sync.Map
-	// AlertService delivers immediate merchant notifications and manages webhooks.
-	AlertService *alerting.Service
+	// consoleURL prefixes the links incident notices carry; unset, a link
+	// is a path the console resolves.
+	consoleURL atomic.Pointer[string]
 	// WebhookHealth records inbound-webhook liveness per (merchant, rail) at the
 	// ingest verify seam. Nil-safe: recording never fails a webhook.
 	WebhookHealth *webhookhealth.Recorder
@@ -640,3 +641,18 @@ func (r *Runtime) CheckoutOrigin() string {
 	return ""
 }
 func (r *Runtime) SetCheckoutOrigin(origin string) { r.checkoutOrigin.Store(&origin) }
+
+// SetConsoleURL prefixes the links incident notices carry with the console's
+// URL. Set it before the workers start.
+func (r *Runtime) SetConsoleURL(url string) {
+	url = strings.TrimRight(url, "/")
+	r.consoleURL.Store(&url)
+}
+
+// ConsoleURL is the console's URL incident notices link to; empty is a path.
+func (r *Runtime) ConsoleURL() string {
+	if u := r.consoleURL.Load(); u != nil {
+		return *u
+	}
+	return ""
+}

@@ -70,7 +70,7 @@ func TestStaffActionsNeedTheirRoutes(t *testing.T) {
 	actions := map[string]bool{}
 	for _, action := range recommend.Actions() {
 		actions[action] = true
-		if _, ok := handlers.FindingActionRoutes[action]; !ok {
+		if _, ok := handlers.IncidentActionRoutes[action]; !ok {
 			t.Errorf("recommendation action %s names no routes", action)
 		}
 	}
@@ -82,9 +82,9 @@ func TestStaffActionsNeedTheirRoutes(t *testing.T) {
 		}
 	}
 	var keys []string
-	for action, routes := range handlers.FindingActionRoutes {
+	for action, routes := range handlers.IncidentActionRoutes {
 		if !actions[action] {
-			t.Errorf("FindingActionRoutes lists %s, which no recommendation names", action)
+			t.Errorf("IncidentActionRoutes lists %s, which no recommendation names", action)
 		}
 		keys = append(keys, routes...)
 	}

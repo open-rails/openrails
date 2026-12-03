@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
@@ -71,7 +71,7 @@ func (u unplaced) keep(ctx context.Context, database *db.DB, cause blocks.Cause)
 		}
 		severity := ""
 		if cause.Kind() == blocks.KindPriceUnmapped {
-			severity = findings.SeverityHigh
+			severity = string(incidents.High)
 		}
 		return blocks.Keep(ctx, q, mid.UUID(), blocks.Orphan{Cause: cause, Kind: blocks.OrphanSubscription, Ref: rails.SubscriptionKey(u.rail, u.ref),
 			Rail: u.rail, Facts: u.evidence(), Severity: severity})
@@ -88,7 +88,7 @@ func (u unplaced) keep(ctx context.Context, database *db.DB, cause blocks.Cause)
 	return nil
 }
 
-// unattributed raises life.subscription.unattributed for an unheld
+// unattributed raises orphan.unattributed for an unheld
 // subscription naming no plan or no customer (reason), or clears it while
 // the PSP's import holds the subscription.
 func (u unplaced) unattributed(ctx context.Context, database *db.DB, reason string) error {
@@ -111,12 +111,12 @@ func (u unplaced) unattributed(ctx context.Context, database *db.DB, reason stri
 			return forgetIn(ctx, q, mid.UUID(), u.psp, u.subject())
 		}
 		action := "These provider subscriptions name no plan or no customer, or bill several prices, so nothing maps or links them: give each one plan and a customer at the provider (its next event lands it), or cancel it there."
-		row, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), FindingType: blocks.FindingUnattributed, CauseKey: reason,
-			SubjectKey: u.subject(), Status: findings.StatusRequiresReview, RecommendedAction: &action, Evidence: raw, PspID: &u.psp})
+		row, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), Type: blocks.Unattributed, Subject: reason,
+			Action: action, Evidence: raw, PSP: &u.psp}, incidents.Item{Key: u.subject(), Body: raw})
 		if err != nil {
 			return err
 		}
-		// One record per subscription: it leaves the orphan findings.
+		// One item per subscription: it leaves the orphan incidents.
 		_, err = blocks.ClearOrphan(ctx, q, mid.UUID(), u.psp, u.subject(), row.ID)
 		return err
 	})

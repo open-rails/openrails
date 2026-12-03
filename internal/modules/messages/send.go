@@ -19,8 +19,8 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/identity"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
@@ -99,7 +99,7 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs) error {
 // capped holds a message past the customer's cap until the window ends,
 // with the merchant's finding, or drops one too old to wait.
 func (s *Service) capped(ctx context.Context, customer uuid.UUID, eventType string, factID uuid.UUID, expired bool, left time.Duration) error {
-	if err := alerting.RecordMessageRateLimit(ctx, s.DB, s.Clock.Now(), alerting.MessageRateLimit{
+	if err := incidents.RecordMessageRateLimit(ctx, s.DB, s.Clock.Now(), incidents.MessageRateLimit{
 		CustomerID: customer, FactID: factID, EventType: eventType, Cap: RateCap, Window: RateWindow, MaxWait: MaxWait,
 	}); err != nil {
 		return err

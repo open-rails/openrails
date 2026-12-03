@@ -14,7 +14,8 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -302,27 +303,31 @@ func catalogApplyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	return changes, nil
 }
 
-// FindingCatalogConflicts is the one finding that names the objects the
+// CatalogConflicts is the config.invalid subject naming the objects the
 // latest catalog document skipped because its revisions were stale.
-const FindingCatalogConflicts reconcile.FindingType = "life.catalog.conflicts"
+const CatalogConflicts = "catalog_conflicts"
 
-const catalogConflictsSubject = "catalog"
-
-// reportCatalogConflicts keeps the finding in step with the latest document:
-// opened or updated while it skips objects, closed once one applies whole.
+// reportCatalogConflicts keeps the incident in step with the latest
+// document: opened or updated while it skips objects, resolved once one
+// applies whole.
 func (s *Service) reportCatalogConflicts(ctx context.Context, receipt *billing.CatalogApplicationReceipt) error {
-	store := &reconcile.PGStore{DB: s.catalogDatabase()}
+	d := s.catalogDatabase()
 	if len(receipt.Conflicts) == 0 {
-		return store.ResolveRaisedFinding(ctx, FindingCatalogConflicts, catalogConflictsSubject)
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = incidents.Resolve(ctx, d.Gen(ctx), mid.UUID(), incidents.ConfigInvalid, nil, CatalogConflicts)
+		return err
 	}
 	lines := make([]string, len(receipt.Conflicts))
 	for i, conflict := range receipt.Conflicts {
 		lines[i] = conflict.String()
 	}
-	_, err := store.RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingCatalogConflicts, SubjectKey: catalogConflictsSubject, Severity: reconcile.SeverityMedium,
-		RecommendedAction: fmt.Sprintf("The catalog document %s skipped %d object(s) because their revisions changed. Read the live catalog and reapply the intended changes.", receipt.ApplicationID, len(receipt.Conflicts)),
-		Evidence:          map[string]any{"application_id": receipt.ApplicationID, "conflicts": lines},
-	})
-	return err
+	evidence, err := json.Marshal(map[string]any{"application_id": receipt.ApplicationID, "conflicts": lines})
+	if err != nil {
+		return err
+	}
+	return incidents.RaiseOn(ctx, d, incidents.Incident{Type: incidents.ConfigInvalid, Subject: CatalogConflicts, Severity: incidents.Medium, Evidence: evidence,
+		Action: fmt.Sprintf("The catalog document %s skipped %d object(s) because their revisions changed. Read the live catalog and reapply the intended changes.", receipt.ApplicationID, len(receipt.Conflicts))})
 }

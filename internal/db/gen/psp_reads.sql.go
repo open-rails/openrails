@@ -242,29 +242,29 @@ WHERE NOT EXISTS (
     WHERE s.merchant_id = $2::uuid AND s.psp_id = $3::uuid
       AND s.rail_subscription_id = r.ref AND s.deleted_at IS NULL)
   AND NOT EXISTS (
-    SELECT 1 FROM billing.operator_finding_records o
-    JOIN billing.operator_findings f ON f.merchant_id = o.merchant_id AND f.id = o.finding_id
-    WHERE o.merchant_id = $2::uuid AND o.finding_type = ANY($4::text[])
-      AND o.subject_key = 'subscription:' || r.ref AND o.cleared_at IS NULL AND f.psp_id = $3::uuid)
+    SELECT 1 FROM billing.incident_items o
+    JOIN billing.incidents f ON f.id = o.incident_id
+    WHERE o.merchant_id = $2::uuid AND o.type = ANY($4::text[])
+      AND o.key = 'subscription:' || r.ref AND o.cleared_at IS NULL AND f.psp_id = $3::uuid)
 ORDER BY r.ref
 `
 
 type ListRosterGapsParams struct {
-	Refs         []string
-	MerchantID   uuid.UUID
-	PspID        uuid.UUID
-	FindingTypes []string
+	Refs       []string
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Types      []string
 }
 
 // Which of the PSP's live provider subscriptions the book neither holds nor
-// keeps unplaced (an open record of findings_types names it): the roster
+// keeps unplaced (an open item of types names it): the roster
 // walk converges each.
 func (q *Queries) ListRosterGaps(ctx context.Context, arg ListRosterGapsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, listRosterGaps,
 		arg.Refs,
 		arg.MerchantID,
 		arg.PspID,
-		arg.FindingTypes,
+		arg.Types,
 	)
 	if err != nil {
 		return nil, err

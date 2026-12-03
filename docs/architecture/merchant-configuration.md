@@ -1,7 +1,7 @@
 # Merchant configuration
 
 This system registers merchants and runs their lifecycle; serves each merchant's
-configuration (display name, settings, alert webhooks, PSPs and custodians with
+configuration (display name, settings, notices, PSPs and custodians with
 credentials) from a file or Vault, never PostgreSQL; records the identities history
 points at; routes callbacks to their PSP; and moves a book between deployments. Guides:
 [merchant configuration](../client.md#merchant-configuration-and-psps), [Vault](../standalone.md#vault),
@@ -145,9 +145,9 @@ answers `503`, so the provider retries.
 
 ## Interfaces
 
-- Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the alert webhook, PSP and custodian routes, `GET /v1/merchant/billing-archive`, `POST /v1/merchant/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
+- Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the PSP and custodian routes, `GET /v1/merchant/billing-archive`, `POST /v1/merchant/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
 - HTTP (`RouteGroups.MerchantConfig`): `/v1/merchant/configuration`,
-  `/v1/merchant/alert-webhooks`, `/v1/merchant/psps`, `/v1/merchant/custodians`,
+  `/v1/merchant/psps`, `/v1/merchant/custodians`,
   `/v1/merchant/billing-archive`. No route creates or deletes a merchant.
 - CLI: `openrails merchants`, `merchant controls|writes|rebills|destructive|purge`, `book`, `billing
   export|import|prepare-target`, `get-merchant-config`, `apply-merchant-config`,
@@ -194,8 +194,8 @@ Checks:
 
 ### 4. Access control and tenant isolation
 `MerchantConfig` routes need `merchant:config:read` or `merchant:config:manage` (or the
-`root:` twins) at the credential's merchant; archives need manage. Credentials and
-alert webhook URLs are write-only. Vault paths come from the merchant id, webhooks act
+`root:` twins) at the credential's merchant; archives need manage. Credentials are
+write-only. Vault paths come from the merchant id, webhooks act
 for the verifying PSP's merchant, and restore refuses another merchant's archive.
 
 Checks:

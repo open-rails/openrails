@@ -27,7 +27,7 @@ var pendingActionsRoutes = []Route{
 			"A filtered approval names the number it approves (Expect); DryRun reports it and changes nothing. Only a person " +
 			"signed in, or the in-process host, approves. Proposals it names are approved as ApproveProposals approves them, " +
 			"needing what that route and each change's own route need.",
-		Request: billing.PendingActionDecisionParams{}, Responses: []Reply{{200, billing.PendingActionDecision{}}}, Errors: codes("expected_count_mismatch", "finding_not_actionable", "invalid_param", "permission_required", "person_required", "resource_not_found", "service_unavailable"),
+		Request: billing.PendingActionDecisionParams{}, Responses: []Reply{{200, billing.PendingActionDecision{}}}, Errors: codes("expected_count_mismatch", "incident_not_actionable", "invalid_param", "permission_required", "person_required", "resource_not_found", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.ApprovePendingActions(e.staffCan)) }},
 	{Method: POST, Path: "/v1/merchant/pending-actions/deny", Group: MerchantConfig, Auth: AuthMerchant, Name: "DenyPendingActions", Level: LevelUpdate, Permission: needPendingActions, Person: true,
 		Doc: "DenyPendingActions cancels each operation the params name that never reached its provider, its reason naming " +
@@ -41,13 +41,13 @@ var pendingActionsRoutes = []Route{
 		Doc: "ListProposals pages the changes OpenRails will not make without a person: what a read of the merchant's " +
 			"providers found. Open ones unless Status is set, most severe first, then oldest; params narrow them to a PSP, " +
 			"a change kind or what raised them.",
-		Query: billing.ProposalListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Finding]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListProposals)},
+		Query: billing.ProposalListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Incident]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListProposals)},
 	{Method: POST, Path: "/v1/merchant/pending-actions/proposals/approve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ApproveProposals", Level: LevelUpdate, Permission: needPendingActions, Person: true, IdempotencyKey: true,
 		Doc: "ApproveProposals applies 1 to 100 proposals, each in its own transaction, and records one approval run. " +
 			"Only a person signed in, or the in-process host, approves; " +
 			"a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is " +
 			"required: a retry with it answers the first call's results.",
-		Request: billing.ApproveProposalsParams{}, Responses: []Reply{{200, billing.ProposalResults{}}}, Errors: codes("finding_not_actionable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "person_required", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.ApproveProposals(e.staffCan)) }},
+		Request: billing.ApproveProposalsParams{}, Responses: []Reply{{200, billing.ProposalResults{}}}, Errors: codes("incident_not_actionable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "person_required", "service_unavailable"), Bind: func(e *Env) router.Handler { return h(handlers.ApproveProposals(e.staffCan)) }},
 	{Method: POST, Path: "/v1/merchant/pending-actions/proposals/dismiss", Group: MerchantConfig, Auth: AuthMerchant, Name: "DismissProposals", Level: LevelUpdate, Permission: needPendingActions, Person: true,
 		Doc: "DismissProposals closes 1 to 100 proposals without applying them; notes are required. Only a person " +
 			"signed in, or the in-process host, dismisses.",

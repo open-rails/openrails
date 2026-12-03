@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -44,15 +44,16 @@ const accountUpdaterWindow = 24 * time.Hour
 // and its retries take time.
 const accountUpdaterSendMargin = 10 * time.Minute
 
-// Operator findings the account updater raises.
+// The card.updater incidents the account updater raises.
 const (
-	// FindingAccountUpdaterUnauthorized: the vault refused the merchant's
-	// key. Its ahead-of-renewal checks wait until the vault answers again or
-	// the finding is resolved.
-	FindingAccountUpdaterUnauthorized = "card.account_updater.unauthorized"
-	// FindingAccountUpdateUnapplied: an answer could not be applied to the
-	// card; the card is left as it was and checked again next cycle.
-	FindingAccountUpdateUnapplied = "card.account_updater.unapplied"
+	// UpdaterRefused prefixes the subject of a vault that refused the
+	// merchant's key, one per vault. Its ahead-of-renewal checks wait until
+	// the vault answers again or the incident is resolved.
+	UpdaterRefused = "refused:"
+	// UpdateUnapplied is the subject of answers that could not be applied to
+	// their card, an item each; the card is left as it was and checked again
+	// next cycle.
+	UpdateUnapplied = "unapplied"
 )
 
 // StoredCardRefreshWorker refreshes one stored card from a holder that must be
@@ -299,10 +300,8 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	case err != nil:
 		return intents.Retryable(err.Error())
 	}
-	if _, err := findings.CloseWith(ctx, h.DB.Gen(ctx), m.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
-		return q.ResolveStoredCardVaultHold(ctx, gen.ResolveStoredCardVaultHoldParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: m.CustodianID.String()})
-	}); err != nil {
-		h.Log.WarnContext(ctx, "account updater: could not resolve the vault's refused-key finding", logx.Err(err))
+	if _, err := incidents.Resolve(ctx, h.DB.Gen(ctx), m.MerchantID, incidents.CardUpdater, nil, UpdaterRefused+m.CustodianID.String()); err != nil {
+		h.Log.WarnContext(ctx, "account updater: could not resolve the vault's refused-key incident", logx.Err(err))
 	}
 	change, err := h.apply(ctx, in, m, update)
 	if err != nil {
@@ -345,13 +344,13 @@ func (h *AccountUpdaterHandler) stamp(ctx context.Context, m gen.BillingPaymentM
 	return err
 }
 
-// holdVault raises the vault's one refused-key finding; no card is marked
-// checked, and the pass holds the vault's checks while the finding is open.
+// holdVault raises the vault's one refused-key incident; no card is marked
+// checked, and the pass holds the vault's checks while the incident is open.
 func (h *AccountUpdaterHandler) holdVault(ctx context.Context, m gen.BillingPaymentMethod, cause error) intents.Outcome {
 	evidence, _ := json.Marshal(map[string]any{"custodian_id": m.CustodianID, "custodian": m.Custodian, "error": cause.Error()})
-	action := "the card vault refused the merchant's key for the Account Updater; fix the key or its account-updater:real-time:invoke permission, then resolve this finding"
-	if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized,
-		SubjectKey: m.CustodianID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+	action := "the card vault refused the merchant's key for the Account Updater; fix the key or its account-updater:real-time:invoke permission, then resolve this incident"
+	if err := incidents.RaiseOn(ctx, h.DB, incidents.Incident{Merchant: m.MerchantID, Type: incidents.CardUpdater, Subject: UpdaterRefused + m.CustodianID.String(),
+		Severity: incidents.High, Action: action, Evidence: evidence}); err != nil {
 		return intents.Retryable("record refused vault key: " + err.Error())
 	}
 	h.Log.ErrorContext(ctx, "account updater: the vault refused the merchant's key; its checks are held", logx.Err(cause), "custodian_id", m.CustodianID)
@@ -368,14 +367,14 @@ func (h *AccountUpdaterHandler) unapplied(ctx context.Context, m gen.BillingPaym
 		if _, err := q.StampAccountUpdaterChecked(ctx, gen.StampAccountUpdaterCheckedParams{MerchantID: m.MerchantID, ID: m.ID, CheckedAt: workerNow(h.Clock)}); err != nil {
 			return err
 		}
-		_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: m.MerchantID, FindingType: FindingAccountUpdateUnapplied,
-			SubjectKey: m.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+		_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: m.MerchantID, Type: incidents.CardUpdater, Subject: UpdateUnapplied,
+			Action: action, Evidence: evidence}, incidents.Item{Key: m.ID.String(), Body: evidence})
 		return err
 	})
 	if err != nil {
 		return intents.Retryable("record unapplied account update: " + err.Error())
 	}
-	h.Log.ErrorContext(ctx, "account updater: answer could not be applied; operator finding raised", logx.Err(cause), "payment_method_id", m.ID)
+	h.Log.ErrorContext(ctx, "account updater: answer could not be applied; an incident is raised", logx.Err(cause), "payment_method_id", m.ID)
 	return intents.Terminal("unapplied: " + cause.Error())
 }
 
@@ -594,7 +593,7 @@ func (w StoredCardRefreshDueWorker) vault(ctx context.Context, mid, custodianID 
 	case !custody.AccountUpdater && !custody.NetworkTokens:
 		return vaultPlan{}
 	}
-	held, err := w.DB.Gen(ctx).StoredCardVaultHeld(ctx, gen.StoredCardVaultHeldParams{MerchantID: mid, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: custodianID.String()})
+	held, err := w.DB.Gen(ctx).IncidentOpen(ctx, gen.IncidentOpenParams{MerchantID: &mid, Type: incidents.CardUpdater, Subject: UpdaterRefused + custodianID.String()})
 	if err != nil || held {
 		return later(storedCardReplan)
 	}

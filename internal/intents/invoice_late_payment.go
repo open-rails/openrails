@@ -15,17 +15,14 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// InvoiceLatePaymentFindingType is raised when money moved on an invoice another
-// payment completed, or that had closed and whose ownership was taken
-// meanwhile: the payment is refunded.
-const InvoiceLatePaymentFindingType = "life.invoice.late_payment"
-
-const CheckoutSessionLatePaymentFindingType = "life.checkout_session.late_payment"
+// A payment that settled an invoice or checkout another already settled, or
+// that no longer accepted it, is an item of the merchant's charge.unexpected
+// incident of late invoice or checkout payments.
 
 const invoiceLatePaymentRefundKey = "order_late_payment"
 
@@ -63,11 +60,11 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 	if err != nil {
 		return err
 	}
-	finding, payableType, reason := InvoiceLatePaymentFindingType, "invoice", "paid after the invoice closed"
+	subject, payableType, reason := incidents.ChargeLateInvoice, "invoice", "paid after the invoice closed"
 	payable := payment.InvoiceID
 	action := "A payment arrived for an invoice already paid, or closed while what it bought was owned."
 	if payment.CheckoutSessionID != nil {
-		finding, payableType, reason = CheckoutSessionLatePaymentFindingType, "checkout_session", "paid after the checkout closed"
+		subject, payableType, reason = incidents.ChargeLateCheckout, "checkout_session", "paid after the checkout closed"
 		payable = payment.CheckoutSessionID
 		action = "A payment arrived after the checkout could no longer accept it."
 	}
@@ -80,7 +77,7 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 		reason = "paid for lines the customer already owned"
 		action = "A payment settled lines the customer already owned; the other lines were delivered."
 	}
-	if recorded, err := d.Gen(ctx).FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: mid.UUID(), FindingType: finding, SubjectKey: payment.ID.String()}); err != nil || recorded {
+	if recorded, err := d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: payment.ID.String()}); err != nil || recorded {
 		return err
 	}
 	clock = timeutil.FirstClock(clock)
@@ -124,9 +121,7 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
-		MerchantID: mid.UUID(), FindingType: finding, SubjectKey: payment.ID.String(),
-		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
-	})
+	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid.UUID(), Type: incidents.ChargeUnexpected, Subject: subject,
+		Action: action, Evidence: raw}, incidents.Item{Key: payment.ID.String(), Body: raw})
 	return err
 }

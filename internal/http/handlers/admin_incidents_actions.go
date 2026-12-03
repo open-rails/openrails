@@ -15,38 +15,38 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
-// The finding action executor composes existing machinery only: the lifecycle
+// The incident action executor composes existing machinery only: the lifecycle
 // cancel chokepoint with its durable provider-cancel intent (breaker-gated),
 // the admin refund producer, the entitlement service's as-of revoke and the
 // product-access grant. Each step is idempotent; a partial failure returns
-// the completed steps with the error, so the finding stays open with its
+// the completed steps with the error, so the incident stays open with its
 // compensation state.
 
-// findingParamError marks operator-fixable input problems (bad/missing
+// incidentParamError marks operator-fixable input problems (bad/missing
 // params, unsupported rail).
-type findingParamError struct{ msg string }
+type incidentParamError struct{ msg string }
 
-func (e *findingParamError) Error() string { return e.msg }
+func (e *incidentParamError) Error() string { return e.msg }
 
 func paramErrorf(format string, args ...any) error {
-	return &findingParamError{msg: fmt.Sprintf(format, args...)}
+	return &incidentParamError{msg: fmt.Sprintf(format, args...)}
 }
 
-// findingActionRefusal answers a failed approve: operator input problems are
+// incidentActionRefusal answers a failed approve: operator input problems are
 // invalid_param, a refused refund keeps its code, anything else is
-// finding_action_failed. The finding stays open in every case.
-func findingActionRefusal(err error) *api.APIError {
-	message := "recommendation execution failed; finding remains open: " + err.Error()
-	var param *findingParamError
+// incident_action_failed. The incident stays open in every case.
+func incidentActionRefusal(err error) *api.APIError {
+	message := "recommendation execution failed; incident remains open: " + err.Error()
+	var param *incidentParamError
 	if errors.As(err, &param) {
 		return api.Coded(billing.CodeInvalidParam, message)
 	}
@@ -61,7 +61,7 @@ func findingActionRefusal(err error) *api.APIError {
 		out.Message = message
 		return &out
 	}
-	return api.Coded(billing.CodeFindingActionFailed, message)
+	return api.Coded(billing.CodeIncidentActionFailed, message)
 }
 
 func compactJSON(v any) string {
@@ -145,11 +145,11 @@ func paramOptionalTypedID[T interface{ IsZero() bool }](params map[string]any, k
 	return id, true, nil
 }
 
-// FindingActionRoutes are the staff routes whose effect each recommendation
-// runs: approving it needs what calling them needs, besides the finding
+// IncidentActionRoutes are the staff routes whose effect each recommendation
+// runs: approving it needs what calling them needs, besides the incident
 // route's merchant:config:manage. Every action is listed, ack_resume with
 // none as it touches no customer; an action missing here is refused.
-var FindingActionRoutes = map[string][]string{
+var IncidentActionRoutes = map[string][]string{
 	recommend.ActionAckResume:           nil,
 	recommend.ActionRevokeProductAccess: {"POST /v1/admin/product-access/{id}/revoke"},
 	recommend.ActionGrantProduct:        {"POST /v1/admin/product-access"},
@@ -157,24 +157,24 @@ var FindingActionRoutes = map[string][]string{
 	recommend.ActionCancelDuplicate:     {"POST /v1/admin/subscriptions/{id}/cancel", "POST /v1/admin/payments/{id}/refunds"},
 }
 
-// executeFindingAction dispatches one approved recommendation. The returned
+// executeIncidentAction dispatches one approved recommendation. The returned
 // map documents every completed effect (recorded under evidence.resolution on
 // success, appended to notes on partial failure).
-func executeFindingAction(r *httprequest.Request, finding reconcile.FindingRecord, action string, params map[string]any, notes string) (map[string]any, error) {
+func executeIncidentAction(r *httprequest.Request, incident gen.BillingIncident, action string, params map[string]any, notes string) (map[string]any, error) {
 	result := map[string]any{"action": action}
 	switch action {
 	case recommend.ActionAckResume:
-		// Plain resolution: machinery keyed off the finding status re-arms
-		// once the finding leaves the open states.
+		// Plain resolution: machinery keyed off the incident state re-arms
+		// once the incident leaves the open state.
 		return result, nil
 	case recommend.ActionRevokeProductAccess:
 		return result, executeRevokeProductAccess(r, params, result)
 	case recommend.ActionGrantProduct:
-		return result, executeGrantProduct(r, finding, params, result)
+		return result, executeGrantProduct(r, incident, params, result)
 	case recommend.ActionCancelAndRefund:
-		return result, executeCancelAndRefund(r, finding, params, notes, result)
+		return result, executeCancelAndRefund(r, incident, params, notes, result)
 	case recommend.ActionCancelDuplicate:
-		return result, executeCancelDuplicate(r, finding, params, notes, result)
+		return result, executeCancelDuplicate(r, incident, params, notes, result)
 	default:
 		return result, paramErrorf("unknown recommendation action %q", action)
 	}
@@ -217,8 +217,8 @@ func executeRevokeProductAccess(r *httprequest.Request, params map[string]any, r
 }
 
 // executeGrantProduct grants the product free (makes freeloader access
-// legitimate), once per finding.
-func executeGrantProduct(r *httprequest.Request, finding reconcile.FindingRecord, params map[string]any, result map[string]any) error {
+// legitimate), once per incident.
+func executeGrantProduct(r *httprequest.Request, incident gen.BillingIncident, params map[string]any, result map[string]any) error {
 	svc := productAccessService(r)
 	if svc == nil {
 		return errors.New("product access service unavailable")
@@ -236,7 +236,7 @@ func executeGrantProduct(r *httprequest.Request, finding reconcile.FindingRecord
 	if !ok {
 		return errors.New("missing admin identity")
 	}
-	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: "finding:" + finding.ID.String()}
+	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: "incident:" + incident.ID.String()}
 	if reason := paramString(params, "reason"); reason != "" {
 		grant.Note = &reason
 		result["reason"] = reason
@@ -254,7 +254,7 @@ func executeGrantProduct(r *httprequest.Request, finding reconcile.FindingRecord
 // failure after the cancel is a partial failure that carries the completed
 // cancel. Either id may be absent (a one-off duplicate has no subscription),
 // not both.
-func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRecord, params map[string]any, notes string, result map[string]any) error {
+func executeCancelAndRefund(r *httprequest.Request, incident gen.BillingIncident, params map[string]any, notes string, result map[string]any) error {
 	typedSubID, hasCancel, err := paramOptionalTypedID(params, "subscription_id", billing.ParseSubscriptionID)
 	if err != nil {
 		return err
@@ -267,7 +267,7 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 	if !hasCancel && !hasRefund {
 		return paramErrorf("cancel_and_refund needs at least one of \"subscription_id\", \"refund_payment_id\"")
 	}
-	reason := "operator findings queue approve (finding " + finding.ID.String() + ")"
+	reason := "incident approve (incident " + incident.ID.String() + ")"
 	if notes != "" {
 		reason += ": " + notes
 	}
@@ -308,15 +308,15 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 		if err != nil {
 			return err
 		}
-		request, err := findingRefundRequest(params, reason)
+		request, err := incidentRefundRequest(params, reason)
 		if err != nil {
 			return err
 		}
-		command, err := billingSvc.RefundCommand(r.Request.Context(), paymentID, request, findingRefundKey(finding.ID, paymentID))
+		command, err := billingSvc.RefundCommand(r.Request.Context(), paymentID, request, incidentRefundKey(incident.ID, paymentID))
 		if err != nil {
 			return err
 		}
-		if found, err := billingSvc.RefundReplayed(r.Request.Context(), paymentID, findingRefundKey(finding.ID, paymentID)); err != nil {
+		if found, err := billingSvc.RefundReplayed(r.Request.Context(), paymentID, incidentRefundKey(incident.ID, paymentID)); err != nil {
 			return err
 		} else if !found {
 			commands = append(commands, command)
@@ -324,7 +324,7 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 	}
 	if len(commands) > 0 {
 		if r.State.DestructiveAdmissions == nil {
-			return errors.New("destructive finding admission is not wired")
+			return errors.New("destructive incident admission is not wired")
 		}
 		actions, err := r.State.DestructiveAdmissions.AdmitBatch(r.Request.Context(), commands)
 		if err != nil {
@@ -336,20 +336,20 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 	}
 
 	if hasCancel {
-		if err := cancelSubscriptionForFinding(r, sub, reason, result); err != nil {
+		if err := cancelSubscriptionForIncident(r, sub, reason, result); err != nil {
 			return err
 		}
 	}
 	if !hasRefund {
 		return nil
 	}
-	return refundPaymentForFinding(r, finding, paymentID, params, reason, result)
+	return refundPaymentForIncident(r, incident, paymentID, params, reason, result)
 }
 
-// cancelSubscriptionForFinding cancels one local subscription through the
+// cancelSubscriptionForIncident cancels one local subscription through the
 // lifecycle chokepoint and schedules its provider cancel in the same
 // transaction; the breaker gates the intent's execution, never its enqueue.
-func cancelSubscriptionForFinding(r *httprequest.Request, sub *models.Subscription, reason string, result map[string]any) error {
+func cancelSubscriptionForIncident(r *httprequest.Request, sub *models.Subscription, reason string, result map[string]any) error {
 	if r.State.AdminSubscriptionService == nil {
 		return errors.New("subscription services unavailable")
 	}
@@ -369,10 +369,10 @@ func cancelSubscriptionForFinding(r *httprequest.Request, sub *models.Subscripti
 	return nil
 }
 
-// refundPaymentForFinding refunds through the admin refund producer, as POST
+// refundPaymentForIncident refunds through the admin refund producer, as POST
 // /v1/admin/payments/{id}/refunds does. The idempotency key derives from the
-// finding, so a re-approve retries the same refund.
-func refundPaymentForFinding(r *httprequest.Request, finding reconcile.FindingRecord, paymentID uuid.UUID, params map[string]any, reason string, result map[string]any) error {
+// incident, so a re-approve retries the same refund.
+func refundPaymentForIncident(r *httprequest.Request, incident gen.BillingIncident, paymentID uuid.UUID, params map[string]any, reason string, result map[string]any) error {
 	if r.State.PaymentService == nil {
 		return errors.New("payment service unavailable")
 	}
@@ -380,11 +380,11 @@ func refundPaymentForFinding(r *httprequest.Request, finding reconcile.FindingRe
 	if _, err := r.State.PaymentService.GetByID(ctx, paymentID); err != nil {
 		return paramErrorf("refund payment %s not found", paymentID)
 	}
-	request, err := findingRefundRequest(params, reason)
+	request, err := incidentRefundRequest(params, reason)
 	if err != nil {
 		return err
 	}
-	idempotencyKey := findingRefundKey(finding.ID, paymentID)
+	idempotencyKey := incidentRefundKey(incident.ID, paymentID)
 	billingSvc, err := billingservice.New(r.Log, r.State)
 	if err != nil {
 		return err
@@ -410,11 +410,11 @@ func refundPaymentForFinding(r *httprequest.Request, finding reconcile.FindingRe
 	return nil
 }
 
-func findingRefundKey(finding, payment uuid.UUID) string {
-	return "finding:" + finding.String() + ":refund:" + payment.String()
+func incidentRefundKey(incident, payment uuid.UUID) string {
+	return "incident:" + incident.String() + ":refund:" + payment.String()
 }
 
-func findingRefundRequest(params map[string]any, reason string) (billing.RefundPaymentParams, error) {
+func incidentRefundRequest(params map[string]any, reason string) (billing.RefundPaymentParams, error) {
 	request := billing.RefundPaymentParams{Full: true, Reason: reason}
 	if raw, ok := params["amount"]; ok && raw != nil {
 		amount, err := paramAmount(raw)

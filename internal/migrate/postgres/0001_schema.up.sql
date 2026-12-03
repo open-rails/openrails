@@ -3129,140 +3129,126 @@ CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events
     FOR EACH ROW EXECUTE FUNCTION billing.eventlog_immutable();
 
 -- ---------------------------------------------------------------------------
--- Operator findings
+-- Incidents
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE billing.operator_findings (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    finding_type text NOT NULL CHECK (finding_type ~ '^(pull|derive|life|consistency|notify|catalog|credits|mrr|card|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?$'),
+-- A merchant's incident, or the deployment's (merchant_id NULL): one episode
+-- at a time of one problem type about one subject, with the records it is
+-- about in incident_items.
+CREATE TABLE billing.incidents (
+    id uuid NOT NULL DEFAULT uuidv7() PRIMARY KEY,
+    merchant_id uuid REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    type text NOT NULL CHECK (type ~ '^[a-z]+(\.[a-z0-9_]+){1,2}$'),
     rail text,
     psp_id uuid,
-    cause_key text NOT NULL,
+    subject text NOT NULL,
     severity text NOT NULL CHECK (severity IN ('critical', 'high', 'medium', 'low')),
-    requires_review boolean NOT NULL,
-    recommended_action text,
-    last_seen_run uuid,
+    state text NOT NULL CHECK (state IN ('open', 'resolved', 'dismissed')),
+    needs_person boolean NOT NULL,
+    episode integer NOT NULL DEFAULT 1 CHECK (episode >= 1),
+    action text CHECK (action <> ''),
+    evidence jsonb CHECK (jsonb_typeof(evidence) = 'object' AND octet_length(evidence::text) <= 65536),
+    item_count integer NOT NULL DEFAULT 0 CHECK (item_count >= 0),
+    items_dropped bigint NOT NULL DEFAULT 0 CHECK (items_dropped >= 0),
+    opened_at timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz NOT NULL DEFAULT now(),
     resolved_at timestamptz,
-    resolution text CHECK (resolution IN ('auto_vanished', 'enforced', 'admin_fixed', 'approved', 'dismissed', 'superseded', 'foreign')),
-    operator_notes text,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    evidence jsonb,
-    resolved_by text,
-    notified_at timestamptz,
-    notified_severity text,
-    change jsonb,
-    source text,
-    evidence_digest text,
-    approval_run_id uuid,
-    import_id uuid,
-    episode integer NOT NULL DEFAULT 1,
-    opened_at timestamptz NOT NULL DEFAULT now(),
-    previous_resolved_at timestamptz,
-    alert_pending_at timestamptz,
-    notified_episode integer,
-    acknowledged_episode integer,
+    resolved_by text CHECK (resolved_by <> ''),
+    reason text CHECK (reason <> ''),
     acknowledged_at timestamptz,
     acknowledged_by text CHECK (acknowledged_by <> ''),
     snoozed_until timestamptz,
-    snoozed_episode integer,
-    snoozed_severity text,
     snoozed_by text CHECK (snoozed_by <> ''),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT operator_findings_approval_run_id_fkey FOREIGN KEY (merchant_id, approval_run_id) REFERENCES billing.maintenance_runs (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT operator_findings_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
-    CONSTRAINT operator_findings_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE SET NULL (import_id),
-    CONSTRAINT operator_findings_change_check CHECK (change IS NULL OR (
-        finding_type LIKE 'pull.%' AND jsonb_typeof(change) = 'object'
-        AND (change ->> 'kind') IN ('create_subscription', 'record_charge', 'record_refund', 'adopt_subscription', 'cancel_subscription', 'update_card', 'revoke_access', 'refund_charge_after_cancel', 'cancel_provider_schedule', 'collect_skipped_renewal', 'correct_subscription')
-    )),
-    CONSTRAINT operator_findings_proposal_resolution_check CHECK (resolution NOT IN ('approved', 'dismissed', 'superseded', 'foreign') OR finding_type LIKE 'pull.%'),
-    CONSTRAINT operator_findings_source_check CHECK ((finding_type LIKE 'pull.%') = (source IS NOT NULL) AND source IN ('pull', 'verification')),
-    CONSTRAINT operator_findings_resolved_check CHECK ((resolved_at IS NULL) = (resolution IS NULL)),
-    CONSTRAINT operator_findings_approval_run_check CHECK ((resolution IS NOT DISTINCT FROM 'approved') = (approval_run_id IS NOT NULL)),
-    CONSTRAINT operator_findings_evidence_digest_check CHECK ((change IS NULL) = (evidence_digest IS NULL) AND evidence_digest ~ '^[0-9a-f]{64}$'),
-    CONSTRAINT operator_findings_import_id_check CHECK (import_id IS NULL OR finding_type LIKE 'import.%'),
-    CONSTRAINT operator_findings_psp_check CHECK ((rail IS NULL) = (psp_id IS NULL)),
-    CONSTRAINT operator_findings_episode_check CHECK (episode >= 1),
-    CONSTRAINT operator_findings_acknowledged_check CHECK ((acknowledged_episode IS NULL) = (acknowledged_at IS NULL) AND (acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
-    CONSTRAINT operator_findings_snoozed_check CHECK ((snoozed_episode IS NULL) = (snoozed_by IS NULL) AND (snoozed_severity IS NULL) = (snoozed_episode IS NULL)
-        AND snoozed_severity IN ('critical', 'high', 'medium', 'low'))
-);
-COMMENT ON TABLE billing.operator_findings IS 'Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one incident per cause, with its alerts and resolution; its records are in operator_finding_records. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.';
-COMMENT ON COLUMN billing.operator_findings.psp_id IS 'Part of the identity; a pull.* finding''s absence is proven only by a complete read of this PSP.';
-COMMENT ON COLUMN billing.operator_findings.cause_key IS 'What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.';
-COMMENT ON COLUMN billing.operator_findings.requires_review IS 'Whether the episode needs a person; false while OpenRails repairs it. Open while resolved_at is NULL.';
-COMMENT ON COLUMN billing.operator_findings.last_seen_run IS 'A pass resolves the findings it did not see again.';
-COMMENT ON COLUMN billing.operator_findings.operator_notes IS 'Notes from a manual resolution, and an approve''s failures.';
-COMMENT ON COLUMN billing.operator_findings.evidence IS 'Optional keys: provider, local, remote, intent, resolution.';
-COMMENT ON COLUMN billing.operator_findings.resolved_by IS 'Who resolved it by hand; NULL for an automatic resolution.';
-COMMENT ON COLUMN billing.operator_findings.notified_severity IS 'The severity notified_episode alerted at; a graver one alerts again.';
-COMMENT ON COLUMN billing.operator_findings.change IS 'A pull.* proposal''s change and what approving it executes; NULL on findings only dismissing resolves. A proposal is its own finding of one record.';
-COMMENT ON COLUMN billing.operator_findings.source IS 'What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).';
-COMMENT ON COLUMN billing.operator_findings.evidence_digest IS 'SHA-256 of the change''s kind and evidence; a dismissed proposal returns only with another digest.';
-COMMENT ON COLUMN billing.operator_findings.approval_run_id IS 'The approval run that applied the proposal.';
-COMMENT ON COLUMN billing.operator_findings.import_id IS 'The import an import.* finding names; NULL once it is deleted.';
-COMMENT ON COLUMN billing.operator_findings.episode IS '1 when first opened, one more each time it reopens.';
-COMMENT ON COLUMN billing.operator_findings.opened_at IS 'When the current episode opened.';
-COMMENT ON COLUMN billing.operator_findings.previous_resolved_at IS 'When the previous episode closed; reopening soon after one that alerted is a flap.';
-COMMENT ON COLUMN billing.operator_findings.alert_pending_at IS 'When this episode''s alert became pending; it is sent after the digest window.';
-COMMENT ON COLUMN billing.operator_findings.notified_episode IS 'The episode last alerted, or claimed silently.';
-COMMENT ON COLUMN billing.operator_findings.acknowledged_episode IS 'The episode a person acknowledged.';
-COMMENT ON COLUMN billing.operator_findings.snoozed_until IS 'Hides snoozed_episode until then, unless it grows graver than snoozed_severity.';
-
-CREATE INDEX operator_findings_alert_pending_idx ON billing.operator_findings (alert_pending_at)
-    WHERE alert_pending_at IS NOT NULL;
-CREATE INDEX operator_findings_approval_run_id_idx ON billing.operator_findings (merchant_id, approval_run_id)
-    WHERE approval_run_id IS NOT NULL;
-CREATE INDEX operator_findings_finding_type_idx ON billing.operator_findings (finding_type)
-    WHERE resolved_at IS NULL;
-CREATE UNIQUE INDEX operator_findings_finding_type_psp_id_cause_key_key ON billing.operator_findings (merchant_id, finding_type, psp_id, cause_key) NULLS NOT DISTINCT;
-CREATE UNIQUE INDEX operator_findings_id_finding_type_key ON billing.operator_findings (merchant_id, id, finding_type);
-CREATE INDEX operator_findings_import_id_idx ON billing.operator_findings (merchant_id, import_id)
-    WHERE import_id IS NOT NULL;
-CREATE INDEX operator_findings_open_idx ON billing.operator_findings (merchant_id, finding_type, psp_id)
-    WHERE resolved_at IS NULL;
--- Proposals a read still holds: open, or dismissed until a read stops listing them.
-CREATE INDEX operator_findings_proposals_idx ON billing.operator_findings (merchant_id, psp_id, source)
-    WHERE finding_type ~~ 'pull.%' AND (resolved_at IS NULL OR resolution IN ('dismissed', 'foreign'));
-CREATE INDEX operator_findings_resolved_idx ON billing.operator_findings (merchant_id, GREATEST(resolved_at, last_seen_at))
-    WHERE resolved_at IS NOT NULL;
-
--- The records a finding's cause affects.
-CREATE TABLE billing.operator_finding_records (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    finding_id uuid NOT NULL,
-    finding_type text NOT NULL,
-    subject_key text NOT NULL,
-    last_seen_at timestamptz NOT NULL,
-    cleared_at timestamptz,
-    evidence jsonb,
+    last_seen_run uuid,
+    change jsonb,
+    source text CHECK (source IN ('pull', 'verification')),
+    evidence_digest text CHECK (evidence_digest ~ '^[0-9a-f]{64}$'),
+    approval_run_id uuid,
+    import_id uuid,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT incidents_id_type_key UNIQUE (id, type),
+    CONSTRAINT incidents_merchant_id_id_key UNIQUE (merchant_id, id),
+    CONSTRAINT incidents_identity_key UNIQUE NULLS NOT DISTINCT (merchant_id, type, psp_id, subject),
+    CONSTRAINT incidents_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
+    CONSTRAINT incidents_approval_run_id_fkey FOREIGN KEY (merchant_id, approval_run_id) REFERENCES billing.maintenance_runs (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT incidents_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE SET NULL (import_id),
+    CONSTRAINT incidents_psp_check CHECK ((rail IS NULL) = (psp_id IS NULL) AND (psp_id IS NULL OR merchant_id IS NOT NULL)),
+    CONSTRAINT incidents_state_check CHECK ((state = 'open') = (resolved_at IS NULL)),
+    CONSTRAINT incidents_acknowledged_check CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
+    CONSTRAINT incidents_snoozed_check CHECK ((snoozed_until IS NULL) = (snoozed_by IS NULL)),
+    CONSTRAINT incidents_proposal_check CHECK ((type LIKE 'pull.%') = (source IS NOT NULL)
+        AND (change IS NULL OR (type LIKE 'pull.%' AND jsonb_typeof(change) = 'object'
+            AND (change ->> 'kind') IN ('create_subscription', 'record_charge', 'record_refund', 'adopt_subscription', 'cancel_subscription', 'update_card', 'revoke_access', 'refund_charge_after_cancel', 'cancel_provider_schedule', 'collect_skipped_renewal', 'correct_subscription')))
+        AND (change IS NULL) = (evidence_digest IS NULL)
+        AND (approval_run_id IS NULL OR state = 'resolved')),
+    CONSTRAINT incidents_deployment_check CHECK (merchant_id IS NOT NULL OR (change IS NULL AND import_id IS NULL AND approval_run_id IS NULL))
+);
+COMMENT ON TABLE billing.incidents IS 'Problems that need a person, or that OpenRails is repairing: one row per problem type and subject (a cause, a PSP, a configuration key...), each opening an episode, closing when its last item clears or someone resolves or dismisses it. A merchant''s, or the deployment''s when merchant_id is NULL. Retention: resolved incidents are deleted 12 months (366 days) after they were resolved and last seen.';
+COMMENT ON COLUMN billing.incidents.type IS 'The problem type (internal/incidents registry): its severity, who resolves it, and the holds and actions it declares.';
+COMMENT ON COLUMN billing.incidents.subject IS 'What the incident is about within its type and PSP: empty for one per type and PSP, else a cause key, a configuration key or a record.';
+COMMENT ON COLUMN billing.incidents.state IS 'open; resolved (its cause cleared, or a person resolved it); dismissed (a person accepted it, with reason: it stays dismissed while its items stay open, and resolves when they clear).';
+COMMENT ON COLUMN billing.incidents.needs_person IS 'Whether the episode waits on a person; false while OpenRails repairs it. Only an open episode that needs a person is told (a notice); a closed one keeps its last value.';
+COMMENT ON COLUMN billing.incidents.action IS 'What to do about it, in the raiser''s words.';
+COMMENT ON COLUMN billing.incidents.evidence IS 'The latest evidence: provider, local, remote, intent, resolution; never a person''s details or card data.';
+COMMENT ON COLUMN billing.incidents.item_count IS 'Items stored; a new item past the cap is not stored and counts in items_dropped.';
+COMMENT ON COLUMN billing.incidents.resolved_by IS 'Who resolved or dismissed it; NULL when OpenRails did.';
+COMMENT ON COLUMN billing.incidents.reason IS 'Why a person resolved or dismissed it; a failed approval''s error.';
+COMMENT ON COLUMN billing.incidents.snoozed_until IS 'Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.';
+COMMENT ON COLUMN billing.incidents.last_seen_run IS 'The PSP read that last raised a pull.* proposal: a complete read resolves those it did not raise.';
+COMMENT ON COLUMN billing.incidents.change IS 'A pull.* proposal''s change, what approving it executes; NULL when only dismissing resolves it.';
+COMMENT ON COLUMN billing.incidents.source IS 'What raised a pull.* proposal: a PSP read (pull) or a by-id read of an uncertain record (verification).';
+COMMENT ON COLUMN billing.incidents.evidence_digest IS 'SHA-256 of the change''s kind and evidence; a dismissed proposal opens again only with another digest.';
+COMMENT ON COLUMN billing.incidents.approval_run_id IS 'The approval run that applied the proposal.';
+COMMENT ON COLUMN billing.incidents.import_id IS 'The import an import.review incident names; NULL once it is deleted.';
+
+-- Lookups by type lead with it: a deployment's incident has no merchant.
+CREATE INDEX incidents_subject_idx ON billing.incidents (type, subject);
+CREATE INDEX incidents_open_idx ON billing.incidents (merchant_id, type, psp_id)
+    WHERE state = 'open';
+CREATE INDEX incidents_deployment_idx ON billing.incidents (type, id)
+    WHERE merchant_id IS NULL;
+CREATE INDEX incidents_approval_run_id_idx ON billing.incidents (merchant_id, approval_run_id)
+    WHERE approval_run_id IS NOT NULL;
+CREATE INDEX incidents_import_id_idx ON billing.incidents (merchant_id, import_id)
+    WHERE import_id IS NOT NULL;
+-- Proposals a read still holds: open, or dismissed until a read stops listing them.
+CREATE INDEX incidents_proposals_idx ON billing.incidents (merchant_id, psp_id, source)
+    WHERE type LIKE 'pull.%' AND state <> 'resolved';
+CREATE INDEX incidents_resolved_idx ON billing.incidents (merchant_id, GREATEST(resolved_at, last_seen_at))
+    WHERE state = 'resolved';
+
+-- The records an incident is about.
+CREATE TABLE billing.incident_items (
+    incident_id uuid NOT NULL,
+    merchant_id uuid REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    type text NOT NULL,
+    key text NOT NULL CHECK (key <> '' AND octet_length(key) <= 512),
+    body jsonb CHECK (jsonb_typeof(body) = 'object' AND octet_length(body::text) <= 16384),
+    last_seen_at timestamptz NOT NULL,
+    cleared_at timestamptz,
     dismissed_at timestamptz,
     dismissed_by text CHECK (dismissed_by <> ''),
-    PRIMARY KEY (merchant_id, finding_id, subject_key),
-    CONSTRAINT operator_finding_records_dismissed_check CHECK ((dismissed_at IS NULL) = (dismissed_by IS NULL) AND (dismissed_at IS NULL OR cleared_at IS NOT NULL)),
-    CONSTRAINT operator_finding_records_finding_fkey FOREIGN KEY (merchant_id, finding_id, finding_type)
-        REFERENCES billing.operator_findings (merchant_id, id, finding_type) ON DELETE CASCADE,
-    CONSTRAINT operator_finding_records_subject_key_check CHECK (subject_key <> '')
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (incident_id, key),
+    CONSTRAINT incident_items_incident_fkey FOREIGN KEY (incident_id, type) REFERENCES billing.incidents (id, type) ON DELETE CASCADE,
+    CONSTRAINT incident_items_merchant_fkey FOREIGN KEY (merchant_id, incident_id) REFERENCES billing.incidents (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT incident_items_dismissed_check CHECK ((dismissed_at IS NULL) = (dismissed_by IS NULL) AND (dismissed_at IS NULL OR cleared_at IS NOT NULL))
 );
-COMMENT ON TABLE billing.operator_finding_records IS 'The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. An orphan''s record keeps a provider fact for its cause (blocks.Keep), an event''s or charge''s body as its provider ids, amounts and codes, never a person''s details. Retention: deleted with their finding; a kept body is dropped when its record is placed, and 540 days after it was last seen, its open record then clearing.';
-COMMENT ON COLUMN billing.operator_finding_records.finding_type IS 'The finding''s type, for lookups of a record by type.';
-COMMENT ON COLUMN billing.operator_finding_records.subject_key IS 'The affected record: a subscription, payment, intent or provider object, in the raiser''s words.';
-COMMENT ON COLUMN billing.operator_finding_records.evidence IS 'The record''s own evidence as last seen.';
-COMMENT ON COLUMN billing.operator_finding_records.dismissed_at IS 'When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.';
-CREATE INDEX operator_finding_records_open_idx ON billing.operator_finding_records (merchant_id, finding_type, subject_key)
+COMMENT ON TABLE billing.incident_items IS 'The records (subscriptions, payments, operations, provider facts...) an incident is about, each open until it clears; the incident resolves when its last item clears. A body is redacted: provider ids, codes and amounts, never a person''s details or card data. An orphan''s item keeps the provider fact its cause holds (blocks.Keep). Retention: deleted with their incident; a kept body is dropped when its item is placed, and 540 days after it was last seen, its open item then clearing.';
+COMMENT ON COLUMN billing.incident_items.type IS 'The incident''s type, for lookups of an item by type.';
+COMMENT ON COLUMN billing.incident_items.key IS 'The record, in the raiser''s words: a subscription, payment, operation or provider object.';
+COMMENT ON COLUMN billing.incident_items.dismissed_at IS 'When a person dismissed the item: it stays cleared, and its key seen again raises nothing.';
+CREATE INDEX incident_items_open_idx ON billing.incident_items (type, key)
     WHERE cleared_at IS NULL;
-CREATE INDEX operator_finding_records_open_finding_idx ON billing.operator_finding_records (merchant_id, finding_id)
+CREATE INDEX incident_items_open_incident_idx ON billing.incident_items (incident_id)
     WHERE cleared_at IS NULL;
-CREATE INDEX operator_finding_records_dismissed_idx ON billing.operator_finding_records (merchant_id, finding_type, subject_key)
+CREATE INDEX incident_items_dismissed_idx ON billing.incident_items (type, key)
     WHERE dismissed_at IS NOT NULL;
--- The kept bodies of orphan records, by age, for their retention.
-CREATE INDEX operator_finding_records_kept_idx ON billing.operator_finding_records (merchant_id, last_seen_at)
-    WHERE evidence ? 'event' OR evidence ? 'transaction';
+-- The kept bodies of orphan items, by age, for their retention.
+CREATE INDEX incident_items_kept_idx ON billing.incident_items (merchant_id, last_seen_at)
+    WHERE body ? 'event' OR body ? 'transaction';
 
 -- ---------------------------------------------------------------------------
 -- MRR

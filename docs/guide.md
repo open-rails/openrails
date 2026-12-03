@@ -267,7 +267,7 @@ OpenRails tells customers about their billing through `Deps.Email`, a `helpers/m
 
 **On by default:** receipts (`one_off_purchase_completed`, `premium_started`, `refund_completed`), payment problems (`payment_method_failed`, `payment_method_update_required`, `payment_authentication_required`), the cancellation confirmations (`subscription_canceled`; `premium_ended` when the customer, staff or failed payments ended it; `invoice_collection_stopped`) and the price-change notice (`subscription_reprice_scheduled`). Every other notification type has an English message and is off. A declined checkout, the failure that ended a subscription and a refund the provider reports more than seven days late send none.
 
-Nothing is sent about money on a test or sandbox PSP, to a customer without an address, or while the merchant's provider writes are readonly (nor later, once they change). A customer is sent at most ten messages an hour; more wait for the next hour, with a `life.customer.messages_rate_limited` finding. A failed send is retried, ten attempts in all; a destination the sender refuses for good is not, and a message still waiting 48 hours after its fact is dropped.
+Nothing is sent about money on a test or sandbox PSP, to a customer without an address, or while the merchant's provider writes are readonly (nor later, once they change). A customer is sent at most ten messages an hour; more wait for the next hour, with a `messages.rate_limited` incident. A failed send is retried, ten attempts in all; a destination the sender refuses for good is not, and a message still waiting 48 hours after its fact is dropped.
 
 Each message is `message.Message`: category `openrails.<event type>`, a title, plain-text body, fields and one link, in English; the sender lays it out. Every field has a stable key, and facts the default layout does not print arrive as data fields, so a sender can render its own branded template from the category and keys ([keys by category](architecture/customer-messages.md)).
 
@@ -284,7 +284,7 @@ messages:
       enabled: false # off: you send receipts yourself
 ```
 
-A document naming an event type no message is about is not served (the previous one keeps serving), and a `consistency.merchant_config.not_served` finding names it.
+A document naming an event type no message is about is not served (the previous one keeps serving), and a `config.invalid` incident names it.
 
 ## Where next
 

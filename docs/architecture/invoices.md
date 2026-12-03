@@ -50,12 +50,12 @@ Checks:
 `ConfirmInvoice` reads the provider, never trusting the browser. A lost sale answer
 is settled by reads (`collect`, `absentSale`). NMI's definitive decline under
 its order ends it unpaid. An empty order search keeps its payment `processing` with a
-high `life.sale.unresolved` finding until 24 hours after `submitted_at`, then
+high `operation.unsettled` incident until 24 hours after `submitted_at`, then
 releases it unpaid. A retained payment receipt prevents release. An operator may
 release an empty order earlier with
 `intents resolve --not-executed`, an actor and a reason. Both releases reopen
-the invoice with a processing failure, resolve the unresolved finding and raise
-`life.sale.released_unconfirmed`: search absence is not proof that no money moved.
+the invoice with a processing failure, clear the unsettled item and raise one
+released unconfirmed: search absence is not proof that no money moved.
 Failed searches and orders containing unqualified transactions stay processing.
 A released checkout becomes eligible for expiry. A terminal released intent stops
 verification and cannot accept a receipt resolution; later money is refunded
@@ -76,14 +76,14 @@ Checks:
 
 An approved new-card sale whose card cannot be read still pays the invoice and
 grants access. The intent retains its receipt and retries storage without charging
-again; `life.sale.card_not_saved` identifies the customer, invoice and any opened
+again; a `card.missing` incident identifies the customer, invoice and any opened
 subscription until storage recovers. The subscription waits for its method. Late
 storage also records the accepted card-on-file agreement for a reusable card,
 including a one-time purchase, once. Gateway refusals retain `request_refused` and
 `gateway_refused` evidence and use the response code for `last_payment_error`;
 they do not count as card declines. A saved NMI card refused 300 "Invalid Customer
 Vault Id" whose vault NMI then answers missing is kept, not parked: a key for
-another gateway account answers the same. `life.sale.vault_missing`, under the
+another gateway account answers the same. A `card.missing` incident, under the
 card's PSP, asks the operator to check the PSP credentials, then the customer for a
 new card; a successful sale on the card closes it (OR-J09-S79).
 

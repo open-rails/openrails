@@ -199,13 +199,11 @@ func (s *Store) RequireEventsKept(now, from time.Time) error {
 	return nil
 }
 
-// The finding a merchant's dormant usage catalog opens on a deployment
-// without an event store: meters and limits that serve nothing until one is
-// attached, or a document without them removes them.
-const (
-	DormantFindingType    = "consistency.dormant_usage"
-	DormantFindingSubject = "usage_catalog"
-)
+// DormantUsage is the config.invalid subject a merchant's dormant usage
+// catalog opens on a deployment without an event store: meters and limits
+// that serve nothing until one is attached, or a document without them
+// removes them.
+const DormantUsage = "dormant_usage"
 
 // Required is the refusal of what needs the event store, on a deployment
 // without one.

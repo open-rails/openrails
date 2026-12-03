@@ -118,7 +118,7 @@ ORDER BY id;
 
 -- name: ListRosterGaps :many
 -- Which of the PSP's live provider subscriptions the book neither holds nor
--- keeps unplaced (an open record of findings_types names it): the roster
+-- keeps unplaced (an open item of types names it): the roster
 -- walk converges each.
 SELECT r.ref::text AS ref
 FROM unnest(sqlc.arg(refs)::text[]) AS r(ref)
@@ -127,10 +127,10 @@ WHERE NOT EXISTS (
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
       AND s.rail_subscription_id = r.ref AND s.deleted_at IS NULL)
   AND NOT EXISTS (
-    SELECT 1 FROM billing.operator_finding_records o
-    JOIN billing.operator_findings f ON f.merchant_id = o.merchant_id AND f.id = o.finding_id
-    WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.finding_type = ANY(sqlc.arg(finding_types)::text[])
-      AND o.subject_key = 'subscription:' || r.ref AND o.cleared_at IS NULL AND f.psp_id = sqlc.arg(psp_id)::uuid)
+    SELECT 1 FROM billing.incident_items o
+    JOIN billing.incidents f ON f.id = o.incident_id
+    WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.type = ANY(sqlc.arg(types)::text[])
+      AND o.key = 'subscription:' || r.ref AND o.cleared_at IS NULL AND f.psp_id = sqlc.arg(psp_id)::uuid)
 ORDER BY r.ref;
 
 -- name: GetPSPRosterMark :one

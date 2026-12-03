@@ -67,7 +67,24 @@ const (
 	// once per crossing.
 	HostEventPSPStale     HostEventType = "psp.stale"
 	HostEventPSPRecovered HostEventType = "psp.recovered"
+	// A merchant's incident that needs a person opened, grew graver, or was
+	// resolved or dismissed: once per transition.
+	HostEventIncidentOpened   HostEventType = "incident.opened"
+	HostEventIncidentUpdated  HostEventType = "incident.updated"
+	HostEventIncidentResolved HostEventType = "incident.resolved"
 )
+
+// IncidentHostEvent is an incident.* event: the incident as the transition
+// left it.
+type IncidentHostEvent struct {
+	IncidentID IncidentID    `json:"incident_id"`
+	Type       string        `json:"type"`
+	Subject    string        `json:"subject"`
+	Severity   string        `json:"severity"`
+	State      IncidentState `json:"state"`
+	Episode    int32         `json:"episode"`
+	PSPID      *PSPID        `json:"psp_id,omitempty"`
+}
 
 // BalanceHostEvent is balance.low or balance.depleted: the customer's balance
 // in one currency as the crossing was seen, at AsOf. LowBalanceAmount is the
@@ -173,4 +190,6 @@ type HostEvent struct {
 	Balance *BalanceHostEvent `json:"balance"`
 	// PSP is set for psp.stale and psp.recovered.
 	PSP *PSPHostEvent `json:"psp"`
+	// Incident is set for the incident.* events.
+	Incident *IncidentHostEvent `json:"incident"`
 }

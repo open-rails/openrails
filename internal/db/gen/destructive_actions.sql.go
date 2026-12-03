@@ -897,49 +897,6 @@ func (q *Queries) LockErasureAdmissions(ctx context.Context, merchantID uuid.UUI
 	return err
 }
 
-const resolveDestructiveHoldFinding = `-- name: ResolveDestructiveHoldFinding :many
-UPDATE billing.operator_findings SET resolution=CASE WHEN $1::boolean THEN 'admin_fixed' ELSE 'enforced' END,resolved_at=$2::timestamptz,resolved_by=$3::text,operator_notes=$4::text,updated_at=$2::timestamptz
-WHERE merchant_id=$5::uuid AND finding_type='life.block.breaker' AND cause_key=$6::text AND resolved_at IS NULL
-RETURNING id
-`
-
-type ResolveDestructiveHoldFindingParams struct {
-	ByPerson   bool
-	Now        time.Time
-	Actor      string
-	Reason     string
-	MerchantID uuid.UUID
-	CauseKey   string
-}
-
-// A trip's end closes its cause's finding (blocks.Breaker), as its resetter's.
-func (q *Queries) ResolveDestructiveHoldFinding(ctx context.Context, arg ResolveDestructiveHoldFindingParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolveDestructiveHoldFinding,
-		arg.ByPerson,
-		arg.Now,
-		arg.Actor,
-		arg.Reason,
-		arg.MerchantID,
-		arg.CauseKey,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const startDestructiveAction = `-- name: StartDestructiveAction :one
 UPDATE billing.destructive_actions SET state='started',started_at=$1::timestamptz
 WHERE merchant_id=$2::uuid AND id=$3::uuid AND state='reserved' RETURNING merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result

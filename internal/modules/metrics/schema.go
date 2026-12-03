@@ -156,12 +156,12 @@ func Schema() SchemaDoc {
 			},
 		},
 		{
-			Intent: "findings that need a person now, by group (the console's bell)",
+			Intent: "incidents that need a person now, by group",
 			Query: Query{
-				Measures: []string{"open_findings"},
-				By:       []string{"finding_group"},
+				Measures: []string{"open_incidents"},
+				By:       []string{"incident_group"},
 				Range:    &QueryRange{Last: "1d"},
-				Filters:  map[string][]string{"finding_status": {"requires_review"}},
+				Filters:  map[string][]string{"needs_person": {"true"}},
 			},
 		},
 		{

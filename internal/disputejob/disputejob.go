@@ -23,9 +23,9 @@ const (
 	MonitorKind = "openrails.dispute_monitor"
 	// ProtectionKind is the River kind for chargeback and fraud-warning protection.
 	ProtectionKind = "openrails.dispute_response"
-	// FindingThreshold is a PSP's ratio at a program's warning or excessive
-	// level in a month.
-	FindingThreshold = "life.disputes.threshold"
+	// Threshold prefixes the disputes subject of a PSP's ratio at a
+	// program's warning or excessive level in a month.
+	Threshold = "threshold:"
 )
 
 // MonitorArgs names one PSP. After is the job already running when the write
@@ -91,13 +91,13 @@ func QueueMonitor(ctx context.Context, d *db.DB, merchant, psp uuid.UUID) error 
 }
 
 // QueueMonitorIfFlagged queues the PSP's evaluation when one of its threshold
-// findings is open for the month the sale settled in: the sale may resolve
-// it. An ended month's finding is settled already.
+// incidents is open for the month the sale settled in: the sale may resolve
+// it. An ended month's incident is settled already.
 func QueueMonitorIfFlagged(ctx context.Context, d *db.DB, merchant, psp uuid.UUID, settled time.Time) error {
 	if d.Tx() == nil || merchant == uuid.Nil || psp == uuid.Nil {
 		return nil
 	}
-	open, err := d.Gen(ctx).PSPHasOpenThresholdFinding(ctx, gen.PSPHasOpenThresholdFindingParams{MerchantID: merchant, PspID: psp, Month: settled.UTC().Format("2006-01")})
+	open, err := d.Gen(ctx).PSPHasOpenThresholdIncident(ctx, gen.PSPHasOpenThresholdIncidentParams{MerchantID: merchant, PspID: psp, Month: settled.UTC().Format("2006-01")})
 	if err != nil || !open {
 		return err
 	}

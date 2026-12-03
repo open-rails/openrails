@@ -141,8 +141,8 @@ const listReplicaSetMerchants = `-- name: ListReplicaSetMerchants :many
 SELECT m.id, m.slug FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND (
     m.slug IN (SELECT jsonb_object_keys(r.merchant_configs) FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute')
-    OR EXISTS (SELECT 1 FROM billing.operator_findings f
-        WHERE f.merchant_id = m.id AND f.finding_type = $1::text AND f.resolved_at IS NULL))
+    OR EXISTS (SELECT 1 FROM billing.incidents f
+        WHERE f.merchant_id = m.id AND f.type = $1::text AND f.state = 'open'))
 ORDER BY m.slug
 `
 
@@ -153,8 +153,8 @@ type ListReplicaSetMerchantsRow struct {
 
 // The merchants the live replicas declare, and the ones a replica-set finding
 // is open on.
-func (q *Queries) ListReplicaSetMerchants(ctx context.Context, findingType string) ([]ListReplicaSetMerchantsRow, error) {
-	rows, err := q.db.Query(ctx, listReplicaSetMerchants, findingType)
+func (q *Queries) ListReplicaSetMerchants(ctx context.Context, type_ string) ([]ListReplicaSetMerchantsRow, error) {
+	rows, err := q.db.Query(ctx, listReplicaSetMerchants, type_)
 	if err != nil {
 		return nil, err
 	}

@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -31,7 +31,7 @@ const (
 	NMIRebillDeadline = 24 * time.Hour
 
 	// FindingRebillMissed is one NMI cycle whose rebill never happened.
-	FindingRebillMissed = "life.rebill.missed"
+	FindingRebillMissed = incidents.RenewalStalled
 
 	// missProviderSkipped: NMI's schedule moved past the period without
 	// charging it, and OpenRails collects it.
@@ -276,10 +276,8 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 		case len(held) > 0:
 			action = fmt.Sprintf("NMI holds %d transaction(s) for subscription %s's rebill due at %s that no attempt records (%s; ids in the evidence). OpenRails will not charge this period. Review them at NMI and settle the period there; the member keeps access until then.", len(held), sub.ID, due.Format(time.RFC3339), reason)
 		}
-		if _, err := findings.Raise(ctx, q, findings.Observation{
-			MerchantID: sub.MerchantID, FindingType: FindingRebillMissed, SubjectKey: renewal.String(),
-			Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-		}); err != nil || !collect {
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: FindingRebillMissed, Subject: incidents.RenewalMissed,
+			Action: action, Evidence: evidence}, incidents.Item{Key: renewal.String(), Body: evidence}); err != nil || !collect {
 			return err
 		}
 		if resume != nil {

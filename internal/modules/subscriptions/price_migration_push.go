@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -120,9 +120,9 @@ func refusePush(reason, detail string, args ...any) error {
 	return &pushRefusal{Reason: reason, Detail: fmt.Sprintf(detail, args...)}
 }
 
-// MigrationBlockedFindingType is the finding a move blocked at its push
-// raises, one per migration and reason: nothing retries it.
-const MigrationBlockedFindingType = "life.price_migration.blocked"
+// MigrationBlocked prefixes the config.invalid subject a move blocked at its
+// push raises, one per migration and reason: nothing retries it.
+const MigrationBlocked = "price_migration:"
 
 // PushSuperseded is why a subscriber's push is no longer needed: its
 // migration was canceled, or it is gone from the migration's prices. Empty
@@ -288,11 +288,10 @@ func (s *PriceMigrationService) block(ctx context.Context, m gen.BillingPriceMig
 		return MovePush{}, err
 	}
 	action := "The provider cannot move these subscriptions to the migration's price, and nothing retries it: they keep billing their old price. " + blockedRemedy(refused.Reason)
-	if _, err := findings.Raise(ctx, s.db.Gen(ctx), findings.Observation{
-		MerchantID: m.MerchantID, FindingType: MigrationBlockedFindingType, SubjectKey: billing.PriceMigrationID(m.ID).String() + "/" + refused.Reason,
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-	}); err != nil {
-		return MovePush{}, fmt.Errorf("raise %s: %w", MigrationBlockedFindingType, err)
+	key := billing.PriceMigrationID(m.ID).String() + "/" + refused.Reason
+	if _, err := incidents.Raise(ctx, s.db.Gen(ctx), incidents.Incident{Merchant: m.MerchantID, Type: incidents.ConfigInvalid, Subject: MigrationBlocked + key,
+		Action: action, Evidence: evidence}, incidents.Item{Key: key, Body: evidence}); err != nil {
+		return MovePush{}, fmt.Errorf("raise blocked price migration: %w", err)
 	}
 	return MovePush{Blocked: refused.Reason}, nil
 }

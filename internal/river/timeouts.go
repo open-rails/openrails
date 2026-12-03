@@ -17,9 +17,9 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
@@ -53,7 +53,7 @@ var kinds = map[string]time.Duration{
 	disputejob.MonitorKind:               DefaultTimeout,
 	disputejob.ProtectionKind:            DefaultTimeout,
 	merchantconfig.TierRefreshKind:       DefaultTimeout,
-	alerting.DeliveryKind:                DefaultTimeout,
+	incidents.NoticeKind:                 DefaultTimeout,
 	billingfact.SendKind:                 DefaultTimeout,
 	notice.JobKind:                       DefaultTimeout,
 	eventnotice.Kind:                     DefaultTimeout,
@@ -68,7 +68,6 @@ var kinds = map[string]time.Duration{
 	KindProviderRefreshRequested:         time.Hour,
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,
-	KindFindingAlerts:                    DefaultTimeout,
 	KindBlockRecheck:                     DefaultTimeout,
 	KindReplicaSet:                       DefaultTimeout,
 	blocks.DueKind:                       DefaultTimeout,

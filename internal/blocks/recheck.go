@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -37,8 +37,8 @@ type Truth struct {
 // trips past their hold, which releases what they held and closes their
 // findings. It reads each cause work waits on (the distinct blocked_by of the
 // blocked operations and reads, one index probe each): one that cleared is
-// released; an operator's still in force has its finding's impact refreshed.
-// It closes each open cause finding nothing waits on any longer (its
+// released; an operator's still in force has its incident's impact refreshed.
+// It closes each open cause incident nothing waits on any longer (its
 // operations canceled, superseded or expired). And it places the orphans of
 // each open orphan cause that no longer holds: a fix and a keep that raced
 // past each other. Its cost is the open causes, never the work they hold. A
@@ -79,7 +79,7 @@ func (t Truth) Recheck(ctx context.Context, d *db.DB, now time.Time) (released i
 			errs = append(errs, fmt.Errorf("merchant %s cause %s: %w", next.MerchantID, cause, err))
 		}
 	}
-	return released, errors.Join(append(errs, settleFindings(ctx, d), placeOrphans(ctx, d))...)
+	return released, errors.Join(append(errs, settleIncidents(ctx, d), placeOrphans(ctx, d))...)
 }
 
 // placeOrphans releases each open orphan cause that no longer holds.
@@ -87,12 +87,12 @@ func placeOrphans(ctx context.Context, d *db.DB) error {
 	var errs []error
 	after := uuid.Nil
 	for {
-		page, err := d.GenDirectory().ListOpenCauseFindings(ctx, gen.ListOpenCauseFindingsParams{FindingTypes: OrphanFindingTypes(), AfterID: after, RowLimit: findingsPage})
+		page, err := d.GenDirectory().ListOpenCauseIncidents(ctx, gen.ListOpenCauseIncidentsParams{Types: OrphanIncidentTypes(), AfterID: after, RowLimit: incidentsPage})
 		if err != nil {
 			return errors.Join(append(errs, fmt.Errorf("open orphan causes: %w", err))...)
 		}
 		for _, f := range page {
-			cause, err := Parse(f.CauseKey)
+			cause, err := Parse(f.Subject)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -109,53 +109,53 @@ func placeOrphans(ctx context.Context, d *db.DB) error {
 				errs = append(errs, fmt.Errorf("merchant %s orphans of %s: %w", f.MerchantID, cause, err))
 			}
 		}
-		if len(page) < findingsPage {
+		if len(page) < incidentsPage {
 			return errors.Join(errs...)
 		}
 		after = page[len(page)-1].ID
 	}
 }
 
-// findingsPage is one page of the open cause findings.
-const findingsPage = 200
+// incidentsPage is one page of the open cause incidents.
+const incidentsPage = 200
 
-// settleFindings closes each open cause finding nothing waits on: no
-// operation blocked on its cause and no other open record. A trip's closes
-// with its hold.
-func settleFindings(ctx context.Context, d *db.DB) error {
+// settleIncidents resolves each open cause incident nothing waits on: no
+// operation blocked on its cause and no other open item. A trip's resolves
+// with its hold. An incident of these types about no cause (a cranker low on
+// gas) is not a cause's.
+func settleIncidents(ctx context.Context, d *db.DB) error {
 	var types []string
-	for _, t := range FindingTypes() {
-		if t != Breaker("").FindingType() {
+	for _, t := range IncidentTypes() {
+		if t != Breaker("").IncidentType() {
 			types = append(types, t)
 		}
 	}
 	var errs []error
 	after := uuid.Nil
 	for {
-		page, err := d.GenDirectory().ListOpenCauseFindings(ctx, gen.ListOpenCauseFindingsParams{FindingTypes: types, AfterID: after, RowLimit: findingsPage})
+		page, err := d.GenDirectory().ListOpenCauseIncidents(ctx, gen.ListOpenCauseIncidentsParams{Types: types, AfterID: after, RowLimit: incidentsPage})
 		if err != nil {
-			return errors.Join(append(errs, fmt.Errorf("open cause findings: %w", err))...)
+			return errors.Join(append(errs, fmt.Errorf("open cause incidents: %w", err))...)
 		}
 		for _, f := range page {
-			cause, err := Parse(f.CauseKey)
-			if err != nil {
-				errs = append(errs, err)
+			cause, err := Parse(f.Subject)
+			if err != nil || cause.Kind() == KindBreaker {
 				continue
 			}
 			err = d.MerchantTx(merchant.WithID(ctx, billing.MerchantID(f.MerchantID)), func(ctx context.Context, tx pgx.Tx) error {
 				q := d.NewWithPgxTx(tx).Gen(ctx)
-				waiting, err := q.CauseHasWork(ctx, gen.CauseHasWorkParams{MerchantID: f.MerchantID, Cause: string(cause), FindingID: f.ID})
+				waiting, err := q.CauseHasWork(ctx, gen.CauseHasWorkParams{MerchantID: f.MerchantID, Cause: string(cause), IncidentID: f.ID})
 				if err != nil || waiting {
 					return err
 				}
-				_, err = findings.Resolve(ctx, q, f.MerchantID, f.FindingType, pspOf(cause), string(cause))
+				_, err = incidents.Resolve(ctx, q, f.MerchantID, f.Type, pspOf(cause), string(cause))
 				return err
 			})
 			if err != nil {
-				errs = append(errs, fmt.Errorf("merchant %s finding of %s: %w", f.MerchantID, cause, err))
+				errs = append(errs, fmt.Errorf("merchant %s incident of %s: %w", f.MerchantID, cause, err))
 			}
 		}
-		if len(page) < findingsPage {
+		if len(page) < incidentsPage {
 			return errors.Join(errs...)
 		}
 		after = page[len(page)-1].ID
@@ -198,7 +198,7 @@ func (t Truth) recheck(ctx context.Context, d *db.DB, mid uuid.UUID, cause Cause
 			// Its control changed outside OpenRails: what it held is due.
 			return QueueDue(ctx, q, mid)
 		}
-		// A trip's finding is its own (raised and closed with its hold).
+		// A trip's incident is its own (raised and closed with its hold).
 		if cause.Kind() == KindBreaker {
 			return nil
 		}

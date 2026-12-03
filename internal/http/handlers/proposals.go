@@ -46,7 +46,7 @@ func ListProposals(r *httprequest.Request) {
 	}
 	p.Kind = billing.ChangeKind(strings.TrimSpace(string(p.Kind)))
 	p.Source = billing.ProposalSource(strings.TrimSpace(string(p.Source)))
-	p.Status = billing.FindingStatus(strings.TrimSpace(string(p.Status)))
+	p.State = billing.IncidentState(strings.TrimSpace(string(p.State)))
 	x, ok := proposalExecutor(r)
 	if !ok {
 		return
@@ -99,7 +99,7 @@ func changeAuthorizer(r *httprequest.Request, can StaffCan) func(billing.ChangeK
 	return func(kind billing.ChangeKind) error {
 		keys, known := ProposalChangeRoutes[kind]
 		if !known {
-			return api.Coded(billing.CodeFindingNotActionable, "a proposal names a change this version does not authorize")
+			return api.Coded(billing.CodeIncidentNotActionable, "a proposal names a change this version does not authorize")
 		}
 		for _, key := range keys {
 			// One approval is one operation: each route's limit is spent once

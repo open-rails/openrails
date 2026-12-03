@@ -85,7 +85,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   groups (`Routes.RouteGroups`: `Admin`, `Catalog`, `MerchantConfig`, `Metrics`) are off
   unless the host turns them on; `Programmatic` (`/v1/app`) admits applications.
   Customer support uses `/v1/admin`, Metrics uses `/v1/metrics`, Catalog uses `/v1/catalog`,
-  MerchantConfig uses `/v1/merchant`, including findings, proposals and PSP imports.
+  MerchantConfig uses `/v1/merchant`, including incidents, proposals and PSP imports.
   No public route reads the catalog: a host's server reads it with the Go client and puts products in its
   own pages (`billing.BuyerPrices`). Customer-support permissions
   are `merchant:customer:read` and `merchant:customer:manage` (or their `root:` twins); catalog, config
@@ -161,7 +161,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   or, with `vault.kv_mount`, Vault: one document per object
   (`<scope_prefix>/merchants/<merchant-id>/psps/<key>`); never Postgres.
 - Loaded configuration (the server file, the manifest, merchant documents) warns about and
-  ignores unknown or retired keys, with a finding naming them; a near-miss of a real key is
+  ignores unknown or retired keys, with an incident naming them; a near-miss of a real key is
   refused ("did you mean"), the document keeping its previous revision. Operator actions
   (catalog apply, the CLI configuration update) and HTTP bodies refuse unknown fields.
 - Every saved card has one custodian; a PSP's own vault is a custodian bound to that PSP.
@@ -232,7 +232,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   tries are its `payment_attempts` (`renewal_due_at`); a host charges its own metered price
   with a `running_charges` row.
 - A provider fact OpenRails cannot place (an unmapped price, an unlinked customer, an unknown
-  charge or subscription) is a record under its cause's finding; fixing the cause places it.
+  charge or subscription) is an item of its cause's incident; fixing the cause places it.
   Nothing acts on an unplaced fact.
 - A `payments` row is money that moved: a charge is written in the transaction that learns it
   settled, never before its provider call, and has no status; a reversal's status is `pending`,
@@ -257,6 +257,10 @@ through `host-four`; these are placeholders, not customer or repository names.
   module. Handlers may call `gen` for orchestration-free reads. Never add a wrapper just
   to "complete" a layer.
 
+## Incidents
+- Every problem OpenRails sees is an `incidents` row (merchant, or deployment when `merchant_id` is NULL) with its `incident_items`; `internal/incidents` registers every type with its severity, who resolves it and its fix. Raise with `incidents.Raise`, clear items with `incidents.Clear*`; no other writer touches the tables.
+- Operators hear of incidents only as notices through `notify.Publisher` (`incidents.Inbox`); OpenRails sends no alert email or webhook. Add a type only when someone acts on it, and merge types that differ only in label.
+
 ## Engineering rules
 - Background work scales with activity, not records: watermarks, indexed due work and
   push. No routine sweep over every row.
@@ -264,7 +268,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   a subscription it cannot confirm is `unverified`, and `unverified` keeps access.
 - Libraries never read the environment; only binaries and config loaders do. Environment
   variables are configuration and secrets, never logic gates.
-- Every process on one billing database is one replica set, embedded in any host or standalone: it shares that database, its Redis, its event store and each merchant's declared configuration, checked through `billing.replicas` (a disagreement holds the merchant's writes; differing versions only raise a finding). OpenRails owns its River queue, `<billing schema>_river`; hosts keep their own jobs in their own River and never register OpenRails'.
+- Every process on one billing database is one replica set, embedded in any host or standalone: it shares that database, its Redis, its event store and each merchant's declared configuration, checked through `billing.replicas` (a disagreement holds the merchant's writes; differing versions only raise an incident). OpenRails owns its River queue, `<billing schema>_river`; hosts keep their own jobs in their own River and never register OpenRails'.
 - Every lease, claim and expiry compares against the database's `now()`, never a process clock.
 
 ## Trackers (issues)

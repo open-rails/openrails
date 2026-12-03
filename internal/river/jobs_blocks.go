@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/wakejobs"
@@ -166,7 +165,7 @@ func (w OrphanPlaceWorker) Work(ctx context.Context, job *river.Job[blocks.Place
 			for _, r := range page {
 				ends, err := w.place(ctx, args.MerchantID, cause, in, now, last, r)
 				if err != nil {
-					errs = append(errs, fmt.Errorf("place %s: %w", r.SubjectKey, err))
+					errs = append(errs, fmt.Errorf("place %s: %w", r.Key, err))
 				}
 				if !ends.IsZero() && (next.IsZero() || ends.Before(next)) {
 					next = ends
@@ -175,7 +174,7 @@ func (w OrphanPlaceWorker) Work(ctx context.Context, job *river.Job[blocks.Place
 			if len(page) < orphansPage {
 				return errors.Join(errs...)
 			}
-			after = page[len(page)-1].SubjectKey
+			after = page[len(page)-1].Key
 		}
 	})
 	if err != nil || next.IsZero() {
@@ -188,16 +187,16 @@ func (w OrphanPlaceWorker) Work(ctx context.Context, job *river.Job[blocks.Place
 // event past its race asks a person, and one still racing answers when its
 // race ends. last: this is the job's last attempt, so a record it fails to
 // place asks a person instead of failing the job.
-func (w OrphanPlaceWorker) place(ctx context.Context, mid uuid.UUID, cause blocks.Cause, in bool, now time.Time, last bool, r gen.BillingOperatorFindingRecord) (time.Time, error) {
+func (w OrphanPlaceWorker) place(ctx context.Context, mid uuid.UUID, cause blocks.Cause, in bool, now time.Time, last bool, r gen.BillingIncidentItem) (time.Time, error) {
 	var facts blocks.OrphanFacts
-	if err := json.Unmarshal(r.Evidence, &facts); err != nil {
+	if err := json.Unmarshal(r.Body, &facts); err != nil {
 		return time.Time{}, err
 	}
 	inTx := func(fn func(q *gen.Queries) error) error {
 		return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return fn(w.DB.NewWithPgxTx(tx).Gen(ctx)) })
 	}
 	if in {
-		if facts.Kind != blocks.OrphanEvent || facts.Status != findings.StatusReconcileRequired {
+		if facts.Kind != blocks.OrphanEvent || facts.RaceEnds.IsZero() {
 			return time.Time{}, nil
 		}
 		if now.Before(facts.RaceEnds) {
@@ -217,7 +216,7 @@ func (w OrphanPlaceWorker) place(ctx context.Context, mid uuid.UUID, cause block
 	if !last {
 		return time.Time{}, err
 	}
-	w.Log.WarnContext(ctx, "orphans place: a kept fact could not be placed; a person is asked", "cause", cause, "subject", r.SubjectKey, logx.Err(err))
+	w.Log.WarnContext(ctx, "orphans place: a kept fact could not be placed; a person is asked", "cause", cause, "subject", r.Key, logx.Err(err))
 	return time.Time{}, inTx(func(q *gen.Queries) error { return blocks.Unplaceable(ctx, q, mid, cause, r, err) })
 }
 

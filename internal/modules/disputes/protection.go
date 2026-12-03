@@ -2,6 +2,7 @@ package disputes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -15,17 +16,17 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
-// FindingProtectionWaiting reports payment protection held by a gate. It alerts
-// once and resolves when all waiting steps finish.
-const FindingProtectionWaiting reconcile.FindingType = "life.disputes.response_waiting"
+// ProtectionWaiting is the disputes subject of payment protection held by a
+// gate: told once, it resolves when all waiting steps finish.
+const ProtectionWaiting = "responses"
 
 // waitError leaves a protection step pending until the condition holding it changes.
 type waitError struct{ Reason string }
@@ -309,9 +310,9 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 
 // raiseWaiting records the merchant's held protection steps and alerts once.
 func (s *Service) raiseWaiting(ctx context.Context, reason string) error {
-	_, err := (&reconcile.PGStore{DB: s.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: FindingProtectionWaiting, SubjectKey: "responses",
-		RecommendedAction: "Payment protection is waiting: " + reason + ". Pending steps run when this condition changes.",
-		Evidence:          map[string]any{"reason": reason}})
+	evidence, _ := json.Marshal(map[string]any{"reason": reason})
+	err := incidents.RaiseOn(ctx, s.DB, incidents.Incident{Type: incidents.Disputes, Subject: ProtectionWaiting, Evidence: evidence,
+		Action: "Payment protection is waiting: " + reason + ". Pending steps run when this condition changes."})
 	if err != nil {
 		return fmt.Errorf("record waiting payment protection: %w", err)
 	}
@@ -328,5 +329,6 @@ func (s *Service) resolveWaiting(ctx context.Context) error {
 	if err != nil || waiting {
 		return err
 	}
-	return (&reconcile.PGStore{DB: s.DB}).ResolveRaisedFinding(ctx, FindingProtectionWaiting, "responses")
+	_, err = incidents.Resolve(ctx, s.DB.Gen(ctx), mid.UUID(), incidents.Disputes, nil, ProtectionWaiting)
+	return err
 }

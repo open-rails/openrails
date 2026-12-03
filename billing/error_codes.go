@@ -264,10 +264,10 @@ const (
 	CodePurchaseReviewResolved   ErrorCode = "purchase_review_resolved"
 )
 
-// Finding, merchant configuration and PSP codes.
+// Incident, merchant configuration and PSP codes.
 const (
-	CodeFindingNotActionable     ErrorCode = "finding_not_actionable"
-	CodeFindingActionFailed      ErrorCode = "finding_action_failed"
+	CodeIncidentNotActionable    ErrorCode = "incident_not_actionable"
+	CodeIncidentActionFailed     ErrorCode = "incident_action_failed"
 	CodePSPNotFound              ErrorCode = "psp_not_found"
 	CodePSPExists                ErrorCode = "psp_exists"
 	CodePSPKeyTaken              ErrorCode = "psp_key_taken"
@@ -493,10 +493,10 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number its stream has not settled; send the items in order."},
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
-	// Findings.
-	{CodeFindingNotActionable, 422, invalid, "The finding carries no recommendation to approve; ignore it or fix it out of band."},
-	{CodeFindingActionFailed, 502, fault, "Running the finding's recommendation failed; the finding stays open with the error in its notes."},
-	{CodeFindingRequiresMerchantConfig, 409, invalid, "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config."},
+	// Incidents.
+	{CodeIncidentNotActionable, 422, invalid, "The incident carries no recommendation to approve, or holds kept provider facts that only fixing their cause places; dismiss one with why."},
+	{CodeIncidentActionFailed, 502, fault, "Running the incident's recommendation failed; the incident stays open with the error as its reason."},
+	{CodeIncidentIsProposal, 409, invalid, "The incident is a pull.* proposal: it is approved or dismissed as a proposal."},
 	{CodeDestructiveActionsHeld, 409, invalid, "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."},
 	{CodeProviderWritesHeld, 409, invalid, "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open."},
 	{CodeExpectedCountMismatch, 409, invalid, "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again."},

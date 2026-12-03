@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventnotice"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/pspreads"
@@ -26,7 +26,7 @@ import (
 // Release is the fix of cause, in the transaction q runs in: every
 // operation blocked on it is due now and woken, in the order it was
 // created, every read blocked on it is due now and its PSP's reads job
-// woken, and the cause's finding closes once the cause no longer holds. A
+// woken, and the cause's incident closes once the cause no longer holds. A
 // cause held everywhere (the deployment's breaker) releases every merchant's
 // work. It reports how many operations it released. A change of the
 // merchant's controls also runs its due work (QueueDue).
@@ -35,8 +35,8 @@ func Release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 }
 
 // ReleaseOrphans is the fix of an orphan cause (a price mapped, a customer
-// linked), in the transaction q runs in: when its finding holds orphans to
-// place they are placed again (openrails.orphans_place), and the finding
+// linked), in the transaction q runs in: when its incident holds orphans to
+// place they are placed again (openrails.orphans_place), and the incident
 // closes with the last one placed. It takes no lock: a fix and a keep racing past each other
 // are caught by the recheck of the open orphan causes. A price mapped also
 // returns the import records blocked on it to their import's review.
@@ -51,7 +51,7 @@ func ReleaseOrphans(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, c
 			return fmt.Errorf("release %s: import records: %w", cause, err)
 		}
 	}
-	placeable, err := q.CausePlaceable(ctx, gen.CausePlaceableParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: psp, CauseKey: string(cause)})
+	placeable, err := q.CausePlaceable(ctx, gen.CausePlaceableParams{MerchantID: merchantID, Type: cause.IncidentType(), PspID: psp, Cause: string(cause)})
 	if err != nil || !placeable {
 		return err
 	}
@@ -142,7 +142,7 @@ func wakeNotices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ever
 	return nil
 }
 
-// settle closes the merchant's finding of cause once the cause no longer
+// settle resolves the merchant's incident of cause once the cause no longer
 // holds there (raised writes may still hold the system's work).
 func settle(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, now time.Time) error {
 	held := false
@@ -152,9 +152,9 @@ func settle(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, now
 			return err
 		}
 	}
-	if t := cause.FindingType(); t != "" && !held {
-		if _, err := findings.Resolve(ctx, q, mid, t, pspOf(cause), string(cause)); err != nil {
-			return fmt.Errorf("close its finding: %w", err)
+	if t := cause.IncidentType(); t != "" && !held {
+		if _, err := incidents.Resolve(ctx, q, mid, t, pspOf(cause), string(cause)); err != nil {
+			return fmt.Errorf("resolve its incident: %w", err)
 		}
 	}
 	return nil
@@ -167,12 +167,12 @@ func pspOf(c Cause) *uuid.UUID {
 	return nil
 }
 
-// Raise opens, or observes again, cause's finding with its impact: how many
-// operations wait on it, by type. subject names another item it holds (a
-// held renewal, a held ending) with its own facts; empty is the cause itself.
-// A cause no person fixes raises nothing.
-func Raise(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, subject string, facts map[string]any) error {
-	t := cause.FindingType()
+// Raise opens, or sees again, cause's incident with its impact: how many
+// operations wait on it, by type. item names another item it holds (a held
+// renewal, a held ending) with its own facts; empty is the cause itself. A
+// cause no person fixes raises nothing.
+func Raise(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, item string, facts map[string]any) error {
+	t := cause.IncidentType()
 	if t == "" {
 		return nil
 	}
@@ -188,24 +188,26 @@ func Raise(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Caus
 	if err != nil {
 		return err
 	}
-	action := Remedy(cause)
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID, FindingType: t, PspID: pspOf(cause), CauseKey: string(cause),
-		SubjectKey: subject, Status: findings.StatusRequiresReview, RecommendedAction: &action, Evidence: raw})
+	if item == "" {
+		item = string(cause)
+	}
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: t, PSP: pspOf(cause), Subject: string(cause),
+		Action: Remedy(cause), Evidence: raw}, incidents.Item{Key: item, Body: raw})
 	if err != nil {
 		return fmt.Errorf("raise %s: %w", cause, err)
 	}
 	return nil
 }
 
-// RaiseOnce raises cause's finding unless it is open: the first work a cause
+// RaiseOnce raises cause's incident unless it is open: the first work a cause
 // blocks opens it, and a read counts what waits on it then (Current). A
-// trip's finding is its hold's own, an orphan cause's its records'.
+// trip's incident is its hold's own, an orphan cause's its items'.
 func RaiseOnce(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) error {
-	t := cause.FindingType()
+	t := cause.IncidentType()
 	if t == "" || cause.Kind() == KindBreaker || cause.Orphans() {
 		return nil
 	}
-	open, err := q.CauseFindingOpen(ctx, gen.CauseFindingOpenParams{MerchantID: merchantID, FindingType: t, PspID: pspOf(cause), CauseKey: string(cause)})
+	open, err := q.IncidentOpen(ctx, gen.IncidentOpenParams{MerchantID: &merchantID, Type: t, PspID: pspOf(cause), Subject: string(cause)})
 	if err != nil || open {
 		return err
 	}
@@ -243,13 +245,13 @@ func (w Waiting) into(evidence map[string]any) map[string]any {
 	return evidence
 }
 
-// Current is an open finding's evidence as a read answers it: a cause's
-// finding counts what waits on its cause now, where the block that opened it
-// counted only what waited then. Any other finding's evidence is returned as
+// Current is an open incident's evidence as a read answers it: a cause's
+// incident counts what waits on its cause now, where the block that opened it
+// counted only what waited then. Any other incident's evidence is returned as
 // it is; a trip's is its hold's own.
-func Current(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, causeKey string, evidence map[string]any) (map[string]any, error) {
+func Current(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, incidentType, causeKey string, evidence map[string]any) (map[string]any, error) {
 	cause, err := Parse(causeKey)
-	if err != nil || cause.FindingType() != findingType || cause.Kind() == KindBreaker || cause.Orphans() {
+	if err != nil || cause.IncidentType() != incidentType || cause.Kind() == KindBreaker || cause.Orphans() {
 		return evidence, nil
 	}
 	impact, err := Impact(ctx, q, merchantID, cause)
@@ -281,7 +283,7 @@ func Remedy(cause Cause) string {
 	case KindSolanaPlanOwner:
 		return fmt.Sprintf("Renewal pulls of the Solana plans owned by %s wait, signing nothing: no listed cranker holds that key (removed, or its Transit key rotated). A plan's owner is fixed when it is published: list a cranker holding that key in solana.crankers again; they then run at once.", cause.arg())
 	case KindPriceUnmapped:
-		return fmt.Sprintf("Provider price %s maps to no price, so what bills it cannot land: map it with a provider price and they land, or ignore this finding if it is not ours.", cause.ref())
+		return fmt.Sprintf("Provider price %s maps to no price, so what bills it cannot land: map it with a provider price and they land, or dismiss this incident if it is not ours.", cause.ref())
 	case KindCustomerUnlinked:
 		return fmt.Sprintf("Provider customer %s is linked to no customer, so what bills it cannot land: link it (a PSP import's link, or the customer's checkout) and they land.", cause.ref())
 	case KindChargeUnknown:

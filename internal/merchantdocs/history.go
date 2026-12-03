@@ -49,20 +49,15 @@ func DocumentOf(name string, value any, revision int64) Document {
 	var secrets map[string]string
 	switch v := value.(type) {
 	case Merchant:
-		for _, hook := range v.AlertWebhooks {
-			field := "alert_webhooks." + hook.ID.String()
-			d.Fields[field] = jsonValue(map[string]any{"name": hook.Name, "format": hook.Format, "enabled": hook.Enabled})
-			d.Secrets[field+".url"] = hook.URL
-		}
 		if n := v.Notifications; n != nil {
-			d.Fields["notifications"] = jsonValue(map[string]any{"url": n.URL, "producer": n.Producer})
+			d.Fields["notifications"] = jsonValue(map[string]any{"url": n.URL, "producer": n.Producer, "operators": n.Operators})
 			d.Secrets["notifications.secrets.signing_secret"] = n.Secrets.SigningSecret
 		}
 		if n := v.EventNotices; n != nil {
 			d.Fields["event_notices"] = jsonValue(map[string]any{"url": n.URL})
 			d.Secrets["event_notices.secrets.signing_secret"] = n.Secrets.SigningSecret
 		}
-		v.AlertWebhooks, v.Notifications, v.EventNotices = nil, nil, nil
+		v.Notifications, v.EventNotices = nil, nil
 		fields = objectFields(v)
 	case billing.MessageSettings:
 		// One field per event type.

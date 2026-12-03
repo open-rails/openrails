@@ -702,6 +702,37 @@ func (e *Env) staffCan(r *httprequest.Request, routeKey string, items int64) err
 	return nil
 }
 
+// rootCan answers whether the request's admitted caller holds its route's
+// root: permission in the Authenticator's root scope (handlers.RootCan): the
+// deployment's incidents are a root's alone. The in-process host does.
+func (e *Env) rootCan(r *httprequest.Request) error {
+	ctx := r.Request.Context()
+	staff, admitted := billingauth.StaffFromContext(ctx)
+	if !admitted {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	if staff.Identity.Issuer == billingauth.HostIssuer && staff.Identity.Subject == hostSubject {
+		return nil
+	}
+	route, ok := routeByKey(staff.Route)
+	v, verified := billingauth.VerifiedFrom(ctx)
+	if !ok || !verified {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	root, err := rootScope(ctx, e.Auth)
+	if err != nil {
+		return err
+	}
+	name := asked(e.Auth, route.Needs()).Root
+	switch allowed, err := can(ctx, v, root, string(name)); {
+	case err != nil:
+		return err
+	case !allowed:
+		return billingauth.Refusal(billing.CodePermissionRequired, "the deployment's incidents need "+string(route.Needs().Root))
+	}
+	return nil
+}
+
 // routeByKey reads the catalog at request time: the catalog's declarations
 // refer to staffCan, so it cannot read the index statically.
 var routeByKey func(key string) (Route, bool)

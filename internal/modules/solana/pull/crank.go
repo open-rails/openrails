@@ -20,9 +20,9 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -191,7 +191,7 @@ func (h *Handler) crankOne(ctx context.Context, row *models.SolanaSubscription, 
 			if err := h.Lifecycle.ApplyLocalUnknown(ctx, h.DB, sub); err != nil {
 				return crankOutcome{}, err
 			}
-			if err := alerting.RecordLedgerRepair(ctx, h.DB, h.now(), alerting.LedgerRepair{Provider: string(models.RailSolana),
+			if err := incidents.RecordLedgerRepair(ctx, h.DB, h.now(), incidents.LedgerRepair{Provider: string(models.RailSolana),
 				Operation: "solana_pull_receipt_required", IdempotencyKey: memoLocalID.String(), SubscriptionID: &row.SubscriptionID,
 				Err: errors.New(reason), Metadata: map[string]any{"subscription_pda": row.SubscriptionPDA, "episode_at": row.NextPullAt}}); err != nil {
 				return crankOutcome{}, err

@@ -58,13 +58,13 @@ FROM billing.disputes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
   AND kind <> 'fraud_warning' AND status IN ('open', 'lost') AND reversal_payment_id IS NULL;
 
--- name: PSPHasOpenThresholdFinding :one
--- Whether a dispute threshold finding of the PSP is open for the month a sale
+-- name: PSPHasOpenThresholdIncident :one
+-- Whether a dispute threshold incident of the PSP is open for the month a sale
 -- settled in: its sales re-evaluate it. An ended month's is settled already.
 SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
-      AND resolved_at IS NULL AND cause_key LIKE '%:' || sqlc.arg(month)::text
+    SELECT 1 FROM billing.incidents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'disputes' AND psp_id = sqlc.arg(psp_id)::uuid
+      AND left(subject, 10) = 'threshold:' AND state = 'open' AND subject LIKE '%:' || sqlc.arg(month)::text
 )::boolean;
 
 -- name: GetAbsorbingPrevention :one
@@ -104,12 +104,13 @@ SELECT EXISTS (
       AND responded_at IS NULL AND (kind = 'chargeback' OR response IN ('pending', 'refunded', 'nothing_to_refund'))
 )::boolean;
 
--- name: ListOpenThresholdFindings :many
--- The PSP's open dispute threshold findings: a past month's is finalized.
-SELECT cause_key FROM billing.operator_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
-  AND resolved_at IS NULL
-ORDER BY cause_key;
+-- name: ListOpenThresholdIncidents :many
+-- The PSP's open dispute threshold incidents' subjects, past "threshold:": a
+-- past month's is finalized.
+SELECT substr(subject, 11)::text AS subject FROM billing.incidents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'disputes' AND psp_id = sqlc.arg(psp_id)::uuid
+  AND left(subject, 10) = 'threshold:' AND state = 'open'
+ORDER BY subject;
 
 -- name: UpdateDispute :one
 -- What a later report of a case says; the recorder decides each transition.

@@ -60,10 +60,10 @@ const (
 	UsageTotals = UsageIngestWindow + Day
 	// Carts keeps a cart 30 days past its last change.
 	Carts = 30 * Day
-	// ResolvedFindings keeps a resolved reconciliation finding 12 months past
-	// its resolution and its last sighting.
-	ResolvedFindings = 366 * Day
-	// KeptFacts keeps a provider event's or charge's body an orphan record
+	// ResolvedIncidents keeps a resolved incident 12 months past its
+	// resolution and its last sighting.
+	ResolvedIncidents = 366 * Day
+	// KeptFacts keeps a provider event's or charge's body an orphan item
 	// holds for its cause 540 days past its last sighting, the longest card
 	// network dispute window; placing it drops it at once.
 	KeptFacts = 540 * Day

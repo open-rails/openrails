@@ -50,3 +50,15 @@ func uniqueIDs[T batchID](r *httprequest.Request, name string, ids []T) ([]T, bo
 	}
 	return out, true
 }
+
+// pathID reads the {id} path parameter as a typed id: 400 invalid_param when
+// it is not one.
+func pathID[T interface{ IsZero() bool }](r *httprequest.Request, parse func(string) (T, error)) (T, bool) {
+	id, err := parse(r.Param("id"))
+	if err != nil || id.IsZero() {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "id is invalid").WithParam("id"))
+		var zero T
+		return zero, false
+	}
+	return id, true
+}

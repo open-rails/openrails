@@ -241,7 +241,7 @@ return err
 
 ## Merchant configuration and PSPs
 
-A merchant's configuration is its display name, settings, alert webhooks, PSPs and custodians, credentials included, in a file read at startup or in Vault; its format, every rail's PSP and the settings are [merchant configuration](merchant-configuration.md).
+A merchant's configuration is its display name, settings, notification operators, PSPs and custodians, credentials included, in a file read at startup or in Vault; its format, every rail's PSP and the settings are [merchant configuration](merchant-configuration.md).
 
 ### Merchant
 
@@ -664,8 +664,8 @@ These routes have no Go operation: they are support, operator and reporting work
 - **Catalog edits:** `/v1/catalog/products`, `/v1/catalog/prices`, `/v1/catalog/meters`, `/v1/catalog/limits`, `/v1/catalog/provider-prices`, `GET /v1/catalog/document` (an editable snapshot with each object's `expected_revision`), price history and verification, and listing or canceling price migrations.
 - **Plan changes:** change, resume, preview, change options, a subscription's own card, its history and the dunning plan, under `/v1/admin/subscriptions`; customers change plans in billing-ui (`/v1/me`).
 - **Support:** customer lists and search, payment methods, shared cards, balance transactions, usage, limit resets, invoice lists, voids, waivers and write-offs, checkout lists and expiry, renewals, payment lists and attempts, disputes and external payments, under `/v1/admin` and `/v1/app`.
-- **Merchant operations:** PSPs (`/v1/merchant/psps`), custodians, connections, provider reads, the configuration history (`GET /v1/merchant/changes`), alert webhooks, PSP imports, message previews and tests, the billing archive.
-- **Findings and approvals:** findings, proposals, pending actions, provider intents and destructive holds, under `/v1/merchant`.
+- **Merchant operations:** PSPs (`/v1/merchant/psps`), custodians, connections, provider reads, the configuration history (`GET /v1/merchant/changes`), PSP imports, message previews and tests, the billing archive.
+- **Incidents and approvals:** incidents, proposals, pending actions, provider intents and destructive holds, under `/v1/merchant`.
 - **Reporting:** metrics, the revenue report, dispute programs, the dashboard and the forecast, under `/v1/metrics` and `/v1/merchant`.
 - **Meta:** `GET /v1/config` (embedded: `Engine.PublicConfig`) and `GET /v1/admin/access`.
 
@@ -679,17 +679,17 @@ A **PSP import** (`/v1/merchant/psp-imports`) needs only the PSP's credentials: 
 
 An **archive** is one merchant's portable copy, ledger and access included and the event log excluded: `openrails billing export` and `openrails billing import`. Every writer must be stopped first; the source stays readonly afterwards and the import lands readonly, rebills held, until an operator turns them on ([standalone.md](standalone.md#backup-and-restore)).
 
-### Proposals and findings
+### Incidents and proposals
 
-A finding is a divergence OpenRails detected (`pull.*`, `derive.*`, `life.*`, `consistency.*`, `import.*`); a `pull.*` finding with a change is a proposal, and approving it applies that change. Approving one that refunds, cancels or changes access also needs `merchant:customer:manage`. The queue is `/v1/merchant/findings`, the approvals `/v1/merchant/pending-actions`; a proposal that ends access waits for the merchant's destructive actions to be armed ([standalone.md](standalone.md#merchant-controls)).
+An incident is a problem OpenRails sees, one per type and subject, with the items it is about; `incidents.Types()` lists the types and who fixes each. A `pull.*` incident with a change is a proposal, and approving it applies that change. Approving one that refunds, cancels or changes access also needs `merchant:customer:manage`. Incidents are `/v1/merchant/incidents` (acknowledge, snooze, dismiss with a reason, resolve), the approvals `/v1/merchant/pending-actions`; a proposal that ends access waits for the merchant's destructive actions to be armed ([standalone.md](standalone.md#merchant-controls)). The merchant event stream carries `incident.opened`, `incident.updated` and `incident.resolved` ([incidents](architecture/incidents.md)).
 
 ### Metrics
 
 `POST /v1/metrics/query` answers cash, payment, recurring revenue, retention, renewal, usage and ops measures, grouped and bucketed (`GET /v1/metrics/schema` lists them); every result carries each PSP's known-through, and a figure past it reads null, never zero. `GET /v1/metrics/revenue-report` is an accounting month's revenue per currency and product. An unknown measure or a bad combination is a `400` naming what is allowed.
 
-### Alerts
+### Notices
 
-A finding at medium severity and higher goes to the merchant's alert webhooks (`/v1/merchant/alert-webhooks`: `generic`, `discord` or `slack`), at high and critical also to `alert_email`, once per episode unless the severity rises. A destination that fails for two days raises `life.alerts.undeliverable`; its alerts wait.
+An incident that needs a person is told to the merchant's operators as a notice through the notice inbox (`NotificationChannel.Publisher`, to the users in `NotificationChannel.Operators` or the merchant document's `notifications.operators`), and withdrawn when it closes. Each notice links to the incident and names the actions available. The deployment's own incidents go to `Deps.DeploymentNotifications`.
 
 ### Destructive holds
 

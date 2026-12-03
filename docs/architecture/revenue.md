@@ -26,7 +26,6 @@ OpenRails is a billing engine, not an accounting system. Money's record is `paym
 - Jobs: the `openrails.credit_expiry` scan of `openrails.billing_pass` ([River jobs](../river-jobs.md)).
 - Configuration: `accounting.timezone` ([merchant configuration](merchant-configuration.md)).
 - CLI: `openrails balance-audit [--merchant=…] [--format=table|json]`.
-- Findings: `credits.dispute_credit`.
 
 ## Guarantees
 

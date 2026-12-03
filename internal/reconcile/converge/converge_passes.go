@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,12 +19,11 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -70,11 +70,11 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan ungranted grantable payments: %w", err)
 	}
-	markTruncated(ctx, len(ungranted), "derive.grant.missing")
+	markTruncated(ctx, len(ungranted), KindAccessMissing)
 	for i := range ungranted {
 		p := ungranted[i]
 		out = append(out, ConvergeFinding{
-			Type:       "derive.grant.missing",
+			Kind:       KindAccessMissing,
 			Shape:      ShapeMissing,
 			Class:      ClassAdmin,
 			Severity:   "critical",
@@ -95,11 +95,11 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan ungranted subscriptions: %w", err)
 	}
-	markTruncated(ctx, len(ungrantedSubs), "derive.subscription.missing")
+	markTruncated(ctx, len(ungrantedSubs), KindSubscriptionGrant)
 	for i := range ungrantedSubs {
 		s := ungrantedSubs[i]
 		out = append(out, ConvergeFinding{
-			Type:       "derive.subscription.missing",
+			Kind:       KindSubscriptionGrant,
 			Shape:      ShapeMissing,
 			Class:      ClassAuto,
 			Severity:   "high",
@@ -116,7 +116,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan access with refunded source: %w", err)
 	}
-	markTruncated(ctx, len(refunded), "derive.grant.excess")
+	markTruncated(ctx, len(refunded), KindGrantExcess)
 	for i := range refunded {
 		g := refunded[i]
 		pid := ""
@@ -124,7 +124,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			pid = billing.PaymentID(*g.PaymentID).String()
 		}
 		out = append(out, ConvergeFinding{
-			Type:       "derive.grant.excess",
+			Kind:       KindGrantExcess,
 			Shape:      ShapeExcess,
 			Class:      ClassAdmin,
 			Severity:   "high",
@@ -148,13 +148,13 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan unprojected subscriptions: %w", err)
 	}
-	markTruncated(ctx, len(unprojected), "derive.grant_effect.mismatch")
+	markTruncated(ctx, len(unprojected), KindGrantEffect)
 	unprojectedSubscriptions := make(map[uuid.UUID]struct{}, len(unprojected))
 	for i := range unprojected {
 		s := unprojected[i]
 		unprojectedSubscriptions[s.ID] = struct{}{}
 		out = append(out, ConvergeFinding{
-			Type:       "derive.grant_effect.mismatch",
+			Kind:       KindGrantEffect,
 			Shape:      ShapeMismatch,
 			Class:      ClassAuto,
 			Severity:   "high",
@@ -177,7 +177,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan dead subscriptions with live access: %w", err)
 	}
-	markTruncated(ctx, len(dead), "derive.grant_effect.mismatch")
+	markTruncated(ctx, len(dead), KindGrantEffect)
 	for i := range dead {
 		d := dead[i]
 		closeAt := now // no recorded bound: close at detection time
@@ -190,7 +190,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			evidence["entitled_bound"] = closeAt
 		}
 		out = append(out, ConvergeFinding{
-			Type:       "derive.grant_effect.mismatch",
+			Kind:       KindGrantEffect,
 			Shape:      ShapeMismatch,
 			Class:      ClassAuto,
 			Retracts:   true,
@@ -265,9 +265,9 @@ func (p *derivePass) lockedDeriveSubscription(ctx context.Context, scope Scope, 
 	})
 }
 
-// healthPass is the merchant's health: the recovery funnel, held renewals,
-// payment health, the unverified backlog and provider operations that are
-// stuck or abandoned. Merchant scope only.
+// healthPass is the merchant's health: held renewals, payment health,
+// unverified subscriptions and provider operations that are stuck or
+// abandoned. Merchant scope only.
 type healthPass struct{ e *ConvergeEngine }
 
 // abandonedLookback is how far back an operation that ended failed or
@@ -281,13 +281,6 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	out, err := p.unverifiedFindings(ctx, scope, now)
 	if err != nil {
 		return nil, err
-	}
-	funnel, err := p.funnelFinding(ctx, scope, now)
-	if err != nil {
-		return nil, err
-	}
-	if funnel != nil {
-		out = append(out, *funnel)
 	}
 	held, err := p.heldRenewalsFinding(ctx, scope, now)
 	if err != nil {
@@ -316,7 +309,7 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	for i := range abandoned {
 		pi := abandoned[i]
 		out = append(out, ConvergeFinding{
-			Type:       findingIntentAbandoned,
+			Kind:       KindIntentAbandoned,
 			Shape:      ShapeMismatch,
 			Class:      ClassAdmin,
 			Severity:   "high",
@@ -325,10 +318,12 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Evidence:   map[string]any{"provider_intent_id": pi.ID.String(), "intent_type": pi.IntentType, "intent_status": pi.Status, "provider": pi.Rail},
 		})
 	}
-	if _, err := findings.ClearWith(ctx, q, mid, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
-		return q.ListRecoveredAbandonedIntentFindings(ctx, gen.ListRecoveredAbandonedIntentFindingsParams{MerchantID: mid, Now: now})
-	}); err != nil {
-		return nil, fmt.Errorf("health: resolve recovered abandoned-intent findings: %w", err)
+	recovered, err := q.ListRecoveredAbandonedIntentItems(ctx, gen.ListRecoveredAbandonedIntentItemsParams{MerchantID: mid, Now: now})
+	if err == nil {
+		_, err = incidents.ClearItems(ctx, q, mid, recovered)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("health: clear recovered abandoned operations: %w", err)
 	}
 
 	// life.provider_intent.stuck — a rail intent sitting non-terminal beyond
@@ -349,12 +344,14 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	}
 	// Stuck findings clear their records once their intent no longer meets
 	// the stuck criteria.
-	if _, err := findings.ClearWith(ctx, q, mid, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
-		return q.ListRecoveredStuckIntentFindings(ctx, gen.ListRecoveredStuckIntentFindingsParams{
-			MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff,
-		})
-	}); err != nil {
-		return nil, fmt.Errorf("health: resolve recovered stuck-intent findings: %w", err)
+	unstuck, err := q.ListRecoveredStuckIntentItems(ctx, gen.ListRecoveredStuckIntentItemsParams{
+		MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff,
+	})
+	if err == nil {
+		_, err = incidents.ClearItems(ctx, q, mid, unstuck)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("health: clear recovered stuck operations: %w", err)
 	}
 	return out, nil
 }
@@ -424,7 +421,7 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 		ev["expires_at"] = si.ExpiresAt.Format(time.RFC3339)
 	}
 	f := ConvergeFinding{
-		Type:       "life.provider_intent.stuck",
+		Kind:       KindIntentStuck,
 		Shape:      ShapeMismatch,
 		Class:      ClassAdmin, // requires_review: needs a human
 		Severity:   "high",
@@ -516,7 +513,7 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			continue
 		}
 		out = append(out, ConvergeFinding{
-			Type:       "notify.access_ended.missing",
+			Kind:       KindAccessEndedNotice,
 			Shape:      ShapeMissing,
 			Class:      ClassAuto,
 			Severity:   "low",
@@ -572,13 +569,13 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	if err != nil {
 		return nil, fmt.Errorf("con: scan orphan payment sources: %w", err)
 	}
-	markTruncated(ctx, max(len(orphanSubs), len(orphanPays)), "consistency.reference.source_reference")
+	markTruncated(ctx, max(len(orphanSubs), len(orphanPays)), KindSourceGone)
 	// Free grants have no source row to dangle: their idempotency key is
 	// their provenance.
 
 	emit := func(accessID uuid.UUID, userID string, product uuid.UUID, sourceType, sourceID string, paymentID *uuid.UUID) {
 		out = append(out, ConvergeFinding{
-			Type:       "consistency.reference.source_reference",
+			Kind:       KindSourceGone,
 			Shape:      ShapeMismatch,
 			Class:      ClassAdmin,
 			Severity:   "medium",
@@ -609,7 +606,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	if err != nil {
 		return nil, fmt.Errorf("con: scan duplicate charges: %w", err)
 	}
-	markTruncated(ctx, len(dupCharges), findingDuplicateCharge)
+	markTruncated(ctx, len(dupCharges), KindDuplicateCharge)
 	var periods []chargedPeriod
 	for i := range dupCharges {
 		p, err := billPeriod(&dupCharges[i])
@@ -622,7 +619,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	if err != nil {
 		return nil, fmt.Errorf("con: scan overlapping pre-schedule charges: %w", err)
 	}
-	markTruncated(ctx, len(overlaps), findingDuplicateCharge)
+	markTruncated(ctx, len(overlaps), KindDuplicateCharge)
 	for i := range overlaps {
 		p, err := historyPeriods(&overlaps[i])
 		if err != nil {
@@ -649,7 +646,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	if err != nil {
 		return nil, fmt.Errorf("con: scan duplicate ownership grants: %w", err)
 	}
-	markTruncated(ctx, len(dupOwn), "consistency.duplicate.ownership")
+	markTruncated(ctx, len(dupOwn), KindDuplicateOwner)
 	for i := range dupOwn {
 		f, err := duplicateOwnershipFinding(&dupOwn[i])
 		if err != nil {
@@ -662,7 +659,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	if err != nil {
 		return nil, fmt.Errorf("con: scan duplicate subscriptions: %w", err)
 	}
-	markTruncated(ctx, len(dupSubs), FindingDuplicateSubscription)
+	markTruncated(ctx, len(dupSubs), KindDuplicateSub)
 	dups, err := duplicateSubscriptionFindings(ctx, q, scopeMerchantID.UUID(), dupSubs)
 	if err != nil {
 		return nil, err
@@ -773,7 +770,7 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 		ev[recommend.EvidenceKey] = rec.Map()
 	}
 	return ConvergeFinding{
-		Type:              "consistency.duplicate.ownership",
+		Kind:              KindDuplicateOwner,
 		Shape:             ShapeExcess,
 		Class:             ClassAdmin,
 		Severity:          "critical",
@@ -789,10 +786,8 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 // escalated to the operator (unverified is never a dead end).
 const unverifiedUnresolvedAfter = 72 * time.Hour
 
-// unverifiedFindings reports the unverified backlog per account
-// (life.unverified.backlog: count and oldest age, every pass, so the operator
-// can watch it converge) and escalates each row unresolved past
-// unverifiedUnresolvedAfter (life.unverified.unresolved).
+// unverifiedFindings reports each subscription unverified past
+// unverifiedUnresolvedAfter that no read could settle.
 func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
 	rows, err := p.e.DB.Gen(ctx).ListUnverifiedSubscriptions(ctx, gen.ListUnverifiedSubscriptionsParams{
 		MerchantID: scope.Merchant.UUID(), RowLimit: convergeScanCap,
@@ -800,29 +795,14 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 	if err != nil {
 		return nil, fmt.Errorf("health: scan unverified subscriptions: %w", err)
 	}
-	markTruncated(ctx, len(rows), findingUnverifiedUnresolved, findingUnverifiedBacklog)
-	type backlog struct {
-		count, awaiting int
-		oldest          time.Time
-	}
-	accounts := map[uuid.UUID]*backlog{}
+	markTruncated(ctx, len(rows), KindUnverified)
 	var out []ConvergeFinding
 	for _, r := range rows {
-		b := accounts[r.PspID]
-		if b == nil {
-			b = &backlog{}
-			accounts[r.PspID] = b
-		}
-		b.count++
-		// A row no record dates entering unverified has no known age.
+		// A row no record dates entering unverified has no known age. A row
+		// awaiting its provider is our stale record, reported as its PSP's
+		// known-through; only a read that could not tell escalates.
 		since := r.UnverifiedAt
-		if !since.IsZero() && (b.oldest.IsZero() || since.Before(b.oldest)) {
-			b.oldest = since
-		}
-		// A row awaiting its provider is our stale record, reported as its
-		// PSP's known-through; only a read that could not tell escalates.
 		if r.UnverifiedReason == string(billing.UnverifiedAwaitingProvider) {
-			b.awaiting++
 			continue
 		}
 		if since.IsZero() || now.Sub(since) < unverifiedUnresolvedAfter {
@@ -833,62 +813,41 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 			evidence["last_read_at"] = r.LastReadAt.UTC()
 		}
 		out = append(out, ConvergeFinding{
-			Type: findingUnverifiedUnresolved, Shape: ShapeMismatch, Class: ClassAdmin, Severity: SeverityHigh,
+			Kind: KindUnverified, Shape: ShapeMismatch, Class: ClassAdmin, Severity: SeverityHigh,
 			SubjectKey: "subscription:" + r.ID.String(), Provider: "self", Evidence: evidence,
 			RecommendedAction: fmt.Sprintf("Subscription %s has been unverified since %s: provider reads found no payment, decline or cancellation to settle it. Access is held. Check the schedule at %s and record the outcome.",
 				billing.SubscriptionID(r.ID), since.UTC().Format(time.RFC3339), r.Rail),
 		})
 	}
-	for psp, b := range accounts {
-		evidence := map[string]any{"psp_id": psp.String(), "count": b.count, "awaiting_provider": b.awaiting, "oldest_since": nil, "oldest_age_seconds": nil}
-		severity := SeverityLow
-		if !b.oldest.IsZero() {
-			age := max(now.Sub(b.oldest), 0)
-			if age >= unverifiedUnresolvedAfter {
-				severity = SeverityMedium
-			}
-			evidence["oldest_since"], evidence["oldest_age_seconds"] = b.oldest.UTC(), int64(age.Seconds())
-		}
-		out = append(out, ConvergeFinding{
-			Type: findingUnverifiedBacklog, Shape: ShapeMismatch, Class: ClassAuto, Severity: severity,
-			SubjectKey: "psp:" + psp.String(), Provider: "self", Evidence: evidence,
-		})
-	}
 	return out, nil
 }
 
-// Finding types this package names in more than one place.
-const (
-	findingIntentAbandoned      = "life.provider_intent.abandoned"
-	findingUnverifiedBacklog    = "life.unverified.backlog"
-	findingUnverifiedUnresolved = "life.unverified.unresolved"
-	findingDunningFunnel        = "life.dunning.funnel"
-	findingRenewalHeld          = "life.renewal.held"
-	findingDuplicateCharge      = "consistency.duplicate.provider_charge"
-)
-
-func (*derivePass) Standing() []string {
-	return []string{"derive.grant.missing", "derive.grant.excess",
-		"derive.subscription.missing", "derive.grant_effect.mismatch", reconcile.FindingAccessUnjustified}
+func (*derivePass) Standing() []Kind {
+	return []Kind{KindAccessMissing, KindGrantExcess, KindGrantEffect}
 }
 
 // Standing leaves out the stuck and abandoned provider operations, which
-// resolve by their own criteria.
-func (*healthPass) Standing() []string {
-	return []string{findingUnverifiedBacklog, findingUnverifiedUnresolved, findingDunningFunnel, findingRenewalHeld,
-		findingNewCardDeclineSpike, findingRebillFailureSpike, findingSystemErrors, findingDeclineUnmapped, findingWebhookSilence}
+// clear by their own criteria.
+func (*healthPass) Standing() []Kind {
+	return []Kind{KindUnverified, KindRenewalHeld, KindNewCardDeclines, KindRebillFailures, KindSystemErrors, KindWebhooksSilent}
 }
 
-// HealthFindingTypes are the finding types Health reports: a merchant with one
+// HealthTypes are the incident types Health reports: a merchant with one
 // open is looked at again until it closes.
-func HealthFindingTypes() []string {
-	return append((*healthPass)(nil).Standing(), findingIntentAbandoned, "life.provider_intent.stuck")
+func HealthTypes() []string {
+	var out []string
+	for _, k := range append((*healthPass)(nil).Standing(), KindIntentAbandoned, KindIntentStuck) {
+		if !slices.Contains(out, k.Type) {
+			out = append(out, k.Type)
+		}
+	}
+	return out
 }
 
-func (*notifyPass) Standing() []string { return []string{"notify.access_ended.missing"} }
+func (*notifyPass) Standing() []Kind { return nil }
 
-func (*conPass) Standing() []string {
-	return []string{"consistency.reference.source_reference", findingDuplicateCharge, "consistency.duplicate.ownership", FindingDuplicateSubscription}
+func (*conPass) Standing() []Kind {
+	return []Kind{KindSourceGone, KindDuplicateCharge, KindDuplicateOwner, KindDuplicateSub}
 }
 
 // heldRenewals is held renewals' record under the finding of the control
@@ -919,12 +878,12 @@ func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now t
 			cause = blocks.MerchantLimited
 		}
 	}
-	// Renewals a control no longer holds leave its finding.
-	for _, t := range []string{blocks.MerchantReadonly.FindingType(), blocks.MerchantRebills.FindingType()} {
-		if cause != "" && cause.FindingType() == t {
+	// Renewals a control no longer holds leave its incident.
+	for _, c := range []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantRebills} {
+		if c == cause {
 			continue
 		}
-		if _, err := findings.Clear(ctx, q, mid, t, heldRenewals); err != nil {
+		if _, err := incidents.ClearSubject(ctx, q, mid, c.IncidentType(), string(c), heldRenewals); err != nil {
 			return nil, fmt.Errorf("life: clear held renewals: %w", err)
 		}
 	}
@@ -937,60 +896,10 @@ func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now t
 	}
 	age := max(now.Sub(h.OldestDueAt), 0)
 	return &ConvergeFinding{
-		Type: findingRenewalHeld, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
+		Kind: KindRenewalHeld, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
 		SubjectKey: "engine", Provider: "self",
 		Evidence: map[string]any{"count": h.Held, "oldest_paid_through": h.OldestDueAt.UTC(), "oldest_held_seconds": int64(age.Seconds())},
 		RecommendedAction: fmt.Sprintf("%d engine renewals have had no outcome past their allowance (oldest due %s): collection is stopped. Members keep access until they are attempted. Resume collection (fleet, the merchant's rebills, breaker, its writes).",
 			h.Held, h.OldestDueAt.UTC().Format(time.RFC3339)),
 	}, nil
-}
-
-// funnelFinding is the merchant's recovery funnel: live subscriptions by
-// state, the oldest unverified entry and open unknown provider operations
-// (unmapped decline codes are life.decline.unmapped). Raised only while
-// something is in recovery or needs attention; resolves when the funnel is
-// empty.
-func (p *healthPass) funnelFinding(ctx context.Context, scope Scope, now time.Time) (*ConvergeFinding, error) {
-	q := p.e.DB.Gen(ctx)
-	mid := scope.Merchant.UUID()
-	f, err := q.CountSubscriptionFunnel(ctx, gen.CountSubscriptionFunnelParams{MerchantID: mid, Now: now})
-	if err != nil {
-		return nil, fmt.Errorf("life: count subscription funnel: %w", err)
-	}
-	unknown, err := q.CountUnknownOperations(ctx, gen.CountUnknownOperationsParams{MerchantID: mid, Now: now})
-	if err != nil {
-		return nil, fmt.Errorf("life: count unknown operations: %w", err)
-	}
-	if f.PastDue+f.AwaitingMethod+f.Unverified+unknown.OpenCount == 0 {
-		return nil, nil
-	}
-	evidence := map[string]any{
-		"subscriptions":      funnelStates{Active: f.Active, PastDue: f.PastDue, AwaitingMethod: f.AwaitingMethod, Unverified: f.Unverified},
-		"unknown_operations": unknown.OpenCount,
-	}
-	severity := SeverityLow
-	if f.Unverified > 0 {
-		evidence["oldest_unverified_age_seconds"] = f.OldestUnverifiedAgeSeconds
-		if time.Duration(f.OldestUnverifiedAgeSeconds)*time.Second >= unverifiedUnresolvedAfter {
-			severity = SeverityMedium
-		}
-	}
-	if unknown.OpenCount > 0 {
-		evidence["oldest_unknown_operation_age_seconds"] = unknown.OldestAgeSeconds
-		if time.Duration(unknown.OldestAgeSeconds)*time.Second >= stuckVerifyAge {
-			severity = SeverityMedium
-		}
-	}
-	return &ConvergeFinding{
-		Type: findingDunningFunnel, Shape: ShapeMismatch, Class: ClassAuto, Severity: severity,
-		SubjectKey: "merchant:" + mid.String(), Provider: "self", Evidence: evidence,
-	}, nil
-}
-
-// funnelStates is the funnel's live subscriptions by lifecycle state.
-type funnelStates struct {
-	Active         int64 `json:"active"`
-	PastDue        int64 `json:"in_dunning"` // past_due; the key avoids the money-name guard
-	AwaitingMethod int64 `json:"awaiting_method"`
-	Unverified     int64 `json:"unverified"`
 }

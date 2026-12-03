@@ -816,32 +816,33 @@ func (q *Queries) ListNetworkActivity(ctx context.Context, arg ListNetworkActivi
 	return items, nil
 }
 
-const listOpenThresholdFindings = `-- name: ListOpenThresholdFindings :many
-SELECT cause_key FROM billing.operator_findings
-WHERE merchant_id = $1::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = $2::uuid
-  AND resolved_at IS NULL
-ORDER BY cause_key
+const listOpenThresholdIncidents = `-- name: ListOpenThresholdIncidents :many
+SELECT substr(subject, 11)::text AS subject FROM billing.incidents
+WHERE merchant_id = $1::uuid AND type = 'disputes' AND psp_id = $2::uuid
+  AND left(subject, 10) = 'threshold:' AND state = 'open'
+ORDER BY subject
 `
 
-type ListOpenThresholdFindingsParams struct {
+type ListOpenThresholdIncidentsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 }
 
-// The PSP's open dispute threshold findings: a past month's is finalized.
-func (q *Queries) ListOpenThresholdFindings(ctx context.Context, arg ListOpenThresholdFindingsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listOpenThresholdFindings, arg.MerchantID, arg.PspID)
+// The PSP's open dispute threshold incidents' subjects, past "threshold:": a
+// past month's is finalized.
+func (q *Queries) ListOpenThresholdIncidents(ctx context.Context, arg ListOpenThresholdIncidentsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listOpenThresholdIncidents, arg.MerchantID, arg.PspID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var cause_key string
-		if err := rows.Scan(&cause_key); err != nil {
+		var subject string
+		if err := rows.Scan(&subject); err != nil {
 			return nil, err
 		}
-		items = append(items, cause_key)
+		items = append(items, subject)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1043,24 +1044,24 @@ func (q *Queries) NoteFraudWarningActionable(ctx context.Context, arg NoteFraudW
 	return i, err
 }
 
-const pSPHasOpenThresholdFinding = `-- name: PSPHasOpenThresholdFinding :one
+const pSPHasOpenThresholdIncident = `-- name: PSPHasOpenThresholdIncident :one
 SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings
-    WHERE merchant_id = $1::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = $2::uuid
-      AND resolved_at IS NULL AND cause_key LIKE '%:' || $3::text
+    SELECT 1 FROM billing.incidents
+    WHERE merchant_id = $1::uuid AND type = 'disputes' AND psp_id = $2::uuid
+      AND left(subject, 10) = 'threshold:' AND state = 'open' AND subject LIKE '%:' || $3::text
 )::boolean
 `
 
-type PSPHasOpenThresholdFindingParams struct {
+type PSPHasOpenThresholdIncidentParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 	Month      string
 }
 
-// Whether a dispute threshold finding of the PSP is open for the month a sale
+// Whether a dispute threshold incident of the PSP is open for the month a sale
 // settled in: its sales re-evaluate it. An ended month's is settled already.
-func (q *Queries) PSPHasOpenThresholdFinding(ctx context.Context, arg PSPHasOpenThresholdFindingParams) (bool, error) {
-	row := q.db.QueryRow(ctx, pSPHasOpenThresholdFinding, arg.MerchantID, arg.PspID, arg.Month)
+func (q *Queries) PSPHasOpenThresholdIncident(ctx context.Context, arg PSPHasOpenThresholdIncidentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, pSPHasOpenThresholdIncident, arg.MerchantID, arg.PspID, arg.Month)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

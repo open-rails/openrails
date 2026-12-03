@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/reconcile"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
@@ -29,7 +28,7 @@ import (
 // read-only the stop and the refunds wait on the intent ledger: the approval
 // stands and the writes are held. Each refund's outcome is reported; one the
 // provider refuses leaves the others standing.
-func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRecord, params map[string]any, notes string, result map[string]any) error {
+func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident, params map[string]any, notes string, result map[string]any) error {
 	dupID, err := paramTypedID(params, "subscription_id", billing.ParseSubscriptionID)
 	if err != nil {
 		return err
@@ -42,7 +41,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 		return errors.New("subscription and payment services unavailable")
 	}
 	if r.State.DestructiveAdmissions == nil {
-		return errors.New("destructive finding admission is not wired")
+		return errors.New("destructive incident admission is not wired")
 	}
 	ctx := r.Request.Context()
 	mid, err := merchant.Require(ctx)
@@ -79,7 +78,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 			refunds = append(refunds, c.ID)
 		}
 	}
-	reason := "duplicate of " + keptID.String() + " (finding " + billing.FindingID(finding.ID).String() + ")"
+	reason := "duplicate of " + keptID.String() + " (incident " + billing.IncidentID(incident.ID).String() + ")"
 	if notes != "" {
 		reason += ": " + notes
 	}
@@ -98,7 +97,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 		commands = append(commands, command)
 	}
 	for _, id := range refunds {
-		key := findingRefundKey(finding.ID, id)
+		key := incidentRefundKey(incident.ID, id)
 		if found, err := billingSvc.RefundReplayed(ctx, id, key); err != nil {
 			return err
 		} else if found {
@@ -141,7 +140,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	}
 	for _, id := range refunds {
 		outcome := map[string]any{"payment_id": billing.PaymentID(id).String()}
-		refund, settled, err := billingSvc.ExecuteRefund(ctx, id, request, findingRefundKey(finding.ID, id))
+		refund, settled, err := billingSvc.ExecuteRefund(ctx, id, request, incidentRefundKey(incident.ID, id))
 		var refused *api.APIError
 		switch {
 		case err != nil && (refusalOf(err) != nil || errors.As(err, &refused)):

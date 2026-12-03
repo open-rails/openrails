@@ -1,0 +1,94 @@
+package incidents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
+)
+
+// NoticeKind is the job that tells an incident's audience of it.
+const NoticeKind = "openrails.incident_notice"
+
+// NoticeArgs is one transition of one incident: it opened or grew graver
+// needing a person (state open), or closed. The job tells its audience the
+// incident as it then stands, so jobs may run in any order.
+type NoticeArgs struct {
+	MerchantID *uuid.UUID `json:"merchant_id,omitempty"`
+	IncidentID uuid.UUID  `json:"incident_id"`
+	Episode    int32      `json:"episode"`
+	Severity   string     `json:"severity"`
+	State      string     `json:"state"`
+}
+
+func (NoticeArgs) Kind() string { return NoticeKind }
+
+// InsertOpts makes one job per transition, completed ones included.
+func (NoticeArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
+		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
+}
+
+// told reports an incident its audience is told of: open, needing a person.
+func told(f gen.BillingIncident) bool {
+	return f.ID != uuid.Nil && f.State == StateOpen && f.NeedsPerson
+}
+
+// changed tells of an incident's transition from before (zero when new) to
+// after, in the transaction that made it: it queues the notice job, and a
+// merchant's incident records its incident.* host event. Opening, or growing
+// graver, while it needs a person publishes; closing withdraws.
+func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncident) error {
+	was, is := told(before), told(after)
+	var event billing.HostEventType
+	switch {
+	case is && (!was || before.Episode != after.Episode):
+		event = billing.HostEventIncidentOpened
+	case is && Severity(after.Severity).Graver(Severity(before.Severity)):
+		event = billing.HostEventIncidentUpdated
+	case was && !is:
+		event = billing.HostEventIncidentResolved
+	default:
+		return nil
+	}
+	args := NoticeArgs{MerchantID: after.MerchantID, IncidentID: after.ID, Episode: after.Episode, Severity: after.Severity, State: after.State}
+	// A process that binds no River (an operator command) tells no one; the
+	// incident's next transition does.
+	if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+		return fmt.Errorf("queue the notice of incident %s: %w", after.ID, err)
+	}
+	if after.MerchantID == nil {
+		return nil
+	}
+	data, err := json.Marshal(HostEvent(after))
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("%s:%s:%d", event, after.ID, after.Episode)
+	if event == billing.HostEventIncidentUpdated {
+		key += ":" + after.Severity
+	}
+	return hostevents.Record(ctx, q, hostevents.Fact{MerchantID: *after.MerchantID, EventType: string(event), SubjectType: "incident",
+		SubjectID: after.ID, OccurredAt: after.UpdatedAt, Data: data, DedupeKey: key})
+}
+
+// HostEvent is f as its incident.* event states it.
+func HostEvent(f gen.BillingIncident) billing.IncidentHostEvent {
+	e := billing.IncidentHostEvent{IncidentID: billing.IncidentID(f.ID), Type: f.Type, Subject: f.Subject, Severity: f.Severity,
+		State: billing.IncidentState(f.State), Episode: f.Episode}
+	if f.PspID != nil {
+		psp := billing.PSPID(*f.PspID)
+		e.PSPID = &psp
+	}
+	return e
+}

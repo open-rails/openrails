@@ -76,7 +76,7 @@ Checks:
 No customer-facing entry point: the log is an application route.
 
 ### 9. Destructive-action safeguards
-A destructive hold's host events commit with the hold ([findings and alerts](findings.md#9-destructive-action-safeguards)). Pruning is bounded per pass; otherwise facts go only with a merchant purge or a customer's erasure, and a billing restore captures nothing.
+A destructive hold's host events commit with the hold ([incidents](incidents.md#9-destructive-action-safeguards)). Pruning is bounded per pass; otherwise facts go only with a merchant purge or a customer's erasure, and a billing restore captures nothing.
 
 Checks:
 - `merchantarchive.Import` inserts archived rows directly and calls no writer: nothing is captured or sent.

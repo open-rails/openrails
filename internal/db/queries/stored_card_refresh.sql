@@ -74,24 +74,6 @@ UPDATE billing.payment_methods
 SET account_updater_checked_at = GREATEST(sqlc.arg(checked_at)::timestamptz, account_updater_checked_at + interval '1 microsecond')
 WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id);
 
--- Whether an open finding holds a vault's checks (its key was refused).
--- name: StoredCardVaultHeld :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-      AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text
-      AND resolved_at IS NULL
-)::bool;
-
--- The vault answered again: its refused-key finding is over.
--- name: ResolveStoredCardVaultHold :many
-UPDATE billing.operator_findings
-SET resolution = 'enforced', resolved_at = now(), updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text
-  AND resolved_at IS NULL
-RETURNING id;
-
 -- The merchants with an active subscription renewing in (now, horizon]
 -- whose card's month ends at or before the renewal: a page after the cursor.
 -- name: ListExpiringCardMerchants :many

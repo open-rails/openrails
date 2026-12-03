@@ -92,6 +92,8 @@ func check(f Fact) error {
 		want = shape{subject: "destructive_hold"}
 	case billing.HostEventPSPStale, billing.HostEventPSPRecovered:
 		want = shape{subject: "psp"}
+	case billing.HostEventIncidentOpened, billing.HostEventIncidentUpdated, billing.HostEventIncidentResolved:
+		want = shape{subject: "incident"}
 	default:
 		return fmt.Errorf("host event type %q is unknown", f.EventType)
 	}

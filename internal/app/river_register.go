@@ -46,8 +46,8 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	clock := timeutil.FirstClock(r.Clock)
 	// One registry feeds every worker that runs intents; IntentRunner builds
 	// the same set, so per-type semantics never diverge.
-	if err := addWorker(workers, &riverjobs.OperatorAlertWorker{DB: r.DB, Alerts: r.AlertService}); err != nil {
-		return fmt.Errorf("add operator alert worker: %w", err)
+	if err := addWorker(workers, &riverjobs.IncidentNoticeWorker{DB: r.DB, Channels: r.NoticeChannels, ConsoleURL: r.ConsoleURL}); err != nil {
+		return fmt.Errorf("add incident notice worker: %w", err)
 	}
 	intentRegistry := r.buildIntentRegistry(clock)
 	if r.Verifier == nil {
@@ -126,13 +126,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add payment protection worker: %w", err)
 	}
-	// The replica set's finding, as its members' disagreement stands.
+	// The replica set's incidents, as its members' disagreement stands.
 	if err := addWorker(workers, &riverjobs.ReplicaSetWorker{DB: r.DB, Log: r.Log}); err != nil {
 		return fmt.Errorf("add replica set worker: %w", err)
-	}
-	// Findings' alerts, once per episode after the digest window.
-	if err := addWorker(workers, &riverjobs.FindingAlertsWorker{DB: r.DB, Clock: clock}); err != nil {
-		return fmt.Errorf("add finding alerts worker: %w", err)
 	}
 	// Health findings and timed access lapses, for merchants with activity.
 	if err := addWorker(workers, &riverjobs.MerchantHealthWorker{

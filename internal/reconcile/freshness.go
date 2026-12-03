@@ -18,11 +18,11 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 )
 
 // Known-through per PSP: the instant through which OpenRails' record of a
@@ -264,7 +264,8 @@ func notifyPSPStale(ctx context.Context, txdb *db.DB, mid, psp uuid.UUID, now ti
 	return queuePSPNotice(ctx, txdb, mid, row, f, billing.HostEventPSPStale, now)
 }
 
-// queuePSPNotice writes the crossing's host event and queues its alert.
+// queuePSPNotice writes the crossing's host event and raises the PSP's
+// psp.stale incident, or resolves it once the PSP is caught up.
 func queuePSPNotice(ctx context.Context, txdb *db.DB, mid uuid.UUID, row gen.ListPSPFreshnessRow, f billing.PSPFreshness, kind billing.HostEventType, at time.Time) error {
 	event := billing.PSPHostEvent{PSPID: billing.PSPID(row.PspID), Key: row.Key, Rail: billing.Rail(row.Rail), Cause: f.Cause, Severity: f.Severity,
 		KnownThrough: f.KnownThrough, CatchUp: f.CatchUp}
@@ -275,15 +276,40 @@ func queuePSPNotice(ctx context.Context, txdb *db.DB, mid uuid.UUID, row gen.Lis
 	if err != nil {
 		return err
 	}
-	if err := hostevents.Record(ctx, txdb.Gen(ctx), hostevents.Fact{MerchantID: mid, EventType: string(kind), SubjectType: "psp", SubjectID: row.PspID,
+	q := txdb.Gen(ctx)
+	if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: mid, EventType: string(kind), SubjectType: "psp", SubjectID: row.PspID,
 		OccurredAt: at.UTC(), Data: data, DedupeKey: string(kind) + ":" + row.PspID.String() + ":" + event.StaleSince.Format(time.RFC3339Nano)}); err != nil {
 		return err
 	}
-	alert := &alertjob.PSPAlert{ID: row.PspID, Key: row.Key, Rail: row.Rail, Cause: string(f.Cause), Severity: string(f.Severity),
-		StaleSince: event.StaleSince, KnownThrough: f.KnownThrough, Recovered: kind == billing.HostEventPSPRecovered}
-	if c := f.CatchUp; c != nil && alert.Recovered {
-		alert.Renewed, alert.Failed, alert.Canceled, alert.Unconfirmed = c.Renewed, c.Failed, c.Canceled, c.Unconfirmed
+	if kind == billing.HostEventPSPRecovered {
+		_, err := incidents.Resolve(ctx, q, mid, incidents.PSPStale, &row.PspID, "")
+		return err
 	}
-	_, err = txdb.InsertRiverJob(ctx, alertjob.DeliveryArgs{MerchantID: mid, PSP: alert}, nil)
+	severity := incidents.High
+	if f.Severity == billing.PSPSeverityCritical {
+		severity = incidents.Critical
+	}
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: mid, Type: incidents.PSPStale, PSP: &row.PspID, Severity: severity,
+		Action: pspStaleAction(row, f), Evidence: data})
 	return err
+}
+
+// pspStaleAction tells what is known of a PSP, since when, why, and the fix.
+func pspStaleAction(row gen.ListPSPFreshnessRow, f billing.PSPFreshness) string {
+	name := fmt.Sprintf("%s (%s)", row.Key, row.Rail)
+	through := "nothing yet"
+	if f.KnownThrough != nil {
+		through = f.KnownThrough.UTC().Format(time.RFC3339)
+	}
+	fix := "its gap is being read."
+	switch f.Cause {
+	case billing.PSPCredentialsRefused:
+		fix = "the provider refuses its credentials. Update them."
+	case billing.PSPNotConfigured:
+		fix = "it has no credentials to read with. Add them."
+	case billing.PSPUnreachable:
+		fix = "the provider is not answering. Catch-up is automatic once it does."
+	}
+	return fmt.Sprintf("OpenRails' record of %s is complete through %s: %s Its subscriptions keep their last known state and access; nothing is inferred from the gap, and it is read as soon as it can be.",
+		name, through, fix)
 }

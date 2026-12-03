@@ -78,7 +78,7 @@ type PendingActionDecisionParams struct {
 	IDs       []ProviderIntentID   `json:"ids"`
 	Filter    *PendingActionFilter `json:"filter"`
 	Expect    *int                 `json:"expect"`
-	Proposals []FindingID          `json:"proposals"`
+	Proposals []IncidentID         `json:"proposals"`
 	Reason    string               `json:"reason"`
 	DryRun    bool                 `json:"dry_run"`
 }

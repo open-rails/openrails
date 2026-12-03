@@ -18,8 +18,8 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 
 	"github.com/jackc/pgx/v5"
 
@@ -737,7 +737,7 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 			}
 			cbMetadata["psp_id"] = billing.PSPID(psp).String()
 			// An unmatched chargeback is durable operator work, never a log line.
-			if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+			if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Provider:       rail,
 				Operation:      "chargeback_unmatched",
 				IdempotencyKey: unmatchedChargebackKey(cb.ID.Trimmed(), psp),
@@ -988,7 +988,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			// A batch and an operator's attach of one chargeback are one loss.
 			key = "nmi:chargeback_reversal:" + cb.ID.Trimmed() + ":" + psp.String()
 		}
-		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 			Action:            action,
 			Provider:          rail,
 			Operation:         "chargeback_reversal",
@@ -1150,7 +1150,7 @@ func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransacti
 		return amount, nil
 	}
 	txnID := body.TransactionID.Trimmed()
-	if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+	if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 		Provider:      s.Rail,
 		Operation:     "refund_amount_parse_failed",
 		Action:        fmt.Sprintf("The amount of NMI refund transaction %s could not be read: %v. If NMI's records show it in the charge's currency, read the PSP's transactions again over a window that holds the refund (Read now in the console's Data › Provider imports, or `POST /v1/merchant/provider-reads` with `psp`, `from` and `to`): the read records the refund from NMI's own records. If it is in another currency than the charge, no command books it; escalate it to engineering.", txnID, err),

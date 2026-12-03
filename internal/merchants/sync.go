@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
 
@@ -411,7 +411,7 @@ func (s *Service) fingerprint(ctx context.Context, tx pgx.Tx, id billing.Merchan
 		if err := q.ClearPSPCredentialFingerprint(ctx, gen.ClearPSPCredentialFingerprintParams{MerchantID: id.UUID(), ID: row.ID}); err != nil {
 			return err
 		}
-		_, err := findings.Clear(ctx, q, id.UUID(), DuplicateAccountFindingType, row.ID.String())
+		_, err := incidents.ClearSubject(ctx, q, id.UUID(), incidents.ConfigInvalid, DuplicateAccount, row.ID.String())
 		return err
 	}
 	if s.fingerprints == nil {

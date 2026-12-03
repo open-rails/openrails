@@ -3,7 +3,6 @@ package merchants
 import (
 	"bytes"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,7 +50,7 @@ var vaultCardSettings = []string{custodians.SettingAccountUpdater, custodians.Se
 func (a *SettingsFollowArgs) note(name string, before, after map[string]json.RawMessage, created bool) {
 	if name == merchantdocs.MerchantDoc {
 		for field := range mergedKeys(before, after) {
-			if field != "display_name" && field != "notifications" && field != "event_notices" && !strings.HasPrefix(field, "alert_webhooks.") && !bytes.Equal(before[field], after[field]) {
+			if field != "display_name" && field != "notifications" && field != "event_notices" && !bytes.Equal(before[field], after[field]) {
 				if !created {
 					a.Before = before
 				}

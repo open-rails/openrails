@@ -20,4 +20,6 @@ type NotificationChannels interface {
 type NotificationChannel struct {
 	Publisher notify.Publisher
 	Addresses func(issuer string) bool
+	// Operators are the inbox user IDs told of incidents.
+	Operators []string
 }

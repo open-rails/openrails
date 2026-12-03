@@ -151,7 +151,7 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 		return nil, nil, nil
 	}
 	q := n.db.Gen(ctx)
-	gaps, err := q.ListRosterGaps(ctx, gen.ListRosterGapsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, FindingTypes: blocks.UnplacedFindingTypes()})
+	gaps, err := q.ListRosterGaps(ctx, gen.ListRosterGapsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, Types: blocks.UnplacedIncidentTypes()})
 	if err != nil {
 		return nil, nil, err
 	}

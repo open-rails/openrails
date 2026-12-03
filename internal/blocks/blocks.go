@@ -5,7 +5,7 @@
 // payments and subscriptions a provider names); the work only names it
 // (provider_intents.blocked_by, psp_reads.blocked_by) and polls nothing. A
 // provider fact OpenRails cannot place is an orphan: a record of its cause's
-// finding (Keep). Each fix path releases its cause in its own transaction
+// incident (Keep). Each fix path releases its cause in its own transaction
 // (Release), which wakes the work and places the orphans again, and Recheck
 // releases the causes that cleared by themselves or past a racing keep, at a
 // cost of the open causes, not the work they hold.
@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // Cause is the key of what holds waiting work: a Kind, and for a cause with
@@ -162,43 +164,43 @@ type Owner string
 
 const (
 	// OwnerOperator: a person changes something; a cause in force with work
-	// waiting raises one finding.
+	// waiting raises one incident.
 	OwnerOperator Owner = "operator"
 	// OwnerTime: it clears by itself; Recheck releases it.
 	OwnerTime Owner = "time"
 )
 
-// spec is what a kind is: who fixes it, the finding it raises while work
+// spec is what a kind is: who fixes it, the incident it raises while work
 // waits on it, whether it is one of the merchant's controls, whose release
 // also runs the merchant's due work, and whether what waits on it is orphans
-// (provider facts kept as its finding's records) rather than operations and
+// (provider facts kept as its incident's items) rather than operations and
 // reads.
 type spec struct {
 	owner    Owner
-	finding  string
+	incident string
 	label    string
 	merchant bool
 	orphans  bool
 }
 
 var specs = map[Kind]spec{
-	KindReadonly:    {owner: OwnerOperator, finding: "life.block.writes", label: "the merchant's readonly writes", merchant: true},
-	KindLimited:     {owner: OwnerOperator, finding: "life.block.writes", label: "the merchant's limited writes", merchant: true},
-	KindRebills:     {owner: OwnerOperator, finding: "life.block.rebills", label: "the merchant's rebills", merchant: true},
-	KindDestructive: {owner: OwnerOperator, finding: "life.block.destructive", label: "the merchant's destructive arming", merchant: true},
+	KindReadonly:    {owner: OwnerOperator, incident: incidents.HoldControls, label: "the merchant's readonly writes", merchant: true},
+	KindLimited:     {owner: OwnerOperator, incident: incidents.HoldControls, label: "the merchant's limited writes", merchant: true},
+	KindRebills:     {owner: OwnerOperator, incident: incidents.HoldControls, label: "the merchant's rebills", merchant: true},
+	KindDestructive: {owner: OwnerOperator, incident: incidents.HoldControls, label: "the merchant's destructive arming", merchant: true},
 	// A trip ends by itself a day after it opened, or when a person resets
 	// it; until then a person reviews it.
-	KindBreaker:        {owner: OwnerOperator, finding: "life.block.breaker", label: "the destructive-action breaker"},
-	KindPSPCredentials: {owner: OwnerOperator, finding: "life.block.psp_credentials", label: "the PSP's credentials"},
+	KindBreaker:        {owner: OwnerOperator, incident: incidents.HoldBreaker, label: "the destructive-action breaker"},
+	KindPSPCredentials: {owner: OwnerOperator, incident: incidents.HoldPSPCredentials, label: "the PSP's credentials"},
 	KindPSPUnavailable: {owner: OwnerTime, label: "the PSP's availability"},
 	// What waits on these is the provider facts OpenRails could not place
 	// (Keep). An unknown charge or subscription is placed once it appears;
 	// a person looks for it only once its race is over (RaceWindow).
-	KindPriceUnmapped:       {owner: OwnerOperator, finding: "catalog.price.unmapped", label: "an unmapped provider price", orphans: true},
-	KindCustomerUnlinked:    {owner: OwnerOperator, finding: "life.customer.unlinked", label: "an unlinked provider customer", orphans: true},
-	KindChargeUnknown:       {owner: OwnerOperator, finding: "life.charge.unknown", label: "an unknown provider charge", orphans: true},
-	KindSubscriptionUnknown: {owner: OwnerOperator, finding: "life.subscription.unknown", label: "an unknown provider subscription", orphans: true},
-	KindSolanaPlanOwner:     {owner: OwnerOperator, finding: "life.block.solana_plan_owner", label: "the Solana cranker key that owns the plan"},
+	KindPriceUnmapped:       {owner: OwnerOperator, incident: incidents.OrphanUnplaced, label: "an unmapped provider price", orphans: true},
+	KindCustomerUnlinked:    {owner: OwnerOperator, incident: incidents.OrphanUnplaced, label: "an unlinked provider customer", orphans: true},
+	KindChargeUnknown:       {owner: OwnerOperator, incident: incidents.OrphanUnplaced, label: "an unknown provider charge", orphans: true},
+	KindSubscriptionUnknown: {owner: OwnerOperator, incident: incidents.OrphanUnplaced, label: "an unknown provider subscription", orphans: true},
+	KindSolanaPlanOwner:     {owner: OwnerOperator, incident: incidents.SolanaCranker, label: "the Solana cranker key that owns the plan"},
 }
 
 // Parse reads a stored cause key.
@@ -234,9 +236,9 @@ func Parse(s string) (Cause, error) {
 // Owner is who fixes the cause.
 func (c Cause) Owner() Owner { return specs[c.Kind()].owner }
 
-// FindingType is the finding the cause raises while work waits on it; empty
-// for one no person fixes.
-func (c Cause) FindingType() string { return specs[c.Kind()].finding }
+// IncidentType is the incident the cause raises while work waits on it,
+// its subject the cause; empty for one no person fixes.
+func (c Cause) IncidentType() string { return specs[c.Kind()].incident }
 
 // Label names the cause in plain words.
 func (c Cause) Label() string { return specs[c.Kind()].label }
@@ -244,21 +246,21 @@ func (c Cause) Label() string { return specs[c.Kind()].label }
 // MerchantControl reports one of the merchant's own controls.
 func (c Cause) MerchantControl() bool { return specs[c.Kind()].merchant }
 
-// Orphans reports a cause what waits on is orphans: its finding's records.
+// Orphans reports a cause what waits on is orphans: its incident's items.
 func (c Cause) Orphans() bool { return specs[c.Kind()].orphans }
 
-// FindingTypes are the findings causes of operations and reads raise,
+// IncidentTypes are the incidents causes of operations and reads raise,
 // sorted.
-func FindingTypes() []string { return findingTypes(false) }
+func IncidentTypes() []string { return incidentTypes(false) }
 
-// OrphanFindingTypes are the findings orphan causes raise, sorted.
-func OrphanFindingTypes() []string { return findingTypes(true) }
+// OrphanIncidentTypes are the incidents orphan causes raise, sorted.
+func OrphanIncidentTypes() []string { return incidentTypes(true) }
 
-func findingTypes(orphans bool) []string {
+func incidentTypes(orphans bool) []string {
 	var out []string
 	for _, s := range specs {
-		if s.finding != "" && s.orphans == orphans && !slices.Contains(out, s.finding) {
-			out = append(out, s.finding)
+		if s.incident != "" && s.orphans == orphans && !slices.Contains(out, s.incident) {
+			out = append(out, s.incident)
 		}
 	}
 	slices.Sort(out)

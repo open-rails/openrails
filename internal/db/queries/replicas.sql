@@ -50,6 +50,6 @@ ORDER BY 1;
 SELECT m.id, m.slug FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND (
     m.slug IN (SELECT jsonb_object_keys(r.merchant_configs) FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute')
-    OR EXISTS (SELECT 1 FROM billing.operator_findings f
-        WHERE f.merchant_id = m.id AND f.finding_type = sqlc.arg(finding_type)::text AND f.resolved_at IS NULL))
+    OR EXISTS (SELECT 1 FROM billing.incidents f
+        WHERE f.merchant_id = m.id AND f.type = sqlc.arg(type)::text AND f.state = 'open'))
 ORDER BY m.slug;

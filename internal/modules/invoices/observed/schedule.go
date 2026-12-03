@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -277,11 +277,11 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 
 // checkCadence holds a provider's own next billing date to the terms in force
 // then. On their cadence, a day either side for the provider's zone, it
-// resolves the subscription's off-cadence finding. One cycle after the
+// resolves the subscription's off-cadence incident. One cycle after the
 // charge's day but off the cadence, the provider moved its billing date: the
 // same terms are accepted from that next date, and the charge is billed as
 // before it (paying a declined cycle a moved retry settles). Any other cycle
-// length raises FindingOffCadence, one record per charge; the charge is billed
+// length raises its OffCadence incident, one item per charge; the charge is billed
 // as any is. It answers the terms as they now stand.
 func checkCadence(ctx context.Context, d *db.DB, sub *models.Subscription, versions []gen.ListSubscriptionTermsRow, receipt ScheduleReceipt) ([]gen.ListSubscriptionTermsRow, error) {
 	v := versions[0]
@@ -298,7 +298,7 @@ func checkCadence(ctx context.Context, d *db.DB, sub *models.Subscription, versi
 	hours := int(v.CadenceHours)
 	for _, skew := range []time.Duration{0, -24 * time.Hour, 24 * time.Hour} {
 		if _, err := scheduleBoundaryIndex(anchor, hours, 0, receipt.NextBillingAt.Add(skew)); err == nil {
-			_, err := findings.Resolve(ctx, q, sub.MerchantID, FindingOffCadence, &sub.PspID, cause)
+			_, err := incidents.Resolve(ctx, q, sub.MerchantID, incidents.SubscriptionTerms, &sub.PspID, OffCadence+cause)
 			return versions, err
 		}
 	}
@@ -323,8 +323,8 @@ func checkCadence(ctx context.Context, d *db.DB, sub *models.Subscription, versi
 	if err != nil {
 		return versions, err
 	}
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, FindingType: FindingOffCadence, PspID: &sub.PspID, CauseKey: cause,
-		SubjectKey: receipt.TransactionID, RecommendedAction: &action, Evidence: evidence})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: incidents.SubscriptionTerms, PSP: &sub.PspID, Subject: OffCadence + cause,
+		Action: action, Evidence: evidence}, incidents.Item{Key: receipt.TransactionID, Body: evidence})
 	return versions, err
 }
 
@@ -397,9 +397,9 @@ func renewalLine(ctx context.Context, q *gen.Queries, sub *models.Subscription, 
 
 var errNoCycle = errors.New("provider receipt matches no accepted cycle")
 
-// FindingOffCadence is a provider billing a subscription on another cadence
-// than its accepted terms.
-const FindingOffCadence = "life.schedule.off_cadence"
+// OffCadence prefixes the subscription.terms subject of a provider billing a
+// subscription on another cadence than its accepted terms.
+const OffCadence = "off_cadence:"
 
 // ErrCyclePaid is a provider decline of a cycle already paid that no attempt
 // places: it bills nothing. A placed decline replays to its invoice.

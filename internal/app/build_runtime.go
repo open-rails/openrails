@@ -50,7 +50,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
@@ -105,6 +104,7 @@ type runtimeOverrides struct {
 	Email                message.Sender
 	UserInfo             userinfo.Lookup
 	Notifications        config.NotificationChannels
+	Deployment           *config.NotificationChannel
 	Migrations           fs.FS
 	Vault                *vaultapi.Client
 	ClickHouse           driver.Conn
@@ -199,10 +199,11 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		database.SetEventStore(events)
 	}
 	var hostNotices config.NotificationChannels
+	var deployment *config.NotificationChannel
 	if overrides != nil {
-		hostNotices = overrides.Notifications
+		hostNotices, deployment = overrides.Notifications, overrides.Deployment
 	}
-	noticeChannels := notificationinbox.NewChannels(hostNotices, database.MerchantConfig)
+	noticeChannels := notificationinbox.NewChannels(hostNotices, deployment, database.MerchantConfig)
 	database.SetNoticeChannels(noticeChannels)
 
 	if overrides != nil && !nilRedis(overrides.Redis) {
@@ -307,12 +308,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if overrides != nil {
 		sender = overrides.Email
 	}
-	alertEmailSender := alerting.NewMailSender(sender, merchantconfig.NewStore(database))
-	alertService := alerting.NewService(alerting.Deps{
-		DB:    database,
-		Email: alertEmailSender,
-		Clock: clock,
-	})
 
 	// Card-abuse guard: the captcha accelerator over the ledger below.
 	// It needs a captcha to solve; nil (safe no-op) otherwise, and the
@@ -383,7 +378,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		MoneyService:        serviceInstances.MoneyService,
 		MetricsService:      serviceInstances.MetricsService,
 		DashboardService:    serviceInstances.DashboardService,
-		AlertService:        alertService,
 		WebhookHealth:       &webhookhealth.Recorder{DB: database, Clock: clock, Log: logger},
 		MoneyCharger:        moneyCharger,
 		RailCustomerService: serviceInstances.RailCustomerService,

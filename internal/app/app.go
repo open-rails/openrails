@@ -63,6 +63,9 @@ type BootstrapOptions struct {
 	UserInfo userinfo.Lookup
 	// Notifications are the host's notice channels (Deps.Notifications).
 	Notifications config.NotificationChannels
+	// DeploymentNotifications is the deployment's incident channel
+	// (Deps.DeploymentNotifications).
+	DeploymentNotifications *config.NotificationChannel
 	// Migrations replaces this build's migration files (test seam: an older
 	// build's chain).
 	Migrations fs.FS
@@ -117,6 +120,7 @@ func BootstrapWithOptions(ctx context.Context, cfg *billing.Config, opts *Bootst
 		Email:                opts.Email,
 		UserInfo:             opts.UserInfo,
 		Notifications:        opts.Notifications,
+		Deployment:           opts.DeploymentNotifications,
 		Migrations:           opts.Migrations,
 		ClickHouse:           opts.ClickHouse,
 	})

@@ -150,7 +150,7 @@ func (s *Service) statedPlanTerms(ctx context.Context, account merchants.PSPScop
 		return nil, err
 	}
 	raw, err := s.catalogDatabase().Gen(ctx).GetStatedPlanTerms(ctx, gen.GetStatedPlanTermsParams{MerchantID: mid.UUID(), PspID: account.ID, Plan: ref,
-		CauseKey: string(blocks.PriceUnmapped(account.ID, ref))})
+		Cause: string(blocks.PriceUnmapped(account.ID, ref))})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && len(raw) == 0 {
 		return nil, nil
 	}

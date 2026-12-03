@@ -2,7 +2,7 @@
 
 This source inventory covers the provider calls and local state changes OpenRails' source can make. It records what the code can do, with the initiating path and the external effect. Account configuration, credentials, routing, permissions, and worker deployment determine which paths a running installation uses. The evidence is repository source and configuration documentation.
 
-A **read** retrieves facts or simulates a transaction without submitting it. A **write** creates, changes, cancels, deletes, authorizes, or submits something on the provider side, including writes that move no funds. That distinction is independent of HTTP method. A read can still produce local records and findings, or record a settlement already confirmed by the provider. A provider intent is an OpenRails ledger entry in `billing.provider_intents`. Some direct calls have other durable records, such as a checkout attempt or capture session. An externally completed action can settle after the initiating OpenRails request returns. [Intent runner](../internal/intents/runner.go) · [Checkout attempts](../internal/modules/payment/invoice_hosted.go) · [Capture sessions](../internal/modules/payment/custodian_capture.go)
+A **read** retrieves facts or simulates a transaction without submitting it. A **write** creates, changes, cancels, deletes, authorizes, or submits something on the provider side, including writes that move no funds. That distinction is independent of HTTP method. A read can still produce local records and incidents, or record a settlement already confirmed by the provider. A provider intent is an OpenRails ledger entry in `billing.provider_intents`. Some direct calls have other durable records, such as a checkout attempt or capture session. An externally completed action can settle after the initiating OpenRails request returns. [Intent runner](../internal/intents/runner.go) · [Checkout attempts](../internal/modules/payment/invoice_hosted.go) · [Capture sessions](../internal/modules/payment/custodian_capture.go)
 
 ## Provider operations
 
@@ -112,7 +112,7 @@ Application code can also write through archive import and event stream adapters
 | Before-and-after effective access | Who can actually use each entitlement at the chosen time, including paid-through, grant expiry, future windows and removals. | Take a consistent baseline and compare after import, after the worker pass and after the staged provider read. Compare effective entitlement responses and `product_access` rows by stable identifiers. [Access timeline](client.md) |
 | Local domain history | Which subscription or billing decisions, grants, customer events and selected destructive changes OpenRails recorded. | Inspect subscription history, the event log, approved proposals and maintenance runs. Proposal effects include `ends_access`. These are domain records. For an exhaustive committed-row trail, collect before-and-after row changes in the isolated PostgreSQL copy. [Events](client.md#events) · [Proposal effects](../billing/proposals.go) · [Maintenance runs](../internal/db/queries/rail_pull_prune.sql) |
 | Accepted remote work | Which provider operations the engine accepted, the account each targets, its current hold or next attempt, and the result it recorded. | Export `openrails intents --merchant … --status all --format json`. Correlate by intent ID and PSP ID. A parked row can become obsolete before it runs, so compare status and relevance at the same observation time. [Provider intents](standalone.md#provider-intents) |
-| Due work and provider reads | What the scheduler saw, and what a provider read staged or verified. | Capture the billing pass report, staged PSP import records, findings, and refresh job ID. `readonly` dunning reports overdue subscriptions without creating rebill intents. Eligible rebills can be materialized under `limited`. Keep the resulting evidence with the rehearsal run and leave remote access physically disabled for this phase. [Dunning posture check](../internal/river/jobs_dunning.go) · [Staged PSP import](../internal/pspimport) · [Job inspection](river-jobs.md#inspect-a-running-deployment) |
+| Due work and provider reads | What the scheduler saw, and what a provider read staged or verified. | Capture the billing pass report, staged PSP import records, incidents, and refresh job ID. `readonly` dunning reports overdue subscriptions without creating rebill intents. Eligible rebills can be materialized under `limited`. Keep the resulting evidence with the rehearsal run and leave remote access physically disabled for this phase. [Dunning posture check](../internal/river/jobs_dunning.go) · [Staged PSP import](../internal/pspimport) · [Job inspection](river-jobs.md#inspect-a-running-deployment) |
 | Requests and provider results | Which calls reached the wire and which results the provider independently confirms. | Capture redacted egress metadata with request class, account, method, route and status. Keep credentials and bodies out of shared logs. Use provider receipts or read-back when access is approved. An intent's `in_flight` claim, committed before the call, records the local attempt boundary. Egress evidence confirms transmission. [Mutation ledger](../internal/intents/runner.go) · [Uncertain provider outcomes](../internal/intents) |
 
 A long read can run as a River job, as the PSP import pull does. An overdue subscription can be rediscovered from its due date and current state while write access is held. An accepted refund or a possibly submitted charge carries concrete terms and identity that recovery must preserve across retries. [River jobs](river-jobs.md) · [Provider intent lifecycle](standalone.md#provider-intents)
@@ -179,12 +179,12 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
 | [delinquency.sql](../internal/db/queries/delinquency.sql) | 5 | `customers`, `invoices`, `merchants`, `money_accounts` |
-| [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 6 | `destructive_actions`, `destructive_holds`, `operator_findings` |
+| [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 6 | `destructive_actions`, `destructive_holds`, `incidents` |
 | [destructive_breaker.sql](../internal/db/queries/destructive_breaker.sql) | 1 | `destructive_holds` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 12 | `disputes`, `payment_methods` |
 | [event_log.sql](../internal/db/queries/event_log.sql) | 16 | `customers`, `eventlog_events`, `eventlog_streams`, `payments` |
 | [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `book_identity`, `prices` |
-| [findings.sql](../internal/db/queries/findings.sql) | 14 | `operator_finding_records`, `operator_findings` |
+| [incidents.sql](../internal/db/queries/incidents.sql) | 35 | `incident_items`, `incidents` |
 | [idempotency_keys.sql](../internal/db/queries/idempotency_keys.sql) | 6 | `idempotency_keys` |
 | [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `subscriptions` |
 | [imports.sql](../internal/db/queries/imports.sql) | 19 | `import_records`, `imports`, `subscriptions` |
@@ -196,7 +196,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
 | [merchant_binding.sql](../internal/db/queries/merchant_binding.sql) | 1 | `merchants` |
-| [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | `operator_findings` |
+| [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | none (`pg_timezone_names`) |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
 | [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 14 | `consumptions`, `customers`, `disputes`, `mandates`, `money_accounts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `subscriptions` |
@@ -228,15 +228,15 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [psps.sql](../internal/db/queries/psps.sql) | 9 | `psps` |
 | [purchased_credits.sql](../internal/db/queries/purchased_credits.sql) | 2 | `payments` |
 | [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 5 | `maintenance_runs`, `payments`, `product_access`, `subscriptions` |
-| [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `operator_finding_records`, `payment_attempts`, `payment_methods`, `psp_refresh_watermarks`, `operator_findings`, `subscriptions` |
+| [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `incident_items`, `incidents`, `payment_attempts`, `payment_methods`, `psp_refresh_watermarks`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
 | [replicas.sql](../internal/db/queries/replicas.sql) | 3 | `replicas` |
-| [retention.sql](../internal/db/queries/retention.sql) | 13 | `consumptions`, `usage_streams`, `limit_windows`, `operator_finding_records`, `operator_findings`, `provider_intents`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
+| [retention.sql](../internal/db/queries/retention.sql) | 13 | `consumptions`, `usage_streams`, `limit_windows`, `incident_items`, `incidents`, `provider_intents`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
 | [revenue.sql](../internal/db/queries/revenue.sql) | 4 | `invoice_lines` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
 | [solana_pay.sql](../internal/db/queries/solana_pay.sql) | 6 | `provider_intents` |
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 1 | `subscriptions` |
-| [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 5 | `payment_methods`, `operator_findings`, `stored_card_checks` |
+| [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 5 | `payment_methods`, `stored_card_checks` |
 | [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 11 | `money_accounts`, `psp_reads`, `stored_card_checks`, `subscription_changes` |
 | [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 11 | `subscription_changes`, `subscriptions` |
 | [terms.sql](../internal/db/queries/terms.sql) | 1 | `subscription_changes`, `subscriptions` |
@@ -251,7 +251,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `balance_transactions`, `book_identity`, `carts`
 - `catalog_meters`, `catalog_limits`, `catalog_grants`, `consumptions`, `merchant_config_changes`, `credit_lots`
 - `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
-- `disputes`, `eventlog_events`, `eventlog_streams`, `operator_finding_records`
+- `disputes`, `eventlog_events`, `eventlog_streams`, `incident_items`, `incidents`
 - `idempotency_keys`, `import_records`, `imports`
 - `invoice_lines`, `invoices`, `usage_streams`
 - `limit_windows`, `maintenance_runs`, `mandates`
@@ -259,7 +259,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `payment_attempts`, `payment_methods`, `payments`
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
 - `provider_intents`
-- `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`, `operator_findings`
+- `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`
 - `replicas`, `running_charges`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
 - `stored_card_checks`, `subscription_changes`
 - `subscriptions`, `usage_holds`, `usage_totals`, `webhook_events`

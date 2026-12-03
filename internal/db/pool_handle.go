@@ -51,6 +51,9 @@ type pooledDBTX struct {
 	pool      *pgxpool.Pool
 	schema    string
 	directory bool
+	// river is the DB's producer: a transaction Atomic begins on the pool
+	// queues its jobs through it.
+	river *runtimeBinding
 }
 
 // scoped is the merchant the context scopes statements on this pool to.

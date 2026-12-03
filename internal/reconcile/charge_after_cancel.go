@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
@@ -59,21 +58,13 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 			billing.SubscriptionID(sub.ID), cancelType)}
 	rv := sub.RowVersion
 	customer := billing.CustomerID(sub.CustomerID)
-	f.Change = &Change{FindingChange: billing.FindingChange{Kind: billing.ChangeRefundChargeAfterCancel, Subject: transactionSubject(transactionID), CustomerID: &customer,
+	f.Change = &Change{ProposalChange: billing.ProposalChange{Kind: billing.ChangeRefundChargeAfterCancel, Subject: transactionSubject(transactionID), CustomerID: &customer,
 		From:    map[string]any{"status": string(sub.Status), "cancel_type": cancelType, "canceled_at": timeOrNil(sub.CanceledAt)},
 		To:      map[string]any{"refund": map[string]any{"transaction_id": transactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency}},
 		Effects: billing.ChangeEffects{MovesMoney: true}, Basis: billing.ChangeBasis{RowVersion: &rv}, ObservedAt: now.UTC(),
 		Evidence: billing.ChangeEvidence{Read: "by_id", Provider: remote}},
 		Apply: ChangeApply{RefundCharge: &RefundChargeAction{SubscriptionID: sub.ID, Rail: rail, TransactionID: transactionID}}}
-	cols, err := proposalColumns(f)
-	if err != nil {
-		return err
-	}
-	action := f.RecommendedAction
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
-		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
-	return err
+	return raiseProposal(ctx, q, sub.MerchantID, f)
 }
 
 // ProposeRefundsAfterCancel raises the refund proposal of every charge
@@ -136,19 +127,11 @@ func proposeScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscr
 		RecommendedAction: "the member canceled this subscription and its provider charged it since; approving stops the schedule at the provider."}
 	rv := sub.RowVersion
 	customer := billing.CustomerID(sub.CustomerID)
-	f.Change = &Change{FindingChange: billing.FindingChange{Kind: billing.ChangeCancelProviderSchedule, Subject: subscriptionSubject(sub.ID), CustomerID: &customer,
+	f.Change = &Change{ProposalChange: billing.ProposalChange{Kind: billing.ChangeCancelProviderSchedule, Subject: subscriptionSubject(sub.ID), CustomerID: &customer,
 		From:    map[string]any{"status": string(sub.Status), "current_period_ends_at": timeOrNil(sub.CurrentPeriodEndsAt)},
 		To:      map[string]any{"provider_schedule": "canceled"},
 		Effects: billing.ChangeEffects{ProviderWrite: true}, Basis: billing.ChangeBasis{RowVersion: &rv}, ObservedAt: now.UTC(),
 		Evidence: billing.ChangeEvidence{Read: "by_id", Provider: remote}},
 		Apply: ChangeApply{CancelSchedule: &CancelScheduleAction{SubscriptionID: sub.ID}}}
-	cols, err := proposalColumns(f)
-	if err != nil {
-		return err
-	}
-	action := f.RecommendedAction
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
-		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
-	return err
+	return raiseProposal(ctx, q, sub.MerchantID, f)
 }

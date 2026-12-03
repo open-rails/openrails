@@ -17,8 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/payment"
 
 	"github.com/open-rails/openrails/billing"
@@ -41,7 +41,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -463,7 +462,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 		case err == nil:
 			return nil
 		case errors.As(err, &refused):
-			if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+			if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Provider: string(models.RailCCBill), Operation: CCBillSaleUnhonored, TransactionID: transactionID,
 				IdempotencyKey: CCBillSaleUnhonored + ":" + transactionID, Err: refused,
 				Metadata: map[string]any{"rail_subscription_id": railSubID, "operation_id": billing.ProviderIntentID(attemptID).String(), "reason": refused.Reason},
@@ -483,7 +482,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 		key = railSubID
 	}
 	if key != "" {
-		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 			Provider:       string(models.RailCCBill),
 			Operation:      "ccbill_new_sale_refused",
 			TransactionID:  transactionID,
@@ -688,7 +687,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		}
 	}
 
-	var mismatchRepairAlert *alerting.LedgerRepair
+	var mismatchRepairAlert *incidents.LedgerRepair
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(txdb)
@@ -742,7 +741,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			// Durable operator trace for the real drifted charge, written after
 			// the tx rolls back (see mismatchRepairAlert).
 			subscriptionID := subscription.ID
-			mismatchRepairAlert = &alerting.LedgerRepair{
+			mismatchRepairAlert = &incidents.LedgerRepair{
 				Provider:       string(models.RailCCBill),
 				Operation:      "amount_mismatch",
 				TransactionID:  transactionID,
@@ -849,7 +848,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		return nil
 	}); err != nil {
 		if mismatchRepairAlert != nil {
-			if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), *mismatchRepairAlert); alertErr != nil {
+			if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), *mismatchRepairAlert); alertErr != nil {
 				return fmt.Errorf("record CCBill upgrade amount mismatch repair alert: %w", alertErr)
 			}
 		}
@@ -1066,7 +1065,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 		}
 		changed, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.Resume{At: s.now()}, ccbillNotice{})
 		if errors.Is(err, lifecycle.ErrIllegal) {
-			return raiseCCBillFinding(ctx, d, sub, ccbillReactivationUnappliedFinding,
+			return raiseCCBillIncident(ctx, d, sub, ccbillReactivationUnapplied,
 				"CCBill reactivated a membership with no paid period left. Access returns with CCBill's next RenewalSuccess; confirm the charge in CCBill.",
 				map[string]any{"transaction_id": data.TransactionID, "next_renewal_date": data.NextRenewalDate, "cancel_type": subscriptions.NormalizeCancelType(sub.CancelType)})
 		}
@@ -1114,7 +1113,7 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 			return fmt.Errorf("load refunded CCBill subscription: %w", err)
 		}
 		unbooked := func(original *uuid.UUID, reason error) error {
-			repair := alerting.LedgerRepair{
+			repair := incidents.LedgerRepair{
 				Provider: "ccbill", Operation: "refund_reversal", TransactionID: refundTransactionID,
 				CustomerID: sub.CustomerID.String(), OriginalPaymentID: original, SubscriptionID: &sub.ID, Err: reason,
 				Metadata: map[string]any{"rail_subscription_id": pSubscriptionID, "refund_amount_cents": refundAmountCents, "refund_reason": refundReason, "refund_timestamp": data.Timestamp},
@@ -1122,7 +1121,7 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 			if identified {
 				repair.IdempotencyKey = "ccbill:" + reversalID
 			}
-			return alerting.RecordLedgerRepair(ctx, txdb, s.now(), repair)
+			return incidents.RecordLedgerRepair(ctx, txdb, s.now(), repair)
 		}
 		if !identified {
 			return unbooked(nil, fmt.Errorf("CCBill refund has no timestamp to tell it from another refund of the transaction"))
@@ -1279,7 +1278,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		return err
 	}
 	var ledgerErr error
-	var chargebackRepairAlert *alerting.LedgerRepair
+	var chargebackRepairAlert *incidents.LedgerRepair
 	unknown := false
 
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1356,7 +1355,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 				originalPaymentID = &id
 			}
 			subscriptionID := sub.ID
-			chargebackRepairAlert = &alerting.LedgerRepair{
+			chargebackRepairAlert = &incidents.LedgerRepair{
 				Provider:          "ccbill",
 				Operation:         "chargeback_reversal",
 				TransactionID:     chargebackTransactionID,
@@ -1401,7 +1400,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		return s.keepForSubscription(ctx, pSubscriptionID)
 	}
 	if chargebackRepairAlert != nil {
-		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), *chargebackRepairAlert); err != nil {
+		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), *chargebackRepairAlert); err != nil {
 			return fmt.Errorf("record CCBill chargeback ledger repair alert: %w", err)
 		}
 	}
@@ -1573,7 +1572,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 
 	})
 	if err != nil {
-		if holdErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{Provider: string(models.RailCCBill),
+		if holdErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{Provider: string(models.RailCCBill),
 			Operation: "provider_bill_unresolved", TransactionID: transactionID, Err: err,
 			Action:   fmt.Sprintf("CCBill renewal %s on subscription %s could not be booked: %v. CCBill redelivers the notice, which books it once the cause is fixed. `openrails provider-refresh --merchant NAME` books it only while the PSP's refresh watermark (psp_refresh_watermarks) is still before the rebill: a refresh reads forward from its watermark and never reads an earlier rebill again. Otherwise, or if this finding stays open, escalate it to engineering.", transactionID, railSubID, err),
 			Metadata: map[string]any{"rail_subscription_id": railSubID, "next_renewal_date": data.NextRenewalDate}}); holdErr != nil {
@@ -1585,7 +1584,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		return nil
 	}
 	s.Log.WarnContext(ctx, "CCBill RenewalSuccess on a canceled subscription; charge recorded for refund review", logx.Err(blocked), "rail_subscription_id", railSubID, "transaction_id", transactionID)
-	if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+	if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 		Provider: string(models.RailCCBill), Operation: "terminal_blocked_renewal_success", TransactionID: transactionID,
 		Action:     fmt.Sprintf("CCBill charged canceled membership %s again (transaction %s); the cancel stands and the charge grants nothing. OpenRails cannot refund at CCBill: refund the charge in CCBill's admin, then dismiss its refund proposal with `openrails proposals dismiss --merchant NAME <id> --notes TEXT` (find it with `openrails proposals list --merchant NAME --kind refund_charge_after_cancel`).", billing.SubscriptionID(sub.ID), transactionID),
 		CustomerID: sub.CustomerID.String(), SubscriptionID: &sub.ID, Err: blocked,
@@ -1633,14 +1632,14 @@ func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency
 
 // memberReactivated reports a member's own canceled membership that its
 // member reactivated at CCBill after its paid time ran out (the open
-// reactivation finding): CCBill's next rebill restores it, as the member
-// asked. The finding closes with that rebill.
+// reactivation incident): CCBill's next rebill restores it, as the member
+// asked. The incident resolves with that rebill.
 func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
 	if sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
 		return false, nil
 	}
-	// An open record of it is the open finding; clearing it closes that.
-	n, err := findings.Clear(ctx, d.Gen(ctx), sub.MerchantID, ccbillReactivationUnappliedFinding, "subscription:"+sub.ID.String())
+	// An open item of it is the open incident; clearing it resolves that.
+	n, err := incidents.ClearSubject(ctx, d.Gen(ctx), sub.MerchantID, incidents.ProviderUnapplied, ccbillReactivationUnapplied, "subscription:"+sub.ID.String())
 	return err == nil && n > 0, err
 }
 

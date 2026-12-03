@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -37,9 +37,9 @@ import (
 // (so the async drain repairs a producer that died mid-call) or releases it
 // (status=failed) on a terminal refusal.
 const (
-	TypeNMIRefund           = "nmi_refund"
-	TypeStripeRefund        = "stripe_refund"
-	RefundUnresolvedFinding = "life.refund.unresolved"
+	TypeNMIRefund    = "nmi_refund"
+	TypeStripeRefund = "stripe_refund"
+	RefundUnresolved = incidents.OperationRefund
 )
 
 // RefundPayload is the stored payload for refund intents.
@@ -146,7 +146,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 	}
 	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
-		if _, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String()); err != nil {
+		if _, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String()); err != nil {
 			return err
 		}
 		svc := payments.NewPaymentService(txDB, r.Clock)
@@ -191,7 +191,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 		}
 		// The engine's charge after a cancel is settled by its refund.
 		if p.RefundReason == billing.RefundChargedAfterCancel {
-			if _, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, ChargeAfterCancelFindingType, chargeAfterCancelSubject(p.OriginalPaymentID)); err != nil {
+			if _, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.ChargeUnexpected, ChargeAfterCancel, chargeAfterCancelSubject(p.OriginalPaymentID)); err != nil {
 				return err
 			}
 		}
@@ -246,7 +246,7 @@ func (r refundReservations) raiseUnresolved(ctx context.Context, intent gen.Bill
 		provider, moneyutil.FormatRailMinor(p.AmountCents, p.Currency), evidence.PaymentID, reason, original, provider, intent.ID, receipt, provider, original, intent.ID)
 	wctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	if _, err := findings.Raise(wctx, r.DB.Gen(wctx), findings.Observation{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+	if _, err := incidents.Raise(wctx, r.DB.Gen(wctx), incidents.Incident{Merchant: intent.MerchantID, Type: incidents.OperationUnsettled, Subject: RefundUnresolved, Action: action, Evidence: raw}, incidents.Item{Key: intent.ID.String(), Body: raw}); err != nil {
 		r.DB.Log.ErrorContext(ctx, "refund: could not record the unresolved-refund finding", logx.Err(err), "operation_id", intent.ID)
 	}
 }
@@ -284,7 +284,7 @@ func (r refundReservations) terminally(ctx context.Context, intent gen.BillingPr
 		if err := payments.NewPaymentService(txDB, r.Clock).MarkRefundFailed(ctx, p.ReservationID); err != nil {
 			return err
 		}
-		_, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String())
+		_, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String())
 		return err
 	}); err != nil {
 		return Ambiguous(reason + " (and reservation release failed: " + err.Error() + ")")

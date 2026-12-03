@@ -18,9 +18,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -450,7 +450,7 @@ func ccbillCancelRepair(ctx context.Context, d *db.DB, now time.Time, operation 
 }
 
 func recordCCBillRepair(ctx context.Context, d *db.DB, now time.Time, operation, kind, idKey, id string, attempt gen.BillingProviderIntent, paymentID uuid.UUID, sale payments.CCBillSale) error {
-	return alerting.RecordLedgerRepair(ctx, d, now, alerting.LedgerRepair{
+	return incidents.RecordLedgerRepair(ctx, d, now, incidents.LedgerRepair{
 		Provider: string(models.RailCCBill), Operation: operation, TransactionID: sale.TransactionID,
 		CustomerID: customerOf(attempt).String(), IdempotencyKey: operation + ":" + sale.TransactionID,
 		OriginalPaymentID: &paymentID, Err: errors.New("cancel the CCBill subscription and refund its sale"),

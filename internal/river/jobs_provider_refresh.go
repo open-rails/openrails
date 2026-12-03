@@ -525,7 +525,7 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 	}
 	out.More = since.Before(horizon) && out.ProviderErrors == 0 && out.WatermarkErrors == 0 && out.Held == 0
 	if qualifiedRecovery && !out.More && out.ProviderErrors == 0 && out.WatermarkErrors == 0 && out.Held == 0 {
-		conflicts, err := w.DB.Gen(ctx).PSPHasUnresolvedFinancialFindings(ctx, gen.PSPHasUnresolvedFinancialFindingsParams{MerchantID: mid, PspID: pspID})
+		conflicts, err := w.DB.Gen(ctx).PSPHasUnresolvedFinancialProposals(ctx, gen.PSPHasUnresolvedFinancialProposalsParams{MerchantID: mid, PspID: pspID})
 		if err != nil {
 			out.WatermarkErrors++
 			w.Log.WarnContext(ctx, "Provider Refresh: read open financial findings failed", logx.Err(err), "psp_id", pspID)

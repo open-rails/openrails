@@ -14,8 +14,8 @@
 // instruction-only
 // provider_intents 25 months after they last changed, and Stripe page or
 // Solana wallet collections that expired with nothing paid 90 days past
-// expiry (the rest are permanent); resolved operator_findings 12 months, a kept provider
-// fact's body in an orphan record 540 days past its last sighting; expired
+// expiry (the rest are permanent); resolved incidents 12 months, a kept provider
+// fact's body in an orphan item 540 days past its last sighting; expired
 // checkout sessions with no collection 397 days;
 // carts 30 days idle;
 // the event log 90 days; webhook_events

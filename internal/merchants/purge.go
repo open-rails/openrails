@@ -527,7 +527,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT table_name FROM information_schema.tables
 		 WHERE table_schema = $1 AND table_name = ANY($2)
-	`, s.pool.Schema(), append([]string{"customers", "operator_finding_records"}, merchantOwnedTables...))
+	`, s.pool.Schema(), append([]string{"customers", "incident_items"}, merchantOwnedTables...))
 	if err != nil {
 		return nil, fmt.Errorf("merchants: list existing merchant tables: %w", err)
 	}
@@ -544,7 +544,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 		return nil, err
 	}
 	present["customer_contacts"] = present["customers"]
-	present["kept_provider_facts"] = present["operator_finding_records"]
+	present["kept_provider_facts"] = present["incident_items"]
 	// Preserve the canonical order from merchantOwnedTables.
 	out := make([]string, 0, len(present))
 	for _, t := range merchantOwnedTables {

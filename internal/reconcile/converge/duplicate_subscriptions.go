@@ -15,10 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
-// FindingDuplicateSubscription is a customer billed by two live subscriptions
-// of one product or tier group: one record per duplicate, on its PSP's finding.
-const FindingDuplicateSubscription = "consistency.subscription.duplicate"
-
 // DuplicateSubject is the record of a duplicate pair: both subscriptions,
 // the lower id first, so a dismissal holds for that pair whichever of them a
 // read later finds began first.
@@ -101,7 +97,7 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	}
 	psp := dup.PspID
 	return ConvergeFinding{
-		Type: FindingDuplicateSubscription, Shape: ShapeExcess, Class: ClassAdmin, Severity: SeverityHigh,
+		Kind: KindDuplicateSub, Shape: ShapeExcess, Class: ClassAdmin, Severity: SeverityHigh,
 		SubjectKey: DuplicateSubject(dup.ID, kept.ID), Provider: "self", PSPID: &psp, Evidence: ev,
 		RecommendedAction: fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: cancel %s and refund its %d charges since %s began, or dismiss this record.",
 			match, dup.ProductKey, keptID, kept.StartedAt.UTC().Format(time.DateOnly), dupID, dup.StartedAt.UTC().Format(time.DateOnly), dupID, refundableCount, keptID),

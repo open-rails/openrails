@@ -77,11 +77,16 @@ type Deps struct {
 	UserInfo userinfo.Lookup
 
 	// Notifications are the host's inbox channels: where each merchant's
-	// customer notices go, in process. A notice is delivered by a job after
-	// the fact that changed it commits; Notifications builds one merchant's
-	// channel. A merchant without one sends its notices where its document's
-	// notifications names, if anywhere.
+	// customer notices go, in process, and its incidents' to its Operators.
+	// A notice is delivered by a job after the change that made it commits;
+	// Notifications builds one merchant's channel. A merchant without one
+	// sends its notices where its document's notifications names, if
+	// anywhere.
 	Notifications NotificationChannels
+
+	// DeploymentNotifications is where the deployment's own incidents (no
+	// merchant's) are told. Nil tells no one.
+	DeploymentNotifications *DeploymentNotifications
 
 	// CheckoutAssets is the built payment page (web/pay) rooted at
 	// index.html, served on Config.CheckoutOrigin. Nil serves no page:
@@ -129,17 +134,26 @@ type NotificationChannels interface {
 	Channel(merchant billing.MerchantID) *NotificationChannel
 }
 
-// NotificationChannel is one merchant's customer notices into the host's
-// inbox. Publisher is the inbox's producer for that merchant (such as
+// NotificationChannel is one merchant's notices into the host's inbox.
+// Publisher is the inbox's producer for that merchant (such as
 // inbox.Inbox.Publisher); OpenRails calls it from the notice's job, in no
 // transaction, with each change's sequence. A customer's ID is its inbox user
 // ID when it is one of the host's own users or comes from one of Issuers,
 // compared exactly; any other customer receives none. Identity is never
-// matched by email or name.
+// matched by email or name. Operators are the inbox user IDs told of the
+// merchant's incidents; none tells no one.
 type NotificationChannel struct {
 	Merchant  billing.MerchantID
 	Publisher notify.Publisher
 	Issuers   []string
+	Operators []string
+}
+
+// DeploymentNotifications are the deployment's incident notices into the
+// host's inbox: Publisher is its producer, Operators the inbox user IDs told.
+type DeploymentNotifications struct {
+	Publisher notify.Publisher
+	Operators []string
 }
 
 // Channel is c when it is merchant's.
@@ -158,7 +172,7 @@ func (h hostNotices) Channel(merchant billing.MerchantID) *config.NotificationCh
 	if c == nil || c.Publisher == nil {
 		return nil
 	}
-	return notificationinbox.HostChannel(c.Publisher, c.Issuers)
+	return notificationinbox.HostChannel(c.Publisher, c.Issuers, c.Operators)
 }
 
 // engineDeps is deps as the engine reads them.
@@ -185,6 +199,9 @@ func engineDeps(deps Deps) engine.Deps {
 	}
 	if deps.Notifications != nil {
 		out.Notifications = hostNotices{deps.Notifications}
+	}
+	if d := deps.DeploymentNotifications; d != nil && d.Publisher != nil {
+		out.DeploymentNotifications = notificationinbox.HostChannel(d.Publisher, nil, d.Operators)
 	}
 	return out
 }

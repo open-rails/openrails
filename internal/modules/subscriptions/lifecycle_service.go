@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/incidents"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
@@ -1882,8 +1884,9 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 	return nil
 }
 
-// FindingTerminalHeld is a terminal decline whose cancellation was refused.
-const FindingTerminalHeld = "life.terminal_outcome.held"
+// TerminalHeld is the renewal.stalled subject of terminal declines whose
+// cancellation was refused, an item each.
+const TerminalHeld = incidents.RenewalEndingsHeld
 
 // FailMembership records a failed charge on a subscription.
 func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, params *FailMembershipParams) error {

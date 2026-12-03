@@ -235,7 +235,7 @@ func (x *execution) cancelSchedule(ctx context.Context, subID uuid.UUID) (map[st
 		if sub.Status.Live() {
 			return nil, superseded{"subscription_moved: the subscription is live again"}
 		}
-		reason := "approved proposal " + billing.FindingID(x.finding.ID).String()
+		reason := "approved proposal " + billing.IncidentID(x.finding.ID).String()
 		if err := intents.NewProviderCancelScheduler(x.d, intents.OriginAdmin, reason).ScheduleProviderCancel(ctx, sub, x.now); err != nil {
 			return nil, err
 		}

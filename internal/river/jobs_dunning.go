@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failures"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -463,25 +463,24 @@ func (w *DunningWorker) noteOnce(ctx context.Context, key dunningKey, state stri
 	w.Log.Log(ctx, level, msg, args...)
 }
 
-// FindingDuePassRefused is a subscription the due pass could not process.
-const FindingDuePassRefused = "life.due_pass.refused"
+// DuePassRefused is the renewal.stalled subject of subscriptions the due
+// pass could not process, an item each.
+const DuePassRefused = incidents.RenewalRefused
 
-// recordSubscriptionOutcome raises or resolves the subscription's standing
-// due-pass finding. Only a failure to record it is an error of the pass.
+// recordSubscriptionOutcome raises or clears the subscription's due-pass
+// refusal. Only a failure to record it is an error of the pass.
 func (w *DunningWorker) recordSubscriptionOutcome(ctx context.Context, sub *models.Subscription, processErr error) error {
 	q := w.DB.Gen(ctx)
 	if processErr == nil {
 		dunningNoted.Clear(dunningKey{sub.ID, "refused"})
-		_, err := findings.Clear(ctx, q, sub.MerchantID, FindingDuePassRefused, sub.ID.String())
+		_, err := incidents.ClearSubject(ctx, q, sub.MerchantID, incidents.RenewalStalled, DuePassRefused, sub.ID.String())
 		return err
 	}
 	w.noteOnce(ctx, dunningKey{sub.ID, "refused"}, failures.Cause(processErr), slog.LevelError, "Dunning: subscription refused; recorded for review, the pass continues", logx.Err(processErr), "subscription_id", sub.ID)
 	evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "collection_policy": sub.CollectionPolicy, "rail": sub.Rail, "status": sub.Status, "error": processErr.Error()})
 	action := fmt.Sprintf("the scheduled due pass could not renew or retry subscription %s (%s). It retries every pass; until the cause is fixed this member is neither charged nor extended: %s", sub.ID, sub.CollectionPolicy, processErr.Error())
-	_, err := findings.Raise(ctx, q, findings.Observation{
-		MerchantID: sub.MerchantID, FindingType: FindingDuePassRefused, SubjectKey: sub.ID.String(),
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-	})
+	_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: incidents.RenewalStalled, Subject: DuePassRefused,
+		Action: action, Evidence: evidence}, incidents.Item{Key: sub.ID.String(), Body: evidence})
 	return err
 }
 
