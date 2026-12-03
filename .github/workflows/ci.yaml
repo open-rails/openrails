@@ -728,7 +728,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The shards' reports together: every scenario of critical/coverage.json ran
+  # The shards' reports together: every scenario the critical source declares ran
   # and passed exactly once, and no test ran in two shards.
   critical-coverage:
     name: Critical coverage

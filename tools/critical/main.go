@@ -1,10 +1,12 @@
-// Command critical runs the critical suite and proves what ran: the reviewed
-// executable cases of critical/coverage.json (bound in
-// critical/executables.json), not incidental nested passes.
+// Command critical runs the critical suite and proves what ran. The registry
+// is the source: each t.Run("OR-JNN-SNN/…") in critical/*_test.go is a
+// scenario, and the t.Run names beneath it are the executables it must run.
 //
 //	go -C tools run ./critical [-case OR-JNN-SNN]... [-journey JNN]... | [-shard K/N]
 //	go -C tools run ./critical prove [-want N] REPORT...
 //	go -C tools run ./critical durations REPORT... | -run RUN
+//	go -C tools run ./critical next JNN
+//	go -C tools run ./critical scenarios [-base REF]
 //
 // A selection (-case, -journey) runs only those scenarios and qualifies
 // nothing. -shard K/N runs the top-level tests critical/durations.json
@@ -12,7 +14,10 @@
 // the shards cover the package once. Each run checks its own cases. prove
 // checks that the shards' reports together are one complete run.
 // durations rewrites the balance from complete-run reports, or with -run
-// takes it from a complete CI run's critical-durations artifact.
+// takes it from a complete CI run's critical-durations artifact. next prints
+// a journey's next scenario id, past every origin branch's; scenarios lists
+// the checkout's scenario ids, or with -base those it adds (+) and removes
+// (-).
 package main
 
 import (
@@ -36,9 +41,9 @@ import (
 const pkg = "github.com/open-rails/openrails/critical"
 
 var (
-	scenario = regexp.MustCompile(`(?:^|/)(OR-J\d{2}-S\d{2,})(?:/|$)`)
-	testFunc = regexp.MustCompile(`(?m)^func (Test\w+)\(\w+ \*testing\.T\)`)
-	shardArg = regexp.MustCompile(`^([1-9][0-9]*)/([1-9][0-9]*)$`)
+	scenario   = regexp.MustCompile(`(?:^|/)(OR-J\d{2}-S\d{2,})(?:/|$)`)
+	shardArg   = regexp.MustCompile(`^([1-9][0-9]*)/([1-9][0-9]*)$`)
+	journeyArg = regexp.MustCompile(`^J\d{2}$`)
 )
 
 func main() {
@@ -56,10 +61,15 @@ func run(args []string) error {
 	if err := os.Chdir(strings.TrimSpace(string(top))); err != nil {
 		return err
 	}
-	if len(args) > 0 && args[0] == "durations" {
+	command := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		command, args = args[0], args[1:]
+	}
+	switch command {
+	case "durations":
 		flags := flag.NewFlagSet("durations", flag.ExitOnError)
 		run := flags.String("run", "", "a complete CI run whose "+durationsArtifact+" artifact replaces the file")
-		_ = flags.Parse(args[1:])
+		_ = flags.Parse(args)
 		if *run != "" {
 			return fetchDurations(*run)
 		}
@@ -67,11 +77,10 @@ func run(args []string) error {
 			return errors.New("give the reports or -run RUN")
 		}
 		return durations(flags.Args())
-	}
-	if len(args) > 0 && args[0] == "prove" {
+	case "prove":
 		flags := flag.NewFlagSet("prove", flag.ExitOnError)
 		want := flags.Int("want", 0, "the number of shard reports a complete run has")
-		_ = flags.Parse(args[1:])
+		_ = flags.Parse(args)
 		if flags.NArg() == 0 {
 			return errors.New("give the reports")
 		}
@@ -82,11 +91,29 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		sel, err := s.all()
+		return s.check(s.all(), flags.Args())
+	case "next":
+		if len(args) != 1 || !journeyArg.MatchString(args[0]) {
+			return errors.New("next takes a journey: next JNN")
+		}
+		id, err := next(args[0])
 		if err != nil {
 			return err
 		}
-		return s.check(sel, flags.Args())
+		fmt.Println(id)
+		return nil
+	case "scenarios":
+		flags := flag.NewFlagSet("scenarios", flag.ExitOnError)
+		base := flags.String("base", "", "a revision: list the scenarios added (+) and removed (-) since it")
+		_ = flags.Parse(args)
+		lines, err := scenarios(*base)
+		for _, l := range lines {
+			fmt.Println(l)
+		}
+		return err
+	case "":
+	default:
+		return fmt.Errorf("unknown command %q", command)
 	}
 	var sel selection
 	flags := flag.NewFlagSet("critical", flag.ExitOnError)
@@ -104,95 +131,48 @@ func run(args []string) error {
 	return s.runSuite(sel)
 }
 
-// suite is the manifest and its executable bindings.
+// suite is the registry the checkout's source declares.
 type suite struct {
-	ids      map[string]bool
-	journeys map[string]string // scenario to journey
-	bindings map[string][]string
-	owners   map[string]string // executable name to scenario
+	scenarios map[string][]executable // each scenario's executables
+	tests     map[string]int          // each top-level test's scenarios
 }
 
 // selection is what one run requires: the scenarios expected and the
-// executable names that must each run and pass once, with the go test
-// selection that runs them.
+// executables that must each run and pass, with the go test selection that
+// runs them.
 type selection struct {
 	cases, journeys []string
 	shard           string
 	expected        map[string]bool
-	required        map[string]bool
+	required        map[executable]bool
 	testArgs        []string
 	scope           string
 }
 
 func load() (*suite, error) {
-	var manifest struct {
-		Scenarios []struct{ ID, Journey string } `json:"scenarios"`
-	}
-	var executables struct {
-		Scenarios map[string][]string `json:"scenarios"`
-	}
-	if err := readJSON("critical/coverage.json", &manifest); err != nil {
+	src, err := readSource()
+	if err != nil {
 		return nil, err
 	}
-	if err := readJSON("critical/executables.json", &executables); err != nil {
-		return nil, err
-	}
-	s := &suite{ids: map[string]bool{}, journeys: map[string]string{}, bindings: executables.Scenarios, owners: map[string]string{}}
-	for _, row := range manifest.Scenarios {
-		if s.ids[row.ID] {
-			return nil, errors.New("critical manifest has duplicated scenario identities")
-		}
-		s.ids[row.ID], s.journeys[row.ID] = true, row.Journey
-	}
-	for id, names := range s.bindings {
-		if !s.ids[id] {
-			return nil, errors.New("executable map names unknown scenarios")
-		}
-		if len(names) == 0 {
-			return nil, fmt.Errorf("empty executable binding: %s", id)
-		}
-		for _, name := range names {
-			m := scenario.FindStringSubmatch(name)
-			if _, dup := s.owners[name]; m == nil || m[1] != id || dup {
-				return nil, fmt.Errorf("invalid or duplicate executable binding: %s", name)
-			}
-			s.owners[name] = id
-		}
-	}
-	return s, nil
+	return scan(src)
 }
 
-// all is the complete suite's requirement: every scenario, each bound.
-func (s *suite) all() (selection, error) {
-	sel := selection{expected: map[string]bool{}, required: map[string]bool{}, scope: "complete critical suite"}
-	for id := range s.ids {
+// all is the complete suite's requirement: every scenario and executable.
+func (s *suite) all() selection {
+	sel := selection{expected: map[string]bool{}, required: map[executable]bool{}, scope: "complete critical suite"}
+	for id, exes := range s.scenarios {
 		sel.expected[id] = true
-	}
-	for name := range s.owners {
-		sel.required[name] = true
-	}
-	return sel, s.bound(sel.expected)
-}
-
-// bound refuses an expected scenario no executable is bound to.
-func (s *suite) bound(expected map[string]bool) error {
-	var missing []string
-	for id := range expected {
-		if _, ok := s.bindings[id]; !ok {
-			missing = append(missing, id)
+		for _, e := range exes {
+			sel.required[e] = true
 		}
 	}
-	if missing != nil {
-		slices.Sort(missing)
-		return errors.New("missing reviewed executable bindings: " + strings.Join(missing, ", "))
-	}
-	return nil
+	return sel
 }
 
 // plan fills sel's requirement and its go test selection.
 func (s *suite) plan(sel *selection) error {
 	focused := len(sel.cases)+len(sel.journeys) > 0
-	sel.expected, sel.required = map[string]bool{}, map[string]bool{}
+	sel.expected, sel.required = map[string]bool{}, map[executable]bool{}
 	if sel.shard != "" {
 		m := shardArg.FindStringSubmatch(sel.shard)
 		if m == nil || focused {
@@ -203,15 +183,11 @@ func (s *suite) plan(sel *selection) error {
 		if index > count {
 			return errors.New("-shard is K/N with 1 <= K <= N")
 		}
-		tests, err := s.topLevel()
-		if err != nil {
-			return err
-		}
 		seconds, err := readDurations()
 		if err != nil {
 			return err
 		}
-		shards := balance(count, tests, seconds)
+		shards := balance(count, s.tests, seconds)
 		others := map[string]bool{}
 		for i, shard := range shards {
 			if i != index-1 {
@@ -226,57 +202,49 @@ func (s *suite) plan(sel *selection) error {
 			owned = func(test string) bool { return shards[index-1][test] }
 			sel.testArgs = []string{"-run", alternation(shards[index-1])}
 		}
-		for name, id := range s.owners {
-			if owned(top(name)) {
-				sel.required[name], sel.expected[id] = true, true
+		for id, exes := range s.scenarios {
+			for _, e := range exes {
+				if owned(top(e.name)) {
+					sel.required[e], sel.expected[id] = true, true
+				}
 			}
 		}
 		sel.scope = "shard " + sel.shard + ": qualifies nothing alone"
 		return nil
 	}
 	journeys := map[string]bool{}
-	for _, j := range s.journeys {
-		journeys[j] = true
+	for id := range s.scenarios {
+		journeys[journey(id)] = true
 	}
 	seen := map[string]bool{}
 	for _, c := range sel.cases {
-		if seen[c] || !s.ids[c] {
+		if _, ok := s.scenarios[c]; seen[c] || !ok {
 			return errors.New("a selection names unique, known scenario IDs and journeys")
 		}
 		seen[c], sel.expected[c] = true, true
 	}
 	for _, j := range sel.journeys {
-		if !journeys[j] {
+		if seen[j] || !journeys[j] {
 			return errors.New("a selection names unique, known scenario IDs and journeys")
 		}
-		for id, journey := range s.journeys {
-			if journey == j {
+		seen[j] = true
+		for id := range s.scenarios {
+			if journey(id) == j {
 				sel.expected[id] = true
 			}
 		}
 	}
 	if !focused {
-		all, err := s.all()
-		*sel = all
-		return err
-	}
-	if err := s.bound(sel.expected); err != nil {
-		return err
+		*sel = s.all()
+		return nil
 	}
 	tops := map[string]bool{}
-	for name, id := range s.owners {
-		if sel.expected[id] {
-			sel.required[name], tops[top(name)] = true, true
+	for id := range sel.expected {
+		for _, e := range s.scenarios[id] {
+			sel.required[e], tops[top(e.name)] = true, true
 		}
 	}
-	ids := slices.Sorted(func(yield func(string) bool) {
-		for id := range sel.expected {
-			if !yield(id) {
-				return
-			}
-		}
-	})
-	sel.testArgs = []string{"-run", "^(" + strings.Join(sortedKeys(tops), "|") + ")$/^(" + strings.Join(ids, "|") + ")$"}
+	sel.testArgs = []string{"-run", "^(" + strings.Join(sortedKeys(tops), "|") + ")$/^(" + strings.Join(sortedKeys(sel.expected), "|") + ")$"}
 	sel.scope = "focused: qualifies nothing"
 	return nil
 }
@@ -326,10 +294,11 @@ type event struct {
 	Elapsed               float64
 }
 
-// check proves the reports ran and passed every required case exactly once.
-// Several reports are the shards of one complete run.
+// check proves the reports ran and passed every required executable: one run
+// and pass of a named one, at least one run of an open one and every run
+// passed. Several reports are the shards of one complete run.
 func (s *suite) check(sel selection, reports []string) error {
-	runs, passes, ranIn := map[string]int{}, map[string]int{}, map[string][]string{}
+	runs, passes, ranIn := map[executable]int{}, map[executable]int{}, map[string][]string{}
 	var failures []string
 	for _, report := range reports {
 		shard := filepath.Base(filepath.Dir(report))
@@ -351,20 +320,22 @@ func (s *suite) check(sel selection, reports []string) error {
 			if m == nil {
 				return
 			}
-			roots, ok := s.bindings[m[1]]
-			if !s.ids[m[1]] || !ok {
-				failures = append(failures, "unmapped executed scenario: "+m[1])
+			exes, ok := s.scenarios[m[1]]
+			if !ok {
+				failures = append(failures, "unregistered scenario ran: "+e.Test)
 				return
 			}
-			if !slices.ContainsFunc(roots, func(root string) bool { return e.Test == root || strings.HasPrefix(e.Test, root+"/") }) {
+			if !slices.ContainsFunc(exes, func(x executable) bool { return x.covers(e.Test) }) {
 				failures = append(failures, "unregistered executable case: "+e.Test)
 			}
-			if _, owned := s.owners[e.Test]; owned {
-				switch e.Action {
-				case "run":
-					runs[e.Test]++
-				case "pass":
-					passes[e.Test]++
+			for _, x := range exes {
+				if x.name == e.Test || x.open && strings.HasPrefix(e.Test, x.name) {
+					switch e.Action {
+					case "run":
+						runs[x]++
+					case "pass":
+						passes[x]++
+					}
 				}
 			}
 		})
@@ -380,9 +351,19 @@ func (s *suite) check(sel selection, reports []string) error {
 			failures = append(failures, fmt.Sprintf("%s ran %d times: %s", test, len(in), strings.Join(in, ", ")))
 		}
 	}
-	for _, name := range sortedKeys(sel.required) {
-		if runs[name] != 1 || passes[name] != 1 {
-			failures = append(failures, fmt.Sprintf("%s: expected one run and pass; got %d runs, %d passes", name, runs[name], passes[name]))
+	required := slices.SortedFunc(func(yield func(executable) bool) {
+		for x := range sel.required {
+			if !yield(x) {
+				return
+			}
+		}
+	}, func(a, b executable) int { return strings.Compare(a.String(), b.String()) })
+	for _, x := range required {
+		if x.open && (runs[x] == 0 || passes[x] != runs[x]) {
+			failures = append(failures, fmt.Sprintf("%s: expected runs that all pass; got %d runs, %d passes", x, runs[x], passes[x]))
+		}
+		if !x.open && (runs[x] != 1 || passes[x] != 1) {
+			failures = append(failures, fmt.Sprintf("%s: expected one run and pass; got %d runs, %d passes", x, runs[x], passes[x]))
 		}
 	}
 	if failures != nil {
@@ -450,39 +431,6 @@ func fetchDurations(run string) error {
 		return err
 	}
 	return os.WriteFile("critical/durations.json", raw, 0o644)
-}
-
-// topLevel is the critical package's top-level tests, from its tagged test
-// files, and the tests the bindings name, each with its scenarios.
-func (s *suite) topLevel() (map[string]int, error) {
-	cmd := exec.Command("go", "list", "-find", "-tags", "integration", "-f", "{{range .TestGoFiles}}{{$.Dir}}/{{.}}\n{{end}}{{range .XTestGoFiles}}{{$.Dir}}/{{.}}\n{{end}}", "./critical")
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	cmd.Stderr = os.Stderr
-	listed, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-	tests := map[string]int{}
-	for _, path := range strings.Fields(string(listed)) {
-		src, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range testFunc.FindAllSubmatch(src, -1) {
-			tests[string(m[1])] += 0
-		}
-	}
-	ids := map[string]map[string]bool{}
-	for name, id := range s.owners {
-		if ids[top(name)] == nil {
-			ids[top(name)] = map[string]bool{}
-		}
-		ids[top(name)][id] = true
-	}
-	for t, set := range ids {
-		tests[t] = len(set)
-	}
-	return tests, nil
 }
 
 // balance puts the longest test first onto the least loaded shard. A test
