@@ -1270,7 +1270,7 @@ func smtpSender(t *testing.T, server *smtptest.Server) message.Sender {
 	t.Helper()
 	transport, err := smtp.New(smtp.Config{Host: server.Host, Port: server.Port, From: "Alpha <billing@alpha.example>", Timeout: 5 * time.Second})
 	require.NoError(t, err)
-	sender, err := email.New(email.Config{Transport: transport, AppName: "Alpha"})
+	sender, err := email.New(email.Config{Transport: transport, Brand: email.Brand{Name: "Alpha"}})
 	require.NoError(t, err)
 	return sender
 }

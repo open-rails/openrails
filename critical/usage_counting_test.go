@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,8 +33,8 @@ import (
 // pending usage and postings read the store's totals, and the delivery that
 // has the store take usage checks the balances it moved.
 
-// statementCounter counts the statements a pool runs for one request, by the
-// X-Request-ID it was sent with: the route gate binds that id into the
+// statementCounter counts the statements a pool runs for one request, by
+// name, by the X-Request-ID it was sent with: the route gate binds that id into the
 // context every statement after it runs with, the request's delivery and the
 // checks after its commits included. A client's context values never reach
 // the engine (the in-process transport drops them), and the engine's
@@ -39,14 +42,35 @@ import (
 // pool under no request.
 type statementCounter struct {
 	request atomic.Pointer[string]
-	n       atomic.Int64
+	mu      sync.Mutex
+	ran     map[string]int
 }
 
-func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if want := c.request.Load(); want != nil && history.RequestIDFrom(ctx) == *want {
-		c.n.Add(1)
+		c.mu.Lock()
+		c.ran[statementName(data.SQL)]++
+		c.mu.Unlock()
 	}
 	return ctx
+}
+
+// statementsDiff lists the statements two counts ran a different number of
+// times.
+func statementsDiff(a, b map[string]int) []string {
+	names := slices.Sorted(maps.Keys(a))
+	for name := range b {
+		if _, ok := a[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	var out []string
+	for _, name := range names {
+		if a[name] != b[name] {
+			out = append(out, fmt.Sprintf("%s: %d against %d", name, a[name], b[name]))
+		}
+	}
+	return out
 }
 
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -71,12 +95,14 @@ func TestUsageCounting(t *testing.T) {
 		}
 		// Every customer's first usage makes its rows and queues its posting.
 		settleUsage(t, w.alpha, newStream(), numbered(1, warm...)...)
-		count := func(items []billing.UsageItem) int64 {
+		count := func(items []billing.UsageItem) map[string]int {
 			t.Helper()
 			id := uuid.NewString()
+			counter.mu.Lock()
+			counter.ran = map[string]int{}
+			counter.mu.Unlock()
 			counter.request.Store(&id)
 			defer counter.request.Store(nil)
-			before := counter.n.Load()
 			route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, items...)}})
 			body, err := json.Marshal(in)
 			require.NoError(t, err)
@@ -87,16 +113,23 @@ func TestUsageCounting(t *testing.T) {
 			}))
 			require.Empty(t, out.Usage.Refused)
 			require.EqualValues(t, len(items), out.Usage.ThroughN)
-			n := counter.n.Load() - before
-			require.NotZero(t, n, "the sync's statements are counted")
-			return n
+			counter.mu.Lock()
+			defer counter.mu.Unlock()
+			require.NotEmpty(t, counter.ran, "the sync's statements are counted")
+			ran := maps.Clone(counter.ran)
+			// River wakes a queue's workers on an insert at most once per
+			// fetch cooldown: whether the envelope's job sends that NOTIFY
+			// depends on the time since the last one, not on customers.
+			delete(ran, "PGNotifyMany")
+			return ran
 		}
 		one, many := make([]billing.UsageItem, len(customers)), make([]billing.UsageItem, len(customers))
 		for i, c := range customers {
 			one[i] = usageInput(customers[0], fmt.Sprintf("one-%d", i), 1)
 			many[i] = usageInput(c, "many", 1)
 		}
-		require.Equal(t, count(one), count(many), "a hundred items of one customer and of a hundred run the same statements")
+		ranOne, ranMany := count(one), count(many)
+		require.Empty(t, statementsDiff(ranOne, ranMany), "a hundred items of one customer and of a hundred run the same statements")
 
 		// A posting or a spend holds the customer's lock: its usage settles
 		// without waiting for it.

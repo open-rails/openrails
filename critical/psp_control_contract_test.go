@@ -857,7 +857,7 @@ func (m *alertMailbox) all() []message.Message {
 
 // mailText is msg's plain-text email, as helpers' email sender writes it.
 func mailText(msg message.Message) string {
-	content, err := email.Render(email.Config{AppName: "Critical"}, msg)
+	content, err := email.Render(email.Config{Brand: email.Brand{Name: "Critical"}}, msg)
 	if err != nil {
 		panic(err)
 	}
