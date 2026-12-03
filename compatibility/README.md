@@ -10,11 +10,6 @@ v2. A security fix may change behaviour when that behaviour was the vulnerabilit
 | HTTP API | [`api/openapi.json`](../api/openapi.json) | every route in the catalog (`internal/http/routes`): method, path, auth tier, permission, request and response schemas, status and error codes, and the error-code registry |
 | Database schema | [`api/schema.txt`](../api/schema.txt) | every table, column, constraint, index, trigger and function the migrations install, read back from PostgreSQL 18 (monthly partitions left out) |
 
-`contract.json` here is a fourth, finer guard: the source of every exported
-declaration of the public packages, the internal types they reach, and the JSON
-shapes and custom codecs of every wire type, so a change shows even when the
-public signature does not.
-
 Each snapshot is generated, never written by hand, so a contract change cannot
 merge without its snapshot changing in the same pull request. An added line is
 an addition; a removed or changed line is a break, refused in v1.x.

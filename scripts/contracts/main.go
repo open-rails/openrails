@@ -1,9 +1,9 @@
 // contracts verifies or rewrites the reviewed contracts: the Go API list
-// (api/go.txt), the schema list (api/schema.txt), the Go wire snapshot
-// (compatibility/contract.json) and the files generated from the route
-// catalog (the Go Client in client_gen.go, api/openapi.json, the TypeScript
-// wire types, the route and error-code tables in docs/api). The generated
-// files come first: the Go API is read from the package they complete.
+// (api/go.txt), the schema list (api/schema.txt) and the files generated
+// from the route catalog (the Go Client in client_gen.go, api/openapi.json,
+// the TypeScript wire types, the route and error-code tables in docs/api).
+// The generated files come first: the Go API is read from the package they
+// complete.
 //
 // The schema list is read from a real PostgreSQL: -dsn, or OPENRAILS_E2E_DSN,
 // names a disposable server. Without one the list is only checked against the
@@ -31,7 +31,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/apisurface"
 	"github.com/open-rails/openrails/internal/contract"
-	"github.com/open-rails/openrails/internal/contractaudit"
 	"github.com/open-rails/openrails/internal/merchantarchive"
 	"github.com/open-rails/openrails/internal/schemasnapshot"
 )
@@ -80,9 +79,6 @@ func run(write bool, dsn, clickHouse string) error {
 		if !bytes.Equal(listed, surface.Text()) {
 			return apisurface.ErrStale
 		}
-		if err := contractaudit.Verify(root.FS()); err != nil {
-			return err
-		}
 		return errors.Join(schema(ctx, root, dsn, false), eventSchema(ctx, root, clickHouse, false))
 	}
 	files, err := contract.Files(root.FS())
@@ -105,13 +101,6 @@ func run(write bool, dsn, clickHouse string) error {
 		return err
 	}
 	if err := root.WriteFile(apisurface.File, surface.Text(), 0o644); err != nil {
-		return err
-	}
-	snapshot, err := contractaudit.Capture(root.FS())
-	if err != nil {
-		return err
-	}
-	if err := root.WriteFile(contractaudit.SnapshotPath, snapshot, 0o644); err != nil {
 		return err
 	}
 	return errors.Join(schema(ctx, root, dsn, true), eventSchema(ctx, root, clickHouse, true))

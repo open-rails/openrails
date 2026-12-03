@@ -46,7 +46,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   HTTP API, and the database schema. `api/go.txt` lists both modules.
 - Each has a generated snapshot: `api/go.txt`, `api/openapi.json`, `api/schema.txt`, and the
   event store's `api/clickhouse.txt`. `go run ./scripts/contracts` verifies them (CI runs it with
-  `-dsn` and `-clickhouse`); `-write` rewrites them with `compatibility/contract.json` and the files
+  `-dsn` and `-clickhouse`); `-write` rewrites them and the files
   generated from the route catalog. The schema lists need `-dsn` (or `OPENRAILS_E2E_DSN`) naming a
   disposable PostgreSQL 18 and `-clickhouse` a disposable ClickHouse 26.8.
   Never hand-merge them.
