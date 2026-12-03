@@ -278,6 +278,8 @@ func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *model
 		return ErrSubscriptionNotActive
 	case stopDunning && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod:
 		return ErrSubscriptionNotActive
+	case sub.CollectionPolicy == models.CollectionPolicyEngine && !sub.Status.Live() && sub.Status != models.StatusCanceled:
+		return ErrSubscriptionNotActive
 	case sub.Rail == models.RailSolana && sub.Status != models.StatusCanceled:
 		submitted, err := s.SubscriptionService.Database().Gen(ctx).HasSubmittedSolanaPull(ctx, gen.HasSubmittedSolanaPullParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 		if err != nil {

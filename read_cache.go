@@ -355,6 +355,9 @@ func productBatch(params billing.ProductListParams) (by string, values []string,
 // products is one page of ListProducts. A read of named products that fits
 // on one page is answered from memory product by product.
 func (c *Client) products(ctx context.Context, params billing.ProductListParams) (billing.ListPage[billing.Product], error) {
+	if c != nil && c.tx != nil {
+		return billing.ListPage[billing.Product]{}, errOutsideTx
+	}
 	by, values, ok := productBatch(params)
 	if !ok || c.reads == nil || c.reads.products == nil || c.uncached || ctx.Err() != nil {
 		return cachedRead[billing.ListPage[billing.Product]](ctx, c, readProducts, params)

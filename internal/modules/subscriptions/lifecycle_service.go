@@ -1432,9 +1432,10 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		return result, nil
 	}
 
-	// Merchant cancellation admits active or collecting engine obligations under
-	// the same row lock as the mutation. A later terminal state stays terminal.
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.CancelType == models.CancelTypeMerchant && subscription.Status != models.StatusActive && subscription.Status != models.StatusPastDue && subscription.Status != models.StatusAwaitingMethod && !(params.RevokeAccess && subscription.Status == models.StatusCanceled) {
+	// Merchant cancellation admits a live engine obligation, unverified
+	// included, under the same row lock as the mutation (CheckCancel's rule).
+	// A later terminal state stays terminal.
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.CancelType == models.CancelTypeMerchant && !subscription.Status.Live() && !(params.RevokeAccess && subscription.Status == models.StatusCanceled) {
 		return nil, ErrSubscriptionNotActive
 	}
 
