@@ -131,7 +131,7 @@ func mixedPendingRefund(t *testing.T) {
 	}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
 	)
 	require.NoError(t, err)
-	out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(m.customer)}})
+	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(m.customer)}})
 	require.EqualValues(t, 30_000_000, lineOf(t, viewOf(t, out, m.customer), catalog.BalanceLimit).Remaining)
 	spend(t, a.alpha, m.customer, "unrefunded", 5_000_000)
 	// The usage is pending; a top-up does not post it.

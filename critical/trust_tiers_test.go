@@ -94,19 +94,19 @@ func requireGraduated(t *testing.T, s *sales, customer billing.CustomerID, id st
 }
 
 // trustViews resolves the customer's own USD requests.
-func trustViews(t *testing.T, s *sales, customers ...billing.CustomerID) *billing.SyncLeasesResult {
+func trustViews(t *testing.T, s *sales, customers ...billing.CustomerID) *billing.SyncUsageResult {
 	t.Helper()
 	views := make([]billing.ViewParams, 0, len(customers))
 	for _, c := range customers {
 		views = append(views, billing.ViewParams{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"})
 	}
-	out := syncLease(t, s.a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: views})
+	out := syncUsage(t, s.a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: views})
 	require.Len(t, out.LimitSets, len(customers))
 	return out
 }
 
 // requireTierView checks the stored tier and its metered limit in a fresh view.
-func requireTierView(t *testing.T, out *billing.SyncLeasesResult, i int, customer billing.CustomerID, tier string, source billing.TrustLevelSource, capacity int64) {
+func requireTierView(t *testing.T, out *billing.SyncUsageResult, i int, customer billing.CustomerID, tier string, source billing.TrustLevelSource, capacity int64) {
 	t.Helper()
 	set := out.LimitSets[i]
 	require.NotNil(t, set)
@@ -255,7 +255,7 @@ func TestTrustTiers(t *testing.T) {
 		})
 		view := func() *billing.LimitSet {
 			t.Helper()
-			return syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}}).LimitSets[0]
+			return syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}}).LimitSets[0]
 		}
 		set := view()
 		require.Equal(t, freeTier, set.TrustLevel)
@@ -315,7 +315,7 @@ func TestTrustTiers(t *testing.T) {
 		require.Positive(t, tierRefreshesQueued(t, s.a.world), "a refresh waits")
 
 		// Bob's first tier is pending: his view alone is refused.
-		out := syncLease(t, s.a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{
+		out := syncUsage(t, s.a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{
 			{CustomerID: alice(s), Invoker: alice(s).String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"},
 			{CustomerID: bob(s), Invoker: bob(s).String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD"},
 		}})
@@ -327,13 +327,13 @@ func TestTrustTiers(t *testing.T) {
 		require.Equal(t, billing.CodeTrustTierPending, out.RefusedViews[0].Error.Code)
 		// One batch of both customers' usage, a failed request of Bob's among
 		// it, settles all of it: Bob's counts in the default tier.
-		usage := func(c billing.CustomerID, id string) billing.LeaseUsage {
-			return billing.LeaseUsage{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		usage := func(c billing.CustomerID, id string) billing.UsageItem {
+			return billing.UsageItem{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 				EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(int64(1_000_000)), Source: "critical", SourceID: id}
 		}
 		failed := usage(bob(s), "bob-failed-work")
 		failed.Outcome = billing.UsageFailed
-		settleUsage(t, s.a.alpha, newLease(), numbered(1, usage(alice(s), "alice-work"), usage(bob(s), "bob-work"), failed)...)
+		settleUsage(t, s.a.alpha, newStream(), numbered(1, usage(alice(s), "alice-work"), usage(bob(s), "bob-work"), failed)...)
 
 		// A replica serving the active rules takes the refresh at once.
 		startReplicaFleet(t, s.a.world, replica)

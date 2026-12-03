@@ -28,10 +28,10 @@ func (c *Client) RefundPayment(ctx context.Context, idempotencyKey string, id bi
 	return &out, nil
 }
 
-// SyncLeases settles a lease's usage and answers its views.
-func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams) (*billing.SyncLeasesResult, error) {
-	var out billing.SyncLeasesResult
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/leases/sync", body: params}, &out); err != nil {
+// SyncUsage settles a stream's usage and answers its views.
+func (c *Client) SyncUsage(ctx context.Context, params billing.SyncUsageParams) (*billing.SyncUsageResult, error) {
+	var out billing.SyncUsageResult
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/app/usage/sync", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

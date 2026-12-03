@@ -26,13 +26,13 @@ func TestUsageCountsInTheLapseSegmentItOccurredIn(t *testing.T) {
 
 // A posting prices a period's posted row and the unposted rows it takes as
 // one total per line, less the price of the posted row alone, which is what
-// the period's earlier receipts took: two leases' usage at a graduated card
+// the period's earlier receipts took: two streams' usage at a graduated card
 // crosses the band once, however it was split, and a volume tier's fall is a
 // negative line.
 func TestAPostingPricesThePeriodsTotalLessWhatPosted(t *testing.T) {
 	nov := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	row := func(lease uuid.UUID, quantity, requests int64) gen.BillingUsageTotal {
-		return gen.BillingUsageTotal{PeriodStartsAt: nov, MeterKey: "work", Print: "a", LeaseID: lease, Quantity: quantity, Requests: requests}
+	row := func(stream uuid.UUID, quantity, requests int64) gen.BillingUsageTotal {
+		return gen.BillingUsageTotal{PeriodStartsAt: nov, MeterKey: "work", Print: "a", StreamID: stream, Quantity: quantity, Requests: requests}
 	}
 	posted, taken := periodTotals{}, periodTotals{}
 	posted.add(nov, row(uuid.Nil, 80, 8))

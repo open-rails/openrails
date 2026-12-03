@@ -5,13 +5,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/admission"
-	"github.com/open-rails/openrails/internal/modules/leases"
+	"github.com/open-rails/openrails/internal/modules/usagestreams"
 )
 
-// SyncLeases syncs one gate's lease in one transaction: its usage settles in
+// SyncUsage syncs one gate's stream in one transaction: its usage settles in
 // order and its usage holds are replaced; each view it names is answered
 // once it committed. allows is the credential's customer scope.
-func (s *Service) SyncLeases(ctx context.Context, params billing.SyncLeasesParams, allows func(billing.CustomerID) bool) (*billing.SyncLeasesResult, error) {
+func (s *Service) SyncUsage(ctx context.Context, params billing.SyncUsageParams, allows func(billing.CustomerID) bool) (*billing.SyncUsageResult, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -20,5 +20,5 @@ func (s *Service) SyncLeases(ctx context.Context, params billing.SyncLeasesParam
 	adm := admission.NewAdmitter().
 		WithFailedUsageCutoff(failedUsageCutoff{s}).
 		WithDelinquency(s.delinquencyService())
-	return leases.Syncer{DB: s.rt.DB, Money: s.moneyService(), Admitter: adm, FX: s.rt.FXProvider, FailedWindows: s.failedUsageWindows, Allows: allows, Now: s.now}.Sync(ctx, params)
+	return usagestreams.Syncer{DB: s.rt.DB, Money: s.moneyService(), Admitter: adm, FX: s.rt.FXProvider, FailedWindows: s.failedUsageWindows, Allows: allows, Now: s.now}.Sync(ctx, params)
 }

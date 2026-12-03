@@ -1,4 +1,4 @@
-package leases
+package usagestreams
 
 import (
 	"encoding/json"

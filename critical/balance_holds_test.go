@@ -22,11 +22,11 @@ func balanceHold(customer billing.CustomerID, amount int64) []billing.UsageHold 
 	return []billing.UsageHold{{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Amount: amount}}
 }
 
-// balanceView is the customer's USD balance as the observer lease's view
-// reads it: what other leases hold, never the observer's own.
-func balanceView(t *testing.T, w *world, observer billing.LeaseID, customer billing.CustomerID) billing.ViewLimit {
+// balanceView is the customer's USD balance as the observer stream's view
+// reads it: what other streams hold, never the observer's own.
+func balanceView(t *testing.T, w *world, observer billing.UsageStreamID, customer billing.CustomerID) billing.ViewLimit {
 	t.Helper()
-	out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: observer, Views: []billing.ViewParams{computeView(customer)}})
+	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: observer, Views: []billing.ViewParams{computeView(customer)}})
 	line := lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit)
 	require.Equal(t, line.Capacity-line.Used-line.Held, line.Remaining)
 	return line
@@ -35,7 +35,7 @@ func balanceView(t *testing.T, w *world, observer billing.LeaseID, customer bill
 // balanceHeldReaches waits until other gates hold held of the customer's
 // balance, as the observer's view reads it: an open ticket is a usage hold
 // once a sync has passed it.
-func balanceHeldReaches(t *testing.T, w *world, observer billing.LeaseID, customer billing.CustomerID, held int64) billing.ViewLimit {
+func balanceHeldReaches(t *testing.T, w *world, observer billing.UsageStreamID, customer billing.CustomerID, held int64) billing.ViewLimit {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
@@ -61,13 +61,13 @@ func TestBalanceHolds(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
 		// One unit settled is spent for sure.
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "done", 1))...)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "done", 1))...)
 		// A gate starts a long job estimated at six units and keeps it open.
 		g := newGate(t, w.alpha, openrails.GateDeps{})
 		long := gateAdmit(t, g, computeWork(customer, "long", 6))
 		// Another gate's view states the balance, what is spent, what the
 		// first gate holds and what is left for it.
-		line := balanceHeldReaches(t, w, newLease(), customer, 600)
+		line := balanceHeldReaches(t, w, newStream(), customer, 600)
 		require.EqualValues(t, 1000, line.Capacity)
 		require.EqualValues(t, 100, line.Used, "pending usage is spent for sure")
 		require.EqualValues(t, 300, line.Remaining, "available is the balance less what is spent and held")
@@ -85,7 +85,7 @@ func TestBalanceHolds(t *testing.T) {
 		fund(t, w.alpha, customer, "funded", 1000)
 		first := newGate(t, w.alpha, openrails.GateDeps{})
 		long := gateAdmit(t, first, computeWork(customer, "long", 6))
-		balanceHeldReaches(t, w, newLease(), customer, 600)
+		balanceHeldReaches(t, w, newStream(), customer, 600)
 		// The second gate decides on a view less the first gate's hold: 400
 		// is left, and a request of 500 is refused there.
 		second := newGate(t, w.alpha, openrails.GateDeps{})
@@ -103,7 +103,7 @@ func TestBalanceHolds(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
-		observer := newLease()
+		observer := newStream()
 		g := newGate(t, w.alpha, openrails.GateDeps{})
 		long := gateAdmit(t, g, computeWork(customer, "long", 6))
 		require.EqualValues(t, 400, balanceHeldReaches(t, w, observer, customer, 600).Remaining)
@@ -124,18 +124,18 @@ func TestBalanceHolds(t *testing.T) {
 		balance(t, w.alpha, customer, 800, 200, 1000)
 	})
 
-	t.Run("OR-J23-S72/a-lapsed-lease-releases-its-balance-holds", func(t *testing.T) {
+	t.Run("OR-J23-S72/a-lapsed-usage-stream-releases-its-balance-holds", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
-		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Holds: balanceHold(customer, 600)})
-		require.EqualValues(t, 400, balanceView(t, w, newLease(), customer).Remaining)
+		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Holds: balanceHold(customer, 600)})
+		require.EqualValues(t, 400, balanceView(t, w, newStream(), customer).Remaining)
 		require.EqualValues(t, 600, customerLimit(t, w.alpha, customer, catalog.BalanceLimit).Held)
-		// Its gate stops syncing: once the lease lapses its hold counts
+		// Its gate stops syncing: once the stream lapses its hold counts
 		// nowhere, though no sync cleared it.
-		w.clock.Advance(limits.LeaseLifetime + time.Second)
-		line := balanceView(t, w, newLease(), customer)
+		w.clock.Advance(limits.StreamLifetime + time.Second)
+		line := balanceView(t, w, newStream(), customer)
 		require.Equal(t, [3]int64{0, 0, 1000}, [3]int64{line.Used, line.Held, line.Remaining})
 		require.Zero(t, customerLimit(t, w.alpha, customer, catalog.BalanceLimit).Held)
 		balance(t, w.alpha, customer, 1000, 0, 1000)

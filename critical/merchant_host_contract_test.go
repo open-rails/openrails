@@ -645,7 +645,7 @@ products:
 		usageMeter(t, a.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, customer, "purged-funds", 1000)
-		settleUsage(t, a.alpha, newLease(), numbered(1, usageInput(customer, "purged", 2))...)
+		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "purged", 2))...)
 		enableLifecycleMaintenance(t, a)
 		overlay := map[string]any{
 			"vault":      map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount},

@@ -18,12 +18,12 @@ import (
 // maxColdRounds bounds the syncs one request waits through for its view.
 const maxColdRounds = 20
 
-// gateState is a gate in process memory: one lease for its life, the views
+// gateState is a gate in process memory: one stream for its life, the views
 // of the customers it serves, and its usage queue.
 type gateState struct {
 	c      *Client
 	outbox UsageOutbox
-	lease  billing.LeaseID
+	stream billing.UsageStreamID
 
 	// vmu guards views, sets and prices. Lock order: mu, vmu, a customer.
 	vmu    sync.RWMutex
@@ -32,7 +32,7 @@ type gateState struct {
 	prices map[[2]string]*pricing
 
 	mu sync.Mutex
-	// builds counts the syncs built; gates is the last answer's live leases.
+	// builds counts the syncs built; gates is the last answer's live streams.
 	builds int64
 	gates  int
 	// wanted are the views the next sync asks for, by attributes key, and
@@ -46,7 +46,7 @@ type gateState struct {
 	holding  bool
 	deferred bool
 	tickets  map[*Ticket]struct{}
-	queues   map[billing.LeaseID]*usageQueue
+	queues   map[billing.UsageStreamID]*usageQueue
 	refused  []error
 	// failure is the last sync attempt's failure, nil once one succeeds;
 	// unreachable when OpenRails could not be reached, since when it has
@@ -59,10 +59,10 @@ type gateState struct {
 	synced      chan struct{}
 	writing     int
 	closing     bool
-	// leaseClosed is a sync that carried close answered.
-	leaseClosed bool
-	stopped     bool
-	recovered   bool
+	// streamClosed is a sync that carried close answered.
+	streamClosed bool
+	stopped      bool
+	recovered    bool
 
 	// The outbox writer numbers and stores captured usage in batches, so
 	// numbers never skip: a batch whose Put fails gives its numbers back.
@@ -90,10 +90,10 @@ type viewWait struct {
 }
 
 func newGateState(c *Client, outbox UsageOutbox) *gateState {
-	return &gateState{c: c, outbox: outbox, lease: newLeaseID(),
+	return &gateState{c: c, outbox: outbox, stream: newStreamID(),
 		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.LimitSet{}, prices: map[[2]string]*pricing{},
 		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, tickets: map[*Ticket]struct{}{},
-		queues: map[billing.LeaseID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
+		queues: map[billing.UsageStreamID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 }
 
@@ -351,7 +351,7 @@ func (g *gateState) release(t *Ticket) {
 
 // record queues usage no admission held, counted in the view of its
 // attributes when the gate has one.
-func (g *gateState) record(ctx context.Context, item billing.LeaseUsage) error {
+func (g *gateState) record(ctx context.Context, item billing.UsageItem) error {
 	g.ensureStarted()
 	p := billing.AdmitParams{CustomerID: item.CustomerID, Invoker: item.Invoker, InvokerType: item.InvokerType, Currency: item.Currency,
 		Usage: &billing.UsageEstimate{EventType: item.EventType}}
@@ -385,7 +385,7 @@ func (g *gateState) record(ctx context.Context, item billing.LeaseUsage) error {
 	return nil
 }
 
-// usageQueue is a lease's unsettled usage, in order; next is the highest
+// usageQueue is a stream's unsettled usage, in order; next is the highest
 // number issued on it.
 type usageQueue struct {
 	next  int64
@@ -396,7 +396,7 @@ type usageQueue struct {
 // carrying it asks for, the sync count when it was captured, how many syncs
 // carried it, and whether its ticket was reported as a usage hold.
 type queued struct {
-	item  billing.LeaseUsage
+	item  billing.UsageItem
 	view  *custView
 	takes []take
 	attrs string
@@ -412,19 +412,19 @@ type write struct {
 	done chan error
 }
 
-func (g *gateState) queueLocked(lease billing.LeaseID) *usageQueue {
-	q := g.queues[lease]
+func (g *gateState) queueLocked(stream billing.UsageStreamID) *usageQueue {
+	q := g.queues[stream]
 	if q == nil {
 		q = &usageQueue{}
-		g.queues[lease] = q
+		g.queues[stream] = q
 	}
 	return q
 }
 
-// enqueue numbers an item on the lease and queues it for the next sync;
+// enqueue numbers an item on the stream and queues it for the next sync;
 // with an outbox it is stored first, in the writer's next batch. A ticket's
 // capture leaves the open tickets once its item is queued.
-func (g *gateState) enqueue(ctx context.Context, item billing.LeaseUsage, v *custView, takes []take, t *Ticket) error {
+func (g *gateState) enqueue(ctx context.Context, item billing.UsageItem, v *custView, takes []take, t *Ticket) error {
 	g.ensureStarted()
 	g.mu.Lock()
 	if g.stopped {
@@ -439,7 +439,7 @@ func (g *gateState) enqueue(ctx context.Context, item billing.LeaseUsage, v *cus
 	// usage settles.
 	e.held = t != nil && t.build < g.builds-1
 	if g.outbox == nil {
-		q := g.queueLocked(g.lease)
+		q := g.queueLocked(g.stream)
 		q.next++
 		e.item.N = q.next
 		q.items = append(q.items, e)
@@ -478,7 +478,7 @@ func (g *gateState) enqueue(ctx context.Context, item billing.LeaseUsage, v *cus
 }
 
 // writer stores queued usage in the outbox in batches and numbers it on the
-// lease; a batch whose Put fails gives its numbers back, so the lease never
+// stream; a batch whose Put fails gives its numbers back, so the stream never
 // skips one.
 func (g *gateState) writer() {
 	for {
@@ -503,12 +503,12 @@ func (g *gateState) writer() {
 			}
 			continue
 		}
-		q := g.queueLocked(g.lease)
+		q := g.queueLocked(g.stream)
 		items := make([]billing.OutboxItem, len(batch))
 		for i, w := range batch {
 			q.next++
 			w.q.item.N = q.next
-			items[i] = billing.OutboxItem{LeaseID: g.lease, Usage: w.q.item}
+			items[i] = billing.OutboxItem{StreamID: g.stream, Usage: w.q.item}
 		}
 		g.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
@@ -570,7 +570,7 @@ func (g *gateState) run() {
 
 // idle reports a gate with nothing to sync: no open ticket, no queued usage
 // or release, no view asked for, nothing done since the last sync and no
-// usage hold reported. It stops syncing and lets its lease lapse.
+// usage hold reported. It stops syncing and lets its stream lapse.
 func (g *gateState) idle() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -585,7 +585,7 @@ func (g *gateState) idle() bool {
 	return true
 }
 
-// recover queues the outbox's pending usage once, against its leases.
+// recover queues the outbox's pending usage once, against its streams.
 func (g *gateState) recover() {
 	g.mu.Lock()
 	done := g.recovered
@@ -600,18 +600,18 @@ func (g *gateState) recover() {
 		return
 	}
 	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].LeaseID != items[j].LeaseID {
-			return items[i].LeaseID.String() < items[j].LeaseID.String()
+		if items[i].StreamID != items[j].StreamID {
+			return items[i].StreamID.String() < items[j].StreamID.String()
 		}
 		return items[i].Usage.N < items[j].Usage.N
 	})
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, it := range items {
-		if it.LeaseID == g.lease || it.LeaseID.IsZero() {
+		if it.StreamID == g.stream || it.StreamID.IsZero() {
 			continue
 		}
-		q := g.queueLocked(it.LeaseID)
+		q := g.queueLocked(it.StreamID)
 		if n := len(q.items); n > 0 && q.items[n-1].item.N >= it.Usage.N {
 			continue
 		}
@@ -661,7 +661,7 @@ func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.
 			add(t.view, t.takes)
 		}
 	}
-	for _, e := range g.queues[g.lease].itemsOrNil() {
+	for _, e := range g.queues[g.stream].itemsOrNil() {
 		if !carried[e] && (e.held || e.build < prev) {
 			add(e.view, e.takes)
 		}
@@ -682,8 +682,8 @@ func (q *usageQueue) itemsOrNil() []*queued {
 	return q.items
 }
 
-// syncOnce is one sync of the lease, then the usage of earlier leases. A
-// closing gate's sync closes its lease.
+// syncOnce is one sync of the stream, then the usage of earlier streams. A
+// closing gate's sync closes its stream.
 func (g *gateState) syncOnce() {
 	g.mu.Lock()
 	closing := g.closing
@@ -694,14 +694,14 @@ func (g *gateState) syncOnce() {
 	// which carries it, so every other sync at worst does. A full batch is
 	// carried anyway: behind a backlog, settling comes first. What a sync
 	// leaves is neither sent nor settled, never lost or counted twice.
-	head := headLocked(g.queues[g.lease], billing.MaxSyncUsageItems)
+	head := headLocked(g.queues[g.stream], billing.MaxSyncUsageItems)
 	coldOnly := !closing && !g.deferred && len(head) < billing.MaxSyncUsageItems && g.coldLocked()
 	g.deferred = coldOnly
 	if coldOnly {
 		head = nil
 	}
 	carried := map[*queued]bool{}
-	usage := make([]billing.LeaseUsage, len(head))
+	usage := make([]billing.UsageItem, len(head))
 	for i, e := range head {
 		carried[e] = true
 		usage[i] = e.item
@@ -728,10 +728,10 @@ func (g *gateState) syncOnce() {
 	g.active = false
 	g.mu.Unlock()
 
-	params := billing.SyncLeasesParams{LeaseID: g.lease, Usage: usage, Holds: holds, Views: views, Close: closing}
+	params := billing.SyncUsageParams{StreamID: g.stream, Usage: usage, Holds: holds, Views: views, Close: closing}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
-	res, err := g.c.SyncLeases(ctx, params)
+	res, err := g.c.SyncUsage(ctx, params)
 	cancel()
 	acks := g.apply(params, keys, res, err, build, sent)
 	g.write(acks)
@@ -746,7 +746,7 @@ func (g *gateState) syncOnce() {
 			break
 		}
 	}
-	more := fresh && err == nil || len(headLocked(g.queues[g.lease], 1)) > 0 && (coldOnly || len(usage) == billing.MaxSyncUsageItems || partial(usage, res, err))
+	more := fresh && err == nil || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || len(usage) == billing.MaxSyncUsageItems || partial(usage, res, err))
 	g.mu.Unlock()
 	if more {
 		g.poke()
@@ -768,14 +768,14 @@ func (g *gateState) coldLocked() bool {
 
 // partial reports a sync that settled some of its usage and not the rest,
 // which the server left for the next sync.
-func partial(usage []billing.LeaseUsage, res *billing.SyncLeasesResult, err error) bool {
+func partial(usage []billing.UsageItem, res *billing.SyncUsageResult, err error) bool {
 	return err == nil && len(usage) > 0 && res.Usage.ThroughN >= usage[0].N && res.Usage.ThroughN < usage[len(usage)-1].N
 }
 
 // apply takes in the answer of sync number build, or its failure: settled
 // usage leaves the views it was counted in at the moment the same views are
 // replaced, and the requests waiting for a view are answered.
-func (g *gateState) apply(params billing.SyncLeasesParams, keys []string, res *billing.SyncLeasesResult, err error, build int64, sent time.Time) []billing.LeaseUsageRef {
+func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *billing.SyncUsageResult, err error, build int64, sent time.Time) []billing.UsageItemRef {
 	if err == nil && len(res.LimitSets) != len(params.Views) {
 		err = fmt.Errorf("%w: a sync answered %d limit sets for %d views", billing.ErrUnreachable, len(res.LimitSets), len(params.Views))
 	}
@@ -800,8 +800,8 @@ func (g *gateState) apply(params billing.SyncLeasesParams, keys []string, res *b
 	}
 	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
 	g.gates, g.holding = res.Gates, len(params.Holds) > 0
-	g.leaseClosed = g.leaseClosed || params.Close
-	acks, settled := g.settleLocked(g.lease, res.Usage)
+	g.streamClosed = g.streamClosed || params.Close
+	acks, settled := g.settleLocked(g.stream, res.Usage)
 	g.applied = build
 	g.writing++
 	g.mu.Unlock()
@@ -993,26 +993,26 @@ type settledItem struct {
 	takes []take
 }
 
-// settleLocked takes a lease's settled usage off its queue: the outbox refs
+// settleLocked takes a stream's settled usage off its queue: the outbox refs
 // to acknowledge and each view's settled costs. A refused item posted
 // nothing; it leaves its view the same way.
-func (g *gateState) settleLocked(lease billing.LeaseID, r billing.LeaseUsageResult) ([]billing.LeaseUsageRef, map[*custView][]settledItem) {
-	q := g.queues[lease]
+func (g *gateState) settleLocked(stream billing.UsageStreamID, r billing.UsageItemsResult) ([]billing.UsageItemRef, map[*custView][]settledItem) {
+	q := g.queues[stream]
 	if q == nil {
 		return nil, nil
 	}
-	refused := map[int64]billing.LeaseUsageRefusal{}
+	refused := map[int64]billing.UsageItemRefusal{}
 	for _, f := range r.Refused {
 		if f.N <= r.ThroughN {
 			refused[f.N] = f
 		}
 	}
-	var acks []billing.LeaseUsageRef
+	var acks []billing.UsageItemRef
 	settled := map[*custView][]settledItem{}
 	for len(q.items) > 0 && q.items[0].item.N <= r.ThroughN {
 		e := q.items[0]
 		q.items = q.items[1:]
-		acks = append(acks, billing.LeaseUsageRef{LeaseID: lease, N: e.item.N})
+		acks = append(acks, billing.UsageItemRef{StreamID: stream, N: e.item.N})
 		if f, ok := refused[e.item.N]; ok {
 			cause := error(fmt.Errorf("%w: status %d", billing.ErrUnreachable, f.Status))
 			if f.Error != nil {
@@ -1026,8 +1026,8 @@ func (g *gateState) settleLocked(lease billing.LeaseID, r billing.LeaseUsageResu
 			settled[e.view] = append(settled[e.view], settledItem{takes: e.takes})
 		}
 	}
-	if len(q.items) == 0 && lease != g.lease {
-		delete(g.queues, lease)
+	if len(q.items) == 0 && stream != g.stream {
+		delete(g.queues, stream)
 	}
 	return acks, settled
 }
@@ -1036,7 +1036,7 @@ const maxRefusedErrors = 100
 
 // write acknowledges a settlement in the outbox, then wakes the flushes
 // waiting for it.
-func (g *gateState) write(acks []billing.LeaseUsageRef) {
+func (g *gateState) write(acks []billing.UsageItemRef) {
 	if g.outbox != nil && len(acks) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		_ = g.outbox.Ack(ctx, acks)
@@ -1049,24 +1049,24 @@ func (g *gateState) write(acks []billing.LeaseUsageRef) {
 	g.mu.Unlock()
 }
 
-// resendEarlier sends the usage of earlier leases, read from the outbox at
+// resendEarlier sends the usage of earlier streams, read from the outbox at
 // start, in usage-only syncs that close them (their processes are gone),
-// each lease until its queue is empty or a sync settles nothing. Items an
-// earlier lease cannot settle (a forgotten lease, or past a gap its outbox
-// lost) are stored again on the current lease: their old refs are acked
+// each stream until its queue is empty or a sync settles nothing. Items an
+// earlier stream cannot settle (a forgotten stream, or past a gap its outbox
+// lost) are stored again on the current stream: their old refs are acked
 // first, so a crash loses them rather than bill them twice.
 func (g *gateState) resendEarlier() {
 	g.mu.Lock()
-	var leases []billing.LeaseID
+	var streams []billing.UsageStreamID
 	for id, q := range g.queues {
-		if id != g.lease && len(q.items) > 0 {
-			leases = append(leases, id)
+		if id != g.stream && len(q.items) > 0 {
+			streams = append(streams, id)
 		}
 	}
 	g.mu.Unlock()
-	for _, lease := range leases {
+	for _, stream := range streams {
 		for {
-			progress, ok := g.resendOnce(lease)
+			progress, ok := g.resendOnce(stream)
 			if !ok {
 				return
 			}
@@ -1077,12 +1077,12 @@ func (g *gateState) resendEarlier() {
 	}
 }
 
-// resendOnce is one usage-only sync of an earlier lease: whether it settled
+// resendOnce is one usage-only sync of an earlier stream: whether it settled
 // or moved anything, and false when OpenRails could not be reached.
-func (g *gateState) resendOnce(lease billing.LeaseID) (progress, ok bool) {
+func (g *gateState) resendOnce(stream billing.UsageStreamID) (progress, ok bool) {
 	g.mu.Lock()
-	head := headLocked(g.queues[lease], billing.MaxSyncUsageItems)
-	usage := make([]billing.LeaseUsage, len(head))
+	head := headLocked(g.queues[stream], billing.MaxSyncUsageItems)
+	usage := make([]billing.UsageItem, len(head))
 	for i, e := range head {
 		usage[i] = e.item
 	}
@@ -1091,32 +1091,32 @@ func (g *gateState) resendOnce(lease billing.LeaseID) (progress, ok bool) {
 		return false, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
-	res, err := g.c.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: lease, Usage: usage, Close: true})
+	res, err := g.c.SyncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Usage: usage, Close: true})
 	cancel()
 	if err != nil && unreachable(err) {
 		return false, false
 	}
 	var moved []*queued
-	var acks []billing.LeaseUsageRef
+	var acks []billing.UsageItemRef
 	g.mu.Lock()
 	g.writing++
 	switch {
 	case err != nil:
-		if code, ok := billing.ErrorCodeFrom(err); ok && code == billing.CodeLeaseNotFound {
-			moved = g.takeLocked(lease, 0)
+		if code, ok := billing.ErrorCodeFrom(err); ok && code == billing.CodeUsageStreamNotFound {
+			moved = g.takeLocked(stream, 0)
 		}
 	default:
-		acks, _ = g.settleLocked(lease, res.Usage)
+		acks, _ = g.settleLocked(stream, res.Usage)
 		for _, f := range res.Usage.Refused {
 			if f.N > res.Usage.ThroughN && f.Error != nil && f.Error.Code == billing.CodeUsageOutOfOrder {
-				moved = g.takeLocked(lease, f.N)
+				moved = g.takeLocked(stream, f.N)
 				break
 			}
 		}
 	}
 	g.mu.Unlock()
 	for _, e := range moved {
-		acks = append(acks, billing.LeaseUsageRef{LeaseID: lease, N: e.item.N})
+		acks = append(acks, billing.UsageItemRef{StreamID: stream, N: e.item.N})
 	}
 	g.write(acks)
 	for _, e := range moved {
@@ -1126,9 +1126,9 @@ func (g *gateState) resendOnce(lease billing.LeaseID) (progress, ok bool) {
 	return len(acks) > 0, true
 }
 
-// takeLocked takes a lease's queued items from number n on.
-func (g *gateState) takeLocked(lease billing.LeaseID, n int64) []*queued {
-	q := g.queues[lease]
+// takeLocked takes a stream's queued items from number n on.
+func (g *gateState) takeLocked(stream billing.UsageStreamID, n int64) []*queued {
+	q := g.queues[stream]
 	if q == nil {
 		return nil
 	}
@@ -1139,7 +1139,7 @@ func (g *gateState) takeLocked(lease billing.LeaseID, n int64) []*queued {
 	out := slices.Clone(q.items[i:])
 	q.items = q.items[:i]
 	if len(q.items) == 0 {
-		delete(g.queues, lease)
+		delete(g.queues, stream)
 	}
 	return out
 }
@@ -1198,7 +1198,7 @@ func (g *gateState) flush(ctx context.Context, closing bool) error {
 	}
 }
 
-// close sends pending usage with syncs that close the lease, and stops the
+// close sends pending usage with syncs that close the stream, and stops the
 // sync loop, within ctx.
 func (g *gateState) close(ctx context.Context) error {
 	if !g.started.Load() {
@@ -1214,7 +1214,7 @@ func (g *gateState) close(ctx context.Context) error {
 	g.mu.Unlock()
 	err := g.flush(ctx, true)
 	if err == nil {
-		err = g.closeLease(ctx)
+		err = g.closeStream(ctx)
 	}
 	g.mu.Lock()
 	g.stopped = true
@@ -1238,12 +1238,12 @@ func (g *gateState) unsent(cause error) error {
 	}
 	n := 0
 	var held []string
-	for lease, q := range g.queues {
+	for stream, q := range g.queues {
 		if len(q.items) == 0 {
 			continue
 		}
 		n += len(q.items)
-		held = append(held, fmt.Sprintf("lease %s items %d to %d", lease, q.items[0].item.N, q.items[len(q.items)-1].item.N))
+		held = append(held, fmt.Sprintf("stream %s items %d to %d", stream, q.items[0].item.N, q.items[len(q.items)-1].item.N))
 	}
 	g.mu.Unlock()
 	if n == 0 {
@@ -1256,17 +1256,17 @@ func (g *gateState) unsent(cause error) error {
 	return fmt.Errorf("openrails: gate: closed with %d usage items unsent (%s): %w", n, strings.Join(held, "; "), cause)
 }
 
-// closeLease waits for a sync that closes the lease; one built after it
+// closeStream waits for a sync that closes the stream; one built after it
 // began and refused ends the wait with its failure, and one that could not
 // reach OpenRails is retried, at most once a sync interval.
-func (g *gateState) closeLease(ctx context.Context) error {
+func (g *gateState) closeStream(ctx context.Context) error {
 	g.mu.Lock()
 	start := g.builds
 	g.mu.Unlock()
 	var kicked time.Time
 	for {
 		g.mu.Lock()
-		closed, failure, down, tried, ch := g.leaseClosed, g.failure, g.unreachable, g.applied > start, g.synced
+		closed, failure, down, tried, ch := g.streamClosed, g.failure, g.unreachable, g.applied > start, g.synced
 		g.mu.Unlock()
 		switch {
 		case closed:

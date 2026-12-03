@@ -56,25 +56,25 @@ ORDER BY u.usage_post_due_at, u.merchant_id, u.customer_id, u.currency
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: AddUsageTotals :exec
--- Intake adds what one lease settled, per customer, currency, pricing period,
--- meter cell, card print and lapse segment, in key order. Only that lease's
+-- Intake adds what one stream settled, per customer, currency, pricing period,
+-- meter cell, card print and lapse segment, in key order. Only that stream's
 -- syncs write its rows; the caller sums each key once.
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, lease_id,
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, stream_id,
     quantity, stated, requests, amount, updated_at)
 SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, m.currency, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell, m.print, m.lapse_at,
-       sqlc.arg(lease_id)::uuid, m.quantity, m.stated, m.requests, m.amount, sqlc.arg(now)::timestamptz
+       sqlc.arg(stream_id)::uuid, m.quantity, m.stated, m.requests, m.amount, sqlc.arg(now)::timestamptz
 FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[], sqlc.arg(period_starts_ats)::timestamptz[], sqlc.arg(period_ends_ats)::timestamptz[],
     sqlc.arg(meter_keys)::text[], sqlc.arg(cells)::text[], sqlc.arg(prints)::text[], sqlc.arg(lapse_ats)::timestamptz[], sqlc.arg(quantities)::bigint[],
     sqlc.arg(stateds)::bigint[], sqlc.arg(requests)::bigint[], sqlc.arg(amounts)::bigint[])
     AS m(customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, quantity, stated, requests, amount)
 ORDER BY m.customer_id, m.currency, m.period_starts_at, m.meter_key, m.cell, m.print, m.lapse_at
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, lease_id) DO UPDATE SET
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, stream_id) DO UPDATE SET
     quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated, requests = t.requests + EXCLUDED.requests,
     amount = t.amount + EXCLUDED.amount, updated_at = EXCLUDED.updated_at;
 
 -- name: ListUsagePositions :many
 -- Where customers stand in each meter cell of their pricing periods from one
--- start on, every lease's settled usage and what posted: the tier position
+-- start on, every stream's settled usage and what posted: the tier position
 -- intake prices the next items at.
 SELECT customer_id, currency, period_starts_at, meter_key, cell, sum(quantity)::bigint AS quantity
 FROM billing.usage_totals
@@ -86,7 +86,7 @@ GROUP BY customer_id, currency, period_starts_at, meter_key, cell;
 -- A customer's running totals in a currency: what a posting prices.
 SELECT * FROM billing.usage_totals
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-ORDER BY period_starts_at, meter_key, cell, print, lapse_at, lease_id;
+ORDER BY period_starts_at, meter_key, cell, print, lapse_at, stream_id;
 
 -- name: FoldUsageTotals :exec
 -- A posting folds the unposted rows it took (all, or those of the lapse
@@ -95,18 +95,18 @@ ORDER BY period_starts_at, meter_key, cell, print, lapse_at, lease_id;
 WITH taken AS (
     DELETE FROM billing.usage_totals
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-      AND lease_id <> '00000000-0000-0000-0000-000000000000'::uuid
+      AND stream_id <> '00000000-0000-0000-0000-000000000000'::uuid
       AND (sqlc.narg(cut)::timestamptz IS NULL OR lapse_at < sqlc.narg(cut)::timestamptz AND period_starts_at < sqlc.narg(cut)::timestamptz)
     RETURNING merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, quantity, stated, requests
 )
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, lease_id,
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, print, lapse_at, stream_id,
     quantity, stated, requests, amount, updated_at)
 SELECT merchant_id, customer_id, currency, period_starts_at, max(period_ends_at), meter_key, cell, print, period_starts_at,
        '00000000-0000-0000-0000-000000000000'::uuid, sum(quantity)::bigint, sum(stated)::bigint, sum(requests)::bigint, 0, sqlc.arg(now)::timestamptz
 FROM taken
 GROUP BY merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print
 ORDER BY period_starts_at, meter_key, cell, print
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, lease_id) DO UPDATE SET
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, stream_id) DO UPDATE SET
     quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated, requests = t.requests + EXCLUDED.requests,
     updated_at = EXCLUDED.updated_at;
 

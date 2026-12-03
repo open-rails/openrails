@@ -8,29 +8,29 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// LeaseID names one gate's lease. The client picks the UUID: a gate when it
-// starts, a batch job once for its whole stream.
-type LeaseID uuid.UUID
+// UsageStreamID names one reporter's usage stream. The client picks the
+// UUID: a gate when it starts, a batch job once for its whole stream.
+type UsageStreamID uuid.UUID
 
-const leaseIDPrefix = "lse_"
+const usageStreamIDPrefix = "ust_"
 
-func ParseLeaseID(s string) (LeaseID, error) {
-	u, err := parsePrefixedID("lease", leaseIDPrefix, s)
-	return LeaseID(u), err
+func ParseUsageStreamID(s string) (UsageStreamID, error) {
+	u, err := parsePrefixedID("usage stream", usageStreamIDPrefix, s)
+	return UsageStreamID(u), err
 }
-func (id LeaseID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id LeaseID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id LeaseID) String() string  { return formatPrefixedID(leaseIDPrefix, uuid.UUID(id)) }
-func (id LeaseID) MarshalText() ([]byte, error) {
+func (id UsageStreamID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id UsageStreamID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id UsageStreamID) String() string  { return formatPrefixedID(usageStreamIDPrefix, uuid.UUID(id)) }
+func (id UsageStreamID) MarshalText() ([]byte, error) {
 	return []byte(id.String()), nil
 }
-func (id *LeaseID) UnmarshalText(text []byte) error {
-	parsed, err := ParseLeaseID(string(text))
+func (id *UsageStreamID) UnmarshalText(text []byte) error {
+	parsed, err := ParseUsageStreamID(string(text))
 	*id = parsed
 	return err
 }
 
-// Bounds of one SyncLeases call.
+// Bounds of one SyncUsage call.
 const (
 	MaxSyncUsageItems = 1000
 	MaxSyncViews      = 1000
@@ -41,17 +41,17 @@ const (
 // longer one is refused (invalid_param, metadata).
 const MaxUsageMetadataBytes = 1024
 
-// SyncLeasesParams is one sync of a lease: the usage it settles, its gate's
-// usage holds beyond it, and the views it asks for. The first sync under a
-// new LeaseID creates the lease (its id must be a UUIDv7 no older than the
-// replay horizon); every later one renews it, until one with Close: that
-// sync settles its usage, clears its usage holds and ends it. Usage against
-// a closed lease still settles. A process resending an earlier lease's usage
-// sends Close.
-type SyncLeasesParams struct {
-	LeaseID LeaseID      `json:"lease_id"`
-	Usage   []LeaseUsage `json:"usage"`
-	// Holds replace the lease's last holds; null or empty clears them.
+// SyncUsageParams is one sync of a usage stream: the usage it settles, its
+// gate's usage holds beyond it, and the views it asks for. The first sync
+// under a new StreamID creates the stream (its id must be a UUIDv7 no older
+// than the replay horizon); every later one renews it, until one with Close:
+// that sync settles its usage, clears its usage holds and ends it. Usage
+// against a closed stream still settles. A process resending an earlier
+// stream's usage sends Close.
+type SyncUsageParams struct {
+	StreamID UsageStreamID `json:"stream_id"`
+	Usage    []UsageItem   `json:"usage"`
+	// Holds replace the stream's last holds; null or empty clears them.
 	Holds []UsageHold  `json:"holds"`
 	Views []ViewParams `json:"views"`
 	Close bool         `json:"close,omitempty"`
@@ -60,8 +60,8 @@ type SyncLeasesParams struct {
 // UsageHold is a gate's upper-bound claim on one customer's balance, declared
 // limit or spend window, for work it has had open across at least one sync:
 // tickets admitted before its previous sync, at their estimates, and usage a
-// previous sync left unsettled. Other leases' views count it as held while
-// the lease is live, so long-running work bounds what other gates admit. The
+// previous sync left unsettled. Other streams' views count it as held while
+// the stream is live, so long-running work bounds what other gates admit. The
 // usage replaces it once it settles, at its final amount (zero for released
 // work): the rest returns to what is left.
 type UsageHold struct {
@@ -73,7 +73,7 @@ type UsageHold struct {
 	Amount int64  `json:"amount,string"`
 }
 
-// LeaseUsage is one usage item of a lease, numbered once per lease and sent
+// UsageItem is one usage item of a stream, numbered once per stream and sent
 // in order. N decides duplicates: a resent item answers its receipt, a
 // changed payload under a settled N is ErrIdempotencyKeyReused and a gap is
 // refused usage_out_of_order. SourceID is the merchant's call id; Amount the
@@ -81,7 +81,7 @@ type UsageHold struct {
 // invoker and request.
 // AdmittedAt places the usage in the limit windows current when its request
 // was admitted; null, in those current when it settles.
-type LeaseUsage struct {
+type UsageItem struct {
 	N           int64            `json:"n"`
 	CustomerID  CustomerID       `json:"customer_id"`
 	Invoker     string           `json:"invoker"`
@@ -100,16 +100,16 @@ type LeaseUsage struct {
 	AdmittedAt  *time.Time       `json:"admitted_at"`
 }
 
-// LeaseUsageRef names one usage item of a lease.
-type LeaseUsageRef struct {
-	LeaseID LeaseID `json:"lease_id"`
-	N       int64   `json:"n"`
+// UsageItemRef names one usage item of a stream.
+type UsageItemRef struct {
+	StreamID UsageStreamID `json:"stream_id"`
+	N        int64         `json:"n"`
 }
 
-// OutboxItem is one usage item of a lease, as a gate's outbox stores it.
+// OutboxItem is one usage item of a stream, as a gate's outbox stores it.
 type OutboxItem struct {
-	LeaseID LeaseID    `json:"lease_id"`
-	Usage   LeaseUsage `json:"usage"`
+	StreamID UsageStreamID `json:"stream_id"`
+	Usage    UsageItem     `json:"usage"`
 }
 
 // ViewParams names a customer and the invoker attributes of its requests, as
@@ -125,15 +125,15 @@ type ViewParams struct {
 	EventType   *string          `json:"event_type"`
 }
 
-// SyncLeasesResult answers a sync: the lease, what its usage settled, a view
+// SyncUsageResult answers a sync: the stream, what its usage settled, a view
 // of each customer and currency it named (read after its usage settled), the
 // limit set of each ViewParams in order (null when the sync ran out of time
 // for it: ask again, or when RefusedViews names it), the pricing of each
-// currency and event type named, and how many of the merchant's leases are
+// currency and event type named, and how many of the merchant's streams are
 // live.
-type SyncLeasesResult struct {
-	Lease     Lease            `json:"lease"`
-	Usage     LeaseUsageResult `json:"usage"`
+type SyncUsageResult struct {
+	Stream    UsageStream      `json:"stream"`
+	Usage     UsageItemsResult `json:"usage"`
 	Views     []View           `json:"views"`
 	LimitSets []*LimitSet      `json:"limit_sets"`
 	// RefusedViews are the ViewParams refused alone, as Admit would refuse
@@ -151,24 +151,25 @@ type ViewRefusal struct {
 	Error  *ErrorDetails `json:"error"`
 }
 
-// Lease is a gate's lease: it is live until ExpiresAt unless its gate syncs
-// again. A closed lease's ExpiresAt is when it closed.
-type Lease struct {
-	ID        LeaseID   `json:"id"`
-	ExpiresAt time.Time `json:"expires_at"`
+// UsageStream is a reporter's usage stream: it is live until ExpiresAt
+// unless its reporter syncs again. A closed stream's ExpiresAt is when it
+// closed.
+type UsageStream struct {
+	ID        UsageStreamID `json:"id"`
+	ExpiresAt time.Time     `json:"expires_at"`
 }
 
-// LeaseUsageResult is the lease's highest settled item and the items the
+// UsageItemsResult is the stream's highest settled item and the items the
 // sync refused, which posted nothing. A sync settles a prefix of its items:
 // one past ThroughN that it did not refuse is unsettled, to send again.
-type LeaseUsageResult struct {
-	ThroughN int64               `json:"through_n"`
-	Refused  []LeaseUsageRefusal `json:"refused"`
+type UsageItemsResult struct {
+	ThroughN int64              `json:"through_n"`
+	Refused  []UsageItemRefusal `json:"refused"`
 }
 
-// LeaseUsageRefusal is one refused usage item: Status is what it alone
+// UsageItemRefusal is one refused usage item: Status is what it alone
 // answers, with Error.
-type LeaseUsageRefusal struct {
+type UsageItemRefusal struct {
 	N      int64         `json:"n"`
 	Status int           `json:"status"`
 	Error  *ErrorDetails `json:"error"`
@@ -188,7 +189,7 @@ type View struct {
 // ViewLimit is one limit of a view in its current window. Used is what
 // usage took (for balance, what is spent for sure: pending usage, running
 // charges' accrual and, prepaid, what is owed); Held is what other live
-// leases' usage holds claim; Remaining is Capacity − Used − Held (for
+// streams' usage holds claim; Remaining is Capacity − Used − Held (for
 // balance, what the customer may spend before any credit line). A session
 // not yet open has no window.
 type ViewLimit struct {

@@ -31,11 +31,11 @@ func computeSpend(customer billing.CustomerID, id string, amount int64) billing.
 		Usage: &billing.UsageEstimate{EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(amount)}}
 }
 
-// spend settles one compute request of amount through a lease of its own,
+// spend settles one compute request of amount through a stream of its own,
 // on OpenRails' clock.
-func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) *billing.SyncLeasesResult {
+func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
 	t.Helper()
-	return settleUsage(t, client, newLease(), numbered(1, billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+	return settleUsage(t, client, newStream(), numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
 		Currency: "USD", EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(amount), Source: "critical", SourceID: id})...)
 }
 

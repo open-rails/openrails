@@ -72,29 +72,29 @@ func TestBalanceActions(t *testing.T) {
 		meterForCapture(t, w)
 		return w
 	}
-	usage := func(customer billing.CustomerID, key string, amount int64) billing.SyncLeasesParams {
+	usage := func(customer billing.CustomerID, key string, amount int64) billing.SyncUsageParams {
 		item := usageInput(customer, key, 1)
 		item.Amount = ptr(amount)
-		return billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, item)}
+		return billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, item)}
 	}
 	t.Run("OR-J25-S40", func(t *testing.T) {
 		t.Run("usage-and-its-alert-commit-together-before-clickhouse", func(t *testing.T) {
 			w := setup(t)
 			customer, _ := fundForBalance(t, w, 1000, nil)
 			request := usage(customer, "crossing-usage", 500)
-			failAfterCommit(t, request.LeaseID)
-			_, err := w.alpha.SyncLeases(t.Context(), request)
+			failAfterCommit(t, request.StreamID)
+			_, err := w.alpha.SyncUsage(t.Context(), request)
 			require.Error(t, err)
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
 			pendingDelivery := func() bool {
 				var pending bool
 				require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+booksTable(w, "usage_deliveries")+
-					" WHERE merchant_id=$1 AND lease_id=$2)", w.alpha.MerchantID().UUID(), request.LeaseID.UUID()).Scan(&pending))
+					" WHERE merchant_id=$1 AND stream_id=$2)", w.alpha.MerchantID().UUID(), request.StreamID.UUID()).Scan(&pending))
 				return pending
 			}
 			require.True(t, pendingDelivery(), "the delivery commits with settlement and the alert")
-			settleUsage(t, w.alpha, request.LeaseID, request.Usage...)
+			settleUsage(t, w.alpha, request.StreamID, request.Usage...)
 			require.False(t, pendingDelivery(), "retry delivers the original envelope")
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
@@ -152,12 +152,12 @@ func TestBalanceActions(t *testing.T) {
 		customer, _ := fundForBalance(t, w, 1000, nil)
 		restore := storageFault(t, w, w.schema, "eventlog_events", "NEW.source = 'notification' AND NEW.event_type = 'balance_low'")
 		request := usage(customer, "crossing-while-failing", 500)
-		_, err := w.alpha.SyncLeases(t.Context(), request)
+		_, err := w.alpha.SyncUsage(t.Context(), request)
 		require.Error(t, err)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 		checkLowActions(t, w, customer, 0)
 		restore()
-		settleUsage(t, w.alpha, request.LeaseID, request.Usage...)
+		settleUsage(t, w.alpha, request.StreamID, request.Usage...)
 		balance(t, w.alpha, customer, 500, 500, 1000)
 		checkLowActions(t, w, customer, 1)
 	})
@@ -248,7 +248,7 @@ func TestBalanceActions(t *testing.T) {
 			request := usage(customer, key, 300)
 			go func() {
 				<-start
-				_, err := w.alpha.SyncLeases(t.Context(), request)
+				_, err := w.alpha.SyncUsage(t.Context(), request)
 				settled <- err
 			}()
 		}

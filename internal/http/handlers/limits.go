@@ -130,11 +130,11 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// SyncLeases is a gate's lease sync: its usage settles in order, its
+// SyncUsage is a gate's usage sync: its usage settles in order, its
 // usage holds are replaced and each view it names is answered. The sync answers 200; each refused item
 // carries its own error.
-func SyncLeases(r *httprequest.Request) {
-	var params billing.SyncLeasesParams
+func SyncUsage(r *httprequest.Request) {
+	var params billing.SyncUsageParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -145,9 +145,9 @@ func SyncLeases(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.SyncLeases(r.Request.Context(), params, func(c billing.CustomerID) bool { return serviceCustomerScopeAllows(r, c) })
+	out, err := svc.SyncUsage(r.Request.Context(), params, func(c billing.CustomerID) bool { return serviceCustomerScopeAllows(r, c) })
 	if err != nil {
-		writeRefusal(r, err, "lease sync failed")
+		writeRefusal(r, err, "usage sync failed")
 		return
 	}
 	for i := range out.Usage.Refused {
@@ -193,8 +193,8 @@ func Consume(r *httprequest.Request) {
 	r.JSON(status, out)
 }
 
-// ReleaseConsumption gives a consumption's units back.
-func ReleaseConsumption(r *httprequest.Request) {
+// ReverseConsumption reverses a consumption: its units count no more.
+func ReverseConsumption(r *httprequest.Request) {
 	id, err := billing.ParseConsumptionID(r.Param("id"))
 	if err != nil || id.IsZero() {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "id must be a consumption id (csm_…)").WithParam("id"))
@@ -207,9 +207,9 @@ func ReleaseConsumption(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.ReleaseConsumption(r.Request.Context(), id)
+	out, err := svc.ReverseConsumption(r.Request.Context(), id)
 	if err != nil {
-		writeRefusal(r, err, "consumption release failed")
+		writeRefusal(r, err, "consumption reversal failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)

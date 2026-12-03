@@ -22,7 +22,7 @@
 // 90 days after completion; idempotency_keys at expiry; limit_windows a day after
 // window_ends_at, a staff reset 61 days after it started (usage settled after a
 // window ended counts toward none); consumptions a day after window_ends_at;
-// leases with their usage holds 61 days
+// usage_streams with their usage holds 61 days
 // after the last sync; usage_totals a day after their period's late usage window closes;
 // webhook_health_daily 13 months.
 //
@@ -40,7 +40,7 @@
 // openrails.retention_table setting).
 //
 // What integrators see: usage may be dated up to UsageIngestWindow back; a
-// lease answers resends for 61 days after its last sync; a spend window lasts
+// usage stream answers resends for 61 days after its last sync; a spend window lasts
 // the configured window; usage reports and series read the whole history by
 // event type and meter, and by invoker the raw events' 90 days.
 package retention

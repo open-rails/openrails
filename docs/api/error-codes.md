@@ -81,7 +81,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid or void. |
 | `invoice_not_voidable` | 409 | `invalid_request_error` | An open merchant invoice can be voided while its payment is idle or awaiting the customer. |
 | `invoker_scoped_principal` | 403 | `authorization_error` | An invoker-scoped credential spends a customer's balance but may not manage the account. |
-| `lease_not_found` | 404 | `invalid_request_error` | No lease of the merchant has this id, which is older than the replay horizon; start a new lease. |
 | `limit_not_found` | 404 | `invalid_request_error` | The catalog declares no limit under this key. |
 | `line_unavailable` | 422 | `invalid_request_error` | A line cannot be bought; param names it and metadata.code says why. |
 | `merchant_config_read_only` | 409 | `invalid_request_error` | The merchant's configuration is read from a file; change the file. |
@@ -198,6 +197,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `usage_meter_invalid` | 400 | `invalid_request_error` | The meter definition is invalid. |
 | `usage_meter_not_found` | 404 | `invalid_request_error` | The usage meter does not exist. |
 | `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field. |
-| `usage_out_of_order` | 409 | `invalid_request_error` | A usage item skips a number the lease has not settled; send the items in order. |
+| `usage_out_of_order` | 409 | `invalid_request_error` | A usage item skips a number its stream has not settled; send the items in order. |
+| `usage_stream_not_found` | 404 | `invalid_request_error` | No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream. |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
 | `webhook_invalid` | 400 | `invalid_request_error` | The outbound webhook is invalid. |

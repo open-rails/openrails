@@ -24,14 +24,14 @@ func (q *Queries) CountMerchantUsageDeliveries(ctx context.Context, merchantID u
 }
 
 const createUsageDelivery = `-- name: CreateUsageDelivery :one
-INSERT INTO billing.usage_deliveries (merchant_id, lease_id, customer_ids, events)
+INSERT INTO billing.usage_deliveries (merchant_id, stream_id, customer_ids, events)
 VALUES ($1, $2, $3, $4)
 RETURNING id
 `
 
 type CreateUsageDeliveryParams struct {
 	MerchantID  uuid.UUID
-	LeaseID     uuid.UUID
+	StreamID    uuid.UUID
 	CustomerIds []uuid.UUID
 	Events      []byte
 }
@@ -39,7 +39,7 @@ type CreateUsageDeliveryParams struct {
 func (q *Queries) CreateUsageDelivery(ctx context.Context, arg CreateUsageDeliveryParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, createUsageDelivery,
 		arg.MerchantID,
-		arg.LeaseID,
+		arg.StreamID,
 		arg.CustomerIds,
 		arg.Events,
 	)
@@ -122,21 +122,21 @@ func (q *Queries) ListDueUsageDeliveries(ctx context.Context, arg ListDueUsageDe
 	return items, nil
 }
 
-const listLeaseUsageDeliveries = `-- name: ListLeaseUsageDeliveries :many
+const listStreamUsageDeliveries = `-- name: ListStreamUsageDeliveries :many
 SELECT id FROM billing.usage_deliveries
-WHERE merchant_id = $1 AND lease_id = $2
+WHERE merchant_id = $1 AND stream_id = $2
 ORDER BY id
 LIMIT $3::int
 `
 
-type ListLeaseUsageDeliveriesParams struct {
+type ListStreamUsageDeliveriesParams struct {
 	MerchantID uuid.UUID
-	LeaseID    uuid.UUID
+	StreamID   uuid.UUID
 	RowLimit   int32
 }
 
-func (q *Queries) ListLeaseUsageDeliveries(ctx context.Context, arg ListLeaseUsageDeliveriesParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listLeaseUsageDeliveries, arg.MerchantID, arg.LeaseID, arg.RowLimit)
+func (q *Queries) ListStreamUsageDeliveries(ctx context.Context, arg ListStreamUsageDeliveriesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStreamUsageDeliveries, arg.MerchantID, arg.StreamID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +192,7 @@ func (q *Queries) LockCustomerUsageDeliveries(ctx context.Context, arg LockCusto
 }
 
 const lockUsageDelivery = `-- name: LockUsageDelivery :one
-SELECT merchant_id, id, lease_id, customer_ids, events, created_at FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UPDATE
+SELECT merchant_id, id, stream_id, customer_ids, events, created_at FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UPDATE
 `
 
 type LockUsageDeliveryParams struct {
@@ -206,7 +206,7 @@ func (q *Queries) LockUsageDelivery(ctx context.Context, arg LockUsageDeliveryPa
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
-		&i.LeaseID,
+		&i.StreamID,
 		&i.CustomerIds,
 		&i.Events,
 		&i.CreatedAt,

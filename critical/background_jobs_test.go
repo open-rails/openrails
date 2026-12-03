@@ -203,7 +203,7 @@ func TestBackgroundJobs(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 1000, alpha.ExpiredAmount)
 	})
-	t.Run("OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-leases", func(t *testing.T) {
+	t.Run("OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-usage-streams", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		w := a.world
 		fleet := hostFleet(t, w)
@@ -228,20 +228,20 @@ func TestBackgroundJobs(t *testing.T) {
 			return state
 		}
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt())
-		// A gate lease that stopped syncing; it is kept 61 days past its last sync.
-		leases := pgx.Identifier{w.schema, "leases"}.Sanitize()
-		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+leases+" (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts) VALUES ($1, $2, $3, $3, 0, '[]')",
+		// A gate's usage stream that stopped syncing; it is kept 61 days past its last sync.
+		streams := pgx.Identifier{w.schema, "usage_streams"}.Sanitize()
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+streams+" (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts) VALUES ($1, $2, $3, $3, 0, '[]')",
 			w.alpha.MerchantID().UUID(), uuid.New(), w.clock.Now())
 		require.NoError(t, err)
-		leaseCount := func() int {
+		streamCount := func() int {
 			var n int
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+leases+" WHERE merchant_id = $1", w.alpha.MerchantID().UUID()).Scan(&n))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+streams+" WHERE merchant_id = $1", w.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
 
 		w.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		require.Equal(t, 1, leaseCount(), "a lease is kept through the replay horizon")
+		require.Equal(t, 1, streamCount(), "a stream is kept through the replay horizon")
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt(), "only the checkout expiry closes a collection")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// The expired session's challenged sale is canceled at Stripe and
@@ -258,7 +258,7 @@ func TestBackgroundJobs(t *testing.T) {
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)
 		require.NoError(t, err, "an unpaid closed invoice is kept 397 days")
-		require.Zero(t, leaseCount(), "a lease 61 days past its last sync is deleted")
+		require.Zero(t, streamCount(), "a stream 61 days past its last sync is deleted")
 		w.clock.Advance(307 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)

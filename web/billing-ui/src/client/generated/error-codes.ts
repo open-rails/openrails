@@ -76,7 +76,6 @@ export type OpenRailsErrorCode =
   | "invoice_not_payable"
   | "invoice_not_voidable"
   | "invoker_scoped_principal"
-  | "lease_not_found"
   | "limit_not_found"
   | "line_unavailable"
   | "merchant_config_read_only"
@@ -194,6 +193,7 @@ export type OpenRailsErrorCode =
   | "usage_meter_not_found"
   | "usage_not_priced"
   | "usage_out_of_order"
+  | "usage_stream_not_found"
   | "webhook_account_mismatch"
   | "webhook_invalid"
 
@@ -279,7 +279,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   invoice_not_payable: { status: 409, type: "invalid_request_error", meaning: "The invoice takes no payment: it is paid or void." },
   invoice_not_voidable: { status: 409, type: "invalid_request_error", meaning: "An open merchant invoice can be voided while its payment is idle or awaiting the customer." },
   invoker_scoped_principal: { status: 403, type: "authorization_error", meaning: "An invoker-scoped credential spends a customer's balance but may not manage the account." },
-  lease_not_found: { status: 404, type: "invalid_request_error", meaning: "No lease of the merchant has this id, which is older than the replay horizon; start a new lease." },
   limit_not_found: { status: 404, type: "invalid_request_error", meaning: "The catalog declares no limit under this key." },
   line_unavailable: { status: 422, type: "invalid_request_error", meaning: "A line cannot be bought; param names it and metadata.code says why." },
   merchant_config_read_only: { status: 409, type: "invalid_request_error", meaning: "The merchant's configuration is read from a file; change the file." },
@@ -396,7 +395,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   usage_meter_invalid: { status: 400, type: "invalid_request_error", meaning: "The meter definition is invalid." },
   usage_meter_not_found: { status: 404, type: "invalid_request_error", meaning: "The usage meter does not exist." },
   usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field." },
-  usage_out_of_order: { status: 409, type: "invalid_request_error", meaning: "A usage item skips a number the lease has not settled; send the items in order." },
+  usage_out_of_order: { status: 409, type: "invalid_request_error", meaning: "A usage item skips a number its stream has not settled; send the items in order." },
+  usage_stream_not_found: { status: 404, type: "invalid_request_error", meaning: "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream." },
   webhook_account_mismatch: { status: 400, type: "invalid_request_error", meaning: "The webhook's account does not match its payload." },
   webhook_invalid: { status: 400, type: "invalid_request_error", meaning: "The outbound webhook is invalid." },
 }
