@@ -113,7 +113,7 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 
 | Method | Use it to |
 |---|---|
-| `Apply` | apply a catalog document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`); documents merge, so a one-product document edits one product |
+| `Apply` | make the merchant's catalog a document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`): it is the whole catalog, so every product and price key it leaves out is archived; a one-product document archives all the others |
 | `ListProducts` | products with their current prices; filter by `Keys`, `IDs`, `Entitlements`, `ForSale`, `Archived` |
 | `ListPrices` | prices, archived versions included when asked: what a line's or subscription's price was |
 | `PreviewMigration` | what moving a price's subscribers would do, each rail's counts, writing nothing |
@@ -139,11 +139,11 @@ if receipt != nil {
 return err
 ```
 
-A document is the whole catalog. Applying it makes each product, price key, meter, limit and grant it declares match its declaration, whole: an omitted field is its default. A product or price key it does not declare is archived, never deleted; a meter or limit it does not declare is kept. Applying it again changes nothing. `GET /v1/catalog/document` reads the catalog as a document that applies back unchanged: the start of a file for a merchant moving from the dashboard. `DELETE /v1/catalog/products/{id}` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one; the `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
+A document is the whole catalog. Applying it makes each product, price key, meter, limit and grant it declares match its declaration, whole: an omitted field is its default. A product or price key it does not declare is archived, never deleted; a meter or limit it does not declare is kept. Archiving a metered price stops rating usage on its meter. Applying it again changes nothing. `GET /v1/catalog/document` reads the catalog as a document that applies back unchanged: the start of a file for a merchant moving from the dashboard. `DELETE /v1/catalog/products/{id}` removes a product without billing history. Changing a price's financial terms creates an immutable version and archives the current one; the `vN` suffix on a Price ID identifies one version. Accepted purchases and renewals retain their terms.
 
 Objects apply independently. One that fails (a price no method can sell, a provider that does not answer for a new provider price, a write that refuses it) is named in the receipt's `Failed`, the others apply, and `Apply` answers the receipt with a `catalog_apply_failed` `*billing.StatusError` whose `CatalogReceipt` it is (`422` over HTTP). Fix the file and apply it again. Over HTTP, a retry with the first request's `Idempotency-Key` answers its receipt.
 
-`default_entitlements` and `tier_entitlements` replace the list they name. `entitlement_replacements` renames or removes entitlement keys across products in one operation, before product declarations: a key's holders keep it under its new name.
+`default_entitlements` and `tier_entitlements` replace the list they name. `entitlement_replacements` renames or removes entitlement keys across products in one operation, before product declarations: a key's holders keep it under its new name. A document whose products still grant a key it replaces is refused.
 
 A catalog built from code is one document holding every product:
 
@@ -656,7 +656,7 @@ The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`, `
 
 These routes have no Go operation: they are support, operator and reporting work the console and the `openrails` CLI do, and any stack reaches them over HTTP ([routes.md](api/routes.md)). Each needs its route's permission.
 
-- **Catalog edits:** `/v1/catalog/products`, `/v1/catalog/prices`, `/v1/catalog/meters`, `/v1/catalog/limits`, `/v1/catalog/provider-prices`, `GET /v1/catalog/document` (an editable snapshot with each object's `expected_revision`), price history and verification, and listing or canceling price migrations.
+- **Catalog edits:** `/v1/catalog/products`, `/v1/catalog/prices`, `/v1/catalog/meters`, `/v1/catalog/limits`, `/v1/catalog/provider-prices`, `GET /v1/catalog/document` (the catalog as a document that applies back unchanged), price history and verification, and listing or canceling price migrations.
 - **Plan changes:** change, resume, preview, change options, a subscription's own card, its history and the dunning plan, under `/v1/admin/subscriptions`; customers change plans in billing-ui (`/v1/me`).
 - **Support:** customer lists and search, payment methods, shared cards, balance transactions, usage, limit resets, invoice lists, voids, waivers and write-offs, checkout lists and expiry, renewals, payment lists and attempts, disputes and external payments, under `/v1/admin` and `/v1/app`.
 - **Merchant operations:** PSPs (`/v1/merchant/psps`), custodians, connections, provider reads, the configuration history (`GET /v1/merchant/changes`), PSP imports, message previews and tests, the billing archive.

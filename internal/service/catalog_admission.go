@@ -326,6 +326,9 @@ func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogCl
 		for key := range plan.renamed {
 			targets[productObject(key)] = true
 		}
+		for _, obj := range plan.archive {
+			targets[obj] = true
+		}
 		return slices.SortedFunc(maps.Keys(targets), compareCatalogObjects), nil
 	}
 }

@@ -163,6 +163,9 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		if err := scoped.applyCatalogProducts(ctx, plan, receipt); err != nil {
 			return nil, err
 		}
+		if err := scoped.archiveUndeclared(ctx, plan.archive, receipt); err != nil {
+			return nil, err
+		}
 		if err := scoped.applyCatalogLimits(ctx, plan.document, receipt); err != nil {
 			return nil, err
 		}
@@ -293,6 +296,29 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 			return err
 		}
 		if err := s.applyCatalogProviderPrices(ctx, p, decl.ProviderPrices, receipt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// archiveUndeclared archives the live products and price keys the document
+// does not declare, each alone.
+func (s *Service) archiveUndeclared(ctx context.Context, archive []catalogObject, receipt *billing.CatalogApplicationReceipt) error {
+	for _, obj := range archive {
+		st := s.catalogBefore[obj]
+		if st == nil {
+			continue
+		}
+		if _, err := s.applyCatalogObject(ctx, receipt, obj, func(ctx context.Context, s *Service) error {
+			if obj.kind == billing.CatalogObjectProduct {
+				archived := true
+				_, err := s.patchProduct(ctx, billing.ProductID(st.productID), UpdateProductRequest{Archived: &archived, SkipRailSync: true})
+				return err
+			}
+			_, err := s.DeactivatePrice(ctx, st.publicID)
+			return err
+		}); err != nil {
 			return err
 		}
 	}

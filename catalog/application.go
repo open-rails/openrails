@@ -116,13 +116,14 @@ const MaxEntitlementReplacements = 100
 
 // EntitlementReplacement moves every product granting From to grant To
 // instead; an empty To removes From. A key is not both replaced and a
-// replacement in one application.
+// replacement in one application, and no product the application declares
+// grants a key it replaces: the declaration would grant it back.
 type EntitlementReplacement struct {
 	From string `json:"from"`
 	To   string `json:"to,omitempty"`
 }
 
-func validateReplacements(pairs []EntitlementReplacement) error {
+func validateReplacements(pairs []EntitlementReplacement, products map[string]ApplyProduct) error {
 	if len(pairs) > MaxEntitlementReplacements {
 		return fmt.Errorf("at most %d entitlement_replacements", MaxEntitlementReplacements)
 	}
@@ -147,6 +148,13 @@ func validateReplacements(pairs []EntitlementReplacement) error {
 	for key := range from {
 		if to[key] {
 			return fmt.Errorf("entitlement_replacements: key %q is both replaced and a replacement", key)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(products)) {
+		for _, granted := range products[key].Entitlements.Value {
+			if from[granted] {
+				return fmt.Errorf("product %q grants %q, which entitlement_replacements replaces: declare what the product grants after it, or drop the replacement", key, granted)
+			}
 		}
 	}
 	return nil
@@ -217,7 +225,7 @@ func (a Application) Validate() error {
 	if a.SchemaVersion != ApplicationSchemaVersion {
 		return fmt.Errorf("unsupported catalog application schema_version %d", a.SchemaVersion)
 	}
-	if err := validateReplacements(a.EntitlementReplacements); err != nil {
+	if err := validateReplacements(a.EntitlementReplacements, a.Products); err != nil {
 		return err
 	}
 	count := len(a.Products) + len(a.Meters) + len(a.Limits) + len(a.EntitlementReplacements) + len(a.TierEntitlements)

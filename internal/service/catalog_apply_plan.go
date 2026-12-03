@@ -18,13 +18,14 @@ import (
 
 // catalogPlan is what applying a document changes, from one locked
 // snapshot: each declaration that differs from the live object, whole, and
-// an archiving declaration for each live product and price key the document
-// does not declare. fields names the products whose own fields it writes; a
-// product listed only for its prices keeps them.
+// each live product and price key the document does not declare, to
+// archive. fields names the products whose own fields it writes; a product
+// listed only for its prices keeps them.
 type catalogPlan struct {
 	document catalogwire.Application
 	fields   map[string]bool
 	renamed  map[string]json.RawMessage
+	archive  []catalogObject
 }
 
 func planCatalogApplication(params catalogwire.Application, live catalogState, usage bool) (catalogPlan, error) {
@@ -43,11 +44,6 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 		plan.document.EntitlementReplacements = params.EntitlementReplacements
 	}
 	plan.planGrants(params, live)
-	// What the document does not declare is archived, as the catalog declares it.
-	exported, err := catalogDocument(live, usage)
-	if err != nil {
-		return plan, err
-	}
 	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
 		decl := params.Products[key]
 		// A declaration the apply refuses is planned, to fail on its own.
@@ -74,33 +70,35 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 				product.ProviderPrices = putDeclaration(product.ProviderPrices, name, price)
 			}
 		}
-		if known := exported.Products[key]; current != nil {
-			for name, price := range known.Prices {
-				if _, ok := decl.Prices[name]; !ok && !price.Archived.Value {
-					price.Archived = catalogwire.Value(true)
-					product.Prices = putDeclaration(product.Prices, name, price)
-				}
-			}
-			for name, price := range known.ProviderPrices {
-				if _, ok := decl.ProviderPrices[name]; !ok && !price.Archived.Value {
-					price.Archived = catalogwire.Value(true)
-					product.ProviderPrices = putDeclaration(product.ProviderPrices, name, price)
-				}
-			}
-		}
 		if plan.fields[key] || len(product.Prices)+len(product.ProviderPrices) > 0 {
 			plan.document.Products[key] = product
 		}
 	}
-	for key, product := range exported.Products {
-		if _, declared := params.Products[key]; declared || product.Archived.Value {
+	// What the document does not declare is archived, from the catalog's own
+	// state: each live product, and each live price key of a product it
+	// declares, but a metered one without the event store or a provider
+	// price only an id names, which no document can declare.
+	for obj, st := range live {
+		if string(st.fields["archived"]) != "false" {
 			continue
 		}
-		product.Archived = catalogwire.Value(true)
-		product.Prices, product.ProviderPrices = nil, nil
-		plan.document.Products[key] = product
-		plan.fields[key] = true
+		decl, declared := params.Products[obj.key]
+		switch {
+		case obj.kind == billing.CatalogObjectProduct && !declared:
+		case obj.kind != billing.CatalogObjectPrice || !declared:
+			continue
+		case hasKey(decl.Prices, obj.priceKey) || hasKey(decl.ProviderPrices, obj.priceKey):
+			continue
+		case string(st.fields["kind"]) == `"metered"` && !usage:
+			continue
+		case len(st.fields["provider"]) > 0 && string(st.fields["provider"]) != "null":
+			if current, err := documentProviderPrice(st); err != nil || current == nil {
+				continue
+			}
+		}
+		plan.archive = append(plan.archive, obj)
 	}
+	slices.SortFunc(plan.archive, compareCatalogObjects)
 	for key, decl := range params.Meters {
 		if st := live[meterObject(key)]; st == nil || !catalogFieldsEqual(st, documentMeterFields(key, decl)) {
 			plan.document.Meters[key] = decl
@@ -113,6 +111,11 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 		}
 	}
 	return plan, nil
+}
+
+func hasKey[T any](m map[string]T, key string) bool {
+	_, ok := m[key]
+	return ok
 }
 
 func putDeclaration[T any](m map[string]T, key string, value T) map[string]T {
