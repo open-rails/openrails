@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/controls"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -395,10 +394,10 @@ func TestReadonlyMessages(t *testing.T) {
 		paid("queued-then-readonly")
 		operator(t, a.world, "writes", "readonly", "alpha", "legacy system still emails")
 		held.send(t, fleet)
-		// Recorded while readonly: no job.
+		// Recorded while readonly: its job sends nothing either.
 		paid("recorded-readonly")
-		messagesSettled(t, fleet)
-		require.Len(t, messageArgs(t, a.world), 1, "a fact recorded while readonly queues no message")
+		held.send(t, fleet)
+		require.Len(t, messageArgs(t, a.world), 2, "each fact queues its job")
 		require.Empty(t, mail.all())
 
 		// Turning writes on sends neither of them later.
@@ -407,9 +406,9 @@ func TestReadonlyMessages(t *testing.T) {
 		paid("after-writes")
 		held.send(t, fleet)
 		jobs := messageArgs(t, a.world)
-		require.Len(t, jobs, 2)
+		require.Len(t, jobs, 3)
 		sent := mail.to(a.alice.Email)
 		require.Len(t, sent, 1, "only the message recorded once writes were on is sent")
-		require.Equal(t, billingfact.EventID(jobs[1].FactID), sent[0].ID)
+		require.Equal(t, jobs[2].EventID, sent[0].ID)
 	})
 }
