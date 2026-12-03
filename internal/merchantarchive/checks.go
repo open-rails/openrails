@@ -40,8 +40,8 @@ var excludedTables = map[string]string{
 	"idempotency_keys":   "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":  "presentation",
 	"carts":              "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
-	"incidents":          "operator observations; a deployment's incident is no merchant's",
-	"incident_items":     "operator observations: the records an incident is about",
+	"incidents":          "the source's observations of its reads, holds and gates: the destination's raise what still holds; what an approved action did moves as its refund, change and operation; a deployment's incident is no merchant's",
+	"incident_items":     "moves with no incident: what an approved action did is its refund, change and operation; a kept provider fact refuses the export until placed or dismissed",
 	"stored_card_checks": "derived: re-planned from subscriptions",
 	"psp_reads":          "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
 

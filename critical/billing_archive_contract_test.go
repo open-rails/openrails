@@ -461,10 +461,10 @@ func TestBillingArchive(t *testing.T) {
 		require.True(t, rebillsHeld)
 		require.False(t, destructiveArmed)
 	})
-	t.Run("OR-J31-S18/an-incident-items-approved-action-and-its-operation-export-and-restore", func(t *testing.T) {
-		// A refund approved on an incident: its item names the operation it
-		// ran and who approved it.
-		a, p, incident, _ := refundIncident(t)
+	t.Run("OR-J31-S18/an-incidents-approved-refund-moves-with-the-book-and-the-incident-stays", func(t *testing.T) {
+		// A refund a person approved on an incident: the refund, why, which
+		// incident asked and who approved it are the book's records.
+		a, p, incident, payment := refundIncident(t)
 		res, err := invoke[*billing.IncidentActionResult](t.Context(), a.alpha, "ActOnIncident", incident, incidents.ActionRefundCharge,
 			billing.IncidentActionParams{Reason: "charged after the cancel"})
 		require.NoError(t, err)
@@ -472,26 +472,34 @@ func TestBillingArchive(t *testing.T) {
 		if res.Done[0].Outcome == billing.IncidentActionQueued {
 			refundsRun(t, a, p, 1000)
 		}
-		var intent string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" WHERE merchant_id = $1 AND intent_type = 'nmi_refund'", a.alpha.MerchantID().UUID()).Scan(&intent))
+		type approved struct{ intent, actor, key, reason string }
+		read := func(w *world, mid billing.MerchantID) approved {
+			t.Helper()
+			var out approved
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT o.id::text, coalesce(o.actor, ''), r.metadata->>'admin_refund_idempotency_key', r.metadata->>'admin_refund_reason' FROM "+
+				pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" o JOIN "+pgx.Identifier{w.schema, "payments"}.Sanitize()+
+				" r ON r.merchant_id = o.merchant_id AND r.refunded_payment_id = o.payment_id WHERE o.merchant_id = $1 AND o.intent_type = 'nmi_refund' AND o.payment_id = $2",
+				mid.UUID(), payment.ID.UUID()).Scan(&out.intent, &out.actor, &out.key, &out.reason))
+			return out
+		}
+		source := read(a.world, a.alpha.MerchantID())
+		require.NotEmpty(t, source.actor, "the refund names who approved it")
+		require.Contains(t, source.key, incident.UUID().String(), "the refund names the incident that asked")
+		require.Equal(t, "charged after the cancel", source.reason)
 
-		// The book exports and restores with the item's action.
+		// The book moves with the refund and its operation; the incident is
+		// the source's observation and stays: the destination's own reads
+		// raise what still holds there.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		var action, actedBy string
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT action, acted_by FROM "+pgx.Identifier{target.schema, "incident_items"}.Sanitize()+
-			" WHERE merchant_id = $1 AND action IS NOT NULL", client.MerchantID().UUID()).Scan(&action, &actedBy))
-		require.Equal(t, string(incidents.ActionRefundCharge), action)
-		require.NotEmpty(t, actedBy, "who approved it is restored")
-		var restored int
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, "incident_items"}.Sanitize()+
-			" i JOIN "+pgx.Identifier{target.schema, "provider_intents"}.Sanitize()+" o ON o.merchant_id = i.merchant_id AND o.id = i.intent_id WHERE i.merchant_id = $1 AND o.id::text = $2",
-			client.MerchantID().UUID(), intent).Scan(&restored))
-		if res.Done[0].Outcome == billing.IncidentActionQueued {
-			require.Equal(t, 1, restored, "the restored item names its restored operation")
+		require.Equal(t, source, read(target, client.MerchantID()), "the approved refund is restored as it was")
+		for _, table := range []string{"incidents", "incident_items"} {
+			var n int
+			require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, table}.Sanitize()+" WHERE merchant_id = $1",
+				client.MerchantID().UUID()).Scan(&n))
+			require.Zero(t, n, "%s are not the book's", table)
 		}
 	})
 	t.Run("OR-J31-S19/a-late-checkout-payment-held-for-refund-moves-with-its-session", func(t *testing.T) {
