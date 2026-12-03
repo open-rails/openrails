@@ -510,15 +510,17 @@ func TestProviderTrailing(t *testing.T) {
 		tw.stripe.AddProduct("prod_gold", "Gold")
 		tw.stripe.AddPrice(stripemock.Price{ID: "price_gold", Product: "prod_gold", Amount: 1500, Interval: "month"})
 		product := tw.stripeProduct(t, "gold", "member:gold")
-		var reads atomic.Int32
-		gate := tw.stripe.Hold(func(r *http.Request) bool {
-			return r.Method == http.MethodGet && r.URL.Path == "/v1/prices/price_gold" && reads.Add(1) == 1
-		}, stripemock.HoldRequest)
-		defer gate.Release()
 		start := tw.clock.Now().Add(-time.Hour)
 		customer := tw.stripe.AddCustomer(tw.alice.Email, "Alice", nil)
 		sub := tw.stripe.AddSubscription(customer, "pm_alice", "price_gold", 1500, start, start.AddDate(0, 1, 0))
 		tw.stripe.TagSubscription(sub, "user_id", tw.alice.ID, start)
+		// Converge reads no price: the mapping lands while it reads the
+		// subscription, whose price it resolves after.
+		var reads atomic.Int32
+		gate := tw.stripe.Hold(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && r.URL.Path == "/v1/subscriptions/"+sub && reads.Add(1) == 1
+		}, stripemock.HoldRequest)
+		defer gate.Release()
 		tw.invoicePaid(t, sub)
 		jobs, err := tw.fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kindConverge))
 		require.NoError(t, err)
@@ -528,7 +530,7 @@ func TestProviderTrailing(t *testing.T) {
 		select {
 		case <-gate.Arrived():
 		case <-time.After(30 * time.Second):
-			t.Fatal("converge never read the unmapped price")
+			t.Fatal("converge never read the subscription")
 		}
 		price := tw.mapStripe(t, product, "stripe-gold", "price_gold")
 		gate.Release()
@@ -537,7 +539,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Len(t, subs, 1)
 		require.Equal(t, price.ID, *subs[0].PriceID)
 		require.Empty(t, tw.orphans(t), "no orphan is stranded")
-		require.Empty(t, tw.findings(t, "catalog.price.unmapped"), "the keep read the mapping before keeping")
+		require.Empty(t, tw.findings(t, "catalog.price.unmapped"), "converge read the mapping made while it read Stripe")
 
 		// A keep and a fix that race past each other take no lock: the fix's
 		// release finds nothing yet and the keep read the price unmapped. The

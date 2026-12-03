@@ -99,6 +99,9 @@ type Catalogs struct {
 	Stripe *stripeapi.Factory
 	Clock  clockwork.Clock
 	Log    *slog.Logger
+	// Changed hears of each merchant whose bindings a read flagged, so the
+	// process's read caches drop what they hold for it.
+	Changed func(billing.MerchantID)
 }
 
 // Now is the catalogs' clock: a caller takes it before reading the provider
@@ -155,13 +158,22 @@ type Sighting struct {
 
 // Flag keeps the bindings of a sighted plan or price on psp true to it:
 // retired from the first read that saw it so, until one sees it sold. An
-// older sighting never overwrites a newer one.
-func Flag(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, s Sighting) error {
+// older sighting never overwrites a newer one. flagged: a binding took it,
+// which its caller announces once committed (Announce).
+func Flag(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, s Sighting) (flagged bool, err error) {
 	if s.Price.Ref == "" {
-		return nil
+		return false, nil
 	}
-	_, err := q.FlagBoundProviderRef(ctx, gen.FlagBoundProviderRefParams{MerchantID: merchantID, PspID: psp, Ref: s.Price.Ref, Retired: s.Price.Retired, SeenAt: s.At.UTC()})
-	return err
+	n, err := q.FlagBoundProviderRef(ctx, gen.FlagBoundProviderRefParams{MerchantID: merchantID, PspID: psp, Ref: s.Price.Ref, Retired: s.Price.Retired, SeenAt: s.At.UTC()})
+	return n > 0, err
+}
+
+// Announce tells the process a committed Flag changed merchant's bindings:
+// a price's Provider.Retired reads them.
+func (c *Catalogs) Announce(merchant billing.MerchantID) {
+	if c.Changed != nil {
+		c.Changed(merchant)
+	}
 }
 
 // MissingRetires reports whether the provider answering it has no such plan
@@ -194,7 +206,11 @@ func (c *Catalogs) read(ctx context.Context, reader Reader, psp merchants.PSPSco
 			return p, false, nil
 		}
 	}
-	return p, found, Flag(ctx, c.DB.Gen(ctx), mid.UUID(), psp.ID, Sighting{Price: p, At: at})
+	flagged, err := Flag(ctx, c.DB.Gen(ctx), mid.UUID(), psp.ID, Sighting{Price: p, At: at})
+	if flagged {
+		c.Announce(mid)
+	}
+	return p, found, err
 }
 
 // Refresh reads every plan or price a live provider price of psp binds and

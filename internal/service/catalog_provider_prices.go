@@ -455,7 +455,8 @@ func (s *Service) writeProviderPrice(ctx context.Context, product *models.Produc
 }
 
 // flagProviderPrice flags the binding of a prepared provider price with what
-// its read saw of the bound object, when that is evidence.
+// its read saw of the bound object, when that is evidence. It runs in a
+// catalog write, whose commit announces the change.
 func (s *Service) flagProviderPrice(ctx context.Context, p *providerPrice) error {
 	if p.seen == nil {
 		return nil
@@ -464,7 +465,8 @@ func (s *Service) flagProviderPrice(ctx context.Context, p *providerPrice) error
 	if err != nil {
 		return err
 	}
-	return providercatalog.Flag(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), p.account.ID, *p.seen)
+	_, err = providercatalog.Flag(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), p.account.ID, *p.seen)
+	return err
 }
 
 // providerObjectHolders are the prices outside the key's chain still bound to
