@@ -140,14 +140,18 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 // payment; it answers the intent key and the reservation, or "" when the rail
 // cannot refund automatically or nothing remains.
 func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
-	return queueRefund(ctx, d, merchantID, payment, 0, key, kind, reason, why, metadata, clock)
+	return queueRefund(ctx, d, merchantID, payment, true, 0, key, kind, reason, why, metadata, clock)
 }
 
-// queueRefund is queueFullRefund for part of payment: amount, at most what
-// remains (0 is all of it). NMI and Stripe refund any amount; CCBill and
-// Solana refund nothing automatically, and neither does a part the rail's
-// minor unit cannot express.
-func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, amount int64, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
+// queueRefund reserves and enqueues a refund of payment: all that remains
+// when full, else amount, at most what remains (none for amount <= 0). NMI
+// and Stripe refund any amount; CCBill and Solana refund nothing
+// automatically, and nothing refunds a part the rail's minor unit cannot
+// express.
+func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, full bool, amount int64, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
+	if !full && amount <= 0 {
+		return "", uuid.Nil, nil
+	}
 	if payment.Rail == models.RailCCBill || payment.Rail == models.RailSolana || payment.PspID == nil {
 		return "", uuid.Nil, nil
 	}
@@ -157,7 +161,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 		return "", uuid.Nil, err
 	}
 	remaining := payment.Amount - refunded
-	if amount <= 0 || amount > remaining {
+	if full || amount > remaining {
 		amount = remaining
 	}
 	if amount <= 0 {
