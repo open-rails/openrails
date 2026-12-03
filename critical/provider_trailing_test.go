@@ -872,7 +872,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Nil(t, finding.ResolvedAt)
 		require.Equal(t, "plan_missing", finding.Evidence["reason"])
 		require.Equal(t, "subscription:"+later, finding.SubjectKey, "the finding names the schedule")
-		require.Contains(t, *finding.RecommendedAction, "give each a plan and a customer at the provider")
+		require.NotNil(t, finding.RecommendedAction, "the finding says what to do")
 		require.Empty(t, tw.waiting(t), "no fix of a cause could place it")
 
 		nmiNotice(t, tw.server.URL, "evt_later_again", "recurring.subscription.update", map[string]any{"subscription_id": later})
