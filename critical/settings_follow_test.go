@@ -247,7 +247,7 @@ func TestSettingsFollow(t *testing.T) {
 		dated := september.Add(-10 * time.Minute)
 		late.OccurredAt, late.AdmittedAt = dated, ptr(dated)
 		a.clock.Advance(10 * time.Minute)
-		settleUsage(t, a.alpha, leaseMintedAt(dated), numbered(1, late)...)
+		settleUsage(t, a.alpha, streamMintedAt(dated), numbered(1, late)...)
 		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in [Aug 25, Sep 25), past the first band")
 
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-bill", 1))
