@@ -520,7 +520,7 @@ func TestWithoutLeases(t *testing.T) {
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Hidden = true })
 		landed := func(f reconcile.RailFetcher) reconcile.RailFetcher {
 			return duringRead{RailFetcher: f, land: func() {
-				_, err := a.pool.Exec(context.Background(), "UPDATE "+pgx.Identifier{a.schema, "payments"}.Sanitize()+" SET created_at = clock_timestamp() WHERE id = $1", receipt.ID.UUID())
+				_, err := a.pool.Exec(context.Background(), "UPDATE "+pgx.Identifier{a.schema, "payments"}.Sanitize()+" SET created_at = $2 WHERE id = $1", receipt.ID.UUID(), a.clock.Now())
 				require.NoError(t, err)
 			}}
 		}

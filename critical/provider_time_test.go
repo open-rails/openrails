@@ -38,9 +38,11 @@ import (
 )
 
 // nmiPrune runs `openrails prune` of alpha's NMI PSP over [since, until]:
-// a plan, or applied with expect.
+// a plan, or applied with expect. It runs a second after what landed before
+// it: only rows older than its read are pruned.
 func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *int, wrap ...func(reconcile.RailFetcher) reconcile.RailFetcher) reconcile.PruneResult {
 	t.Helper()
+	a.clock.Advance(time.Second)
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
@@ -59,7 +61,7 @@ func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *i
 	var res reconcile.PruneResult
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		res, err = reconcile.PrunePSPExcess(ctx, database, fetcher, reconcile.ProviderNMI, binding,
-			reconcile.PruneParams{Since: since, Until: until, Apply: expect != nil, ExpectedRows: expect, Actor: "critical operator"})
+			reconcile.PruneParams{Since: since, Until: until, Apply: expect != nil, ExpectedRows: expect, Actor: "critical operator", Clock: a.clock})
 		return err
 	}))
 	return res

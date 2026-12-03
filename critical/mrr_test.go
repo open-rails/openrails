@@ -642,10 +642,11 @@ func TestMRR(t *testing.T) {
 		binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280-0001"}
 		one := 1
 		var run reconcile.PruneResult
-		// As openrails prune runs it.
+		// As openrails prune runs it, after the membership landed.
+		w.clock.Advance(time.Second)
 		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
 			run, err = reconcile.PrunePSPExcess(ctx, database, completeRoster{reconcile.NewCCBillFetcher(dl)}, reconcile.ProviderCCBill, binding,
-				reconcile.PruneParams{Since: rebill.Add(-24 * time.Hour), Until: w.clock.Now(), Apply: true, ExpectedRows: &one, Actor: "critical"})
+				reconcile.PruneParams{Since: rebill.Add(-24 * time.Hour), Until: w.clock.Now(), Apply: true, ExpectedRows: &one, Actor: "critical", Clock: w.clock})
 			return err
 		}))
 		require.Equal(t, []uuid.UUID{pruned.ID.UUID()}, run.SubscriptionIDs)
