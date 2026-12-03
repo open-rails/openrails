@@ -33,6 +33,8 @@ type Counter struct {
 
 	mu   sync.Mutex
 	sums map[key]int64
+	// noted is the last flush failure logged: an outage logs once.
+	noted logx.States
 }
 
 type key struct {
@@ -134,7 +136,13 @@ func (c *Counter) Flush(ctx context.Context) error {
 			c.sums[k] += n
 		}
 		c.mu.Unlock()
-		c.log.WarnContext(ctx, "signals: adding counts failed; they wait for the next flush", logx.Err(err), "keys", len(sums))
+		if c.noted.Changed("flush", "failing") {
+			c.log.WarnContext(ctx, "signals: adding counts failed; they wait for the next flush", logx.Err(err), "keys", len(sums))
+		}
+		return err
 	}
-	return err
+	if c.noted.Clear("flush") {
+		c.log.InfoContext(ctx, "signals: adding counts again")
+	}
+	return nil
 }
