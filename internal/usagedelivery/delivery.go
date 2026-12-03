@@ -13,9 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 const Kind = "openrails.usage_delivery"
@@ -75,13 +77,20 @@ func Enqueue(ctx context.Context, q *gen.Queries, merchantID, streamID uuid.UUID
 // after acknowledgment, in the transaction that queues its usage's posting
 // (db.UsageLedger.StoreUsage). The row lock orders delivery with another
 // attempt or an erasure of its data; an attempt whose acknowledgment was
-// lost is delivered again, whole, and taken once. One first sent longer ago
-// than eventstore.ResendHorizon is parked instead: it stays, is never
-// inserted, and no stream resends it.
+// lost is delivered again, whole, and taken once. Only an attempt that may
+// have reached the store can make a resend unsafe: one whose store does not
+// answer its ping sends nothing and marks nothing, so an outage of any length
+// parks nothing.
 func Deliver(ctx context.Context, database *db.DB, args Args) error {
 	store := database.EventStore()
 	if store == nil {
 		return eventstore.Required("usage delivery")
+	}
+	if err := store.Ping(ctx); err != nil {
+		return err
+	}
+	if send, err := prepare(ctx, database, args); err != nil || !send {
+		return err
 	}
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -95,18 +104,9 @@ func Deliver(ctx context.Context, database *db.DB, args Args) error {
 		if row.ParkedAt != nil {
 			return nil
 		}
-		// Past the horizon its tables may have forgotten its token: a resend
-		// could count again, so it is parked and reported, never inserted.
-		if time.Since(row.CreatedAt) > eventstore.ResendHorizon {
-			if err := q.ParkUsageDelivery(ctx, gen.ParkUsageDeliveryParams{MerchantID: args.MerchantID, ID: args.DeliveryID}); err != nil {
-				return err
-			}
-			parked(ctx, database, row)
-			return nil
-		}
-		var events []eventstore.UsageEvent
-		if err := json.Unmarshal(row.Events, &events); err != nil {
-			return fmt.Errorf("decode usage delivery %s: %w", row.ID, err)
+		events, err := decode(row)
+		if err != nil {
+			return err
 		}
 		ledger := db.UsageLedgerOf(q)
 		if ledger == nil {
@@ -122,14 +122,77 @@ func Deliver(ctx context.Context, database *db.DB, args Args) error {
 	})
 }
 
-// parked reports an envelope parked past the resend horizon.
-func parked(ctx context.Context, database *db.DB, row gen.BillingUsageDelivery) {
-	// HOOK: raise the incident usage.delivery_parked here once the incident
-	// registry has that type; until then, the log line.
-	if database.Log != nil {
-		database.Log.ErrorContext(ctx, "usage delivery: parked past the resend horizon, not inserted", "merchant_id", row.MerchantID,
-			"delivery_id", row.ID, "stream_id", row.StreamID, "created_at", row.CreatedAt)
+// prepare readies an attempt in a transaction of its own, before anything
+// is sent: the first marks the envelope ambiguous_since, so a crash or a
+// lost acknowledgment mid-insert leaves the mark. An envelope marked longer
+// ago than eventstore.ResendHorizon is parked instead: its tables may have
+// forgotten its token, so a resend could count again. send is false for an
+// envelope gone or parked.
+func prepare(ctx context.Context, database *db.DB, args Args) (send bool, err error) {
+	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		row, err := q.LockUsageDelivery(ctx, gen.LockUsageDeliveryParams{MerchantID: args.MerchantID, ID: args.DeliveryID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case row.ParkedAt != nil:
+			return nil
+		case row.AmbiguousSince == nil:
+			if err := q.MarkUsageDeliveryAmbiguous(ctx, gen.MarkUsageDeliveryAmbiguousParams{MerchantID: args.MerchantID, ID: args.DeliveryID}); err != nil {
+				return err
+			}
+		case time.Since(*row.AmbiguousSince) > eventstore.ResendHorizon:
+			if err := q.ParkUsageDelivery(ctx, gen.ParkUsageDeliveryParams{MerchantID: args.MerchantID, ID: args.DeliveryID}); err != nil {
+				return err
+			}
+			return parked(ctx, q, row)
+		}
+		send = true
+		return nil
+	})
+	return send, err
+}
+
+func decode(row gen.BillingUsageDelivery) ([]eventstore.UsageEvent, error) {
+	var events []eventstore.UsageEvent
+	if err := json.Unmarshal(row.Events, &events); err != nil {
+		return nil, fmt.Errorf("decode usage delivery %s: %w", row.ID, err)
 	}
+	return events, nil
+}
+
+// parked raises usage.delivery_parked for a parked envelope, about its
+// stream's items: <stream>:<first>-<last>.
+func parked(ctx context.Context, q *gen.Queries, row gen.BillingUsageDelivery) error {
+	events, err := decode(row)
+	if err != nil {
+		return err
+	}
+	var first, last uint64
+	for i, e := range events {
+		if i == 0 || e.N < first {
+			first = e.N
+		}
+		last = max(last, e.N)
+	}
+	stream := billing.UsageStreamID(row.StreamID).String()
+	raw, err := json.Marshal(map[string]any{"delivery_id": row.ID.String(), "stream_id": stream, "first_n": first, "last_n": last,
+		"events": len(events), "customers": len(row.CustomerIds), "created_at": row.CreatedAt.UTC().Format(time.RFC3339Nano),
+		"ambiguous_since": row.AmbiguousSince.UTC().Format(time.RFC3339Nano)})
+	if err != nil {
+		return err
+	}
+	action := fmt.Sprintf("Usage envelope %s (stream %s, items %d-%d, %d events) may have reached the event store at %s unacknowledged, "+
+		"and the store no longer keeps its insert token, so it is parked: not resent, its usage not billed. "+
+		"Check whether the store holds the stream's items %d-%d, then deliver or discard the envelope.",
+		row.ID, stream, first, last, len(events), row.AmbiguousSince.UTC().Format(time.RFC3339), first, last)
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: row.MerchantID, Type: incidents.UsageDeliveryParked,
+		Subject: fmt.Sprintf("%s:%d-%d", stream, first, last), Action: action, Evidence: raw})
+	return err
 }
 
 // RequireVisible checks PostgreSQL before the corresponding ClickHouse quota

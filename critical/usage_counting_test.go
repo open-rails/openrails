@@ -16,6 +16,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Usage is counted in the event store: intake stamps and locks no customer,
@@ -170,25 +172,69 @@ func TestUsageCounting(t *testing.T) {
 		require.EqualValues(t, 50_000_000, billed, "five units, each once")
 	})
 
-	t.Run("OR-J24-S108/an-envelope-first-sent-past-the-resend-horizon-is-parked-not-inserted", func(t *testing.T) {
-		w, _ := exactlyOnceWorld(t)
+	t.Run("OR-J24-S108/an-envelope-whose-insert-may-have-landed-longer-ago-than-the-resend-horizon-is-parked-not-resent", func(t *testing.T) {
+		w, conn := exactlyOnceWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
-		// Its first send is past the resend horizon: its tables may have
-		// forgotten its token, so a resend could count it again.
-		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+" SET created_at = created_at - interval '2 hours' WHERE merchant_id = $1 AND id = $2",
-			args.MerchantID, args.DeliveryID)
+		stream := committedStream(t, w, unitItems(customer, 1, 3))
+		args, _ := pendingDelivery(t, w, stream)
+		// The store takes the envelope and the reply is lost: the attempt may
+		// have counted, and the envelope keeps saying so.
+		conn.loseAck.Store(1)
+		require.Error(t, deliver(t.Context(), w, args))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		ambiguous, parked := deliveryMarks(t, w, args)
+		require.True(t, ambiguous, "an attempt that may have landed marks the envelope")
+		require.False(t, parked)
+		// Over an hour on, its tables may have forgotten its token: a resend
+		// could count it again.
+		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
+			" SET ambiguous_since = ambiguous_since - interval '2 hours' WHERE merchant_id = $1 AND id = $2", args.MerchantID, args.DeliveryID)
 		require.NoError(t, err)
 		require.NoError(t, deliver(t.Context(), w, args))
-		require.Equal(t, [4]uint64{}, storeCounts(t, w), "nothing is inserted")
-		var parked bool
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT parked_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-			args.MerchantID, args.DeliveryID).Scan(&parked))
-		require.True(t, parked, "it stays, parked, for an operator")
+		_, parked = deliveryMarks(t, w, args)
+		require.True(t, parked, "it stays, parked, for a person")
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "nothing is inserted again")
+		incident := causeIncident(t, w.alpha, incidents.UsageDeliveryParked, stream.String()+":1-3")
+		require.Equal(t, string(incidents.High), incident.Severity)
+		require.True(t, incident.NeedsPerson)
+		require.EqualValues(t, 3, incident.Evidence["events"])
 		// Delivered again it stays parked, never inserted.
 		require.NoError(t, deliver(t.Context(), w, args))
-		require.Equal(t, [4]uint64{}, storeCounts(t, w))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		balance(t, w.alpha, customer, 1000, 0, 1000)
+	})
+
+	t.Run("OR-J24-S109/an-envelope-whose-attempts-could-not-reach-the-store-for-longer-than-the-resend-horizon-is-delivered-and-billed-once", func(t *testing.T) {
+		var conn *downConn
+		w := newWorld(t, meteredPolicy, func(w *world) {
+			conn = &downConn{Conn: w.deps.ClickHouse}
+			w.deps.ClickHouse = conn
+		})
+		usageMeter(t, w.alpha, 1)
+		hourlyComputeLimit(t, w.alpha)
+		holdMerges(t, w)
+		customer, _ := fundedCustomer(t, w)
+		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
+		// The store is out of reach from the first attempt to past the
+		// horizon: no attempt sent anything.
+		conn.down.Store(true)
+		require.Error(t, deliver(t.Context(), w, args))
+		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
+			" SET created_at = created_at - interval '2 hours' WHERE merchant_id = $1 AND id = $2", args.MerchantID, args.DeliveryID)
+		require.NoError(t, err)
+		require.Error(t, deliver(t.Context(), w, args))
+		ambiguous, parked := deliveryMarks(t, w, args)
+		require.False(t, ambiguous, "an attempt the store never answered marks nothing")
+		require.False(t, parked)
+		// The store returns: the envelope is delivered once, and billed.
+		conn.down.Store(false)
+		require.NoError(t, deliver(t.Context(), w, args))
+		require.Zero(t, pendingDeliveries(t, w))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		require.NoError(t, deliver(t.Context(), w, args))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		balance(t, w.alpha, customer, 997, 3, 1000)
+		require.Empty(t, incidentsOf(t, w.alpha, incidents.UsageDeliveryParked, "", ""))
 	})
 
 	t.Run("OR-J26-S85/an-anchor-moved-again-and-again-ends-its-period-within-62-days-of-its-start", func(t *testing.T) {
@@ -212,6 +258,15 @@ func TestUsageCounting(t *testing.T) {
 		}
 		sameInstant(t, limit, nextUsageBill(t, a.alpha, customer).UTC(), "the period ends 62 days after its start, however often its anchor moved")
 	})
+}
+
+// deliveryMarks reads an envelope's marks: an attempt that may have reached
+// the store, and parked.
+func deliveryMarks(t *testing.T, w *world, args usagedelivery.Args) (ambiguous, parked bool) {
+	t.Helper()
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT ambiguous_since IS NOT NULL, parked_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
+		" WHERE merchant_id = $1 AND id = $2", args.MerchantID, args.DeliveryID).Scan(&ambiguous, &parked))
+	return ambiguous, parked
 }
 
 // UsageGrace is how long after a period's end its posting waits.

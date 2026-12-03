@@ -192,7 +192,7 @@ func (q *Queries) LockCustomerUsageDeliveries(ctx context.Context, arg LockCusto
 }
 
 const lockUsageDelivery = `-- name: LockUsageDelivery :one
-SELECT merchant_id, id, stream_id, customer_ids, events, created_at, parked_at FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UPDATE
+SELECT merchant_id, id, stream_id, customer_ids, events, created_at, ambiguous_since, parked_at FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UPDATE
 `
 
 type LockUsageDeliveryParams struct {
@@ -210,6 +210,7 @@ func (q *Queries) LockUsageDelivery(ctx context.Context, arg LockUsageDeliveryPa
 		&i.CustomerIds,
 		&i.Events,
 		&i.CreatedAt,
+		&i.AmbiguousSince,
 		&i.ParkedAt,
 	)
 	return i, err
@@ -226,6 +227,23 @@ type LockUsageDeliveryCustomerParams struct {
 
 func (q *Queries) LockUsageDeliveryCustomer(ctx context.Context, arg LockUsageDeliveryCustomerParams) error {
 	_, err := q.db.Exec(ctx, lockUsageDeliveryCustomer, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const markUsageDeliveryAmbiguous = `-- name: MarkUsageDeliveryAmbiguous :exec
+UPDATE billing.usage_deliveries SET ambiguous_since = now()
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND ambiguous_since IS NULL AND parked_at IS NULL
+`
+
+type MarkUsageDeliveryAmbiguousParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// An attempt that may reach ClickHouse marks the envelope before it sends,
+// in a transaction of its own, so a crash mid-insert still leaves the mark.
+func (q *Queries) MarkUsageDeliveryAmbiguous(ctx context.Context, arg MarkUsageDeliveryAmbiguousParams) error {
+	_, err := q.db.Exec(ctx, markUsageDeliveryAmbiguous, arg.MerchantID, arg.ID)
 	return err
 }
 

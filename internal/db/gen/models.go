@@ -1533,7 +1533,9 @@ type BillingUsageDelivery struct {
 	CustomerIds []uuid.UUID
 	Events      []byte
 	CreatedAt   time.Time
-	// When it was parked: first sent longer ago than ClickHouse keeps insert tokens (eventstore.ResendHorizon), it is never inserted or resent, and stays for an operator.
+	// When an attempt that may have reached ClickHouse first began: set, before its insert, by every attempt whose store answered its ping, and never cleared. An attempt refused before anything was sent leaves it.
+	AmbiguousSince *time.Time
+	// When it was parked: its first attempt that may have reached ClickHouse is older than the store keeps insert tokens (eventstore.ResendHorizon), so it is never inserted or resent, and stays for an operator.
 	ParkedAt *time.Time
 }
 

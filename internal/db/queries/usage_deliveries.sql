@@ -15,6 +15,12 @@ SELECT * FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UP
 -- name: DeleteUsageDelivery :exec
 DELETE FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2;
 
+-- name: MarkUsageDeliveryAmbiguous :exec
+-- An attempt that may reach ClickHouse marks the envelope before it sends,
+-- in a transaction of its own, so a crash mid-insert still leaves the mark.
+UPDATE billing.usage_deliveries SET ambiguous_since = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND ambiguous_since IS NULL AND parked_at IS NULL;
+
 -- name: ParkUsageDelivery :exec
 -- An envelope past the resend horizon is parked: never inserted or resent.
 UPDATE billing.usage_deliveries SET parked_at = now() WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND parked_at IS NULL;
