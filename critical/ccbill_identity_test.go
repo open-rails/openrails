@@ -646,21 +646,23 @@ func TestCCBillIdentity(t *testing.T) {
 			"amount": "10.00", "currencyCode": "840", "reason": "fraud"})
 		require.Equal(t, http.StatusOK, status, body)
 		// A member's cancel and a chargeback are decided: CCBill's rebill
-		// restores neither.
+		// restores neither. Alice's book ended her, so her rebill states her
+		// first terms, a cycle from the charge; Carol's bills her own.
 		for _, member := range []struct {
 			customer    billing.CustomerID
 			sub, rebill string
 			kind        string
 			restored    bool
-		}{{alice, ccbillProvider, "0912233445566778801", "user", false}, {carol, "0334455667788990011", "0912233445566778803", "chargeback", false}} {
+			next        time.Time
+		}{{alice, ccbillProvider, "0912233445566778801", "user", false, now.Add(720 * time.Hour)},
+			{carol, "0334455667788990011", "0912233445566778803", "chargeback", false, due.Add(720 * time.Hour)}} {
 			require.Equal(t, member.kind, string(*onlySubscription(t, a.alpha, member.customer).CancelType))
 			// CCBill then reports a failed-rebill cancel, and bills again.
 			status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": member.sub, "reason": "failedRB", "source": "failedRB"})
 			require.Equal(t, http.StatusOK, status, body)
 			require.Equal(t, member.kind, string(*onlySubscription(t, a.alpha, member.customer).CancelType), "a lapse never replaces a decided end")
-			next := due.Add(720 * time.Hour)
 			status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": member.sub, "transactionId": member.rebill,
-				"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly),
+				"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": member.next.Format(time.DateOnly),
 				"cardType": "VISA", "last4": "1111"})
 			require.Equal(t, http.StatusOK, status, body)
 			after := onlySubscription(t, a.alpha, member.customer)

@@ -46,9 +46,10 @@ func TestCancellationCustody(t *testing.T) {
 			member, sale := legacyCCBillMember(customerOf(a.alice), price, ccbillStored, "0812233445566778801", due)
 			member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
 			importLegacyCCBill(t, a, now)(member, sale)
+			// An ended member's first terms are its renewal's: a cycle from the charge.
 			for range 2 {
 				status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": ccbillProvider, "transactionId": "0912233445566778801",
-					"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": due.Add(720 * time.Hour).Format(time.DateOnly)})
+					"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": now.Add(720 * time.Hour).Format(time.DateOnly)})
 				require.Equal(t, http.StatusOK, status, body)
 			}
 			payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: member.Customer})
