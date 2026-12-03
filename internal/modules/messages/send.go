@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/identity"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -89,8 +88,9 @@ func (s *Service) Send(ctx context.Context, args billingfact.SendArgs) error {
 	}
 	s.Abuse.Count(ctx, key, -1, RateWindow)
 	if message.IsRefused(err) || errors.Is(err, message.ErrNoAddress) || expired {
+		// The sender's error can quote the address: it is not logged.
 		s.Log.WarnContext(ctx, "customer messages: not sent", "merchant_id", args.MerchantID, "fact_id", args.FactID,
-			"event_type", fact.EventType, "refused", message.IsRefused(err), logx.Err(err))
+			"event_type", fact.EventType, "refused", message.IsRefused(err), "expired", expired)
 		return nil
 	}
 	return err
