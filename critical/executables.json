@@ -4293,7 +4293,7 @@
       "TestDunningSchedule/OR-J16-S90/a-declined-renewal-retries-on-its-invoices-schedule-recovers-and-access-follows"
     ],
     "OR-J16-S91": [
-      "TestResumedCollection/OR-J16-S91/a-dunning-quote-owns-only-the-pending-change-it-applied"
+      "TestResumedCollection/OR-J16-S91/a-dunning-quote-owns-only-the-pending-change-it-quoted"
     ],
     "OR-J29-S79": [
       "TestOneOperationsTable/OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept"

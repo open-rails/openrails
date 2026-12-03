@@ -257,8 +257,8 @@ func (s *PriceMigrationService) applyNow(ctx context.Context, migration, subscri
 		if err != nil {
 			return err
 		}
-		if sub.PriceID != from {
-			return fmt.Errorf("apply now: the subscription's price changed")
+		if sub.PriceID != from || sub.Pending != nil {
+			return fmt.Errorf("apply now: the subscription's price changed or a change of its own is pending")
 		}
 		sub.PriceID, sub.ProductID = target.ID, targetProduct.ID
 		if err := repo.UpdateAt(ctx, sub, s.now()); err != nil {
