@@ -345,13 +345,14 @@ func TestProviderRenewals(t *testing.T) {
 		read(func(s *nmimock.Schedule) { s.Amount, s.NextBilling = "10.00", due })
 		history("a record older than the terms changes none of them")
 
-		// NMI charges $12.00 at the new terms' first due: that cycle's renewal.
+		// NMI charges $12.00 at the new terms' first due; the transactions read
+		// records it as that cycle's renewal.
 		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.Amount = "12.00" })
 		renewal := p.core.AddScheduleSale(schedule, upgraded)
 		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = upgraded.Add(7 * 24 * time.Hour) })
 		require.NoError(t, p.persist(t.Context()))
 		advanceTo(a.world, upgraded.Add(2*time.Hour))
-		readHistory(t, verifier, mid, psp)
+		require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, upgraded.Add(-time.Hour), a.clock.Now()))
 		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		var invoice *billing.InvoiceID
