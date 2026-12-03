@@ -302,6 +302,35 @@ func TestSolanaPulls(t *testing.T) {
 		require.Len(t, payments.Items, 2, "the subscribe payment and exactly one renewal")
 		require.EqualValues(t, 20_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 	})
+	t.Run("OR-J37-S87/an-unresolved-pull-is-read-again-on-the-ladder-from-its-send-not-its-creation", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		_, sub := s.subscribe(t)
+		due := *sub.CurrentPeriodEndsAt
+		fleet := startFleet(t, s.world)
+		settleOperations(t, fleet)
+		// Enrollment created the pull a period before it is due.
+		s.node.WithholdFinality(1)
+		sends := s.wire.sends()
+		s.clock.advanceTo(due.Add(pullMargin))
+		wakeOperations(t, fleet)
+		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is signed and sent")
+		pull := s.wire.lastSignature()
+		settleOperations(t, fleet)
+		// It stays confirmed, not finalized. Each read backs off by its age
+		// from the send, minutes here; from its creation a period back, every
+		// read after the first would wait the two-hour cap.
+		for range 2 {
+			reads := s.wire.readCount(pull)
+			s.clock.Advance(10 * time.Minute)
+			wakeOperations(t, fleet)
+			eventually(t, func() bool { return s.wire.readCount(pull) > reads }, 20*time.Second, 20*time.Millisecond, "the verifier reads the pull again within ten minutes")
+			settleOperations(t, fleet)
+		}
+		require.Equal(t, sends+1, s.wire.sends(), "an unresolved pull is never signed again")
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt, "a pull not finalized extends nothing")
+	})
 	t.Run("OR-J37-S09/low-cranker-gas-after-a-signed-pull-is-a-finding-until-funded", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
