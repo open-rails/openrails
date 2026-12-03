@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -84,7 +83,7 @@ func ListCustomerPaymentMethods(r *httprequest.Request) {
 
 // listPaymentMethods is one page of the customer's cards; ended includes
 // the agreements that can no longer authorize a charge.
-func listPaymentMethods(r *httprequest.Request, customer identity.CustomerID, ended bool) {
+func listPaymentMethods(r *httprequest.Request, customer billing.CustomerID, ended bool) {
 	page, ok := r.Page()
 	if !ok {
 		return
@@ -355,7 +354,8 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 		r.ErrorCode(billing.CodePaymentProviderRejected, "failed to create payment method")
 		return
 	}
-	writePaymentMethod(r, http.StatusCreated, identity.CustomerIDFromString(user.ID), pm)
+	customer, _ := billing.ParseCustomerID(user.ID)
+	writePaymentMethod(r, http.StatusCreated, customer, pm)
 }
 
 // pspRail is the rail of one of the merchant's PSPs, "" when unknown.
@@ -455,7 +455,8 @@ func writeSavedCard(r *httprequest.Request, user *payment.CustomerIdentity, stat
 		writeRefusal(r, err, "failed to save the card")
 		return
 	}
-	out, err := paymentMethodsView(r, identity.CustomerIDFromString(user.ID), []*models.PaymentMethod{saved.Method}, false)
+	customer, _ := billing.ParseCustomerID(user.ID)
+	out, err := paymentMethodsView(r, customer, []*models.PaymentMethod{saved.Method}, false)
 	if err != nil {
 		r.InternalError("failed to read payment method", err)
 		return
@@ -607,7 +608,7 @@ func SetDefaultPaymentMethod(r *httprequest.Request) {
 	r.SuccessJSON(billing.DefaultPaymentMethod{PaymentMethodID: req.PaymentMethodID})
 }
 
-func writePaymentMethod(r *httprequest.Request, status int, customer identity.CustomerID, pm *models.PaymentMethod) {
+func writePaymentMethod(r *httprequest.Request, status int, customer billing.CustomerID, pm *models.PaymentMethod) {
 	out, err := paymentMethodsView(r, customer, []*models.PaymentMethod{pm}, false)
 	if err != nil {
 		r.InternalError("failed to read payment method", err)
@@ -619,7 +620,7 @@ func writePaymentMethod(r *httprequest.Request, status int, customer identity.Cu
 // paymentMethodsView builds the wire methods of one customer: each card's
 // derived health, the subscriptions it pays, whether it is the default and
 // its agreements (ended ones too when ended).
-func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, methods []*models.PaymentMethod, ended bool) ([]billing.PaymentMethod, error) {
+func paymentMethodsView(r *httprequest.Request, customer billing.CustomerID, methods []*models.PaymentMethod, ended bool) ([]billing.PaymentMethod, error) {
 	out := make([]billing.PaymentMethod, 0, len(methods))
 	if len(methods) == 0 {
 		return out, nil

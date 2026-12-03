@@ -21,7 +21,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -91,7 +90,7 @@ type UsageItem struct {
 	StreamID         uuid.UUID
 	N                int64
 	Source, SourceID string
-	Customer         identity.CustomerID
+	Customer         billing.CustomerID
 	Invoker          string
 	Delegated        bool
 	Currency         string

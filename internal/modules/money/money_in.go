@@ -6,7 +6,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 
 	"github.com/google/uuid"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -17,7 +17,7 @@ func (f PreparedCharge) Submit(ctx context.Context) (ChargeResult, error) { retu
 
 type ChargeRequest struct {
 	MerchantID      uuid.UUID
-	Customer        identity.CustomerID
+	Customer        billing.CustomerID
 	Invoker         string
 	InvoiceID       *uuid.UUID
 	PaymentMethodID uuid.UUID

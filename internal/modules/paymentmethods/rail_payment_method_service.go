@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
@@ -316,9 +315,10 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		return nil, fmt.Errorf("card verification did not complete; add the card again: %w", err)
 	}
 
+	customer, _ := billing.ParseCustomerID(userID)
 	pm := &models.PaymentMethod{
 		ID:         methodID,
-		CustomerID: identity.CustomerIDFromString(userID).UUID(),
+		CustomerID: customer.UUID(),
 		Rail:       models.Rail(rail),
 		// Minting policy (deliberate): ONE NMI vault customer PER CARD —
 		// the vault id is an instrument-scoped handle, never a person. NMI has
@@ -783,7 +783,8 @@ func (s *RailPaymentMethodService) recordVerification(ctx context.Context, userI
 	if s.DB == nil || pspID == nil || !ok {
 		return
 	}
-	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = merchantID.UUID(), identity.CustomerIDFromString(userID).UUID(), *pspID, string(models.RailNMI)
+	customer, _ := billing.ParseCustomerID(userID)
+	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = merchantID.UUID(), customer.UUID(), *pspID, string(models.RailNMI)
 	a.Kind, a.Owner, a.NewCard, a.At, a.Target = attempts.Verify, req.AttemptOwner, true, s.now(), req.AttemptTarget
 	a.ClientNetwork = req.ClientNetwork
 	if a.Target == "" {

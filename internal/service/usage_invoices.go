@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
@@ -142,7 +141,7 @@ func (s *Service) usageAction(ctx context.Context, id billing.InvoiceID, act fun
 
 // FinalizeUsage bills one customer's owed usage of [from, to) in currency
 // as a usage invoice. Idempotent per period.
-func (s *Service) FinalizeUsage(ctx context.Context, customer identity.CustomerID, currency string, from, to time.Time) (*billing.Invoice, error) {
+func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID, currency string, from, to time.Time) (*billing.Invoice, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err

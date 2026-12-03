@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jonboulle/clockwork"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -107,13 +106,13 @@ var ErrCustomerRequired = errors.New("customer_id required")
 // resolveCustomer returns the explicit customer, else the invoker parsed as a
 // customer UUID (the self-hosted personal case), else ErrCustomerRequired. The
 // invoker is kept for attribution and is not the financial customer.
-func resolveCustomer(customer *identity.CustomerID, invokerID string) (identity.CustomerID, error) {
+func resolveCustomer(customer *billing.CustomerID, invokerID string) (billing.CustomerID, error) {
 	if customer != nil && !customer.IsZero() {
 		return *customer, nil
 	}
-	resolved := identity.CustomerIDFromString(invokerID)
+	resolved, _ := billing.ParseCustomerID(invokerID)
 	if resolved.IsZero() {
-		return identity.CustomerID{}, ErrCustomerRequired
+		return billing.CustomerID{}, ErrCustomerRequired
 	}
 	return resolved, nil
 }
@@ -133,7 +132,7 @@ func (s *MoneyService) GetBalance(ctx context.Context, invokerID, currency strin
 
 // GetBalanceForCustomer reads a balance scoped explicitly by customer, e.g. a team
 // customer rather than the invoker's own. No invoker is needed.
-func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer identity.CustomerID, currency string) (*models.MoneyBalance, error) {
+func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyBalance, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -185,7 +184,7 @@ func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, accrued int64) Ad
 
 // ListBalanceTransactions lists a customer's balance transactions in one currency,
 // newest first.
-func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer identity.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
+func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer billing.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
 	var page billing.ListPage[billing.BalanceTransaction]
 	if s == nil || s.db == nil {
 		return page, fmt.Errorf("money service not initialized")
@@ -251,7 +250,7 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer ide
 // GetAccountSettingsForCustomer returns the customer's stored money-account
 // settings (billing mode and expiry default) in the request merchant. Never
 // nil: missing rows return the defaults.
-func (s *MoneyService) GetAccountSettingsForCustomer(ctx context.Context, customer identity.CustomerID, currency string) (*models.MoneyAccount, error) {
+func (s *MoneyService) GetAccountSettingsForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
 	var out *models.MoneyAccount
 	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		st, e := s.GetAccountSettings(ctx, customer, currency)
@@ -267,7 +266,7 @@ func (s *MoneyService) GetAccountSettingsForCustomer(ctx context.Context, custom
 type DepositParams struct {
 	// CustomerID owns the deposited balance; nil means the invoker's own UUID.
 	// A non-UUID Invoker without CustomerID is refused.
-	CustomerID  *identity.CustomerID
+	CustomerID  *billing.CustomerID
 	Invoker     string
 	Currency    string
 	Amount      int64
@@ -559,7 +558,7 @@ func creditGrantTxn(lot gen.BillingCreditLot) *models.MoneyTransaction {
 // per lot at the caller's coordinate. The available/credit-line gate is the
 // caller's job; this fails only if the lots cannot cover amount. Returns the
 // derived balance after the debit.
-func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Queries, customer identity.CustomerID, invokerID, currency string, key IdempotencyKey, amount int64) (newBalance int64, applied bool, err error) {
+func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Queries, customer billing.CustomerID, invokerID, currency string, key IdempotencyKey, amount int64) (newBalance int64, applied bool, err error) {
 	cur := normalizeCurrency(currency)
 	tid, err := merchant.Require(ctx)
 	if err != nil {
@@ -594,7 +593,7 @@ func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Quer
 // exists, FOR UPDATE-locks it, and returns the balance read under the lock.
 // Every spend, deposit and expiry path calls it first, so mutations on one
 // customer never interleave (no overdraft).
-func (s *MoneyService) lockBalance(ctx context.Context, q *gen.Queries, customer identity.CustomerID, invokerID, currency string) (*models.MoneyBalance, error) {
+func (s *MoneyService) lockBalance(ctx context.Context, q *gen.Queries, customer billing.CustomerID, invokerID, currency string) (*models.MoneyBalance, error) {
 	cur := normalizeCurrency(currency)
 	tid, err := merchant.Require(ctx)
 	if err != nil {

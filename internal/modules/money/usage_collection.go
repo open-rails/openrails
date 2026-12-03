@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -59,7 +58,7 @@ type UsageCollection struct {
 }
 
 // DefaultPaymentMethod is the customer's default card, nil without one.
-func (s *MoneyService) DefaultPaymentMethod(ctx context.Context, customer identity.CustomerID) (*uuid.UUID, error) {
+func (s *MoneyService) DefaultPaymentMethod(ctx context.Context, customer billing.CustomerID) (*uuid.UUID, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -105,7 +104,7 @@ func cardCurrency(currency string) bool {
 // charges. An invoice whose customer has no card that can pay it waits until a
 // card is designated; one of a merchant whose rebills are held waits for
 // their release.
-func (s *MoneyService) CollectDueUsageInvoice(ctx context.Context, customer identity.CustomerID, invoiceID uuid.UUID) error {
+func (s *MoneyService) CollectDueUsageInvoice(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("money service not initialized")
 	}
@@ -135,7 +134,7 @@ func (s *MoneyService) PayUsageNow(ctx context.Context, runner *intents.Runner, 
 	return s.collectUsage(ctx, runner, customer, request)
 }
 
-func (s *MoneyService) collectUsage(ctx context.Context, runner *intents.Runner, customer identity.CustomerID, request UsageCollectionRequest) (*UsageCollection, error) {
+func (s *MoneyService) collectUsage(ctx context.Context, runner *intents.Runner, customer billing.CustomerID, request UsageCollectionRequest) (*UsageCollection, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -209,7 +208,7 @@ type usageCollectionEnqueue struct {
 // on the row and the second replays the first's operation (replayed=true).
 // intentID == Nil means the invoice was not eligible (scheduled path); the
 // manual path reports why.
-func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer identity.CustomerID, invoiceID uuid.UUID, opts usageCollectionEnqueue) (intentID uuid.UUID, replayed bool, err error) {
+func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID, opts usageCollectionEnqueue) (intentID uuid.UUID, replayed bool, err error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return uuid.Nil, false, err

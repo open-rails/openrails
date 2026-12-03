@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingauth"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -325,7 +324,7 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 	if req.SubscriptionID != uuid.Nil {
 		sub, err = s.SubscriptionService.GetByID(ctx, req.SubscriptionID)
 		// Ownership compares parsed customer ids, not their spelling.
-		if customer := identity.CustomerIDFromString(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
+		if customer, _ := billing.ParseCustomerID(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
 			return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
 		}
 	} else if sub, err = s.SubscriptionService.GetActiveSubscription(ctx, user.ID); err != nil {

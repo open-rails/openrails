@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
@@ -287,7 +286,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			return fmt.Errorf("%w: recovered balance identity conflicts", ErrUsageRecoveryHeld)
 		}
 		if surplus := charged - due; surplus > 0 {
-			customer := identity.CustomerID(invoice.CustomerID)
+			customer := billing.CustomerID(invoice.CustomerID)
 			roundingKey := "invoice-observed-rounding:" + key
 			description := "Rounding credit from recovered invoice " + billing.InvoiceID(invoiceID).String()
 			if _, err = s.depositTx(ctx, s.db.NewWithPgxTx(tx), DepositParams{CustomerID: &customer, Invoker: customer.String(), Currency: invoice.Currency, Amount: surplus,

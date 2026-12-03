@@ -11,7 +11,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
@@ -151,7 +150,7 @@ func (s *Service) now() time.Time {
 // IsDelinquent is the admission gate's question, computed from the
 // customer's usage invoices now: one indexed read, and its policy only when
 // something is overdue.
-func (s *Service) IsDelinquent(ctx context.Context, customer identity.CustomerID, currency string) (bool, error) {
+func (s *Service) IsDelinquent(ctx context.Context, customer billing.CustomerID, currency string) (bool, error) {
 	if s == nil || s.db == nil || customer.IsZero() || currency == "" {
 		return false, nil
 	}

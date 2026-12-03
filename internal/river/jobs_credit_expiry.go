@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
@@ -60,7 +59,7 @@ func (w CreditExpiryWorker) Pass(ctx context.Context) error {
 			seen[key] = true
 			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "credit expiry", func(ctx context.Context) error {
 				return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return w.Money.ExpireCreditLotsInTx(ctx, w.DB.NewWithPgxTx(tx), identity.CustomerID(row.CustomerID), row.Unit, now)
+					return w.Money.ExpireCreditLotsInTx(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(row.CustomerID), row.Unit, now)
 				})
 			})
 			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Unit), err)

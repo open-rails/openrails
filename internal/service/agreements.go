@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingfact"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -279,7 +278,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 		}
 		// The window closes just past now: usage accrued this instant is in it
 		// (timestamps are microseconds).
-		invoice, err := s.rt.MoneyService.FinalizeUsage(ctx, identity.CustomerID(customer), currency, from, now.Add(time.Microsecond), now)
+		invoice, err := s.rt.MoneyService.FinalizeUsage(ctx, billing.CustomerID(customer), currency, from, now.Add(time.Microsecond), now)
 		if err != nil {
 			return nil, err
 		}

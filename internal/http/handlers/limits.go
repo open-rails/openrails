@@ -6,7 +6,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 )
@@ -75,7 +74,7 @@ func ListCustomerLimits(r *httprequest.Request) {
 	if !requireServiceCustomerScope(r, id) {
 		return
 	}
-	listCustomerLimits(r, identity.CustomerID(id))
+	listCustomerLimits(r, billing.CustomerID(id))
 }
 
 // ListMyLimits is where the signed-in customer stands on every limit.
@@ -87,7 +86,7 @@ func ListMyLimits(r *httprequest.Request) {
 	listCustomerLimits(r, customer)
 }
 
-func listCustomerLimits(r *httprequest.Request, customer identity.CustomerID) {
+func listCustomerLimits(r *httprequest.Request, customer billing.CustomerID) {
 	svc, ok := billingService(r)
 	if !ok {
 		return
@@ -115,7 +114,7 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, reset, err := svc.ResetCustomerLimit(r.Request.Context(), identity.CustomerID(customer), params)
+	out, reset, err := svc.ResetCustomerLimit(r.Request.Context(), billing.CustomerID(customer), params)
 	if err != nil {
 		writeRefusal(r, err, "limit reset failed")
 		return

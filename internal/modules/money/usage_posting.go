@@ -16,7 +16,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -512,7 +511,7 @@ func (s *MoneyService) postReceipt(ctx context.Context, q *gen.Queries, merchant
 		}
 		posting.posting.owed = r.owedShares(func(end time.Time) time.Time { return dated(earlier(end, r.cut)) }, dated(r.through))
 		key := MustIdempotencyKey(coord.Operation, coord.Source, coord.SourceID)
-		customerID := identity.CustomerID(customer)
+		customerID := billing.CustomerID(customer)
 		_, _, applied, err := posting.spendBalanceThenOwedTx(ctx, q, customerID, customer.String(), currency, key, spend, true)
 		if err != nil {
 			return err

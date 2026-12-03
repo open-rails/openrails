@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/billingfact"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -135,7 +134,7 @@ func (s *MoneyService) viewBalance(ctx context.Context, q *gen.Queries, bal *mod
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return v, err
 	}
-	capacity, err := s.usageAdmissionCapacity(ctx, q, identity.CustomerID(bal.CustomerID), bal.Currency, AdmissionCapacity{BillingMode: billingMode(settings), CreditLimit: ownCreditLimit(settings), OutstandingOwed: v.owed})
+	capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(bal.CustomerID), bal.Currency, AdmissionCapacity{BillingMode: billingMode(settings), CreditLimit: ownCreditLimit(settings), OutstandingOwed: v.owed})
 	if err != nil {
 		return v, err
 	}
@@ -259,7 +258,7 @@ func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, c
 
 // CheckBalanceDeadline settles due lots under the customer lock before checking
 // the balance. An expiry and a threshold crossing can share a deadline.
-func (s *MoneyService) CheckBalanceDeadline(ctx context.Context, txDB *db.DB, customer identity.CustomerID, currency string) error {
+func (s *MoneyService) CheckBalanceDeadline(ctx context.Context, txDB *db.DB, customer billing.CustomerID, currency string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -274,7 +273,7 @@ func (s *MoneyService) CheckBalanceDeadline(ctx context.Context, txDB *db.DB, cu
 // LowBalanceLines are the effective low-balance lines of a customer's
 // balances in currencies. It reads through s's own
 // connection.
-func (s *MoneyService) LowBalanceLines(ctx context.Context, customer identity.CustomerID, currencies []string) ([]billing.EffectiveLowBalanceLine, error) {
+func (s *MoneyService) LowBalanceLines(ctx context.Context, customer billing.CustomerID, currencies []string) ([]billing.EffectiveLowBalanceLine, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}

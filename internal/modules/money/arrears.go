@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -20,7 +20,7 @@ import (
 // AccrueOwed records postpaid usage as owed: one owed_accrual balance
 // transaction, which the customer's next usage invoice bills on a line named
 // by its source. Idempotent on (customer, source, source_id).
-func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.CustomerID, currency, source, sourceID string, amount int64) (*models.MoneyTransaction, error) {
+func (s *MoneyService) AccrueOwed(ctx context.Context, customer billing.CustomerID, currency, source, sourceID string, amount int64) (*models.MoneyTransaction, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -115,7 +115,7 @@ func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, 
 // GetOutstandingOwed returns the customer's arrears exposure in currency, read
 // O(1) from their balance row. The balance, not invoices, is the exposure
 // source: every invoice line already has an owed_accrual leg.
-func (s *MoneyService) GetOutstandingOwed(ctx context.Context, customer identity.CustomerID, currency string) (int64, error) {
+func (s *MoneyService) GetOutstandingOwed(ctx context.Context, customer billing.CustomerID, currency string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("money service not initialized")
 	}

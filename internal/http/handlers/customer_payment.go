@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
@@ -19,9 +18,9 @@ import (
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
-func actionCustomer(r *httprequest.Request) (identity.CustomerID, bool) {
+func actionCustomer(r *httprequest.Request) (billing.CustomerID, bool) {
 	if !customerInitiatedChargeAllowed(r) {
-		return identity.CustomerID{}, false
+		return billing.CustomerID{}, false
 	}
 	return selfAccountCustomer(r)
 }

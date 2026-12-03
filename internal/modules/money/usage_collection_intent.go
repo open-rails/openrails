@@ -23,7 +23,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/billingfact"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -211,7 +210,7 @@ func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderInten
 	invoiceID := p.InvoiceID
 	return ChargeRequest{
 		MerchantID:          intent.MerchantID,
-		Customer:            identity.CustomerID(p.CustomerID),
+		Customer:            billing.CustomerID(p.CustomerID),
 		Invoker:             p.CustomerID.String(),
 		InvoiceID:           &invoiceID,
 		PaymentMethodID:     p.PaymentMethodID,
@@ -557,7 +556,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			return err
 		}
 		if excess := chargedAmount - p.Amount; excess > 0 {
-			customer := identity.CustomerIDFromString(p.CustomerID.String())
+			customer := billing.CustomerID(p.CustomerID)
 			key := "invoice-rounding:" + intent.ID.String()
 			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
 			// Change the card paid beyond the invoice is credit bought at face.

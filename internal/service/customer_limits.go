@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -51,7 +50,7 @@ func (s *Service) limitReader(ctx context.Context, database *db.DB, q *gen.Queri
 
 // ListCustomerLimits is where the customer stands on every declared limit
 // and on balance in each currency it holds one in, by key, in one page.
-func (s *Service) ListCustomerLimits(ctx context.Context, customer identity.CustomerID) (billing.ListPage[billing.CustomerLimit], error) {
+func (s *Service) ListCustomerLimits(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerLimit], error) {
 	var out billing.ListPage[billing.CustomerLimit]
 	if customer.IsZero() {
 		return out, apperr.Invalidf("customer_id is required").WithParam("customer_id")
@@ -92,7 +91,7 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer identity.Cust
 // ResetCustomerLimit restarts the customer's current calendar window of a
 // limit now; reset reports whether this call did, false when its source_id
 // replayed an earlier reset.
-func (s *Service) ResetCustomerLimit(ctx context.Context, customer identity.CustomerID, params billing.ResetCustomerLimitParams) (out *billing.CustomerLimit, reset bool, err error) {
+func (s *Service) ResetCustomerLimit(ctx context.Context, customer billing.CustomerID, params billing.ResetCustomerLimitParams) (out *billing.CustomerLimit, reset bool, err error) {
 	if customer.IsZero() {
 		return nil, false, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}

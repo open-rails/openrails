@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -32,7 +31,7 @@ const maxTrustLevelBytes = 64
 // UpdateCustomer changes one customer's settings and returns the saved settings.
 // The change is validated whole before anything is written; a customer
 // OpenRails has not seen is created.
-func (s *Service) UpdateCustomer(ctx context.Context, customer identity.CustomerID, params billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error) {
+func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerID, params billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error) {
 	if customer.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
@@ -118,7 +117,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer identity.Customer
 // SetLowBalanceLine sets the customer's own low-balance line in a currency
 // (a null amount inherits the merchant's) and answers the effective line. The
 // low notice is re-armed.
-func (s *Service) SetLowBalanceLine(ctx context.Context, customer identity.CustomerID, currency string, params billing.SetLowBalanceLineParams) (*billing.EffectiveLowBalanceLine, error) {
+func (s *Service) SetLowBalanceLine(ctx context.Context, customer billing.CustomerID, currency string, params billing.SetLowBalanceLineParams) (*billing.EffectiveLowBalanceLine, error) {
 	if customer.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}

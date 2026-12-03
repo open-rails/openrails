@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -77,7 +76,7 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 
 // GetCustomer reads one customer: its contact, its settings, its default card,
 // and per currency its balance and effective trust tier.
-func (s *Service) GetCustomer(ctx context.Context, id identity.CustomerID) (*billing.Customer, error) {
+func (s *Service) GetCustomer(ctx context.Context, id billing.CustomerID) (*billing.Customer, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -223,7 +222,7 @@ func idPrefix(search string) (lo, hi uuid.UUID, ok bool) {
 
 // GetCustomerAccount is the customer's own summary. A customer never billed
 // has no money yet: empty lists, not a refusal.
-func (s *Service) GetCustomerAccount(ctx context.Context, customer identity.CustomerID) (*billing.CustomerAccount, error) {
+func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.CustomerID) (*billing.CustomerAccount, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err

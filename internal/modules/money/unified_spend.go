@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
@@ -32,7 +32,7 @@ import (
 //     recorded as owed/overdraft even without a credit line. Admission was the
 //     gate; capture records reality.
 func (s *MoneyService) spendBalanceThenOwedTx(
-	ctx context.Context, q *gen.Queries, customer identity.CustomerID,
+	ctx context.Context, q *gen.Queries, customer billing.CustomerID,
 	userID, currency string, key IdempotencyKey, amount int64, preAuthorized bool,
 ) (balanceSpent, owedAccrued int64, applied bool, err error) {
 	if amount <= 0 {

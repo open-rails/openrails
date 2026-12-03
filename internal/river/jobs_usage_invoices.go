@@ -12,7 +12,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -158,7 +157,7 @@ func (w UsageInvoiceWorker) collect(ctx context.Context, now time.Time, after *m
 			if limited {
 				return nil
 			}
-			return w.Money.CollectDueUsageInvoice(ctx, identity.CustomerID(row.CustomerID), row.ID)
+			return w.Money.CollectDueUsageInvoice(ctx, billing.CustomerID(row.CustomerID), row.ID)
 		})
 		failed.Add(fmt.Sprintf("%s/%s", row.MerchantID, row.ID), err)
 		if ctx.Err() != nil {

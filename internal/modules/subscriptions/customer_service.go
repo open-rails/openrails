@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -280,7 +279,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		return fmt.Errorf("load subscription: %w", err)
 	}
-	if customer := identity.CustomerIDFromString(userID); customer.IsZero() || subscription.CustomerID != customer.UUID() {
+	if customer, _ := billing.ParseCustomerID(userID); customer.IsZero() || subscription.CustomerID != customer.UUID() {
 		return ErrSubscriptionNotFound
 	}
 	if !providerCancellable(subscription.Status) {

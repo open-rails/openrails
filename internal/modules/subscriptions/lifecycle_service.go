@@ -17,7 +17,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
@@ -480,9 +479,10 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		s.Log.DebugContext(ctx, "Activating existing pending subscription record for membership creation", "subscription_id", existingPendingSub.ID, "user_id", existingPendingSub.CustomerID.String(), "price_id", existingPendingSub.PriceID, "rail", existingPendingSub.Rail, "rail_subscription_id", existingPendingSub.RailSubscriptionID, "period_start", periodStartsAt, "period_end", periodEndsAt)
 		subscription = existingPendingSub
 	} else {
+		customer, _ := billing.ParseCustomerID(params.UserID)
 		subscription = &models.Subscription{
 			ID:                            uuidutil.NewV7(),
-			CustomerID:                    identity.CustomerIDFromString(params.UserID).UUID(),
+			CustomerID:                    customer.UUID(),
 			ProductID:                     price.ProductID,
 			PriceID:                       canonicalPriceID,
 			AccessDurationHoursSnapshot:   price.AccessDurationHours,

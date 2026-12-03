@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -477,7 +476,7 @@ func (s *MoneyService) billPendingUsage(ctx context.Context, d *db.DB, customer 
 	if amount <= 0 || amount < terms.minimum && !reopened {
 		return false, nil
 	}
-	invoice, err := s.finalizeUsageTx(ctx, d, identity.CustomerID(customer), currency, from, cutoff, now)
+	invoice, err := s.finalizeUsageTx(ctx, d, billing.CustomerID(customer), currency, from, cutoff, now)
 	if err != nil {
 		return false, fmt.Errorf("invoice usage: %w", err)
 	}
@@ -534,7 +533,7 @@ func (s *MoneyService) usageAdmissionBillingMode(ctx context.Context, row gen.Bi
 }
 
 // GetAdmissionBillingMode returns the billing mode the spend gate admits under.
-func (s *MoneyService) GetAdmissionBillingMode(ctx context.Context, customer identity.CustomerID, currency string) (string, error) {
+func (s *MoneyService) GetAdmissionBillingMode(ctx context.Context, customer billing.CustomerID, currency string) (string, error) {
 	cur := normalizeCurrency(currency)
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -562,7 +561,7 @@ func (s *MoneyService) GetAdmissionBillingMode(ctx context.Context, customer ide
 // the customer can be collected from, else prepaid. Without terms the
 // customer's own mode stands, and a prepaid customer's line is unread. A
 // customer that revoked collection is prepaid in every currency.
-func (s *MoneyService) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer identity.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
+func (s *MoneyService) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil {
 		return capacity, err

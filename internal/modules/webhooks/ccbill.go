@@ -41,7 +41,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -616,10 +615,11 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 			s.Log.WarnContext(ctx, "Payment form mismatch in new sale failure", logx.Err(err), "flex_id", formID)
 		}
 
+		customer, _ := billing.ParseCustomerID(userID)
 		if userID != "" {
 			notification := &models.NotificationEvent{
 				ID:         uuidutil.NewV7(),
-				CustomerID: identity.CustomerIDFromString(userID).UUID(),
+				CustomerID: customer.UUID(),
 				EventType:  models.NotificationPaymentMethodFailed,
 				Data: billing.NotificationData{Source: "customer_checkout", FailureCode: failureCode, FailureReason: failureReason,
 					PSPID: billing.PSPID(db.PSPIDFromContext(ctx)), Rail: billing.RailCCBill,
@@ -637,7 +637,7 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 				return err
 			}
 			if err := attempts.Record(ctx, db.NewWithPgxTx(s.Log, tx).Gen(ctx), attempts.Attempt{
-				MerchantID: price.MerchantID, CustomerID: identity.CustomerIDFromString(userID).UUID(), PSPID: psp, Rail: string(models.RailCCBill),
+				MerchantID: price.MerchantID, CustomerID: customer.UUID(), PSPID: psp, Rail: string(models.RailCCBill),
 				Kind: attempts.Initial, Owner: attempts.OwnerProvider, NewCard: true, ObservedVia: "webhook", Target: price.ID.String(),
 				Answer: decline.Evidence{Code: strings.TrimSpace(failureCode), Text: strings.TrimSpace(failureReason)}, TransactionID: strings.TrimSpace(transactionID),
 				Amount: price.Amount, Currency: price.Currency, At: s.now(),
@@ -965,9 +965,10 @@ func (s *CCBillWebhookService) handleUpgradeFailure(ctx context.Context) error {
 		}
 
 		if userID != "" {
+			customer, _ := billing.ParseCustomerID(userID)
 			notification := &models.NotificationEvent{
 				ID:         uuidutil.NewV7(),
-				CustomerID: identity.CustomerIDFromString(userID).UUID(),
+				CustomerID: customer.UUID(),
 				EventType:  models.NotificationPaymentMethodFailed,
 				Data: billing.NotificationData{Source: "customer_subscription_change", FailureCode: failureCode, FailureReason: failureReason,
 					PSPID: billing.PSPID(db.PSPIDFromContext(ctx)), Rail: billing.RailCCBill,

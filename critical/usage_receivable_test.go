@@ -15,7 +15,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/money"
@@ -352,7 +351,7 @@ func lateOwedBilledNextOnce(t *testing.T) {
 	require.True(t, began.Before(first.Usage.PeriodEndsAt))
 
 	late := money.NewMoneyService(configuredDB(t, w).NewWithPgxTx(tx), clockwork.NewFakeClockAt(began))
-	_, err = late.AccrueOwed(ctx, identity.CustomerID(customer.UUID()), "USD", "critical", "late-commit", 5_000_000)
+	_, err = late.AccrueOwed(ctx, billing.CustomerID(customer.UUID()), "USD", "critical", "late-commit", 5_000_000)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
 	var cutoff, stored time.Time

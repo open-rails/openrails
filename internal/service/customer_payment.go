@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/billingauth"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
@@ -29,7 +28,7 @@ import (
 // RetrySubscriptionNow charges a provider-scheduled subscription's missed
 // renewal now, in the customer's presence. An engine-owned one's renewal is
 // an invoice the customer pays instead.
-func (s *Service) RetrySubscriptionNow(ctx context.Context, customer identity.CustomerID, subscription billing.SubscriptionID, idempotencyKey string, request billing.RetrySubscriptionNowParams, principal billingauth.Payer) (*billing.SubscriptionRetryNowResult, error) {
+func (s *Service) RetrySubscriptionNow(ctx context.Context, customer billing.CustomerID, subscription billing.SubscriptionID, idempotencyKey string, request billing.RetrySubscriptionNowParams, principal billingauth.Payer) (*billing.SubscriptionRetryNowResult, error) {
 	rt, err := s.runtime()
 	if err != nil {
 		return nil, err
@@ -81,7 +80,7 @@ func (s *Service) RetrySubscriptionNow(ctx context.Context, customer identity.Cu
 	return out, err
 }
 
-func (s *Service) SubscriptionRecovery(ctx context.Context, customer identity.CustomerID, id uuid.UUID) (*billing.PaymentRecovery, error) {
+func (s *Service) SubscriptionRecovery(ctx context.Context, customer billing.CustomerID, id uuid.UUID) (*billing.PaymentRecovery, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err

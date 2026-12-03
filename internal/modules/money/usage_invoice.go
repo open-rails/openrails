@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingfact"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -42,7 +41,7 @@ var (
 // bills yet, whenever it occurred, is billed as one usage invoice, due after
 // the customer's net terms. A second close of the same window answers the
 // first invoice. Nil when nothing was owed.
-func (s *MoneyService) FinalizeUsage(ctx context.Context, customer identity.CustomerID, currency string, from, to, now time.Time) (*gen.BillingInvoice, error) {
+func (s *MoneyService) FinalizeUsage(ctx context.Context, customer billing.CustomerID, currency string, from, to, now time.Time) (*gen.BillingInvoice, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -78,7 +77,7 @@ func (s *MoneyService) FinalizeUsage(ctx context.Context, customer identity.Cust
 // Under the customer's lock no owed transaction is in flight: every one
 // stored after the last usage invoice's cutoff is read, and every one
 // stored later is stored after this invoice's.
-func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer identity.CustomerID, cur string, from, to, now time.Time) (*gen.BillingInvoice, error) {
+func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer billing.CustomerID, cur string, from, to, now time.Time) (*gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
 	mid, err := merchant.Require(ctx)
 	if err != nil {

@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -114,7 +113,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 		return nil, false, err
 	}
 	q := txDB.Gen(ctx)
-	customer := identity.CustomerID(in.CustomerID)
+	customer := billing.CustomerID(in.CustomerID)
 	bal, err := txSvc.lockBalance(ctx, q, customer, customer.UUID().String(), string(in.Currency))
 	if err != nil {
 		return nil, false, err
@@ -253,7 +252,7 @@ func (s *MoneyService) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, r
 	if err != nil {
 		return nil, err
 	}
-	customer := identity.CustomerID(row.CustomerID)
+	customer := billing.CustomerID(row.CustomerID)
 	if _, err := txSvc.lockBalance(ctx, q, customer, customer.UUID().String(), row.Currency); err != nil {
 		return nil, err
 	}
