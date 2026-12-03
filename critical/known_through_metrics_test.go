@@ -288,7 +288,7 @@ func workSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	var due []string
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Queues(openrails.QueueBilling).States(rivertype.JobStateAvailable, rivertype.JobStatePending,
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Queues(queueBilling).States(rivertype.JobStateAvailable, rivertype.JobStatePending,
 			rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled).First(100))
 		require.NoError(t, err)
 		due = due[:0]

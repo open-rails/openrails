@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
@@ -708,15 +707,8 @@ func TestProviderTrailing(t *testing.T) {
 		require.NoError(t, openrailshttp.Mount(mux, replica, openrails.Routes{Auth: tw.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}}))
 		second := httptest.NewServer(mux)
 		t.Cleanup(second.Close)
-		fleet, err := riverhelpers.New(t.Context(), tw.pool, &river.Config{Schema: tw.schema + "_river", Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}}}, replica.RiverJobs())
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			require.NoError(t, fleet.StopAndCancel(ctx))
-		})
-		require.NoError(t, replica.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
+		engineRiver(t, replica, billingWorkers(2))
+		require.NoError(t, replica.Start(t.Context()))
 
 		vault := tw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
 		tw.ownVault(t, customerOf(tw.alice), vault)

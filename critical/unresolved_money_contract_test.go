@@ -72,7 +72,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		replacement := startWorkerProcess(t, a.world, p)
 		for _, old := range jobs.Jobs {
 			for range 2 {
-				_, err := queue.Insert(t.Context(), replayedOperation{Payload: old.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+				_, err := queue.Insert(t.Context(), replayedOperation{Payload: old.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 				require.NoError(t, err)
 			}
 		}
@@ -127,7 +127,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		p.evidenceUnavailable = true
 		p.mu.Unlock()
 		a.clock.Advance(400 * 24 * time.Hour)
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(queue)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, queue.Start(t.Context()))
 		for _, kind := range []string{"openrails.billing_pass", "openrails.cleanup_expired_data"} {
 			runRegistered(t, queue, kind, 2)

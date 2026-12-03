@@ -31,7 +31,7 @@ func (usageDueJob) Kind() string { return "openrails.usage_invoices" }
 func runUsageDue(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	for range 2 {
-		job, err := fleet.Insert(t.Context(), usageDueJob{}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		job, err := fleet.Insert(t.Context(), usageDueJob{}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			row, err := fleet.JobGet(t.Context(), job.Job.ID)
@@ -699,7 +699,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// No billing pass runs, so no daily posting takes the charge first.
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		a.clock.Advance(12*time.Hour + 10*time.Second)
 		runUsageDue(t, fleet)
@@ -717,7 +717,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.NoError(t, err)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		// Starting the charge gave the account its bill date, the 25th.
 		a.clock.Advance(12*time.Hour + 10*time.Second)

@@ -1,18 +1,15 @@
 # OpenRails River jobs
 
-OpenRails registers 32 core River job kinds. Eight have recurring schedules.
-A kind identifies the worker that handles a job, and
-a queue controls which workers can take it. A shared River fleet can also
-contain AuthKit or host application jobs. [Worker registrations](../internal/app/river_register.go) ·
-[Kind and timeout map](../internal/river/timeouts.go) · [Shared fleets](embedded.md)
+OpenRails registers 33 core River job kinds. Nine have recurring schedules.
+A kind identifies the worker that handles a job, and a queue controls which workers can take it. They run in OpenRails' own queue, the billing schema plus `_river`, which every replica on the billing database shares and which holds no other library's jobs. [Worker registrations](../internal/app/river_register.go) ·
+[Kind and timeout map](../internal/river/timeouts.go) · [One replica set](embedded.md#one-replica-set-per-billing-database)
 
 The [operations inventory](operations-inventory.md) lists the provider calls and local changes behind these jobs.
 
 ## Recurring jobs
 
-River attempts startup catch-up for all eight declarations. Shared database
-leases coordinate them. [Periodic declarations](../internal/river/periodic.go) ·
-[Startup and leases](../internal/app/river_periodic.go)
+River's one leader across every replica queues them, and a new leader catches up the overdue ones. [Periodic declarations](../internal/river/periodic.go) ·
+[Startup](../internal/app/river_periodic.go)
 
 | Kind | Queue | When it runs | What it does |
 | --- | --- | --- | --- |
@@ -20,6 +17,7 @@ leases coordinate them. [Periodic declarations](../internal/river/periodic.go) �
 | `openrails.block_recheck` | `billing` | Every five minutes | Ends each open breaker trip a day past (as the next destructive action would), reads each cause provider operations and PSP reads wait on (`blocked_by`, one probe per cause) where its truth lives and releases those that cleared by themselves (a PSP back up or its credentials usable, a control changed outside OpenRails), refreshes the finding of each one still in force, and closes the finding of each cause nothing waits on any longer. Its cost is the causes, not the work they hold. [Worker](../internal/river/jobs_blocks.go) · [Recheck](../internal/blocks/recheck.go) |
 | `openrails.orphans_place` | `billing` | A cause of orphans released (`blocks.Release`: a price mapped, a customer linked, a charge recorded, a subscription landed), and the end of a kept event's race | Places the cause's orphans again: a subscription converges, a kept event is applied as its webhook would be, a kept NMI charge is placed as the history would, an unmapped price's own record clears; each placed record clears and the finding closes with its last. At a race's end with its object still unknown, it asks a person; so does a fact it fails to place until its attempts run out, which waits for the provider to report it again. One per cause waits. [Worker](../internal/river/jobs_blocks.go) · [Orphans](../internal/blocks/orphans.go) |
 | `openrails.cleanup_expired_data` | `billing` | Every hour, with continuation jobs for large passes | Deletes expired operational data. [Worker](../internal/river/jobs_cleanup.go) |
+| `openrails.replica_set` | `billing` | Every minute | Raises the critical `life.replica_set` finding on each merchant the live replicas declare whose provider writes wait because they disagree on their OpenRails version, Redis, event store or its configuration, and resolves it once they agree. [Worker](../internal/river/jobs_replica_set.go) · [Check](../internal/replicaset/check.go) |
 | `openrails.finding_alerts` | `billing` | Every minute | Decides the findings whose alert is due: an open issue episode alerts once, after its two-minute digest window, naming how many records its cause affects and the first of them; acknowledged, snoozed, quiet and flapping episodes are settled without one. [Worker](../internal/river/jobs_finding_alerts.go) |
 | `openrails.merchant_health` | `billing` | Every hour | Evaluates payment and recovery health, held renewals, the unverified backlog, stuck or abandoned provider operations, and timed access lapses, for merchants with activity. [Worker](../internal/river/jobs_merchant_health.go) |
 | `openrails.psp_transactions` | `billing` | Every 24 hours, then one job per armed NMI PSP; a person's Read now of a window (`from`, `to`) | Reads the PSP's transactions changed since its `transactions` mark (less an hour, as NMI indexes late), a thousand a page by date window, and places and records them as the history read does; the mark moves only once all is recorded, keeping how many transactions it read. A window a person asks for is read the same way and moves no mark. A PSP never read starts its mark at its first read; a bootstrap's history read sets it where it began. Paced reads; nothing is written to the provider. [Worker](../internal/river/jobs_psp_transactions.go) · [Read](../internal/reconcile/psp_transactions.go) |
@@ -40,7 +38,7 @@ leases coordinate them. [Periodic declarations](../internal/river/periodic.go) �
 | `openrails.customer_notice` | `billing` | Queued in the transaction that records a fact changing an account-inbox notice, when the merchant has a channel (`billingfact.Record`) | Publishes or withdraws the notice through the merchant's channel, sequenced by the fact's `recorded_at`; retried with River's backoff, an inbox's refusal of the change cancels it. A publication is held while the merchant's writes are readonly (snoozed up to an hour) and woken when they are raised; a withdrawal is never held. [Worker](../internal/river/jobs_customer_notices.go) · [Deliver](../internal/notificationinbox/deliver.go) |
 | `openrails.dispute_monitor` | `billing` | A chargeback, a fraud warning, or a sale on a PSP with an open threshold finding commits a job in the same transaction, one per PSP while queued | Evaluates the PSP's dispute monitoring programs from its payments and cases, this month and any ended month with an open finding, and raises, escalates or resolves `life.disputes.threshold`, alerting; alerts on `life.disputes.customer_review`. [Worker](../internal/river/jobs_dispute_monitor.go) · [Enqueue](../internal/disputejob/disputejob.go) |
 | `openrails.dispute_response` | `billing` | A chargeback or pending fraud warning commits one payment protection job per case in the same transaction. When the condition holding a step changes, `openrails_dispute_responses` wakes it (`disputes.Service.Run`). | Applies a card block and same-card provider cancellation for a chargeback, or the merchant's Stripe fraud-warning policy. A step held by the shared destructive-action safeguards raises `life.disputes.response_waiting` and ends the job. [Policy](architecture/refunds.md#dispute-cases-and-payment-protection) · [Worker](../internal/river/jobs_dispute_monitor.go) · [Enqueue](../internal/disputejob/disputejob.go) |
-| `openrails.merchant_due` | `billing` | Lifting one of a merchant's controls (raised writes, released rebills, armed destructive actions) commits one in the same transaction, one per merchant while queued, and one more behind a run already going | Runs that merchant's due work now, as the hourly pass would: renewals, retries and endings the control held do not wait for the hour. It and the pass each hold the merchant's due lease while they run its due work; the pass skips a merchant a run holds, and a run waits a minute for the pass. [Worker](../internal/river/jobs_blocks.go) · [Release](../internal/blocks/release.go) |
+| `openrails.merchant_due` | `billing` | The hourly pass, for each merchant with due work; lifting one of a merchant's controls (raised writes, released rebills, armed destructive actions) commits one in the same transaction. One per merchant while unfinished, and one more behind a run already going | Runs that merchant's due work: renewals, retries and endings, and what a released control held, which does not wait for the hour. A merchant's runs go one at a time across every replica: a run waits while an earlier-started one of its merchant still runs. [Worker](../internal/river/jobs_blocks.go) · [Release](../internal/blocks/release.go) |
 | `openrails.merchant_secret_cleanup` | `billing` | A merchant purge commits with Vault cleanup pending | Deletes the purged merchant's Vault configuration and records the result on the purge run. [Worker](../internal/river/jobs_merchant_secret_cleanup.go) · [Cleanup](../internal/merchants/secret_cleanup.go) |
 | `openrails.merchant_usage_purge` | `billing` | A merchant purge commits with an event store attached | Deletes the purged merchant's usage from the event store, retried until the store takes it; what posted stays. [Worker](../internal/river/jobs_merchant_usage_purge.go) · [Purge](../internal/merchants/purge.go) |
 | `openrails.nmi_card_update` | `billing` | An NMI Account Updater summary names a stored card, one job per vault | Reads the vault and gives each card OpenRails stores on it the details NMI now holds; a reissue wakes the renewals waiting on the card. [Worker](../internal/river/jobs_nmi_card_update.go) · [Webhook](../internal/modules/webhooks/nmi_acu.go) |
@@ -59,14 +57,14 @@ leases coordinate them. [Periodic declarations](../internal/river/periodic.go) �
 
 ## Hourly billing scans
 
-Each `openrails.billing_pass` job runs these scans in order within its own River row. Usage billing also has a registered kind for threshold wakes and page continuations. The other scan names label work inside the pass. A pass that starts while another runs, on any fleet, exits: the running pass holds a lease in `run_leases`, renewed while it runs and lapsing within two minutes of its holder dying.
+Each `openrails.billing_pass` job runs these scans in order within its own River row. Usage billing also has a registered kind for threshold wakes and page continuations. The other scan names label work inside the pass. A pass is unique while unfinished, across every replica: one queued while another runs is not queued, and the leader's top-of-hour pass skips an hour that already queued one. A pass whose process was killed without stopping stays running until River rescues it at its timeout.
 [Scan registration](../internal/app/river_register.go) ·
 [Pass execution](../internal/river/jobs_billing_pass.go)
 
 | Scan | What it looks for |
 | --- | --- |
 | `openrails.usage_posting` | The daily posting: once the accounting-zone day of a customer's oldest pending usage or running charge ends, posts all its usage, each pricing period priced from its settled total in PostgreSQL (`usage_totals`) less what posted before, never from the event store, and its running charges through that zone's last midnight, on one usage receipt; a period whose volume price fell is credited in the same posting. The read is indexed on when each customer is due (`money_accounts.usage_post_due_at`). [Source](../internal/river/jobs_usage_posting.go) |
-| `openrails.dunning` | Due subscription renewals and collection retries; then provider-billed subscriptions whose paid period ended before their rail's deadline (24 hours for an NMI schedule, 48 for Stripe and CCBill), each moved to `unverified` with access kept, which its PSP's `openrails.psp_reads` job reads at once. [Source](../internal/river/jobs_dunning.go) |
+| `openrails.dunning` | Queues each merchant's due subscription renewals and collection retries as its `openrails.merchant_due`; then provider-billed subscriptions whose paid period ended before their rail's deadline (24 hours for an NMI schedule, 48 for Stripe and CCBill), each moved to `unverified` with access kept, which its PSP's `openrails.psp_reads` job reads at once. [Source](../internal/river/jobs_dunning.go) |
 | `openrails.psp_read_retry` | Wakes the `openrails.psp_reads` job of each PSP holding a verification due now, so one whose notification was missed is read within the hour even while its job sleeps. [Source](../internal/reconcile/verify.go) |
 | `openrails.credit_expiry` | Settles the remaining units of expired credit lots. [Source](../internal/river/jobs_credit_expiry.go) |
 | `openrails.earned_tier_refresh` | Merchants with an earned tier due (an age threshold, or a payment a replica could not evaluate) or computed under replaced trust rules, refreshed as `openrails.tier_refresh` does. [Source](../internal/modules/merchantconfig/earned_tiers.go) |
@@ -89,9 +87,7 @@ openrails --config /path/to/config.yaml workers
 openrails --config /path/to/config.yaml workers --json
 ```
 
-For individual rows, query `river_job` in River's schema: the billing schema plus `_river` (`Config.Database.RiverSchema` in Go sets another), so the default table is `billing_river.river_job`.
-Replace `billing_river` with your configured schema if it differs. The query
-shows recent retained rows across all components in the selected schema.
+For individual rows, query `river_job` in OpenRails' River schema: the billing schema plus `_river`, so the default table is `billing_river.river_job`.
 [Schema configuration](../billing/config.go) · [River table usage](../internal/river/health.go)
 
 ```sql

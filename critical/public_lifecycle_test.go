@@ -105,7 +105,7 @@ func TestPublicLifecycle(t *testing.T) {
 		fleet := hostFleet(t, w)
 		require.NoError(t, fleet.Start(context.Background()))
 		ctx, cancel := context.WithCancel(context.Background())
-		require.NoError(t, w.engine.Start(ctx, openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(ctx))
 		cancel()
 		require.NoError(t, w.engine.Ready(t.Context()), "ending Start's context does not shut down the engine")
 		require.NoError(t, w.engine.Close(t.Context()))

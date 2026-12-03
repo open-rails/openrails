@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/abusestate"
@@ -541,7 +540,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		w := a.world
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		_, price := publicSale(t, a, "funnel-retained", 9_990_000, nil)
 		invoice := openCheckout(t, a, price.ID, &billing.Attribution{Campaign: ptr("retained")}, map[string]string{"CF-IPCountry": "JP", "CF-Connecting-IP": "203.0.113.81", "X-Forwarded-For": viaCloudflare("203.0.113.81"), "Accept-Language": "ja"})

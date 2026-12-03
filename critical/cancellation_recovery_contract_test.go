@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
@@ -46,7 +45,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		a.clock.Advance(8 * 24 * time.Hour)
 		second := startWorkerProcess(t, a.world, nil)
 		for _, old := range jobs.Jobs {
-			job, err := queue.Insert(t.Context(), replayedOperation{Payload: old.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			job, err := queue.Insert(t.Context(), replayedOperation{Payload: old.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 			require.Eventually(t, func() bool {
 				row, err := queue.JobGet(t.Context(), job.Job.ID)
@@ -82,11 +81,11 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		enableLifecycleMaintenance(t, a)
 		a.clock.Advance(20 * time.Minute)
 		third := startWorkerProcess(t, a.world, nil)
-		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		for _, original := range jobs.Jobs {
 			for range 2 {
-				_, err := queue.Insert(t.Context(), replayedOperation{Payload: original.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+				_, err := queue.Insert(t.Context(), replayedOperation{Payload: original.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 				require.NoError(t, err)
 			}
 		}
@@ -368,7 +367,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
 		job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "stripe", SubscriptionReference: remote},
-			&river.InsertOpts{Queue: openrails.QueueBilling})
+			&river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		deadline := time.After(20 * time.Second)
 	converged:

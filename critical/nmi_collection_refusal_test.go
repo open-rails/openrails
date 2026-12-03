@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -214,7 +213,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				a.clock.Advance(time.Second)
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				runRegistered(t, fleet, "openrails.merchant_health", 1)
 				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.payments.system_errors"})
@@ -341,7 +340,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			a.clock.Advance(time.Second)
 			fleet := hostFleet(t, a.world)
 			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+			require.NoError(t, a.engine.Start(t.Context()))
 			require.NoError(t, fleet.Start(t.Context()))
 			runRegistered(t, fleet, "openrails.merchant_health", 1)
 			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.payments.system_errors"})
@@ -490,7 +489,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		advanceTo(a.world, due.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -719,7 +718,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				}
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				require.Eventually(t, func() bool {

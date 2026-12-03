@@ -110,6 +110,12 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 	mid := merchantID.UUID()
 
+	// A row a pull or webhook lands while this reads is not one the provider
+	// dropped: only rows older than the read are pruned.
+	readFrom, err := database.Gen(ctx).PruneReadFrom(ctx)
+	if err != nil {
+		return res, fmt.Errorf("read the database clock: %w", err)
+	}
 	snap, err := fetcher.Fetch(ctx, FetchParams{Since: params.Since, Until: params.Until, PspID: binding.ID.String()})
 	if err != nil {
 		return res, fmt.Errorf("fetch snapshot: %w", err)
@@ -157,7 +163,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 				return res, &ErrPruneEmptyRemoteSet{Domain: "subscriptions", LocalRows: len(candidates), AccountID: binding.AccountID, Provider: provider}
 			}
 		} else if excessSubs, err = q.ListExcessSubscriptionsForPSP(ctx, gen.ListExcessSubscriptionsForPSPParams{
-			MerchantID: mid, PspID: binding.ID, PresentIds: presentSubs,
+			MerchantID: mid, PspID: binding.ID, PresentIds: presentSubs, ReadFrom: readFrom,
 		}); err != nil {
 			return res, fmt.Errorf("list excess subscriptions: %w", err)
 		}
@@ -182,7 +188,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 				return res, &ErrPruneEmptyRemoteSet{Domain: "payments", LocalRows: len(candidates), AccountID: binding.AccountID, Provider: provider}
 			}
 		} else if excessPays, err = q.ListExcessPaymentsForPSP(ctx, gen.ListExcessPaymentsForPSPParams{
-			MerchantID: mid, PspID: binding.ID, PresentTxns: presentTxns, Since: since, Until: until,
+			MerchantID: mid, PspID: binding.ID, PresentTxns: presentTxns, ReadFrom: readFrom, Since: since, Until: until,
 			CoversChargebacks: fetcher.Capabilities().Chargebacks,
 		}); err != nil {
 			return res, fmt.Errorf("list excess payments: %w", err)

@@ -236,19 +236,31 @@ SELECT true, s.system_identifier::text, d.oid, c.relnamespace, 'migration', now(
 FROM pg_control_system() s, pg_database d, pg_class c
 WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass;
 
--- Exclusive work holds a lease row its holder renews while it runs, not a
--- session's advisory lock: no connection is held for it, and a holder that
--- dies stops renewing, so its lease lapses.
-CREATE TABLE billing.run_leases (
-    key text NOT NULL CHECK (key <> ''),
-    holder text NOT NULL CHECK (holder <> ''),
-    expires_at timestamptz NOT NULL,
-    claimed_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (key)
+-- One logical replica set per billing database: every process running
+-- OpenRails on it registers here and heartbeats, so the set can check that
+-- its members share Redis, the event store, their version and each merchant's
+-- configuration. Members coordinate through this database alone.
+CREATE TABLE billing.replicas (
+    id uuid NOT NULL,
+    version text NOT NULL CHECK (version <> ''),
+    redis text CHECK (redis <> ''),
+    redis_since timestamptz,
+    event_store text NOT NULL CHECK (event_store <> ''),
+    merchant_configs jsonb NOT NULL CHECK (jsonb_typeof(merchant_configs) = 'object'),
+    merchant_config_default text NOT NULL CHECK (merchant_config_default <> ''),
+    started_at timestamptz NOT NULL DEFAULT now(),
+    seen_at timestamptz NOT NULL,
+    PRIMARY KEY (id),
+    CHECK ((redis IS NULL) = (redis_since IS NULL))
 );
-COMMENT ON TABLE billing.run_leases IS 'Exclusive running work across the deployment: which fleet runs each periodic kind, which run of a pass is running, and each merchant''s running pull.';
-COMMENT ON COLUMN billing.run_leases.key IS 'The job kind or schedule name; a running pass''s adds .run; a merchant''s pull is pull:<merchant_id>.';
-COMMENT ON COLUMN billing.run_leases.holder IS 'The holding fleet''s River schema, or a running pass''s or pull''s token.';
+COMMENT ON TABLE billing.replicas IS 'The processes running OpenRails on this database, each reporting what it shares with the others; a process deletes its row when it stops, and a row unseen for 10 minutes is deleted.';
+COMMENT ON COLUMN billing.replicas.version IS 'The OpenRails module version the process runs.';
+COMMENT ON COLUMN billing.replicas.redis IS 'The id the process''s Redis holds (openrails:replica_set:redis), or none without Redis; null until it is first read.';
+COMMENT ON COLUMN billing.replicas.redis_since IS 'Since when the process has reported redis.';
+COMMENT ON COLUMN billing.replicas.event_store IS 'The ClickHouse event store''s id, or none without one.';
+COMMENT ON COLUMN billing.replicas.merchant_configs IS 'Each merchant the process declares, by slug: a SHA-256 of its declared document (secrets included), or vault:<mount>/<scope prefix> when Vault serves it.';
+COMMENT ON COLUMN billing.replicas.merchant_config_default IS 'Where the configuration of a merchant the process does not declare comes from: vault:<mount>/<scope prefix>, or undeclared.';
+COMMENT ON COLUMN billing.replicas.seen_at IS 'The process''s last heartbeat.';
 
 -- ---------------------------------------------------------------------------
 -- PSPs and custodians

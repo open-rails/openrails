@@ -107,12 +107,20 @@ type Controls struct {
 	ChangedAt time.Time
 	// BookArmed: this database is the billing book's live copy.
 	BookArmed bool
+	// ReplicasDisagree names what the processes running OpenRails on this
+	// database disagree on that the merchant's provider writes depend on;
+	// empty when they agree.
+	ReplicasDisagree string
 }
 
-// Posture is the controls' effective writes: readonly in a copy of the book.
+// Posture is the controls' effective writes: readonly in a copy of the book,
+// and while the replicas disagree on what the merchant's writes depend on.
 func (c Controls) Posture() Posture {
 	if !c.BookArmed {
 		return Posture{ReadOnly, "this database is a copy of the billing book: run `openrails book arm` once it is the only live copy"}
+	}
+	if c.ReplicasDisagree != "" {
+		return Posture{ReadOnly, "the processes running OpenRails on this database disagree on its " + c.ReplicasDisagree + ": give every one the same, and writes resume"}
 	}
 	if c.Writes == Full {
 		return Posture{Mode: Full}
@@ -134,7 +142,7 @@ func Load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (Controls, 
 	if !ok {
 		return Controls{}, fmt.Errorf("unknown stored writes %q", row.Writes)
 	}
-	c := Controls{Writes: writes, RebillsHeld: row.RebillsHeld, DestructiveArmed: row.DestructiveArmed, FirstPullCompletedAt: row.FirstPullCompletedAt, BookArmed: row.BookArmed}
+	c := Controls{Writes: writes, RebillsHeld: row.RebillsHeld, DestructiveArmed: row.DestructiveArmed, FirstPullCompletedAt: row.FirstPullCompletedAt, BookArmed: row.BookArmed, ReplicasDisagree: row.ReplicasDisagree}
 	if row.ChangedBy != nil && row.Reason != nil && row.ChangedAt != nil {
 		c.ChangedBy, c.Reason, c.ChangedAt = *row.ChangedBy, *row.Reason, row.ChangedAt.UTC()
 	}

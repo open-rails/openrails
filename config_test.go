@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/mirror"
-	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
 const (
@@ -35,7 +34,6 @@ func TestConfigValuesAreTheEngines(t *testing.T) {
 	for public, engine := range map[string]string{
 		string(billing.EnvironmentLive): config.EnvironmentLive, string(billing.EnvironmentTest): config.EnvironmentTest, string(billing.EnvironmentSandbox): config.EnvironmentSandbox,
 		string(billing.EnvironmentMainnet): config.EnvironmentMainnet, string(billing.EnvironmentDevnet): config.EnvironmentDevnet, string(billing.EnvironmentTestnet): config.EnvironmentTestnet,
-		QueueBilling: riverjobs.QueueBilling, QueuePSPImport: riverjobs.QueuePSPImport,
 	} {
 		if public != engine {
 			t.Errorf("%q is %q in the engine", public, engine)

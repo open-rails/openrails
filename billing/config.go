@@ -1,7 +1,6 @@
 package billing
 
 import (
-	"cmp"
 	"reflect"
 	"strings"
 )
@@ -69,16 +68,14 @@ type Config struct {
 	ReadCache ReadCache `yaml:"-"`
 }
 
-// DatabaseConfig names the Postgres schemas OpenRails keeps its tables in.
-// The role of the pool New runs with owns every object in them.
+// DatabaseConfig names the Postgres schema OpenRails keeps its tables in.
+// The role of the pool New runs with owns every object in it and in River's
+// schema beside it, Schema plus "_river", where OpenRails' own queue runs:
+// one queue per billing database, shared by every process running OpenRails
+// on it.
 type DatabaseConfig struct {
 	// Schema holds OpenRails' tables: a plain identifier.
 	Schema string `yaml:"schema"`
-	// RiverSchema holds the River tables OpenRails' jobs run in; empty is
-	// Schema plus "_river", apart from AuthKit's and the host's River. Start
-	// runs OpenRails' own River client there, and a host fleet passed to
-	// Start with WithRiverClient must use the same schema. Set in code.
-	RiverSchema string `yaml:"-"`
 }
 
 // ClickHouseConfig names the ClickHouse database the event store keeps its
@@ -209,12 +206,10 @@ func DefaultConfig() Config {
 }
 
 // WithDefaults is c with every zero setting, field by field, at
-// DefaultConfig's value, and an empty Database.RiverSchema at the schema plus
-// "_river".
+// DefaultConfig's value.
 func (c Config) WithDefaults() Config {
 	c.Database.Schema = strings.ToLower(strings.TrimSpace(c.Database.Schema))
 	fill(reflect.ValueOf(&c).Elem(), reflect.ValueOf(DefaultConfig()))
-	c.Database.RiverSchema = cmp.Or(strings.ToLower(strings.TrimSpace(c.Database.RiverSchema)), riverSchema(c.Database.Schema))
 	return c
 }
 
@@ -230,6 +225,3 @@ func fill(dst, src reflect.Value) {
 		dst.Set(src)
 	}
 }
-
-// riverSchema is the River schema of an engine in schema when none is named.
-func riverSchema(schema string) string { return schema + "_river" }

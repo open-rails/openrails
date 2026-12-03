@@ -138,16 +138,9 @@ func ClickHouseDatabase(c *billing.Config) string {
 // for this value, so hosts must keep it in lockstep.
 const MigratekitApp = "openrails"
 
-// RiverSchemaName is the schema of the River client Engine.Start runs:
-// Database.RiverSchema, or the schema plus "_river".
-func RiverSchemaName(c *billing.Config) string {
-	if c != nil {
-		if s := strings.ToLower(strings.TrimSpace(c.Database.RiverSchema)); s != "" {
-			return s
-		}
-	}
-	return billing.Config{Database: billing.DatabaseConfig{Schema: SchemaName(c)}}.WithDefaults().Database.RiverSchema
-}
+// RiverSchemaName is the schema OpenRails' River queue runs in: the billing
+// schema plus "_river".
+func RiverSchemaName(c *billing.Config) string { return SchemaName(c) + "_river" }
 
 // schemaIdentRe restricts the OpenRails schema to a safe SQL identifier: it must
 // start with a letter or underscore and contain only letters, digits, and
@@ -698,11 +691,8 @@ func ValidateDatabase(d billing.DatabaseConfig) error {
 	if err := validateSchema(d.Schema); err != nil {
 		return err
 	}
-	if strings.TrimSpace(d.RiverSchema) == "" {
-		river := RiverSchemaName(&billing.Config{Database: d})
-		if len(river) > MaxRiverSchema {
-			return fmt.Errorf("database.schema %q is too long: its River schema %q is %d characters, and River's is at most %d (Postgres names are 63 bytes, less River's .river_leadership); use at most %d", d.Schema, river, len(river), MaxRiverSchema, MaxRiverSchema-len("_river"))
-		}
+	if river := RiverSchemaName(&billing.Config{Database: d}); len(river) > MaxRiverSchema {
+		return fmt.Errorf("database.schema %q is too long: its River schema %q is %d characters, and River's is at most %d (Postgres names are 63 bytes, less River's .river_leadership); use at most %d", d.Schema, river, len(river), MaxRiverSchema, MaxRiverSchema-len("_river"))
 	}
 	return nil
 }

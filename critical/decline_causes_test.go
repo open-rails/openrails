@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -120,7 +119,7 @@ func TestDeclineCauses(t *testing.T) {
 				}
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				runRegistered(t, fleet, "openrails.merchant_health", 1)
 				found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.payments.system_errors"})
@@ -203,7 +202,7 @@ func TestDeclineCauses(t *testing.T) {
 			a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 			fleet := hostFleet(t, a.world)
 			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+			require.NoError(t, a.engine.Start(t.Context()))
 			require.NoError(t, fleet.Start(t.Context()))
 			convergeNMISubscription(t, a, fleet, sub)
 			rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -448,7 +447,7 @@ func TestDeclineCauses(t *testing.T) {
 				a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				convergeNMISubscription(t, a, fleet, sub)
 				dunned := subscriptionState(t, a, sub.ID, "past_due")
@@ -490,7 +489,7 @@ func TestDeclineCauses(t *testing.T) {
 		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		convergeNMISubscription(t, a, fleet, sub)
 		rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -522,7 +521,7 @@ func TestDeclineCauses(t *testing.T) {
 			a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 			fleet := hostFleet(t, a.world)
 			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+			require.NoError(t, a.engine.Start(t.Context()))
 			require.NoError(t, fleet.Start(t.Context()))
 			convergeNMISubscription(t, a, fleet, sub)
 			return a, p, sub, fleet, awaitAttempt(t, a, sub.ID, "rebill")
@@ -854,7 +853,7 @@ func convergeNMISubscription(t *testing.T, a *authorityWorld, fleet *river.Clien
 	t.Helper()
 	events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 	defer unsubscribe()
-	job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "nmi", SubscriptionReference: *sub.RailSubscriptionID}, &river.InsertOpts{Queue: openrails.QueueBilling})
+	job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "nmi", SubscriptionReference: *sub.RailSubscriptionID}, &river.InsertOpts{Queue: queueBilling})
 	require.NoError(t, err)
 	deadline := time.After(20 * time.Second)
 	for {
@@ -893,7 +892,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
 	fleet := hostFleet(t, a.world)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var rebill []billing.PaymentAttempt

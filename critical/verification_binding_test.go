@@ -321,7 +321,7 @@ func TestVerificationBinding(t *testing.T) {
 		customer, key := chargebackLiveAccess(t, a, sub)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		// The import's queued reads, and any pull they queued, finish first:
 		// the request the hold catches is this pull's.

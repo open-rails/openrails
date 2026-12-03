@@ -88,8 +88,8 @@ Without the default manifest the server boots control-plane only.
 `Server.Run` binds job producers (`InitRiver`) before listening on `:3053`, starts the
 workers, and on stop fails `/health/ready` (`Drain`) and keeps serving for
 `drainDelay` (5s), then finishes within `shutdownTimeout` (20s). `Serve` runs no workers. A host
-with its own router mounts `Routes` (checked by `embedhttp.ValidateRouteTable`) and
-adds `RiverJobs` to its fleet.
+with its own router mounts `Routes` (checked by `embedhttp.ValidateRouteTable`); the
+engine's jobs run on its own River and AuthKit's on AuthKit's.
 
 ### Console
 
@@ -111,7 +111,7 @@ adds `RiverJobs` to its fleet.
 
 ## Interfaces
 
-- Go: `server.New`, `Run`, `Serve`, `Start`, `Handler`, `Routes`, `RiverJobs`, `MetricsHandler`, `Engine`, `AuthKit`, and the control-plane methods ([server package](../../server/doc.go)), including `ListOpenDestructiveHolds`; `console.FS`.
+- Go: `server.New`, `Run`, `Serve`, `Start`, `Handler`, `Routes`, `MetricsHandler`, `Engine`, `AuthKit`, and the control-plane methods ([server package](../../server/doc.go)), including `ListOpenDestructiveHolds`; `console.FS`.
 - HTTP: the engine's catalog ([routes](../api/routes.md)), AuthKit's routes under its
   issuer path, `/admin`, `/health/live`, `/health/ready`; `/metrics` on the metrics port.
 - Configuration: `config.yaml` keys ([configuration](../standalone.md#configuration-reference)), the
@@ -175,7 +175,7 @@ while a merchant is unprovisioned `retry.Forever` re-runs it with backoff. Pendi
 group deletions and fleet analytics run when the operator calls them.
 
 Checks:
-- `server/` registers no periodic job; `RiverJobs` is the engine's contribution.
+- `server/` registers no periodic job; the engine and AuthKit each run their own River.
 - `ReconcileBootMerchantManifest` starts a background retry only while a merchant is unprovisioned, and it stops once all are.
 - `CompletePendingGroupDeletions` takes a bounded limit.
 

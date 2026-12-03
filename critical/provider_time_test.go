@@ -503,7 +503,7 @@ func TestProviderTime(t *testing.T) {
 		members, rebills := ccbillRebills(t, w, dataLink, times)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 

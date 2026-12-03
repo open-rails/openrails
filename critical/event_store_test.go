@@ -292,14 +292,14 @@ func openrailsNewErr(ctx context.Context, cfg openrails.Config, deps openrails.D
 func concurrentStoreMigrations(t *testing.T) {
 	w := newWorld(t)
 	ctx := t.Context()
-	fresh := "critical_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	fresh := "critical_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	cfg := w.cfg
-	cfg.Database.Schema, cfg.Database.RiverSchema, cfg.ClickHouse.Database = fresh, fresh, fresh
+	cfg.Database.Schema, cfg.ClickHouse.Database = fresh, fresh
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = w.deps.ClickHouse.Exec(cleanup, "DROP DATABASE IF EXISTS `"+fresh+"` SYNC")
-		_, _ = w.pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+pgx.Identifier{fresh}.Sanitize()+" CASCADE")
+		_, _ = w.pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+pgx.Identifier{fresh}.Sanitize()+", "+pgx.Identifier{fresh + "_river"}.Sanitize()+" CASCADE")
 	})
 	var engines [2]*openrails.Engine
 	var errs [2]error

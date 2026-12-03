@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/replicaset"
 
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/captcha"
@@ -95,8 +95,8 @@ type Runtime struct {
 	// EventStore is the ClickHouse event store (Deps.ClickHouse); nil turns
 	// usage, limits and admissions off (RequireEventStore).
 	EventStore *eventstore.Store
-	// leaseDB is the small pool lease renewals use: idempotency claims, the
-	// billing pass and merchant pulls.
+	// leaseDB is the small pool claim renewals use: idempotency and webhook
+	// claims.
 	leaseDB     *db.DB
 	RedisClient redis.UniversalClient
 	Config      *billing.Config
@@ -121,8 +121,8 @@ type Runtime struct {
 	// Deps.UserInfo) with the kept copy behind it, else the kept copy that
 	// imports and verified token claims fill.
 	Contacts identity.Directory
-	// RiverProducer inserts jobs: the bound fleet, OpenRails' own or the
-	// host's, else the insert-only client New binds in the same schema.
+	// RiverProducer inserts jobs: OpenRails' own client once bound, else the
+	// insert-only client New binds in the same schema.
 	RiverProducer  *river.Client[pgx.Tx]
 	insertProducer *river.Client[pgx.Tx]
 	RiverClient    *river.Client[pgx.Tx]
@@ -270,17 +270,15 @@ type Runtime struct {
 	// unshareNMIPacing detaches AbuseState from NMI's pacing at Close.
 	unshareNMIPacing func()
 
-	riverCompositionMu     sync.Mutex
-	riverCompositionSealed bool
-	riverClosed            atomic.Bool
-	riverContributions     []riverhelpers.Contribution
+	riverCompositionMu sync.Mutex
+	riverClosed        atomic.Bool
+	// replica is this process in the database's replica set (JoinReplicaSet).
+	replica *replicaset.Member
 	// riverWorkers are the workers the composition registered.
 	riverWorkers           []any
 	riverCompositionFailed bool
 	riverStarted           bool
 	workerConsumerRunning  atomic.Bool
-	externalRiverClient    bool
-	riverSchema            string // Config.Database.RiverSchema's, or the bound host client's
 	// DeferredDeletes is the SYSTEM-origin deferred NMI-delete scheduler: it
 	// enqueues a durable nmi_delete_subscription intent, which its own River
 	// job runs. The dunning worker threads it into its per-run lifecycle so terminal
@@ -395,10 +393,10 @@ func (r *Runtime) Close(ctx context.Context) error {
 		return nil
 	}
 	r.riverClosed.Store(true)
-	r.riverCompositionSealed = true
 	r.riverCompositionMu.Unlock()
 
 	r.background.stop()
+	r.leaveReplicaSet()
 	var errs []error
 	if r.Vault != nil {
 		defer r.Vault.Close()
@@ -421,8 +419,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 		r.SolanaPayPoller.Stop()
 	}
 
-	// Only stop River client if we created it (not external)
-	if r.RiverClient != nil && r.riverStarted && !r.externalRiverClient {
+	if r.RiverClient != nil && r.riverStarted {
 		r.workerConsumerRunning.Store(false)
 		r.Log.InfoContext(ctx, "Stopping River background workers...")
 		if err := r.RiverClient.Stop(ctx); err != nil {
@@ -457,27 +454,15 @@ func (r *Runtime) Close(ctx context.Context) error {
 	return fmt.Errorf("failed to close some resources: %v", errs)
 }
 
-// AddRiverContribution attaches optional component jobs before RiverJobs seals
-// the component set. The shared River composer performs registration and binding together.
-func (r *Runtime) AddRiverContribution(jobs riverhelpers.Contribution) error {
-	if r == nil {
-		return fmt.Errorf("runtime is nil")
-	}
-	r.riverCompositionMu.Lock()
-	defer r.riverCompositionMu.Unlock()
-	if err := r.riverConfigurableLocked(); err != nil {
-		return err
-	}
-	r.riverContributions = append(r.riverContributions, jobs)
-	return nil
-}
+// InitRiver binds OpenRails' own River client, without starting it, in its
+// River schema, which runtime construction migrated; it runs no DDL. A
+// process that only serves HTTP queues through the insert-only producer New
+// bound; StartWorkers starts the client.
+func (r *Runtime) InitRiver(ctx context.Context) error { return r.InitRiverWith(ctx, nil) }
 
-// InitRiver binds OpenRails' own River client, without starting it, in the
-// runtime's River schema, which runtime construction migrated; it runs no
-// DDL. The client is composed from the same contributions a host fleet takes.
-// A process that only serves HTTP binds its producers this way; StartWorkers
-// starts it.
-func (r *Runtime) InitRiver(ctx context.Context) error {
+// InitRiverWith is InitRiver with adjust applied to the client's config
+// first; OpenRails fills only what adjust left unset. Tests tune it here.
+func (r *Runtime) InitRiverWith(ctx context.Context, adjust func(*river.Config)) error {
 	r.riverCompositionMu.Lock()
 	switch {
 	case r.riverClosed.Load():
@@ -486,15 +471,9 @@ func (r *Runtime) InitRiver(ctx context.Context) error {
 	case r.riverCompositionFailed:
 		r.riverCompositionMu.Unlock()
 		return fmt.Errorf("River composition failed; recreate the client")
-	case r.externalRiverClient:
-		r.riverCompositionMu.Unlock()
-		return errHostFleet
 	case r.RiverClient != nil:
 		r.riverCompositionMu.Unlock()
 		return nil
-	case r.riverCompositionSealed:
-		r.riverCompositionMu.Unlock()
-		return errHostFleet
 	}
 	r.riverCompositionMu.Unlock()
 	if r.DB == nil || r.DB.Pool() == nil {
@@ -502,23 +481,18 @@ func (r *Runtime) InitRiver(ctx context.Context) error {
 	}
 	// Behind a transaction pooler River works through the pool and listens
 	// on a direct session.
-	_, err := riverhelpers.NewWithSession(ctx, r.DB.Pool(), r.DB.SessionConfig(), &river.Config{
-		Schema: r.riverSchemaOrDefault(),
-		Logger: logx.River(r.Log),
-	}, r.riverJobs(false))
+	cfg := &river.Config{Logger: logx.River(r.Log)}
+	if adjust != nil {
+		adjust(cfg)
+	}
+	cfg.Schema = r.riverSchema()
+	_, err := riverhelpers.NewWithSession(ctx, r.DB.Pool(), r.DB.SessionConfig(), cfg, r.riverJobs())
 	return err
 }
 
-var errHostFleet = fmt.Errorf("RiverJobs is composed into a host fleet; pass it to Start with WithRiverClient")
-
-// RunWorkers runs StartWorkers until ctx is done: on the host fleet bound to
-// RiverJobs, else on OpenRails' own River.
+// RunWorkers runs StartWorkers until ctx is done.
 func (r *Runtime) RunWorkers(ctx context.Context) error {
-	var fleet *river.Client[pgx.Tx]
-	if r != nil && r.externalRiverClient {
-		fleet = r.RiverClient
-	}
-	stop, err := r.StartWorkers(ctx, fleet)
+	stop, err := r.StartWorkers(ctx)
 	if err != nil {
 		return err
 	}
@@ -527,30 +501,17 @@ func (r *Runtime) RunWorkers(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// StartWorkers starts OpenRails' work and returns once it runs: the River
-// fleet and the non-River loops (the Solana Pay poller). With fleet nil it binds and starts OpenRails' own River client.
-// Otherwise fleet is the host's client, composed with RiverJobs; the host
-// starts and stops it. ctx bounds the workers' lifetime; stop joins the loops
-// so the host can then stop its fleet and close pools.
-func (r *Runtime) StartWorkers(ctx context.Context, fleet *river.Client[pgx.Tx]) (stop func(), err error) {
+// StartWorkers starts OpenRails' work and returns once it runs: its own
+// River client and the non-River loops (the Solana Pay poller, payment
+// protection's wake). ctx bounds the workers' lifetime; stop joins the loops.
+func (r *Runtime) StartWorkers(ctx context.Context) (stop func(), err error) {
 	if r == nil {
 		return nil, fmt.Errorf("runtime is nil")
 	}
 	if r.riverClosed.Load() {
 		return nil, fmt.Errorf("runtime is closed")
 	}
-	if fleet != nil {
-		r.riverCompositionMu.Lock()
-		bound := r.externalRiverClient && r.RiverClient == fleet
-		failed := r.riverCompositionFailed
-		r.riverCompositionMu.Unlock()
-		switch {
-		case failed:
-			return nil, fmt.Errorf("River composition failed; recreate the client")
-		case !bound:
-			return nil, fmt.Errorf("WithRiverClient takes the fleet riverhelpers.New built with RiverJobs")
-		}
-	} else if err := r.InitRiver(ctx); err != nil {
+	if err := r.InitRiver(ctx); err != nil {
 		return nil, err
 	}
 	loopCtx, stopLoops := context.WithCancel(ctx)
@@ -571,9 +532,6 @@ func (r *Runtime) StartWorkers(ctx context.Context, fleet *river.Client[pgx.Tx])
 				<-done
 			}
 		}
-	}
-	if fleet != nil {
-		return joinLoops, nil
 	}
 	if r.RiverClient == nil {
 		joinLoops()
@@ -601,26 +559,11 @@ func cancelOnly(ctx context.Context) context.Context {
 	return run
 }
 
-// SetRiverSchema records the schema the bound River client keeps its tables
-// in, so out-of-client reads (job health, periodic leases) use the same one.
-func (r *Runtime) SetRiverSchema(schema string) {
-	if r == nil {
-		return
-	}
-	r.riverSchema = strings.TrimSpace(schema)
-}
+// riverSchema is the schema OpenRails' River queue keeps its tables in.
+func (r *Runtime) riverSchema() string { return config.RiverSchemaName(r.Config) }
 
-// riverSchemaOrDefault is the schema for every direct read of River's tables:
-// the bound client's schema, else the one OpenRails' own River uses.
-func (r *Runtime) riverSchemaOrDefault() string {
-	if r.riverSchema != "" {
-		return r.riverSchema
-	}
-	return config.RiverSchemaName(r.Config)
-}
-
-// RiverBound reports whether a River fleet is bound: OpenRails' own
-// (InitRiver) or the host's (RiverJobs).
+// RiverBound reports whether OpenRails' own River client is bound
+// (InitRiver).
 func (r *Runtime) RiverBound() bool {
 	if r == nil {
 		return false
@@ -630,8 +573,7 @@ func (r *Runtime) RiverBound() bool {
 	return r.RiverClient != nil
 }
 
-// Fleet is the bound River client, OpenRails' own or the host's; nil before
-// one binds.
+// Fleet is OpenRails' own River client; nil before InitRiver binds it.
 func (r *Runtime) Fleet() *river.Client[pgx.Tx] {
 	if r == nil {
 		return nil
@@ -641,11 +583,12 @@ func (r *Runtime) Fleet() *river.Client[pgx.Tx] {
 	return r.RiverClient
 }
 
-// BindRiverProducer binds an insert-only River client in the runtime's River
-// schema, so jobs queued before Start wait there for whichever fleet runs
-// them. Runtime construction created River's tables there.
+// BindRiverProducer binds an insert-only River client in OpenRails' River
+// schema, so jobs queued before Start, or by a process that runs no workers,
+// wait there for the replicas that do. Runtime construction created River's
+// tables there.
 func (r *Runtime) BindRiverProducer(ctx context.Context) error {
-	schema := r.riverSchemaOrDefault()
+	schema := r.riverSchema()
 	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: logx.River(r.Log)})
 	if err != nil {
 		return fmt.Errorf("River producer: %w", err)

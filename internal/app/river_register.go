@@ -128,6 +128,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add payment protection worker: %w", err)
 	}
+	// The replica set's finding, as its members' disagreement stands.
+	if err := addWorker(workers, &riverjobs.ReplicaSetWorker{DB: r.DB, Log: r.Log}); err != nil {
+		return fmt.Errorf("add replica set worker: %w", err)
+	}
 	// Findings' alerts, once per episode after the digest window.
 	if err := addWorker(workers, &riverjobs.FindingAlertsWorker{DB: r.DB, Clock: clock}); err != nil {
 		return fmt.Errorf("add finding alerts worker: %w", err)
@@ -285,7 +289,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	for i := range scans {
 		scans[i].Timeout = riverjobs.ScanBudget(scans[i].Kind)
 	}
-	if err := addWorker(workers, &riverjobs.BillingPassWorker{DB: r.DB, Leases: r.leaseDB, Scans: scans, Clock: clock, Log: r.Log}); err != nil {
+	if err := addWorker(workers, &riverjobs.BillingPassWorker{DB: r.DB, Scans: scans, Clock: clock, Log: r.Log}); err != nil {
 		return fmt.Errorf("add billing pass worker: %w", err)
 	}
 	r.riverCompositionMu.Lock()
@@ -422,7 +426,7 @@ func (r *Runtime) Posture() controls.View {
 
 // DunningWorker is the billing pass's due scan, as the fleet runs it.
 func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
-	w := &riverjobs.DunningWorker{DB: r.DB, Leases: r.leaseDB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
 		DeferDelete: r.DeferredDeletes, Log: r.Log}
 	if r.Verifier != nil {
 		w.Readers = &r.Verifier.Builder
@@ -495,7 +499,6 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 	refresh := &riverjobs.ProviderRefreshWorker{
 		StripeClients:  r.StripeClients,
 		DB:             r.DB,
-		Leases:         r.leaseDB,
 		Config:         r.Config,
 		Clock:          clock,
 		Merchants:      r.Merchants, // per-merchant store-armed pulls

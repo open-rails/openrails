@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/payment"
@@ -307,7 +306,7 @@ func TestSingleOwnership(t *testing.T) {
 		nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, nmi.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		bookProduct, book := soleProduct(t, nmi, "nmi-book", 5_000_000, nil, nil)
 		filmProduct, film := soleProduct(t, nmi, "nmi-film", 3_000_000, nil, nil)

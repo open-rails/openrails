@@ -24,7 +24,7 @@
 // window ended counts toward none); consumptions a day after window_ends_at;
 // leases with their usage holds 61 days
 // after the last sync; usage_totals a day after their period's late usage window closes;
-// webhook_health_daily 13 months; run_leases 30 days after they expire.
+// webhook_health_daily 13 months.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events 90 days after occurred_at (the owner's choice), limit_usage a

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/stretchr/testify/require"
 )
@@ -92,7 +91,7 @@ func startCallbackEvidence(t *testing.T, account string, active bool, paidThroug
 	c := prepareCallbackEvidence(t, account, active, paidThrough)
 	fleet := hostFleet(t, c.world)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, c.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, c.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	c.refresh = func() { refreshMerchant(t, fleet, c.alpha.MerchantID().UUID()) }
 	return c

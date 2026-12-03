@@ -42,9 +42,6 @@ const (
 	// MetricCounters keeps a daily webhook-health count 13 months: a month is
 	// compared with a year before.
 	MetricCounters = 397 * Day
-	// OrphanState keeps the deployment-global lease of a periodic kind no
-	// fleet has scheduled for 30 days.
-	OrphanState = 30 * Day
 	// LimitWindows keeps a first-use window's start a day past its end:
 	// nothing reads a window once it is over (late usage counts toward no
 	// window that ended), and the day covers clock skew between OpenRails and

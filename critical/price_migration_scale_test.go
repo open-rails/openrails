@@ -332,7 +332,7 @@ func TestPriceMigrationScale(t *testing.T) {
 			require.Empty(t, notices(t, a, sub), "the request tells no one")
 		}
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		noticesTold(t, fleet)
 		for _, sub := range []*billing.Subscription{alice, bob} {

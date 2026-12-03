@@ -203,7 +203,7 @@ func TestDunning(t *testing.T) {
 		fleet := hostFleet(t, a.world)
 		finished, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		global := func(job *rivertype.JobRow) bool {
 			var args struct {
@@ -267,7 +267,7 @@ func TestDunning(t *testing.T) {
 		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
@@ -286,7 +286,7 @@ func TestDunning(t *testing.T) {
 		}
 		// The decline's notice is read; the dunning writer fails once it is.
 		restore := storageFault(t, a.world, a.schema, "eventlog_events", "NEW.source = 'notification' AND NEW.event_type IN ('payment_method_failed', 'payment_method_update_required')")
-		job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "nmi", SubscriptionReference: *sub.RailSubscriptionID}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "nmi", SubscriptionReference: *sub.RailSubscriptionID}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		require.Equal(t, river.EventKindJobFailed, finished(job.Job.ID))
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
@@ -307,7 +307,7 @@ func TestDunning(t *testing.T) {
 		a.clock.Advance(due.Sub(a.clock.Now()))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		var progress func(context.Context) error
 		for _, probe := range a.engine.Probes() {
@@ -353,7 +353,7 @@ func TestDunning(t *testing.T) {
 		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// The verifier reads the overdue renewal NMI skipped and collects it.

@@ -317,8 +317,9 @@ func QueueDue(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
 	return fmt.Errorf("queue the merchant's due work: runs already going for merchant %s", merchantID)
 }
 
-// DueKind runs one merchant's due work now: queued by a change of its
-// controls, so what waited on the switch does not wait for the hour.
+// DueKind runs one merchant's due work: queued by the hourly pass for each
+// merchant with due work, and by a change of its controls, so what waited on
+// the switch does not wait for the hour.
 const DueKind = "openrails.merchant_due"
 
 // DueArgs names the merchant. After is the run already going when it was

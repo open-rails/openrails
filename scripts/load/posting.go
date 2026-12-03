@@ -11,11 +11,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/engine"
 )
 
 // PostingResult is the daily posting at a month's end and the postings
@@ -164,25 +164,23 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	r.TopUpHeavyMS = float64(time.Since(start).Microseconds()) / 1000
 	logf("[posting] heavy top-up posted in %.0f ms", r.TopUpHeavyMS)
 
-	fleet, err := riverhelpers.New(ctx, e.pool, &river.Config{Schema: schema, Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}}}, eng.RiverJobs())
-	if err != nil {
+	// The engine's own River, with only the run's own passes: a periodic
+	// one would be queued beside them.
+	runtime := engine.Graph(eng).Runtime
+	if err := runtime.InitRiver(ctx); err != nil {
 		r.fail("river: %v", err)
 		return r
 	}
-	// Only the run's own passes: a periodic one would make them exit.
+	fleet := runtime.Fleet()
 	fleet.PeriodicJobs().Clear()
-	if err := eng.Start(ctx, openrails.WithRiverClient(fleet)); err != nil {
+	if err := eng.Start(ctx); err != nil {
 		r.fail("start: %v", err)
-		return r
-	}
-	if err := fleet.Start(ctx); err != nil {
-		r.fail("river start: %v", err)
 		return r
 	}
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = fleet.StopAndCancel(sctx)
+		_ = eng.Close(sctx)
 	}()
 
 	// The lot lapses; usage after it is the lasting lot's.
@@ -306,7 +304,7 @@ func runPass(ctx context.Context, fleet *river.Client[pgx.Tx]) *PassResult {
 	out := &PassResult{EnqueuedAt: time.Now().UTC()}
 	events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 	defer unsubscribe()
-	job, err := fleet.Insert(ctx, registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling, MaxAttempts: 1})
+	job, err := fleet.Insert(ctx, registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: "billing", MaxAttempts: 1})
 	if err != nil {
 		out.Error = err.Error()
 		return out

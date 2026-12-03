@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
@@ -71,7 +70,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				convergeNMISubscription(t, a, fleet, sub)
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
@@ -124,7 +123,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				a, p, sub := nmiMembership(t)
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
 				summary := runAccountUpdater(t, a, p, tc.result, tc.named(vault, *sub.RailSubscriptionID))
@@ -160,7 +159,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				a, p, sub := nmiMembership(t)
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
 				// The updater pauses the schedule: its renewal never charges.

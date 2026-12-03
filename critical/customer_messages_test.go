@@ -20,7 +20,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	eventloghelpers "github.com/open-rails/helpers/eventlog"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/open-rails/helpers/smtp"
 	"github.com/open-rails/helpers/smtp/smtptest"
 	"github.com/open-rails/openrails"
@@ -1692,16 +1691,9 @@ func settledMessages(t *testing.T, w *world, customer billing.CustomerID, n int)
 func heldFleet(t *testing.T, w *world) (*river.Client[pgx.Tx], *heldMessages) {
 	t.Helper()
 	held := &heldMessages{}
-	fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}},
-		Middleware: []rivertype.Middleware{held}}, w.engine.RiverJobs())
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = fleet.StopAndCancel(ctx)
-	})
+	fleet := engineRiver(t, w.engine, billingWorkers(2), func(c *river.Config) { c.Middleware = []rivertype.Middleware{held} })
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, fleet.Start(t.Context()))
+	require.NoError(t, w.engine.Start(t.Context()))
 	return fleet, held
 }
 
@@ -1895,16 +1887,11 @@ func (*offlineMailbox) Send(context.Context, openrails.Email) error {
 // periodic pass, so a message reaches its last attempt within a scenario.
 func promptFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
-	fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}},
-		RetryPolicy: retryAtOnce{}, FetchCooldown: 5 * time.Millisecond, FetchPollInterval: 20 * time.Millisecond}, w.engine.RiverJobs())
-	require.NoError(t, err)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, fleet.Start(t.Context()))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = fleet.StopAndCancel(ctx)
+	fleet := engineRiver(t, w.engine, billingWorkers(2), func(c *river.Config) {
+		c.RetryPolicy, c.FetchCooldown, c.FetchPollInterval = retryAtOnce{}, 5*time.Millisecond, 20*time.Millisecond
 	})
+	fleet.PeriodicJobs().Clear()
+	require.NoError(t, w.engine.Start(t.Context()))
 	return fleet
 }
 

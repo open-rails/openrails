@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
@@ -26,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // poolerServers is the pool size PgBouncer keeps for the critical database
@@ -259,18 +257,11 @@ func TestTransactionPooler(t *testing.T) {
 		river.AddWorker(workers, chores)
 		// Producers poll every 30 seconds: a job that runs within seconds was
 		// woken by the listener.
-		fleet, err := riverhelpers.NewWithSession(t.Context(), w.deps.Postgres, w.deps.PostgresSession, &river.Config{
-			Schema: w.schema + "_river", Workers: workers, FetchPollInterval: 30 * time.Second,
-			Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}, "host": {MaxWorkers: 1}},
-		}, w.engine.RiverJobs())
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			require.NoError(t, fleet.StopAndCancel(ctx))
+		fleet := engineRiver(t, w.engine, func(c *river.Config) {
+			c.Workers, c.FetchPollInterval = workers, 30*time.Second
+			c.Queues = map[string]river.QueueConfig{queueBilling: {MaxWorkers: 2}, "host": {MaxWorkers: 1}}
 		})
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
+		require.NoError(t, w.engine.Start(t.Context()))
 
 		// River and every OpenRails worker listen on direct sessions.
 		listening := func() (pids []int32) {
@@ -375,15 +366,6 @@ func TestTransactionPooler(t *testing.T) {
 			}
 		}
 		exclusive("usage policy", func(ctx context.Context) (func(), error) { return database.LockUsagePolicy(ctx, mid) })
-
-		// A merchant pull's lease is a row through the pooler: one holder.
-		lease, err := reconcile.LockMerchantPull(t.Context(), database, mid.UUID())
-		require.NoError(t, err)
-		require.NotNil(t, lease)
-		other, err := reconcile.LockMerchantPull(t.Context(), database, mid.UUID())
-		require.NoError(t, err)
-		require.Nil(t, other, "one pull of a merchant at a time")
-		lease.Release()
 
 		// Four revocations at once at a merchant allowed two an hour: their
 		// admissions take turns through the pooler, so at most two revoke and

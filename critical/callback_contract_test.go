@@ -17,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -91,7 +90,7 @@ func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *rive
 			require.NoError(t, err)
 		}
 	}
-	require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return settledSale(t, a, p, id)
 }
@@ -140,7 +139,7 @@ func callbackSettlesSale(t *testing.T, a *authorityWorld, p *providerLedger, que
 	require.NoError(t, err)
 	require.Len(t, after.Jobs, len(before.Jobs)+1, "the signed notice must durably wake the original accepted operation")
 	require.Equal(t, at, a.clock.Now())
-	require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(queue)))
+	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, queue.Start(t.Context()))
 	return settledSale(t, a, p, session.ID)
 }
@@ -208,7 +207,7 @@ func TestCallbackContracts(t *testing.T) {
 		first := jobs.Jobs[0]
 		_, err = queue.JobRetry(t.Context(), first.ID)
 		require.NoError(t, err)
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(queue)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, queue.Start(t.Context()))
 		select {
 		case <-gate.Arrived():

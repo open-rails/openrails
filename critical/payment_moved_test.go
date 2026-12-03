@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
@@ -67,7 +66,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		nmi, journal := newNMIWorld(t)
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, nmi.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		price := movedPrice(t, nmi, "moved-lost", nil)
 		customer := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
