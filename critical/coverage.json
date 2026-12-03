@@ -7311,6 +7311,31 @@
       "id": "OR-J16-S210",
       "journey": "J16",
       "name": "A lowered policy ends a usage case its declines already spend at its due retry: uncollectible, uncharged, the customer told collection stopped"
+    },
+    {
+      "id": "OR-J64-S01",
+      "journey": "J64",
+      "name": "On a test clock in another zone carrying nanoseconds, the engine reads its clock in UTC at the microsecond, and a credit grant started at it and given an expiry reads both back from PostgreSQL equal to them, in UTC"
+    },
+    {
+      "id": "OR-J64-S02",
+      "journey": "J64",
+      "name": "A member's Stripe cancel on a clock carrying nanoseconds is queued under the key a reload of the canceled row names, so a chargeback's re-key of the stored row finds the same cancel"
+    },
+    {
+      "id": "OR-J64-S03",
+      "journey": "J64",
+      "name": "A remittance recorded with the business clock an hour ahead of the database's is recorded, dated by the business clock: whether a payment is dated in the future is judged against the business clock, not PostgreSQL's"
+    },
+    {
+      "id": "OR-J64-S04",
+      "journey": "J64",
+      "name": "An embedded host's pool whose sessions are in another time zone is refused at New, naming timezone=UTC: OpenRails' SQL reads days and weeks in the session's zone"
+    },
+    {
+      "id": "OR-J64-S05",
+      "journey": "J64",
+      "name": "Beside an injected test clock, a River job scheduled a day ahead on it runs once the test clock passes it, a day before the wall clock would, without being forced"
     }
   ]
 }

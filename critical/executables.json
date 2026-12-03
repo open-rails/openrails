@@ -4672,6 +4672,21 @@
     ],
     "OR-J16-S210": [
       "TestInvoiceDunning/OR-J16-S210/a-lowered-policy-ends-a-spent-usage-case-at-its-due-retry"
+    ],
+    "OR-J64-S01": [
+      "TestTimeConsistency/OR-J64-S01/the-business-clock-and-stored-instants-read-in-utc-at-the-microsecond"
+    ],
+    "OR-J64-S02": [
+      "TestTimeConsistency/OR-J64-S02/a-stripe-cancel-is-keyed-as-a-reload-of-its-canceled-row-keys-it"
+    ],
+    "OR-J64-S03": [
+      "TestTimeConsistency/OR-J64-S03/a-payment-on-a-business-clock-ahead-of-the-databases-is-recorded"
+    ],
+    "OR-J64-S04": [
+      "TestTimeConsistency/OR-J64-S04/an-embedded-hosts-pool-in-another-time-zone-is-refused"
+    ],
+    "OR-J64-S05": [
+      "TestTimeConsistency/OR-J64-S05/a-job-scheduled-on-the-test-clock-runs-when-the-test-clock-passes-it"
     ]
   }
 }
