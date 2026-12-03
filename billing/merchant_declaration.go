@@ -26,9 +26,11 @@ type MerchantDocument struct {
 	// its customers a message. A document naming an unknown event type is
 	// refused alone. Nil sends the defaults.
 	Messages *MessageSettings `yaml:"messages,omitempty"`
-	// Notifications is where the merchant's customers' account-inbox notices
-	// go: an inbox reached over HTTP. An embedded host's Deps.Notifications
-	// for the merchant takes precedence. Nil sends none.
+	// Notifications is the merchant's notice endpoint: User Intelligence's
+	// producer route in the merchant's own application, where its customers'
+	// notices are published over HTTP, in every mode. Nil tells them through
+	// the embedded host's Deps.Notifications for the merchant, else direct
+	// through Deps.Email.
 	Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
 	// EventNotices is where the merchant's host is told its event log has new
 	// facts. Nil tells no one; the host polls.
@@ -60,17 +62,19 @@ type MerchantDeclaration struct {
 	Binding *MerchantBinding `yaml:"-"`
 }
 
-// NotificationsConfig is a merchant's notice destination: a User
-// Intelligence inbox's producer route, each delivery signed per Standard
-// Webhooks with its signing secret. Every customer of the merchant is
-// addressed by its customer ID; the inbox delivers to the users it knows.
-// Operators are the inbox users told of the merchant's incidents.
+// NotificationsConfig is a merchant's notice endpoint: a User Intelligence
+// inbox's producer route (POST {url}/notifications/{producer}), each batch
+// signed per Standard Webhooks with its signing secret. Every customer of the
+// merchant is addressed by its customer ID; the receiver delivers to the
+// users it knows, by its own rules. Operators are the inbox users told of the
+// merchant's incidents.
 type NotificationsConfig struct {
 	// URL is where the receiving host mounts its inbox handler: https, or
 	// http on a loopback host.
 	URL string `yaml:"url" json:"url"`
-	// Producer is OpenRails' producer name in that inbox.
-	Producer string `yaml:"producer" json:"producer"`
+	// Producer is OpenRails' producer name in that inbox; empty is
+	// "openrails".
+	Producer string `yaml:"producer,omitempty" json:"producer,omitempty"`
 	// Secrets are the destination's credentials.
 	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
 	// Operators are the inbox user IDs (UUIDs) told of the merchant's

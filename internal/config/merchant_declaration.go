@@ -369,10 +369,10 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 	return out, refused
 }
 
-// ValidateNotifications checks a merchant's notice destination: an https
-// inbox URL (http on a loopback host), a producer name the inbox takes, a
-// signing secret Standard Webhooks takes and operators that are inbox user
-// IDs. Nil is none.
+// ValidateNotifications checks a merchant's notice endpoint: an https URL
+// (http on a loopback host), a producer name the receiving inbox takes when
+// one is named, a signing secret Standard Webhooks takes and operators that
+// are inbox user IDs. Nil is none.
 func ValidateNotifications(n *billing.NotificationsConfig) error {
 	if n == nil {
 		return nil
@@ -380,7 +380,7 @@ func ValidateNotifications(n *billing.NotificationsConfig) error {
 	if err := validateIssuer(n.URL); err != nil {
 		return fmt.Errorf("notifications.url: %w", err)
 	}
-	if !webhook.ValidProducerName(n.Producer) {
+	if n.Producer != "" && !webhook.ValidProducerName(n.Producer) {
 		return fmt.Errorf("notifications.producer %q: 1-64 of a-z, 0-9, '-' and '_', starting with a letter", n.Producer)
 	}
 	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {

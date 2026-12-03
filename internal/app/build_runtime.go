@@ -204,7 +204,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		hostNotices, deployment = overrides.Notifications, overrides.Deployment
 	}
 	noticeChannels := notificationinbox.NewChannels(hostNotices, deployment, database.MerchantConfig)
-	database.SetNoticeChannels(noticeChannels)
 
 	if overrides != nil && !nilRedis(overrides.Redis) {
 		redisClient = overrides.Redis
@@ -528,7 +527,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// silent local↔remote split).
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
 	runtime.Contacts = directory
-	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
+	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
 
 	// Every instance paces each NMI account on one schedule, in Redis.

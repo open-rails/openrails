@@ -174,11 +174,12 @@ func RecordCrankerGas(ctx context.Context, database *db.DB, now time.Time, gas C
 // MessageRateLimit is a customer message held back by the hourly cap.
 type MessageRateLimit struct {
 	CustomerID uuid.UUID
-	FactID     uuid.UUID
-	EventType  string
-	Cap        int
-	Window     time.Duration
-	MaxWait    time.Duration
+	// EventID is the fact's (ntf_<id>).
+	EventID   string
+	EventType string
+	Cap       int
+	Window    time.Duration
+	MaxWait   time.Duration
 }
 
 // RecordMessageRateLimit raises the customer as an item of the merchant's
@@ -188,7 +189,7 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 		return fmt.Errorf("message rate limit: database is required")
 	}
 	customer := billing.CustomerID(limit.CustomerID).String()
-	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": "ntf_" + limit.FactID.String(), "event_type": limit.EventType,
+	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": limit.EventID, "event_type": limit.EventType,
 		"cap": limit.Cap, "window_seconds": int64(limit.Window / time.Second), "observed_at": now.UTC().Format(time.RFC3339)})
 	if err != nil {
 		return err
@@ -198,6 +199,36 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 			customer, limit.Cap, limit.Window, limit.EventType, limit.MaxWait.Hours())}, Item{Key: customer, Body: raw})
 	if err != nil {
 		return fmt.Errorf("message rate limit: %w", err)
+	}
+	return nil
+}
+
+// NoticeRefused is a customer notice its destination refused for good
+// (notify.ErrInvalid or notify.ErrConflict).
+type NoticeRefused struct {
+	CustomerID uuid.UUID
+	// EventID is the fact's (ntf_<id>).
+	EventID, EventType string
+	Err                error
+}
+
+// RecordNoticeRefused raises the notice as an item of the merchant's
+// notices.refused incident.
+func RecordNoticeRefused(ctx context.Context, database *db.DB, now time.Time, r NoticeRefused) error {
+	if database == nil {
+		return fmt.Errorf("notice refused: database is required")
+	}
+	customer := billing.CustomerID(r.CustomerID).String()
+	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": r.EventID, "event_type": r.EventType,
+		"error": fmt.Sprint(r.Err), "observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: NoticesRefused, Evidence: raw,
+		Action: fmt.Sprintf("The notice destination refused the %s notice of fact %s to customer %s: %v. Correct the destination, then resolve this; the notice is not sent again.",
+			r.EventType, r.EventID, customer, r.Err)}, Item{Key: r.EventID, Body: raw})
+	if err != nil {
+		return fmt.Errorf("notice refused: %w", err)
 	}
 	return nil
 }

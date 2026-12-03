@@ -57,12 +57,13 @@ type Deps struct {
 	// cards, spend windows and usage history answer event_store_required.
 	ClickHouse driver.Conn
 
-	// Email sends OpenRails' messages: customers' billing messages
-	// (receipts, payment problems, cancellations, price changes) and the
-	// merchant's alerts, each a message.Message to an email address. A
-	// direct sender (helpers/message/email) or a host's own, such as User
-	// Intelligence's outbox. OpenRails keeps no record of what it sent. Nil
-	// sends none.
+	// Email is the direct notice destination: OpenRails words each
+	// customer notice (receipts, payment problems, cancellations, price
+	// changes) as a message.Message to the customer's email address and
+	// sends it here, for a merchant without a publishing destination (its
+	// document's notifications endpoint, or Notifications). A direct sender
+	// (helpers/message/email) or the host's own. OpenRails keeps no record of
+	// what it sent. Nil sends none.
 	Email message.Sender
 
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
@@ -79,12 +80,12 @@ type Deps struct {
 	// userinfo.Lookup or runs AuthKit's.
 	UserInfo userinfo.Lookup
 
-	// Notifications are the host's inbox channels: where each merchant's
-	// customer notices go, in process, and its incidents' to its Operators.
-	// A notice is delivered by a job after the change that made it commits;
-	// Notifications builds one merchant's channel. A merchant without one
-	// sends its notices where its document's notifications names, if
-	// anywhere.
+	// Notifications are the host's in-process notice destinations: each
+	// merchant's customer notices are published to its channel's Publisher
+	// (the host's User Intelligence), and its incidents told to its
+	// Operators, by a job after the change that made them commits. A
+	// merchant whose document names a notifications endpoint publishes there
+	// instead; one with neither is sent direct through Email.
 	Notifications NotificationChannels
 
 	// DeploymentNotifications is where the deployment's own incidents (no

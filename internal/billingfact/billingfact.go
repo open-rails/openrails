@@ -1,53 +1,26 @@
 // Package billingfact records a billing fact about a customer on its
-// merchant's event log, with what the fact sends in the caller's transaction:
-// the customer message's send job and, when the fact changes an account-inbox
-// notice (package notice) and the merchant has a channel, that notice's
-// delivery job. Each job exists exactly when the fact commits. It
-// sits below the modules that write facts and the packages that deliver them.
+// merchant's event log, with its notice job in the caller's transaction: one
+// openrails.customer_notice job per fact, which tells the customer through the
+// merchant's notice destination, so the job exists exactly when the fact
+// commits. It sits below the modules that write facts and the packages that
+// deliver them.
 package billingfact
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/notice"
 )
 
-const (
-	// SendKind sends one fact's customer message.
-	SendKind = "openrails.customer_message"
-	// SendAttempts bounds a message's tries.
-	SendAttempts = 10
-)
-
-// SendArgs is one fact's message job: one per fact.
-type SendArgs struct {
-	MerchantID uuid.UUID `json:"merchant_id"`
-	FactID     uuid.UUID `json:"fact_id"`
-}
-
-func (SendArgs) Kind() string { return SendKind }
-
 // EventID is the fact's id in the event log.
 func EventID(fact uuid.UUID) string { return "ntf_" + fact.String() }
-
-// InsertOpts makes one job per fact, completed ones included.
-func (SendArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", MaxAttempts: SendAttempts, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
-		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
-		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
-}
 
 // Fact is one billing fact about a customer.
 type Fact struct {
@@ -60,14 +33,11 @@ type Fact struct {
 }
 
 // Record writes f once by its id in q's transaction: the fact on its
-// merchant's event log, its message's send job and, when it changes a notice
-// the merchant's channel takes, the notice's job. A notice's update or
-// resolution (notice.IsNoticeFact) has no message, and while the merchant's
-// provider writes are readonly no message is queued: it is never sent. It
-// returns when f happened; zero, writing nothing, when the log holds f
-// already (erased or not). Without a River producer bound to q's transaction
-// it is refused with db.ErrNoRiverProducer: a fact never commits without its
-// jobs.
+// merchant's event log and its notice job (notice.Args), which decides what,
+// if anything, the fact tells. It returns when f happened; zero, writing
+// nothing, when the log holds f already (erased or not). Without a River
+// producer bound to q's transaction it is refused with db.ErrNoRiverProducer:
+// a fact never commits without its job.
 func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 	eventID := EventID(f.ID)
 	exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{MerchantID: f.MerchantID, ID: eventID})
@@ -86,49 +56,10 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 	if err := appendEvent(ctx, q, f, at); err != nil {
 		return time.Time{}, err
 	}
-	if err := queueNotice(ctx, q, f, eventID); err != nil {
-		return time.Time{}, err
-	}
-	if notice.IsNoticeFact(f.EventType) {
-		return at, nil
-	}
-	c, err := controls.Load(ctx, q, f.MerchantID)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if c.Posture().ReadOnly() {
-		return at, nil
-	}
-	if _, err := db.InsertRiverJobWith(ctx, q, SendArgs{MerchantID: f.MerchantID, FactID: f.ID}, nil); err != nil {
-		return time.Time{}, fmt.Errorf("queue the customer message of %s: %w", f.EventType, err)
+	if _, err := db.InsertRiverJobWith(ctx, q, notice.Args{MerchantID: f.MerchantID, EventID: eventID}, nil); err != nil {
+		return time.Time{}, fmt.Errorf("queue the notice of %s: %w", f.EventType, err)
 	}
 	return at, nil
-}
-
-// queueNotice queues the delivery of f's change to its notice when f changes
-// one, unless the merchant is known to have no channel. A process that binds
-// no channels (an operator command) and a channel it cannot look up now (its
-// configuration unreachable) queue it for the job to resolve: billing never
-// waits on it, and no change is lost.
-func queueNotice(ctx context.Context, q *gen.Queries, f Fact, eventID string) error {
-	var data billing.NotificationData
-	if len(f.Data) > 0 {
-		if err := json.Unmarshal(f.Data, &data); err != nil {
-			return fmt.Errorf("the notice of %s: %w", f.EventType, err)
-		}
-	}
-	if _, changes := notice.Of(f.EventType, data, eventID); !changes {
-		return nil
-	}
-	if channels := db.NoticeChannelsOf(q); channels != nil {
-		if has, err := channels.Has(ctx, billing.MerchantID(f.MerchantID)); err == nil && !has {
-			return nil
-		}
-	}
-	if _, err := db.InsertRiverJobWith(ctx, q, notice.Args{MerchantID: f.MerchantID, EventID: eventID}, nil); err != nil {
-		return fmt.Errorf("queue the notice of %s: %w", f.EventType, err)
-	}
-	return nil
 }
 
 // appendEvent publishes a new fact on its merchant's event log, with an

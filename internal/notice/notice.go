@@ -1,9 +1,10 @@
-// Package notice maps a merchant's billing facts to the customer account-inbox
-// notices they change. A notice is current state under a deterministic key: a
-// fact publishes it, a notice_updated fact replaces its content and a
-// notice_resolved fact withdraws it. Each change is delivered by its own job
-// (openrails.customer_notice), queued with its fact; its sequence is the fact's
-// recorded_at, strictly increasing per merchant in commit order.
+// Package notice maps a merchant's billing facts to the customer notices they
+// make. A notice is told under a deterministic key: one-time ones (a receipt)
+// under their fact's, ongoing ones (a payment issue, an access end) under
+// their subscription's or invoice's, where a notice_updated fact replaces the
+// content and a notice_resolved fact withdraws it. Each fact is delivered by
+// its own job (openrails.customer_notice), queued with it; its sequence is the
+// fact's recorded_at, strictly increasing per merchant in commit order.
 package notice
 
 import (
@@ -27,10 +28,11 @@ const (
 // IsNoticeFact reports whether eventType is a notice's update or resolution.
 func IsNoticeFact(eventType string) bool { return eventType == Updated || eventType == Resolved }
 
-// JobKind delivers one fact's change to its notice.
+// JobKind delivers one fact to its merchant's notice destination.
 const JobKind = "openrails.customer_notice"
 
-// Args is one fact's delivery: the fact's event id in its merchant's log.
+// Args is one fact's delivery, one per fact: its event id in its merchant's
+// log.
 type Args struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	EventID    string    `json:"event_id"`
@@ -47,11 +49,23 @@ func (Args) InsertOpts() river.InsertOpts {
 
 // Change is what one fact does to one notice.
 type Change struct {
-	// Key is the notice's deterministic id in the inbox.
+	// Key is the notice's deterministic id at its destination.
 	Key string
 	// Kind is the notice's kind: its first fact's event type.
 	Kind      string
 	Withdrawn bool
+}
+
+// Ongoing reports whether c's notice is state under its subscription's or
+// invoice's key, which later facts update or withdraw.
+func (c Change) Ongoing() bool { return !strings.HasPrefix(c.Key, eventPrefix) }
+
+const eventPrefix = "event:"
+
+// OneTime is the notice a fact of eventType, logged as eventID (ntf_<id>),
+// tells once under its own key.
+func OneTime(eventType, eventID string) Change {
+	return Change{Key: eventPrefix + strings.TrimPrefix(eventID, "ntf_"), Kind: eventType}
 }
 
 // The kinds a subscription's or an invoice's notices take.
@@ -85,10 +99,11 @@ func SubscriptionKey(id uuid.UUID, kind string) string {
 func InvoiceKey(id uuid.UUID, kind string) string { return "invoice:" + id.String() + ":" + kind }
 
 // Of is the change a fact of eventType with data, logged as eventID
-// (ntf_<id>), makes to a notice; false when it changes none. Payment issues a
-// customer met in checkout or a plan change, where the page told them, and
-// endings that ended no access are not notices; an applied downgrade is one of
-// its own, never updated or resolved.
+// (ntf_<id>), makes to an ongoing notice; false when it changes none, a fact
+// that tells once included (OneTime). Payment issues a customer met in
+// checkout or a plan change, where the page told them, and endings that ended
+// no access change none; an applied downgrade is told on its own, never
+// updated or resolved.
 func Of(eventType string, data billing.NotificationData, eventID string) (Change, bool) {
 	kind := eventType
 	switch eventType {
@@ -111,7 +126,7 @@ func Of(eventType string, data billing.NotificationData, eventID string) (Change
 		if !data.DowngradeApplied {
 			return Change{}, false
 		}
-		return Change{Key: "event:" + strings.TrimPrefix(eventID, "ntf_"), Kind: kind}, true
+		return OneTime(kind, eventID), true
 	default:
 		return Change{}, false
 	}
@@ -121,7 +136,7 @@ func Of(eventType string, data billing.NotificationData, eventID string) (Change
 	if eventType == Updated {
 		return Change{}, false
 	}
-	return Change{Key: "event:" + strings.TrimPrefix(eventID, "ntf_"), Kind: kind}, true
+	return OneTime(kind, eventID), true
 }
 
 // subjectKey is the notice of kind about the subscription or invoice data
@@ -151,7 +166,7 @@ func Subscription(id uuid.UUID, kind string) Ref { return Ref{Subscription: id, 
 // Invoice is the notice of kind about invoice id.
 func Invoice(id uuid.UUID, kind string) Ref { return Ref{Invoice: id, Kind: kind} }
 
-// Key is the notice's id in the inbox.
+// Key is the notice's id at its destination.
 func (r Ref) Key() string {
 	if r.Subscription != uuid.Nil {
 		return SubscriptionKey(r.Subscription, r.Kind)

@@ -42,4 +42,11 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 	if !IsNoticeFact(Updated) || !IsNoticeFact(Resolved) || IsNoticeFact(PaymentFailed) {
 		t.Error("only updates and resolutions are notice facts")
 	}
+	receipt := OneTime("one_off_purchase_completed", "ntf_"+fact.String())
+	if receipt != (Change{Key: "event:" + fact.String(), Kind: "one_off_purchase_completed"}) || receipt.Ongoing() {
+		t.Errorf("a receipt is told once under its fact's key: %+v", receipt)
+	}
+	if c, _ := Of(PaymentFailed, onSub, "ntf_"+fact.String()); !c.Ongoing() {
+		t.Errorf("a payment issue is ongoing: %+v", c)
+	}
 }

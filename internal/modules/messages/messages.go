@@ -1,8 +1,10 @@
-// Package messages sends customers their billing messages. Each billing fact
-// (a notification event) queues its send job in the transaction that records
+// Package messages tells customers their billing facts. Each fact (a
+// notification event) queues its notice job in the transaction that records
 // it (billingfact.Record); the job decides whether the fact is told, writes
-// its message.Message and hands it to the deployment's sender
-// (Deps.Email). OpenRails keeps no record of what it sent.
+// its message.Message and delivers it to the merchant's notice destination:
+// published, without its recipient, to the merchant document's endpoint or
+// the embedded host's notify.Publisher, or sent direct through the
+// deployment's sender (Deps.Email). OpenRails keeps no record of what it told.
 package messages
 
 import (
@@ -21,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 )
 
 const (
@@ -88,7 +91,7 @@ var confirmedEndings = []subscriptions.PremiumEndReason{
 }
 
 // checkoutSources are the payment issues a customer meets in checkout,
-// where the page told them already; as the account inbox, they send none.
+// where the page told them already; they tell none.
 var checkoutSources = []string{"customer_checkout", "customer_subscription_change"}
 
 // byDefault is whether a fact of eventType with data sends its message when
@@ -108,21 +111,31 @@ func byDefault(eventType string, data billing.NotificationData) bool {
 }
 
 // Enabled reports whether s sends the message of a fact of eventType with
-// data: the merchant's enabled, else the default.
+// data direct: the merchant's enabled, else the default.
 func Enabled(s billing.MessageSettings, eventType string, data billing.NotificationData) bool {
+	return Published(s, eventType, data, false)
+}
+
+// Published reports whether s publishes the notice of a fact of eventType
+// with data: the merchant's enabled, else the default, which publishes every
+// fact that changes an ongoing notice (notice.Of: changesNotice) as well.
+func Published(s billing.MessageSettings, eventType string, data billing.NotificationData, changesNotice bool) bool {
 	if e, ok := s.Events[eventType]; ok && e.Enabled != nil {
 		return *e.Enabled
 	}
-	return byDefault(eventType, data)
+	return changesNotice || byDefault(eventType, data)
 }
 
-// Service sends customer messages.
+// Service tells customers their billing facts.
 type Service struct {
 	DB *db.DB
-	// Email is the deployment's sender; nil sends nothing.
-	Email    message.Sender
-	Contacts identity.Directory
-	Profiles *merchantconfig.Store
+	// Email is the direct destination's sender; nil sends nothing.
+	Email message.Sender
+	// Destinations are the merchants' publishing destinations; a merchant
+	// without one is sent direct.
+	Destinations *notificationinbox.Channels
+	Contacts     identity.Directory
+	Profiles     *merchantconfig.Store
 	// Abuse counts each customer's messages against RateCap.
 	Abuse *abusestate.Store
 	Clock clockwork.Clock

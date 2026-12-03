@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/balancedeadline"
 
-	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -56,7 +55,6 @@ var kinds = map[string]time.Duration{
 	disputejob.ProtectionKind:            DefaultTimeout,
 	merchantconfig.TierRefreshKind:       DefaultTimeout,
 	incidents.NoticeKind:                 DefaultTimeout,
-	billingfact.SendKind:                 DefaultTimeout,
 	notice.JobKind:                       DefaultTimeout,
 	eventnotice.Kind:                     DefaultTimeout,
 	wake.Kind:                            DefaultTimeout,
