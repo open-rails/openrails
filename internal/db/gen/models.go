@@ -754,6 +754,10 @@ type BillingMerchant struct {
 	FirstPullCompletedAt *time.Time
 	// When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.
 	ManifestBoundAt *time.Time
+	// When the hour began that the merchant's convergence cancellations are counted in; NULL before its first.
+	CancelWindowStartedAt *time.Time
+	// The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant's book applies none.
+	CancelsInWindow int32
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -1306,6 +1310,8 @@ type BillingProviderIntent struct {
 	RailState []byte
 	// When it became its invoice's or checkout session's collection, on the application's clock: a payment in progress holds what it buys for a while from it.
 	BoundAt *time.Time
+	// The fencing token of the claim that holds it: every claim, and every recovery of a lapsed one, increments it, and an outcome is written only by the claim whose token it still carries.
+	ClaimToken int32
 }
 
 // A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.
