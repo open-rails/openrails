@@ -43,20 +43,20 @@ func settleOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 		return
 	}
 	for _, job := range operationJobs(t, fleet) {
-		t.Logf("provider operation job %d: %s, attempt %d, scheduled %s from now, %s", job.ID, job.State, job.Attempt, time.Until(job.ScheduledAt).Round(time.Millisecond), job.EncodedArgs)
+		t.Logf("provider operation job %d: %s, attempt %d, scheduled %s from now, %s", job.ID, job.State, job.Attempt, job.ScheduledAt.Sub(riverNow(fleet)).Round(time.Millisecond), job.EncodedArgs)
 	}
 	t.Fatal("provider operations still at work after 20s")
 }
 
 // runHeldWakes does at the worst moment what River's leader scheduler does on
-// its own tick: it runs each wake River holds scheduled although due. Each run
-// reads the clock and then waits at its first write until release, so a clock
-// moved meanwhile is news to it.
+// its own tick: it runs each wake River holds scheduled although due on its
+// clock. Each run reads the clock and then waits at its first write until
+// release, so a clock moved meanwhile is news to it.
 func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release func()) {
 	t.Helper()
 	var held []*rivertype.JobRow
 	for _, job := range operationJobs(t, fleet, rivertype.JobStateScheduled) {
-		if !job.ScheduledAt.After(time.Now()) {
+		if !job.ScheduledAt.After(riverNow(fleet)) {
 			held = append(held, job)
 		}
 	}
@@ -81,6 +81,22 @@ func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release 
 		return err == nil && waiting >= len(held)
 	}, 20*time.Second, 20*time.Millisecond, "each held wake runs and reaches its first write")
 	return release
+}
+
+// toNextRead moves the clock to the verifier's next read of the one pull
+// whose outcome is unknown. Reads back off by the operation's age, so a fixed
+// step may fall short of one.
+func (s *solanaWorld) toNextRead(t *testing.T) {
+	t.Helper()
+	rows, err := s.pool.Query(t.Context(), "SELECT next_attempt_at FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		" WHERE intent_type = 'solana_pull' AND status = 'unknown_needs_verify'")
+	require.NoError(t, err)
+	due, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	require.NoError(t, err)
+	require.Len(t, due, 1, "one pull's outcome is unknown")
+	if due[0].After(s.clock.Now()) {
+		s.clock.advanceTo(due[0])
+	}
 }
 
 func TestSolanaPulls(t *testing.T) {
@@ -232,7 +248,7 @@ func TestSolanaPulls(t *testing.T) {
 		s.pending(t, fleet, sub, due, pull, sends+1)
 
 		s.node.Finalize(pull)
-		s.clock.Advance(time.Hour)
+		s.toNextRead(t)
 		wakeOperations(t, fleet)
 		s.renewed(t, sub, landedAt.Add(168*time.Hour))
 		settleOperations(t, fleet)
@@ -264,7 +280,7 @@ func TestSolanaPulls(t *testing.T) {
 		// Past its last valid height the chain proves it never landed: it is
 		// signed again, once, and lands.
 		s.node.AdvanceBlocks(200)
-		s.clock.Advance(time.Hour)
+		s.toNextRead(t)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
 		require.Equal(t, sends+1, s.wire.sends(), "the proof that it never landed sends nothing")
@@ -402,12 +418,14 @@ func TestSolanaPulls(t *testing.T) {
 
 // pending runs three verifier passes over a pull that is not finalized and
 // proves each read the chain and changed nothing: no booking, no extension,
-// no further send. Each pass starts with River running, as its scheduler may,
-// any wake it held although due, across the clock's move.
+// no further send. Each pass starts at the pull's next read with River
+// running, as its scheduler may, any wake it held although due, across the
+// clock's move.
 func (s *solanaWorld) pending(t *testing.T, fleet *river.Client[pgx.Tx], sub *billing.Subscription, due time.Time, pull string, sends int) {
 	t.Helper()
 	for range 3 {
 		reads := s.wire.readCount(pull)
+		s.toNextRead(t)
 		release := runHeldWakes(t, s.world, fleet)
 		s.clock.Advance(time.Hour)
 		wakeOperations(t, fleet)

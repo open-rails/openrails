@@ -692,7 +692,7 @@ func TestSolanaContracts(t *testing.T) {
 		landed, err := s.node.Land(tx, landedAt)
 		require.NoError(t, err)
 		require.Equal(t, sig, landed.String())
-		s.clock.Advance(20 * time.Minute)
+		s.toNextRead(t)
 		replacement.advance(t, s.clock.Now())
 		for _, job := range jobs.Jobs {
 			for range 2 {
