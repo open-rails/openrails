@@ -137,21 +137,22 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/tool
+        with:
+          name: helm
       # Chart version X.Y.Z runs image vX.Y.Z; a pull request packages a snapshot.
       - name: Package
         run: |
           version=0.0.0-snapshot
           [[ "$GITHUB_EVENT_NAME" == push ]] && version="${GITHUB_REF_NAME#v}"
-          helm="$(scripts/ci-install-tool.sh helm)"
-          echo "HELM=$helm" >> "$GITHUB_ENV"
-          "$helm" package deploy/helm/openrails --version "$version" --app-version "v$version" --destination dist/chart
+          helm package deploy/helm/openrails --version "$version" --app-version "v$version" --destination dist/chart
       - name: Push
         if: github.event_name == 'push'
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: |
-          scripts/ci-retry.sh bash -c '"$HELM" registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"'
-          scripts/ci-retry.sh "$HELM" push dist/chart/openrails-*.tgz oci://ghcr.io/open-rails/charts
+          scripts/ci-retry.sh bash -c 'helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"'
+          scripts/ci-retry.sh helm push dist/chart/openrails-*.tgz oci://ghcr.io/open-rails/charts
 
   npm:
     name: Publish @openrails/billing-ui to npm

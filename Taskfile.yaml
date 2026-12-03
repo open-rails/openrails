@@ -3,14 +3,15 @@ version: "3"
 vars:
   BINARY_NAME: openrails
   BIN_DIR: bin
-  SQLC_VERSION: v1.31.1
+  # Versions are tools/pins.txt's.
+  SQLC_VERSION:
+    sh: awk '$1 == "sqlc" { print "v" $2 }' tools/pins.txt
   GOLANGCI_LINT_VERSION:
-    sh: awk -F= '$1 == "GOLANGCI_LINT_VERSION" { print $2 }' tools/versions.conf
-  # `go run …@version` compiles sqlc from source on a cold build cache — ~60s
-  # in CI, every run. SQLC_BIN lets a caller supply an already-installed binary
-  # of the SAME pinned version instead (scripts/ci-install-tool.sh sqlc, which
-  # checksum-verifies the upstream release). Local dev needs no setup and keeps
-  # the `go run` default.
+    sh: awk '$1 == "golangci-lint" { print "v" $2 }' tools/pins.txt
+  # `go run …@version` compiles sqlc from source on a cold build cache. SQLC_BIN
+  # lets a caller supply an installed binary of the same pinned version instead
+  # (.github/actions/tool sqlc). Local dev needs no setup and keeps the `go run`
+  # default.
   SQLC: '{{if .SQLC_BIN}}{{.SQLC_BIN}}{{else}}go run github.com/sqlc-dev/sqlc/cmd/sqlc@{{.SQLC_VERSION}}{{end}}'
   # The local login `task dev` seeds. Published: run-server refuses to listen
   # beyond loopback while this account exists.

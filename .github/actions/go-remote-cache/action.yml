@@ -14,8 +14,14 @@ inputs:
 runs:
   using: composite
   steps:
+    - id: cacheprog
+      if: ${{ inputs.credentials != '' }}
+      uses: ./.github/actions/tool
+      with:
+        name: cacheprog
     - name: Use the remote Go build cache
       shell: bash
       env:
         GO_REMOTE_CACHE_CREDENTIALS: ${{ inputs.credentials }}
+        CACHEPROG: ${{ steps.cacheprog.outputs.path }}
       run: bash scripts/go-remote-cache.sh ci

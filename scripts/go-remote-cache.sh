@@ -14,10 +14,24 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 vault_path=openrails-prod/kv/infra/go-build-cache
 
+# cacheprog: the pinned binary, CI's ($CACHEPROG, from .github/actions/tool) or
+# installed into BIN_DIR from source, which sum.golang.org checks.
+cacheprog() {
+  local version
+  if [[ -n ${CACHEPROG:-} ]]; then
+    printf '%s\n' "$CACHEPROG"
+    return
+  fi
+  version="$(awk '$1 == "cacheprog" { print $2 }' "$repo/tools/pins.txt")"
+  [[ -x $1/$version/cacheprog ]] ||
+    GOBIN="$1/$version" go install "github.com/platacard/cacheprog/cmd/cacheprog@v$version" >&2 || return 1
+  printf '%s\n' "$1/$version/cacheprog"
+}
+
 # write_launcher DIR BIN_DIR ROOT WRITABLE: credentials JSON on stdin → DIR/gocacheprog.
 write_launcher() {
   local dir=$1 bin_dir=$2 root=$3 writable=$4 bin
-  bin="$("$repo/scripts/ci-install-tool.sh" cacheprog "$bin_dir")" || return 1
+  bin="$(cacheprog "$bin_dir")" || return 1
   mkdir -p "$dir" "$root"
   (umask 077 && python3 -I -c '
 import json, shlex, sys

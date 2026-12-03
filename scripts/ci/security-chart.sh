@@ -4,7 +4,7 @@ set -euo pipefail
 chart=deploy/helm/openrails
 data="$(pwd)/scripts/ci/trivy-publishers.json"
 rendered="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/openrails-chart-security.XXXXXX")"
-helm="${HELM:-$(scripts/ci-install-tool.sh helm)}"
+helm="${HELM:-helm}"
 version="$(awk '$1 == "require" && $2 == "github.com/open-rails/openrails" { print $3 }' server/go.mod)"
 # Reviewed cross-module candidates pin an immutable Go pseudo-version before a
 # stable release exists. Both forms are concrete image tags; floating names
