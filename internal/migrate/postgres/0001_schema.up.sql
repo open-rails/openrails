@@ -1470,8 +1470,11 @@ COMMENT ON COLUMN billing.subscription_changes.occurred_at IS 'When the change w
 
 -- The cleanup's: every change but the permanent terms and pending changes.
 CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes (merchant_id, occurred_at) WHERE kind NOT IN ('terms', 'pending_change');
--- Each subscription's pending changes in order: committed MRR, and the prices they hold.
+-- Each subscription's pending changes in order: committed MRR.
 CREATE INDEX subscription_changes_pending_change_idx ON billing.subscription_changes (merchant_id, subscription_id, id) WHERE kind = 'pending_change';
+-- The prices pending changes hold.
+CREATE INDEX subscription_changes_pending_change_from_price_id_idx ON billing.subscription_changes (merchant_id, from_price_id) WHERE kind = 'pending_change';
+CREATE INDEX subscription_changes_pending_change_to_price_id_idx ON billing.subscription_changes (merchant_id, to_price_id) WHERE kind = 'pending_change';
 CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes (merchant_id, subscription_id, occurred_at, id);
 -- A price migration's recorded moves: applied and blocked.
 CREATE INDEX subscription_changes_price_migration_id_idx ON billing.subscription_changes (merchant_id, price_migration_id, subscription_id)

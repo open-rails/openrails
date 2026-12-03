@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -199,5 +202,44 @@ func TestResumedCollection(t *testing.T) {
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
 		require.False(t, ended.EndedAt.Before(start.Add(41*24*time.Hour+2*time.Hour)), "alice's case ran its whole schedule from her first attempt")
 		require.Len(t, n.p.charges(), 6, "one attempt a day, never more")
+	})
+
+	t.Run("OR-J16-S91/a-dunning-quote-owns-only-the-pending-change-it-applied", func(t *testing.T) {
+		n := newResumedEnds(t)
+		n.pause(t, 4, "202")
+		fleet := startFleet(t, n.a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		// A change to its own price, written as the pending columns are, is
+		// due when the case's first own attempt is quoted.
+		mid, id := n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()
+		pend := func() {
+			t.Helper()
+			_, err := n.a.pool.Exec(t.Context(), "UPDATE "+booksTable(n.a.world, "subscriptions")+" SET pending_from_price_id = price_id, pending_price_id = price_id,"+
+				" pending_effective_at = $3, pending_at = $3 WHERE merchant_id = $1 AND id = $2", mid, id, n.a.clock.Now())
+			require.NoError(t, err)
+		}
+		pend()
+		n.card("")
+		n.a.clock.Advance(time.Minute)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		paid := subscriptionState(t, n.a, n.sub.ID, "active")
+		require.Nil(t, paid.ScheduledChange, "the paid quote applied the change")
+		require.Equal(t, 1, n.intents(t, "manual_rebill", "succeeded"))
+
+		// The same change scheduled later is another: the quote owns none of it.
+		n.a.clock.Advance(time.Minute)
+		pend()
+		database, err := producerDB(n.a.pool, n.a.schema)
+		require.NoError(t, err)
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), n.a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+			d := database.NewWithPgxTx(tx)
+			sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
+			if err != nil {
+				return err
+			}
+			return subscriptions.RefuseOwnedRebillTerms(ctx, d, sub)
+		}), "a quote of an applied change locks no later one")
 	})
 }

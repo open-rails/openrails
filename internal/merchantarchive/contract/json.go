@@ -41,7 +41,7 @@ var acceptedRenewalJSON = object(map[string]jsonRule{
 	"from_price_id": uuidValue, "from_product_id": uuidValue, "price_id": uuidValue, "product_id": uuidValue,
 	"product_name": textValue, "quantity": integerValue, "amount": moneyStringValue, "currency": textValue,
 	"period_start": textValue, "period_end": textValue, "access_duration_hours": nullable(integerValue), "provider_access_default": booleanValue,
-	"scheduled_change": booleanValue, "price_migration_id": uuidValue, "recurring_interval_months": integerValue, "calendar_anchor": textValue, "calendar_access_default": booleanValue,
+	"scheduled_change_at": textValue, "price_migration_id": uuidValue, "recurring_interval_months": integerValue, "calendar_anchor": textValue, "calendar_access_default": booleanValue,
 })
 
 var refundPayloadJSON = object(map[string]jsonRule{"original_payment_id": uuidValue, "reservation_id": uuidValue, "amount_cents": integerValue, "currency": textValue,

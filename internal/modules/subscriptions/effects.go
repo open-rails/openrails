@@ -242,7 +242,7 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 		return nil
 	}
 	change := sub.Pending
-	if !change.IsDue(*sub.CurrentPeriodStartsAt) {
+	if !change.IsDue(*sub.CurrentPeriodStartsAt) || change.FromPriceID != sub.PriceID {
 		return nil
 	}
 	price, err := catalog.NewPriceService(d).GetByID(ctx, change.PriceID)

@@ -386,12 +386,12 @@ func (h *Handler) resolvePlan(ctx context.Context, row *models.SolanaSubscriptio
 		if err != nil {
 			return err
 		}
-		locked.PriceID, locked.ProductID = price.ID, price.ProductID
-		if err := repo.UpdateAt(ctx, locked, h.now()); err != nil {
+		if err := subscriptions.ApplyChange(ctx, d, locked, h.now()); err != nil {
 			return err
 		}
+		locked.PriceID, locked.ProductID = price.ID, price.ProductID
 		sub = locked
-		return subscriptions.ApplyChange(ctx, d, locked, h.now())
+		return repo.UpdateAt(ctx, locked, h.now())
 	}); err != nil {
 		return resolvedPlan{}, fmt.Errorf("solana crank: apply the scheduled change: %w", err)
 	}

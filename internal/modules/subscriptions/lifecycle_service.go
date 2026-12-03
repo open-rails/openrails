@@ -938,7 +938,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency}
 			newProduct = &models.Product{ID: terms.ProductID, DisplayName: terms.ProductName}
-			applyingDowngrade = terms.ScheduledChange && terms.PriceID != terms.FromPriceID
+			applyingDowngrade = terms.ScheduledChangeAt != nil && terms.PriceID != terms.FromPriceID
 		} else if bill := params.ProviderBill; bill != nil {
 			// The provider's finalized line is the paid agreement. A changed
 			// local catalog or scheduled change cannot reprice that receipt.
@@ -969,7 +969,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		} else {
 			// A due scheduled change applies at this renewal: its first on or
 			// after effective_at.
-			if change := subscription.Pending; change.IsDue(s.now()) {
+			if change := subscription.Pending; change.IsDue(s.now()) && change.FromPriceID == subscription.PriceID {
 				price, err = priceService.GetByID(ctx, change.PriceID)
 				if err != nil {
 					return fmt.Errorf("failed to get the scheduled price: %w", err)

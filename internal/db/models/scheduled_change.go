@@ -29,13 +29,10 @@ func (c *ScheduledChange) IsDue(now time.Time) bool {
 	return c != nil && !c.EffectiveAt.After(now)
 }
 
-// Same reports whether c and o are one change, or both none.
+// Same reports whether c and o are one change, or both none: a pending
+// change is named by when it was scheduled.
 func (c *ScheduledChange) Same(o *ScheduledChange) bool {
-	if c == nil || o == nil {
-		return c == o
-	}
-	return c.FromPriceID == o.FromPriceID && c.PriceID == o.PriceID && c.EffectiveAt.Equal(o.EffectiveAt) && c.CreatedAt.Equal(o.CreatedAt) &&
-		(c.Quantity == nil) == (o.Quantity == nil) && (c.Quantity == nil || *c.Quantity == *o.Quantity)
+	return c == o || c != nil && o != nil && c.CreatedAt.Equal(o.CreatedAt)
 }
 
 // View is the change on the wire.

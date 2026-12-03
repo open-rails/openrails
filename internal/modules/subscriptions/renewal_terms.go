@@ -45,8 +45,9 @@ type RenewalTerms struct {
 	RecurringIntervalMonths *int       `json:"recurring_interval_months,omitempty"`
 	CalendarAnchor          *time.Time `json:"calendar_anchor,omitempty"`
 	CalendarAccessDefault   bool       `json:"calendar_access_default,omitempty"`
-	// ScheduledChange: this renewal applies the subscription's pending change.
-	ScheduledChange bool `json:"scheduled_change,omitempty"`
+	// ScheduledChangeAt names the pending change this renewal applies: when
+	// it was scheduled.
+	ScheduledChangeAt *time.Time `json:"scheduled_change_at,omitempty"`
 	// PriceMigrationID is the price migration whose move this renewal makes.
 	PriceMigrationID *uuid.UUID `json:"price_migration_id,omitempty"`
 }
@@ -107,7 +108,7 @@ func (t RenewalTerms) Validate() error {
 	if t.PriceMigrationID != nil && *t.PriceMigrationID == uuid.Nil {
 		return errors.New("renewal names an empty price migration")
 	}
-	if t.ScheduledChange && t.PriceMigrationID != nil {
+	if t.ScheduledChangeAt != nil && t.PriceMigrationID != nil {
 		return errors.New("renewal applies a scheduled change and a price migration")
 	}
 	return nil
@@ -172,7 +173,7 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		if change.FromPriceID != sub.PriceID {
 			return terms, errors.New("renewal scheduled change contradicts the current subscription")
 		}
-		terms.ScheduledChange = true
+		terms.ScheduledChangeAt = new(change.CreatedAt)
 		terms.PriceID = change.PriceID
 		if change.Quantity != nil {
 			terms.Quantity = CloneQuantity(change.Quantity)
@@ -189,7 +190,7 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 			terms.PriceID = move.Migration.ToPriceID
 		}
 	}
-	if sub.CollectionPolicy == models.CollectionPolicyEngine && !terms.ScheduledChange && terms.PriceMigrationID == nil {
+	if sub.CollectionPolicy == models.CollectionPolicyEngine && terms.ScheduledChangeAt == nil && terms.PriceMigrationID == nil {
 		return terms, terms.Validate()
 	}
 	price, err := catalog.NewPriceService(d).GetByID(ctx, terms.PriceID)
@@ -257,8 +258,8 @@ func applyRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, 
 		return false, errors.New("subscription period no longer matches the accepted renewal")
 	}
 	// A replay finds the change it applied gone.
-	if change := sub.Pending; terms.ScheduledChange && (change != nil || !alreadyAdvanced) {
-		if change == nil || change.FromPriceID != terms.FromPriceID || change.PriceID != terms.PriceID {
+	if change := sub.Pending; terms.ScheduledChangeAt != nil && (change != nil || !alreadyAdvanced) {
+		if change == nil || !change.CreatedAt.Equal(*terms.ScheduledChangeAt) || change.FromPriceID != terms.FromPriceID || change.PriceID != terms.PriceID {
 			return false, errors.New("scheduled change no longer matches the accepted renewal")
 		}
 		if err := ApplyChange(ctx, d, sub, terms.PeriodStart); err != nil {
@@ -278,7 +279,7 @@ func applyRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, 
 // this engine renewal: the renewal keeps the subscription's price, though it
 // is at or after the move's instant, with no change of its own pending.
 func blockedRenewalMove(ctx context.Context, d *db.DB, sub *models.Subscription, terms RenewalTerms) error {
-	if sub.CollectionPolicy != models.CollectionPolicyEngine || terms.PriceMigrationID != nil || terms.ScheduledChange || terms.PriceID != sub.PriceID || sub.Pending != nil {
+	if sub.CollectionPolicy != models.CollectionPolicyEngine || terms.PriceMigrationID != nil || terms.ScheduledChangeAt != nil || terms.PriceID != sub.PriceID || sub.Pending != nil {
 		return nil
 	}
 	move, err := migrationMove(ctx, d, sub)

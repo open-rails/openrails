@@ -6688,6 +6688,11 @@
       "name": "A declined engine renewal is dunned on its renewal invoice: each decline is charged against the invoice's case and schedules its next retry there, the paid retry pays the invoice and clears its schedule, the member renews with access, and the subscription's history shows each try naming that invoice"
     },
     {
+      "id": "OR-J16-S91",
+      "journey": "J16",
+      "name": "A dunning quote owns only the pending change it applied: once the paid NMI retry applies the change it quoted, the same change scheduled again later is not held by that quote, so the subscription's rebill terms are free"
+    },
+    {
       "id": "OR-J29-S79",
       "journey": "J29",
       "name": "An expired Stripe Checkout page collection with nothing paid is deleted 90 days after it expired, its session kept, while a settled collection is permanent"

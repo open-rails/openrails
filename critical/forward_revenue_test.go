@@ -27,9 +27,10 @@ func TestForwardRevenue(t *testing.T) {
 
 // Alice holds High at $10 a month. Its downgrade to Low at $4 was scheduled
 // 800 days ago and is still pending, beside a routine change as old (both
-// raw-inserted, as the retention scenarios do): the cleanup deletes the
-// routine change and keeps the pending one, so committed MRR still takes the
-// $6 the downgrade loses off.
+// written raw, the change with the subscription's pending columns, as the
+// retention scenarios do): the cleanup deletes the routine change and keeps
+// the pending one, so committed MRR still takes the $6 the downgrade loses
+// off.
 func pendingChangeKept(t *testing.T) {
 	a, p := newPaymentWorld(t)
 	monthly := func(key string, amount int64) billing.PriceID {
@@ -38,9 +39,11 @@ func pendingChangeKept(t *testing.T) {
 	high, low := monthly("kept-high", 10_000_000), monthly("kept-low", 4_000_000)
 	h := buyMRRPlan(t, a, p, high, 10_000_000, "kept-alice-high")
 	mid, id, changes := a.alpha.MerchantID().UUID(), h.ID.UUID(), booksTable(a.world, "subscription_changes")
-	_, err := a.pool.Exec(t.Context(), "INSERT INTO "+changes+" (merchant_id, subscription_id, kind, occurred_at, decision, from_price_id, to_price_id, to_due_at)"+
-		" SELECT s.merchant_id, s.id, 'pending_change', now() - interval '800 days', 'scheduled', s.price_id, p.id, s.current_period_ends_at FROM "+booksTable(a.world, "subscriptions")+" s"+
-		" JOIN "+booksTable(a.world, "prices")+" p ON p.merchant_id = s.merchant_id AND p.public_id = $3 WHERE s.merchant_id = $1 AND s.id = $2", mid, id, string(low))
+	_, err := a.pool.Exec(t.Context(), "WITH s AS (UPDATE "+booksTable(a.world, "subscriptions")+" s SET pending_from_price_id = s.price_id, pending_price_id = p.id,"+
+		" pending_effective_at = s.current_period_ends_at, pending_at = now() - interval '800 days' FROM "+booksTable(a.world, "prices")+" p"+
+		" WHERE p.merchant_id = s.merchant_id AND p.public_id = $3 AND s.merchant_id = $1 AND s.id = $2 RETURNING s.*)"+
+		" INSERT INTO "+changes+" (merchant_id, subscription_id, kind, occurred_at, decision, from_price_id, to_price_id, to_due_at)"+
+		" SELECT merchant_id, id, 'pending_change', pending_at, 'scheduled', pending_from_price_id, pending_price_id, pending_effective_at FROM s", mid, id, string(low))
 	require.NoError(t, err)
 	_, err = a.pool.Exec(t.Context(), "INSERT INTO "+changes+" (merchant_id, subscription_id, kind, occurred_at)"+
 		" VALUES ($1, $2, 'card_selection', now() - interval '800 days')", mid, id)
