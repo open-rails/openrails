@@ -95,9 +95,7 @@ engine's jobs run on its own River and AuthKit's on AuthKit's.
   (`merchants`, `merchant`, `book`, `billing`, `catalog`, `destructive-holds`,
   `admin-lockouts`, `workers`, …). `applyStandaloneMigrations` runs `engine.Migrate`,
   then `authkit.Migrate` with River's schema.
-- `Dockerfile`: builds billing-ui, the console and the payment page, embeds them,
-  cross-compiles with `CGO_ENABLED=0`, and runs as uid 1001 on Alpine with
-  `EXPOSE 3053`, a `/health/ready` healthcheck and `CMD ["run-server"]`.
+- `Dockerfile`: builds billing-ui, the console and the payment page, embeds them, cross-compiles with `CGO_ENABLED=0`, and runs as uid 1001 on Alpine with `EXPOSE 3053`, a `/health/ready` healthcheck on the `PORT` variable's port (3053 unset; `port:` in `config.yaml` does not move it) and `CMD ["run-server"]`.
 - `deploy/helm/openrails`: one Deployment running `run-server`, with ConfigMap,
   Service, Ingress, PodDisruptionBudget and ServiceMonitor templates. Releases publish
   it at the image's version.

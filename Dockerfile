@@ -130,7 +130,9 @@ ENV HOST=0.0.0.0
 # API keys on this same port; there is no separate private/mTLS service port (#222).
 EXPOSE 3053
 
-# Health check
+# Health check, for compose's service_healthy (Kubernetes uses the chart's
+# probes). It follows the PORT variable only: `port:` in config.yaml does not
+# move it.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget --no-verbose --tries=1 -O /dev/null http://localhost:${PORT:-3053}/health/ready || exit 1
 

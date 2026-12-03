@@ -187,6 +187,14 @@ func (r *Request) ErrorCode(code billing.ErrorCode, message string) {
 	r.APIError(api.Coded(code, message))
 }
 
+// QuietErrorCode is ErrorCode without the refusal's log line, for a route
+// polled so often that its handler logs only a change (readiness).
+func (r *Request) QuietErrorCode(code billing.ErrorCode, message string) {
+	err := api.Coded(code, message)
+	err.WithRequestID(r.RequestID())
+	r.writeAPIError(err)
+}
+
 // AbortAPIError is APIError that also stops the middleware chain.
 func (r *Request) AbortAPIError(err *api.APIError) {
 	err.WithRequestID(r.RequestID())
