@@ -196,6 +196,8 @@ github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2 h1:+fMjT7MTV
 github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2/go.mod h1:pBcQBYpbvzYidkpLBk1J1SmJnt6hF7NKf0pK3N6qyzc=
 github.com/open-rails/helpers v1.23.2-0.20261203065523-f4e606decad4 h1:DE8HXtWuxHeYbEJspIVFuysTLs+PjzcxvymMUIbGtp0=
 github.com/open-rails/helpers v1.23.2-0.20261203065523-f4e606decad4/go.mod h1:m1SkZLm3sGRcuZoq65CWXGk33goXW3IoKeJ9M62cbYY=
+github.com/open-rails/helpers v1.25.0 h1:S4GO2HP1Ouux7uMLUbOVIJdrLwm2bV2qJ9hCSEGhk2w=
+github.com/open-rails/helpers v1.25.0/go.mod h1:G61bW1m3jkFdkMFkZJHI5lJtq+35w17J7/6Y+JENylQ=
 github.com/open-rails/migratekit v1.13.0 h1:9IYOZpvbszlWewiXTdD4MjuJ5beDwjdecw72xomUUog=
 github.com/open-rails/migratekit v1.13.0/go.mod h1:ONDMUycRcwAB+eKlPvho6mnNAZf9gf9+yqwCKDRuO9g=
 github.com/open-rails/user-intelligence v0.4.1-0.20261202195647-81e11f4e16c6 h1:Xr+/nIQmAHUg+oTiEEtnztPQO1bbzngoez6tgIOFKjw=

@@ -4,7 +4,7 @@ import (
 	"slices"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/helpers/notify"
 )
 
 // Notifications is merchant's NotificationChannel: publisher is the inbox's
