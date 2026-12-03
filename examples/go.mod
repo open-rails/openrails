@@ -8,7 +8,7 @@ require (
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/open-rails/authkit v1.63.0
+	github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2
 	github.com/open-rails/helpers v1.23.2-0.20261203065523-f4e606decad4
 	github.com/open-rails/openrails v0.287.0
 	github.com/redis/go-redis/v9 v9.23.0

@@ -170,10 +170,10 @@ type Deps struct {
 	// Auth is what the server's AuthKit reaches: its email and SMS senders,
 	// its signing key source and the rest of authkit.Deps. Nil Postgres is a
 	// pool of its own on the engine's database, nil Redis the engine's, nil
-	// Logger the engine's, and nil Email renders AuthKit's email and sends it
-	// through the engine's sender. Nil KeySource reads keys.json and totp.key
-	// in /vault/auth, or for a loopback public_url development keys AuthKit
-	// generates.
+	// Logger the engine's, and nil Email the engine's sender, through which
+	// AuthKit sends the email it words. Nil KeySource reads keys.json and
+	// totp.key in /vault/auth, or for a loopback public_url development keys
+	// AuthKit generates.
 	Auth authkit.Deps
 	// CustomerAdmissionPolicy may refuse an otherwise verified ordinary customer
 	// request before automatic customer admission. The original identity and
@@ -289,7 +289,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 		akDeps.Redis = s.graph.RedisClient
 	}
 	if akDeps.Email == nil && deps.Engine.Email != nil {
-		akDeps.Email = controlplane.AuthKitSender{Sender: deps.Engine.Email}
+		akDeps.Email = deps.Engine.Email
 	}
 	akDeps.Wrap = registrationGuard(akDeps.Wrap)
 	if akDeps.GroupName == nil {

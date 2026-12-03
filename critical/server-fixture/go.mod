@@ -9,7 +9,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jonboulle/clockwork v0.5.0
-	github.com/open-rails/authkit v1.63.0
+	github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2
 	github.com/open-rails/openrails v0.287.0
 	github.com/open-rails/openrails/server v0.287.0
 	github.com/redis/go-redis/v9 v9.23.0

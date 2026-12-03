@@ -6,7 +6,7 @@ toolchain go1.26.11
 
 require (
 	github.com/jackc/pgx/v5 v5.11.0
-	github.com/open-rails/authkit v1.63.0
+	github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2
 	github.com/open-rails/openrails v0.287.0
 )
 
