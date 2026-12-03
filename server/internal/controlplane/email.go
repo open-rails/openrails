@@ -3,30 +3,29 @@ package controlplane
 import (
 	"context"
 	"fmt"
-	"html"
 	"strings"
 
 	"github.com/open-rails/authkit/iam"
-
-	"github.com/open-rails/openrails"
+	"github.com/open-rails/helpers/message"
 )
 
 // product names the product in the control plane's messages: its users sign in to
 // OpenRails itself.
 const product = "OpenRails"
 
-// AuthKitSender hands the standalone server's AuthKit messages, rendered, to
-// the engine's email sender. A host with its own templates gives the server an
-// authkit.EmailSender instead.
-type AuthKitSender struct{ Sender openrails.EmailSender }
+// AuthKitSender hands the standalone server's AuthKit messages, worded, to
+// the engine's sender, from the deployment's own address. A host with its
+// own wording gives the server an authkit.EmailSender instead.
+type AuthKitSender struct{ Sender message.Sender }
 
-// Send renders msg and delivers it from the deployment's own address.
+// Send words msg and sends it; one carrying a code or link is sensitive.
 func (a AuthKitSender) Send(ctx context.Context, msg iam.EmailMessage) error {
-	subject, text, err := render(msg)
+	title, body, err := render(msg)
 	if err != nil {
 		return err
 	}
-	return a.Sender.Send(ctx, openrails.Email{To: msg.To, Subject: subject, Text: text, HTML: htmlOf(text)})
+	return a.Sender.Send(ctx, message.Message{To: message.Recipient{Email: msg.To}, Category: "authkit." + string(msg.Kind),
+		Title: title, Body: body, Locale: "en", Sensitive: strings.TrimSpace(msg.Code) != "" || strings.TrimSpace(msg.Link) != ""})
 }
 
 // CheckHealth is the sender's.
@@ -79,12 +78,4 @@ func render(msg iam.EmailMessage) (subject, text string, err error) {
 			fmt.Sprintf("An administrator removed the passkeys, second factors, backup codes and device keys of your %s account and signed it out everywhere. Set up two-step verification again when you next sign in. If you did not ask for this, contact support now.", product), nil
 	}
 	return "", "", fmt.Errorf("email: no template for AuthKit message kind %q", msg.Kind)
-}
-
-func htmlOf(text string) string {
-	var b strings.Builder
-	for _, line := range strings.Split(text, "\n") {
-		b.WriteString("<p>" + html.EscapeString(line) + "</p>")
-	}
-	return b.String()
 }

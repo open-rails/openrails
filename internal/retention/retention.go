@@ -67,8 +67,6 @@ const (
 	// holds for its cause 540 days past its last sighting, the longest card
 	// network dispute window; placing it drops it at once.
 	KeptFacts = 540 * Day
-	// CustomerMessages keeps delivery records for two years for processor case review.
-	CustomerMessages = 731 * Day
 )
 
 // Days is a period as the whole days the sweep statements take.

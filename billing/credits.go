@@ -376,7 +376,7 @@ type MerchantSettings struct {
 	Profile *MerchantProfile `json:"profile,omitempty"`
 	// BillingPeriodBoundary cuts usage statement periods: fixed_interval (default), calendar_month or anniversary.
 	BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
-	// AlertEmail is the one mailbox critical alerts and test messages go to.
+	// AlertEmail is the one mailbox critical alerts go to.
 	AlertEmail *string `json:"alert_email,omitempty"`
 	// RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`

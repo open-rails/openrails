@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/controls"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -366,7 +367,7 @@ func TestReadonlyGates(t *testing.T) {
 }
 
 func TestReadonlyMessages(t *testing.T) {
-	t.Run("OR-J39-S28/a-readonly-merchants-customer-messages-end-readonly-and-are-never-sent", func(t *testing.T) {
+	t.Run("OR-J39-S28/a-readonly-merchant-sends-its-customers-nothing", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := customerOf(a.alice)
@@ -385,30 +386,26 @@ func TestReadonlyMessages(t *testing.T) {
 		}
 		fleet, held := heldFleet(t, a.world)
 
-		// Queued while the merchant wrote, sent after it turned readonly.
+		// Queued while the merchant wrote, its job runs after it turned
+		// readonly and sends nothing.
 		paid("queued-then-readonly")
 		operator(t, a.world, "writes", "readonly", "alpha", "legacy system still emails")
 		held.send(t, fleet)
-		// Recorded while readonly: it ends at once, with no job.
+		// Recorded while readonly: no job.
 		paid("recorded-readonly")
 		messagesSettled(t, fleet)
-		log := settledMessages(t, a.world, alice, 2)
-		for _, m := range log {
-			require.Equal(t, billing.MessageReadOnly, m.Status, "%s", m.ID)
-		}
+		require.Len(t, messageArgs(t, a.world), 1, "a fact recorded while readonly queues no message")
 		require.Empty(t, mail.all())
 
-		// Turning writes on sends none of them later.
+		// Turning writes on sends neither of them later.
 		operator(t, a.world, "writes", "full", "alpha", "cut over")
 		held.send(t, fleet)
 		paid("after-writes")
 		held.send(t, fleet)
-		log = settledMessages(t, a.world, alice, 3)
-		statuses := map[billing.MessageStatus]int{}
-		for _, m := range log {
-			statuses[m.Status]++
-		}
-		require.Equal(t, map[billing.MessageStatus]int{billing.MessageReadOnly: 2, billing.MessageSent: 1}, statuses)
-		require.Len(t, mail.to(a.alice.Email), 1, "only the message recorded once writes were on is sent")
+		jobs := messageArgs(t, a.world)
+		require.Len(t, jobs, 2)
+		sent := mail.to(a.alice.Email)
+		require.Len(t, sent, 1, "only the message recorded once writes were on is sent")
+		require.Equal(t, billingfact.EventID(jobs[1].FactID), sent[0].ID)
 	})
 }

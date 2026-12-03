@@ -1413,9 +1413,6 @@
     "OR-J06-S67": [
       "TestFindingAlerts/OR-J06-S67/a-low-cranker-alerts-the-operator"
     ],
-    "OR-J06-S68": [
-      "TestFindingAlerts/OR-J06-S68/a-refused-message-sender-alerts-the-operator-once"
-    ],
     "OR-J06-S69": [
       "TestFindingAlerts/OR-J06-S69/a-rate-limited-customer-alerts-the-operator-once"
     ],
@@ -1945,28 +1942,22 @@
       "TestProviderTime/OR-J28-S15/a-strangers-refused-ccbill-logins-hold-only-their-own-login"
     ],
     "OR-J39-S01": [
-      "TestCustomerMessages/OR-J39-S01/a-paid-invoice-sends-one-receipt-across-retries"
+      "TestCustomerMessages/OR-J39-S01/a-paid-invoice-sends-one-receipt-message-across-retries"
     ],
     "OR-J39-S02": [
-      "TestCustomerMessages/OR-J39-S02/a-billing-restore-sends-customers-nothing-again"
+      "TestCustomerMessages/OR-J39-S02/a-billing-restore-queues-customers-no-message"
     ],
     "OR-J39-S03": [
-      "TestCustomerMessages/OR-J39-S03/a-customer-without-an-address-is-no-contact-and-the-fact-is-emitted"
+      "TestCustomerMessages/OR-J39-S03/a-customer-without-an-address-is-sent-nothing-and-the-fact-is-emitted"
     ],
     "OR-J39-S04": [
-      "TestCustomerMessages/OR-J39-S04/a-fact-on-a-test-psp-is-test-environment-and-the-fact-is-emitted"
+      "TestCustomerMessages/OR-J39-S04/a-fact-on-a-test-psp-sends-nothing-and-is-emitted"
     ],
     "OR-J39-S05": [
       "TestCustomerMessages/OR-J39-S05/a-message-past-the-hourly-cap-waits-with-a-finding"
     ],
-    "OR-J39-S06": [
-      "TestCustomerMessages/OR-J39-S06/erasing-a-customer-erases-its-message-log"
-    ],
-    "OR-J39-S07": [
-      "TestCustomerMessages/OR-J39-S07/a-merchant-template-replaces-the-built-in-message"
-    ],
     "OR-J39-S08": [
-      "TestCustomerMessages/OR-J39-S08/a-messages-document-whose-template-does-not-render-is-refused-on-load"
+      "TestCustomerMessages/OR-J39-S08/a-messages-document-naming-an-unknown-event-type-is-refused-on-load"
     ],
     "OR-J39-S09": [
       "TestCustomerMessages/OR-J39-S09/each-cancellation-cause-sends-one-confirmation-in-its-words",
@@ -1982,9 +1973,6 @@
       "TestCustomerMessages/OR-J39-S11/a-refund-sends-one-refund-receipt/staff-refund",
       "TestCustomerMessages/OR-J39-S11/a-refund-sends-one-refund-receipt/provider-reported-refund"
     ],
-    "OR-J39-S12": [
-      "TestCustomerMessages/OR-J39-S12/the-host-renderer-takes-precedence-for-the-messages-it-renders"
-    ],
     "OR-J39-S13": [
       "TestCustomerMessages/OR-J39-S13/a-subscription-ended-by-failed-payments-sends-one-confirmation"
     ],
@@ -1994,22 +1982,8 @@
     "OR-J39-S15": [
       "TestCustomerMessages/OR-J39-S15/a-refund-that-revokes-access-sends-its-receipt-and-no-ending"
     ],
-    "OR-J39-S16": [
-      "TestCustomerMessages/OR-J39-S16/the-log-route-lists-a-customers-messages-with-their-statuses"
-    ],
-    "OR-J39-S17": [
-      "TestCustomerMessages/OR-J39-S17/a-preview-renders-a-candidate-template-and-refuses-an-invalid-one"
-    ],
-    "OR-J39-S18": [
-      "TestCustomerMessages/OR-J39-S18/a-test-message-goes-only-to-the-alert-address"
-    ],
     "OR-J39-S19": [
-      "TestCustomerMessages/OR-J39-S19/only-a-refused-recipient-is-final-a-refused-sender-retries-with-a-finding",
-      "TestCustomerMessages/OR-J39-S19/only-a-refused-recipient-is-final-a-refused-sender-retries-with-a-finding/recipient-refused",
-      "TestCustomerMessages/OR-J39-S19/only-a-refused-recipient-is-final-a-refused-sender-retries-with-a-finding/sender-refused"
-    ],
-    "OR-J39-S20": [
-      "TestCustomerMessages/OR-J39-S20/a-last-attempt-whose-job-ends-mid-send-settles-failed"
+      "TestCustomerMessages/OR-J39-S19/a-refused-recipient-is-not-retried"
     ],
     "OR-J39-S21": [
       "TestCustomerMessages/OR-J39-S21/a-declined-checkout-sends-nothing-by-default-and-names-its-psp",
@@ -2034,7 +2008,7 @@
       "TestCustomerMessages/OR-J39-S26/a-facts-message-is-sent-with-no-dispatcher-running"
     ],
     "OR-J39-S27": [
-      "TestCustomerMessages/OR-J39-S27/a-fact-recorded-twice-queues-one-message-and-one-send-job"
+      "TestCustomerMessages/OR-J39-S27/a-fact-recorded-twice-queues-one-send-job-keyed-on-the-fact"
     ],
     "OR-J28-S16": [
       "TestProviderTime/OR-J28-S16/access-restored-after-an-nmi-chargeback-survives-a-replayed-batch"
@@ -3539,7 +3513,7 @@
       "TestReadonlyGates/OR-J18-S11/a-readonly-merchant-signs-no-ccbill-upgrade-link"
     ],
     "OR-J39-S28": [
-      "TestReadonlyMessages/OR-J39-S28/a-readonly-merchants-customer-messages-end-readonly-and-are-never-sent"
+      "TestReadonlyMessages/OR-J39-S28/a-readonly-merchant-sends-its-customers-nothing"
     ],
     "OR-J39-S29": [
       "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most",
@@ -3549,16 +3523,10 @@
     "OR-J39-S30": [
       "TestCustomerMessages/OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log"
     ],
-    "OR-J39-S32": [
-      "TestCustomerMessages/OR-J39-S32/competing-workers-that-saw-the-same-receipt-send-once"
-    ],
     "OR-J39-S41": [
-      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-without-attempts-and-a-missing-sender-raises-a-finding",
-      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-without-attempts-and-a-missing-sender-raises-a-finding/an-outage-waits",
-      "TestCustomerMessages/OR-J39-S41/mail-outages-wait-without-attempts-and-a-missing-sender-raises-a-finding/no-sender-is-a-finding"
-    ],
-    "OR-J39-S42": [
-      "TestCustomerMessages/OR-J39-S42/a-message-past-the-cap-is-sent-once-the-window-passes"
+      "TestCustomerMessages/OR-J39-S41/a-failing-sender-is-retried-and-a-deployment-without-one-sends-nothing",
+      "TestCustomerMessages/OR-J39-S41/a-failing-sender-is-retried-and-a-deployment-without-one-sends-nothing/a-mail-outage",
+      "TestCustomerMessages/OR-J39-S41/a-failing-sender-is-retried-and-a-deployment-without-one-sends-nothing/no-sender"
     ],
     "OR-J39-S43": [
       "TestCustomerMessages/OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged"
@@ -3566,18 +3534,10 @@
     "OR-J39-S44": [
       "TestCustomerMessages/OR-J39-S44/access-ended-notices-are-deduplicated-per-product"
     ],
-    "OR-J39-S46": [
-      "TestCustomerMessages/OR-J39-S46/a-data-refusal-raises-a-sender-finding-without-the-reply-text"
-    ],
-    "OR-J39-S47": [
-      "TestCustomerMessages/OR-J39-S47/a-misconfigured-sender-holds-a-message-until-it-is-too-old-then-fails-it-with-its-reason",
-      "TestCustomerMessages/OR-J39-S47/a-misconfigured-sender-holds-a-message-until-it-is-too-old-then-fails-it-with-its-reason/wrong-credentials",
-      "TestCustomerMessages/OR-J39-S47/a-misconfigured-sender-holds-a-message-until-it-is-too-old-then-fails-it-with-its-reason/no-from-address"
-    ],
     "OR-J39-S48": [
-      "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait",
-      "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait/outage",
-      "TestCustomerMessages/OR-J39-S48/an-outage-or-the-cap-ends-a-message-once-it-is-too-old-to-wait/cap"
+      "TestCustomerMessages/OR-J39-S48/a-message-a-failing-sender-or-the-cap-holds-past-max-wait-is-dropped",
+      "TestCustomerMessages/OR-J39-S48/a-message-a-failing-sender-or-the-cap-holds-past-max-wait-is-dropped/outage",
+      "TestCustomerMessages/OR-J39-S48/a-message-a-failing-sender-or-the-cap-holds-past-max-wait-is-dropped/cap"
     ],
     "OR-J39-S49": [
       "TestNoticesFollowState/OR-J39-S49/two-subscriptions-on-one-expired-card-show-and-clear-their-notices"
@@ -4078,7 +4038,7 @@
       "TestCardChanges/OR-J12-S88/a-renewal-an-updated-card-recovers-is-attributed-to-the-updated-card"
     ],
     "OR-J07-S18": [
-      "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"
+      "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact"
     ],
     "OR-J61-S30": [
       "TestBookAccess/OR-J61-S30/an-imported-cancels-far-book-end-ends-at-nmis-paid-through"

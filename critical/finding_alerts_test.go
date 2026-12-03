@@ -7,18 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/textproto"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/open-rails/authkit/authtest"
+	"github.com/open-rails/helpers/message"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -199,10 +197,10 @@ func TestFindingAlerts(t *testing.T) {
 		require.Eventually(t, func() bool { return mail.count("Payment page unreachable: 2 affected") == 1 }, 20*time.Second, 20*time.Millisecond)
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("Payment page unreachable"), "closed records' alerts send nothing")
-		for _, email := range mail.all() {
-			if strings.Contains(email.Subject, "Payment page unreachable") {
-				require.True(t, strings.HasPrefix(email.Subject, "[CRITICAL]"), email.Subject)
-				require.Contains(t, email.Text, "Affected (2): page-6, page-5")
+		for _, msg := range mail.all() {
+			if strings.Contains(msg.Title, "Payment page unreachable") {
+				require.True(t, strings.HasPrefix(msg.Title, "[CRITICAL]"), msg.Title)
+				require.Contains(t, msg.Body, "Affected (2): page-6, page-5")
 			}
 		}
 	})
@@ -223,14 +221,14 @@ func TestFindingAlerts(t *testing.T) {
 			raise(t, a.world, database, findings.Observation{FindingType: kind, SubjectKey: "subscription", Severity: severity})
 			sweepAlerts(t, a.world, database)
 			require.Eventually(t, func() bool { return mail.count(kind) == i+1 }, 20*time.Second, 20*time.Millisecond)
-			var sent []openrails.Email
-			for _, email := range mail.all() {
-				if strings.Contains(email.Text, kind) {
-					sent = append(sent, email)
+			var sent []message.Message
+			for _, msg := range mail.all() {
+				if strings.Contains(mailText(msg), kind) {
+					sent = append(sent, msg)
 				}
 			}
 			require.Len(t, sent, i+1)
-			require.True(t, strings.HasPrefix(sent[i].Subject, "["+strings.ToUpper(severity)+"]"), "a %s finding has subject %q", severity, sent[i].Subject)
+			require.True(t, strings.HasPrefix(sent[i].Title, "["+strings.ToUpper(severity)+"]"), "a %s finding has title %q", severity, sent[i].Title)
 		}
 	})
 
@@ -316,27 +314,6 @@ func TestFindingAlerts(t *testing.T) {
 		settleOperations(t, fleet)
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("life.solana.cranker_low_gas"), "once")
-	})
-
-	t.Run("OR-J06-S68/a-refused-message-sender-alerts-the-operator-once", func(t *testing.T) {
-		// The mail server refuses the sender of customer mail; the operator's
-		// alert address still receives.
-		mail := &senderRefusingMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) {
-			alertEmail(w)
-			w.deps.Email = mail
-		})
-		mail.refuse = a.alice.Email
-		alice := customerOf(a.alice)
-		paidExternally(t, a, alice, messageSale(t, a), "refused-sender-alert")
-		fleet := startFleet(t, a.world)
-		require.Eventually(t, func() bool { return mail.count("life.customer.messages_sender_refused") == 1 }, 30*time.Second, 20*time.Millisecond,
-			"the high finding alerts its operator")
-		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.customer.messages_sender_refused"})
-		require.NoError(t, err)
-		require.Len(t, refused.Items, 1)
-		alertsSettled(t, fleet)
-		require.Equal(t, 1, mail.count("life.customer.messages_sender_refused"), "once, however often the message is retried")
 	})
 
 	t.Run("OR-J06-S69/a-rate-limited-customer-alerts-the-operator-once", func(t *testing.T) {
@@ -503,24 +480,6 @@ func alertEmail(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
 	m.AlertEmail = ptr("ops@alpha.example")
 	setCfgMerchant(&w.cfg, "alpha", m)
-}
-
-// senderRefusingMailbox is an alertMailbox whose mail server refuses the
-// sender of anything sent to refuse.
-type senderRefusingMailbox struct {
-	alertMailbox
-	mu     sync.Mutex
-	refuse string
-}
-
-func (m *senderRefusingMailbox) Send(ctx context.Context, email openrails.Email) error {
-	m.mu.Lock()
-	refused := m.refuse != "" && email.To == m.refuse
-	m.mu.Unlock()
-	if refused {
-		return fmt.Errorf("smtp: MAIL FROM: %w", &textproto.Error{Code: 553, Msg: "5.7.1 sender address rejected"})
-	}
-	return m.alertMailbox.Send(ctx, email)
 }
 
 // raiseSubject raises the record key of a type whose records are each their

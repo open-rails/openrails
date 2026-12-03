@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -949,10 +950,13 @@ func TestNoticesFollowState(t *testing.T) {
 		slices.Sort(kinds)
 		require.Equal(t, []string{"payment_method_failed", "payment_method_update_required", "premium_ended"}, kinds,
 			"the paid renewal resolves its case's notices")
-		var emailed int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "delivery_receipts"}.Sanitize()+
-			" WHERE category IN ('notice_updated', 'notice_resolved')").Scan(&emailed))
-		require.Zero(t, emailed, "a notice's update or resolution sends no email")
+		notices := map[string]bool{updated.Events[0].ID: true}
+		for _, e := range resolved.Events {
+			notices[e.ID] = true
+		}
+		for _, args := range messageArgs(t, a.world) {
+			require.False(t, notices[billingfact.EventID(args.FactID)], "a notice's update or resolution sends no message")
+		}
 		require.Empty(t, customerNoticeJobs(t, a.world), "with no channel nothing is delivered")
 	})
 

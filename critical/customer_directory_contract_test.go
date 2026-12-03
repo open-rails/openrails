@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/stretchr/testify/require"
@@ -203,10 +204,8 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Equal(t, a.alice.Username, deref(customer.Contact.Username))
 		paidExternally(t, a, alice, messageSale(t, a), "claimed-receipt")
 		startFleet(t, a.world)
-		log := settledMessages(t, a.world, alice, 1)
-		require.Equal(t, billing.MessageSent, log[0].Status)
-		require.Equal(t, a.alice.Email, deref(log[0].Recipient))
-		require.Len(t, mail.to(a.alice.Email), 1)
+		receipt := sentAbout(t, a, mail, receiptEvent, "Your receipt from Alpha")
+		require.Equal(t, message.Recipient{UserID: alice.String(), Email: a.alice.Email}, receipt.To)
 	})
 	t.Run("OR-J07-S13/token-claims-never-undo-an-imports-report-or-an-erasure", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -245,9 +244,8 @@ func TestCustomerDirectory(t *testing.T) {
 		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "nor does a later import: %+v", contact)
 		paidExternally(t, a, alice, messageSale(t, a), "erased-claims-receipt")
 		startFleet(t, a.world)
-		log := settledMessages(t, a.world, alice, 1)
-		require.Equal(t, billing.MessageNoContact, log[0].Status)
-		require.Empty(t, mail.all())
+		messageJobsSettled(t, a.world, -1)
+		require.Empty(t, mail.all(), "an erased contact receives nothing")
 	})
 	t.Run("OR-J07-S14/an-asserted-customers-verified-email-is-its-contact-on-a-standalone-server", func(t *testing.T) {
 		w := newStandaloneWorld(t)

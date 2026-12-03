@@ -23,7 +23,7 @@ import (
 )
 
 var analyzers = []*analysis.Analyzer{
-	authboundary, clock.analyzer(), connection.analyzer(), directive,
+	boundary, clock.analyzer(), connection.analyzer(), directive,
 	logging.analyzer(), logrus.analyzer(), pull.analyzer(), session,
 }
 

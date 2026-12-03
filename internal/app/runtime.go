@@ -31,6 +31,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
@@ -146,8 +147,6 @@ type Runtime struct {
 
 	CustomerSubscriptionService *subscriptions.CustomerSubscriptionService
 	AdminSubscriptionService    *subscriptions.AdminSubscriptionService
-	// EmailSender delivers all of OpenRails' email; nil sends none.
-	EmailSender config.EmailSender
 	// Messages sends customers their billing messages.
 	Messages *messages.Service
 	// NoticeChannels are where each merchant's customer notices go.

@@ -137,7 +137,7 @@ access says what the customer loses.
 Checks:
 - `TypedConfirmDialog` guards an import's Apply (`src/admin/pages/imports/detail.tsx`), ending a membership (`src/admin/pages/subscriptions/detail.tsx`) and deleting an alert webhook (`src/admin/pages/settings/notifications.tsx`).
 - OR-J38-S41: ending access states its effect; clearing a hold confirms it.
-- OR-J38-S128: an erasure hold says the waiting contact erasures run once it is cleared, permanently deleting their contacts, message logs and notification history, and that clearing it needs both configuration's and customer support's manage: the console clears every hold through the hold route, which also takes the root unlock.
+- OR-J38-S128: an erasure hold says the waiting contact erasures run once it is cleared, permanently deleting their contacts and notification history, and that clearing it needs both configuration's and customer support's manage: the console clears every hold through the hold route, which also takes the root unlock.
 
 ## Tests
 

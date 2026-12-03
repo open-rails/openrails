@@ -2808,11 +2808,6 @@
       "name": "A low Solana cranker alerts the operator once"
     },
     {
-      "id": "OR-J06-S68",
-      "journey": "J06",
-      "name": "A refused message sender alerts the operator once"
-    },
-    {
       "id": "OR-J06-S69",
       "journey": "J06",
       "name": "A rate-limited customer alerts the operator once"
@@ -3495,42 +3490,32 @@
     {
       "id": "OR-J39-S01",
       "journey": "J39",
-      "name": "A paid one-off invoice sends one receipt: a replayed settlement queues no second message and a refused send is retried once"
+      "name": "A paid one-off invoice sends one receipt message through Deps.Email naming its fact, category, recipient, From address, fields and link: a replayed settlement queues no second job, and the send the sender refused is retried by the same job"
     },
     {
       "id": "OR-J39-S02",
       "journey": "J39",
-      "name": "A billing restore of a merchant whose source logged a customer message logs and queues none at the destination"
+      "name": "A billing restore of a merchant whose source queued a customer message queues none at the destination"
     },
     {
       "id": "OR-J39-S03",
       "journey": "J39",
-      "name": "A customer without an address is logged no_contact and the fact is still emitted"
+      "name": "A customer without an address is sent nothing and the fact is still emitted"
     },
     {
       "id": "OR-J39-S04",
       "journey": "J39",
-      "name": "A fact on a test PSP is logged test_environment, sends nothing and is still emitted"
+      "name": "A fact on a test PSP sends no message and is still emitted"
     },
     {
       "id": "OR-J39-S05",
       "journey": "J39",
-      "name": "Past ten messages an hour a customer's message waits queued, its job snoozed, and the merchant has a finding"
-    },
-    {
-      "id": "OR-J39-S06",
-      "journey": "J39",
-      "name": "Erasing a customer deletes its message log"
-    },
-    {
-      "id": "OR-J39-S07",
-      "journey": "J39",
-      "name": "A merchant's template in its messages document replaces the built-in message, inside the built-in layout"
+      "name": "Past ten messages an hour a customer's message waits for the next window, its job snoozed, and the merchant has a finding"
     },
     {
       "id": "OR-J39-S08",
       "journey": "J39",
-      "name": "A messages document whose template does not render is refused on load, naming the event type and the error, and the built-in messages send"
+      "name": "A messages document naming an unknown event type is refused on load, naming it, and the default messages send"
     },
     {
       "id": "OR-J39-S09",
@@ -3548,11 +3533,6 @@
       "name": "A refund sends one refund receipt, whether staff refunded it or the provider reported it, however often it is replayed"
     },
     {
-      "id": "OR-J39-S12",
-      "journey": "J39",
-      "name": "The host's message renderer takes precedence over the merchant's templates for the messages it renders"
-    },
-    {
       "id": "OR-J39-S13",
       "journey": "J39",
       "name": "A subscription ended by failed payments sends one confirmation, its ending's, and not the final failure's notice"
@@ -3568,34 +3548,14 @@
       "name": "A refund that revokes access sends its receipt and no ending confirmation; the membership is not canceled"
     },
     {
-      "id": "OR-J39-S16",
-      "journey": "J39",
-      "name": "The customer messages route lists a customer's messages newest first, paged, with their statuses, attempts, recipients and facts, for the bound merchant only"
-    },
-    {
-      "id": "OR-J39-S17",
-      "journey": "J39",
-      "name": "A preview renders a candidate template against sample data without saving it, and refuses an invalid one with its error"
-    },
-    {
-      "id": "OR-J39-S18",
-      "journey": "J39",
-      "name": "A test message goes to the merchant's alert address only, ten an hour: the request cannot name one, and a merchant without one is refused"
-    },
-    {
       "id": "OR-J39-S19",
       "journey": "J39",
-      "name": "Only a mail server's refusal of the recipient is final: a refused sender waits as sender_refused and opens the merchant's finding, which its next send resolves"
-    },
-    {
-      "id": "OR-J39-S20",
-      "journey": "J39",
-      "name": "A message whose last attempt's job ends while the sender holds it settles failed, not sending"
+      "name": "A destination the sender refuses for good (message.IsRefused: a 5xx to RCPT TO) ends the message's job on its first attempt"
     },
     {
       "id": "OR-J39-S21",
       "journey": "J39",
-      "name": "A declined checkout sends no message by default, and turned on it sends none from a sandbox PSP: the decline names its PSP"
+      "name": "A declined checkout sends no message by default, and turned on it sends none from a sandbox PSP"
     },
     {
       "id": "OR-J39-S22",
@@ -3625,7 +3585,7 @@
     {
       "id": "OR-J39-S27",
       "journey": "J39",
-      "name": "A fact recorded twice queues one customer message, queued, and one send job"
+      "name": "A fact recorded twice queues one send job, keyed on the fact"
     },
     {
       "id": "OR-J28-S16",
@@ -5565,7 +5525,7 @@
     {
       "id": "OR-J39-S28",
       "journey": "J39",
-      "name": "A readonly merchant's customer messages end readonly, queued before or recorded while readonly, and none is sent once writes turn on; a message recorded after is sent"
+      "name": "A readonly merchant's customers are sent nothing: a message queued before it turned readonly sends nothing when its job runs, a fact recorded while readonly queues no job, and neither is sent once writes turn on; a message recorded after is sent"
     },
     {
       "id": "OR-J39-S29",
@@ -5575,22 +5535,12 @@
     {
       "id": "OR-J39-S30",
       "journey": "J39",
-      "name": "Erasing a customer clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
-    },
-    {
-      "id": "OR-J39-S32",
-      "journey": "J39",
-      "name": "Two workers that observed the same queued receipt admit one attempt and send one email"
+      "name": "Erasing a customer clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, a replay of an erased fact publishes nothing and queues no message, and the erased fact's queued message sends nothing"
     },
     {
       "id": "OR-J39-S41",
       "journey": "J39",
-      "name": "A mail outage snoozes the message even on its last attempt, raises the send-failing finding from the third attempt and sends once the sender recovers, which resolves it; no sender fails no_sender with a finding"
-    },
-    {
-      "id": "OR-J39-S42",
-      "journey": "J39",
-      "name": "A message past the hourly cap stays queued even on its last attempt, uses no attempt, and is sent once the window passes"
+      "name": "A mail outage fails the message's job, which River retries, and the message is sent once the mail server answers; a deployment without a sender sends nothing"
     },
     {
       "id": "OR-J39-S43",
@@ -5603,19 +5553,9 @@
       "name": "Another product's access-ended notice told after a close does not stand in for that close's notice"
     },
     {
-      "id": "OR-J39-S46",
-      "journey": "J39",
-      "name": "A 5xx to DATA uses an attempt and raises the sender-refused finding with step DATA and its code, without the reply text"
-    },
-    {
-      "id": "OR-J39-S47",
-      "journey": "J39",
-      "name": "Wrong SMTP credentials or no From address hold a message, even on its last attempt, as sender_refused or no_from_address with a finding; once MaxWait old it fails with that reason and its job completes"
-    },
-    {
       "id": "OR-J39-S48",
       "journey": "J39",
-      "name": "A message an outage holds fails send_failed once MaxWait old, and one the cap holds that long ends rate_limited"
+      "name": "A message a mail outage or the hourly cap holds past MaxWait from its fact's recording is dropped and its job completes"
     },
     {
       "id": "OR-J39-S49",
@@ -6400,7 +6340,7 @@
     {
       "id": "OR-J07-S18",
       "journey": "J07",
-      "name": "A host's Customers().Delete erases its contact and message log and keeps its billing"
+      "name": "A host's Customers().Delete erases its contact and keeps its billing"
     },
     {
       "id": "OR-J61-S30",

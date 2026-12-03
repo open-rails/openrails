@@ -302,8 +302,8 @@ type configNote struct {
 	subject  string
 }
 
-// checkMessages refuses a messages document a message of which does not
-// render; the version served before keeps serving.
+// checkMessages refuses a messages document naming an event type no message
+// is about; the version served before keeps serving.
 func checkMessages(previous, set merchantdocs.Set) merchantdocs.Set {
 	if !set.HasMessages || previous.HasMessages && previous.Messages.Revision == set.Messages.Revision && reflect.DeepEqual(previous.Messages.Value, set.Messages.Value) {
 		return set

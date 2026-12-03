@@ -1,7 +1,6 @@
 package openrails
 
 import (
-	"context"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/user-intelligence/notify"
 	"github.com/redis/go-redis/v9"
 
@@ -57,15 +57,13 @@ type Deps struct {
 	// cards, spend windows and usage history answer event_store_required.
 	ClickHouse driver.Conn
 
-	// Email delivers OpenRails' email: customers' billing messages
+	// Email sends OpenRails' messages: customers' billing messages
 	// (receipts, payment problems, cancellations, price changes) and the
-	// merchant's alerts. Nil sends none.
-	Email EmailSender
-	// MessageRenderer renders customer messages in the host's code. For each
-	// message it returns true for, its content is sent instead of the
-	// merchant's templates; an error is retried. Nil renders every message
-	// from the templates.
-	MessageRenderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
+	// merchant's alerts, each a message.Message to an email address. A
+	// direct sender (helpers/message/email) or a host's own, such as User
+	// Intelligence's outbox. OpenRails keeps no record of what it sent. Nil
+	// sends none.
+	Email message.Sender
 
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
 	// once by New; OpenRails never changes the default.
@@ -121,31 +119,6 @@ type ProviderEndpoints struct {
 	// CCBillWebhookSources are extra CCBill webhook source CIDRs, accepted
 	// only for a webhook naming a CCBill account that moves no money.
 	CCBillWebhookSources []string
-}
-
-// EmailSender is Deps.Email: it delivers OpenRails' rendered email (the
-// customers' billing messages and the merchant's alerts) and reports whether
-// it can.
-type EmailSender interface {
-	Send(context.Context, Email) error
-	CheckHealth(context.Context) error
-}
-
-// Email is one rendered message an EmailSender delivers.
-type Email struct {
-	// From is empty for the deployment's own mail; the sender then uses its
-	// own address. A field left empty is the sender's.
-	From    EmailAddress
-	To      string
-	Subject string
-	Text    string
-	HTML    string
-}
-
-// EmailAddress is a mailbox and its display name.
-type EmailAddress struct {
-	Name    string
-	Address string
 }
 
 // NotificationChannels are where merchants' customer notices go in process
@@ -205,23 +178,13 @@ func engineDeps(deps Deps) engine.Deps {
 			FXTransport:          deps.FXTransport,
 			Clock:                deps.Clock,
 			ProviderEndpoints:    config.ProviderEndpoints(deps.ProviderEndpoints),
-			MessageRenderer:      deps.MessageRenderer,
+			Email:                deps.Email,
 		},
 		MerchantGroups: deps.MerchantGroups,
 		CheckoutAssets: deps.CheckoutAssets,
-	}
-	if deps.Email != nil {
-		out.EmailSender = hostEmail{deps.Email}
 	}
 	if deps.Notifications != nil {
 		out.Notifications = hostNotices{deps.Notifications}
 	}
 	return out
-}
-
-// hostEmail is the host's EmailSender as the engine's.
-type hostEmail struct{ EmailSender }
-
-func (s hostEmail) Send(ctx context.Context, m config.Email) error {
-	return s.EmailSender.Send(ctx, Email{From: EmailAddress(m.From), To: m.To, Subject: m.Subject, Text: m.Text, HTML: m.HTML})
 }

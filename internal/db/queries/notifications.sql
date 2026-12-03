@@ -3,9 +3,13 @@
 SELECT EXISTS (SELECT 1 FROM billing.eventlog_events
                WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::text)::boolean AS found;
 
+-- name: TransactionStartedAt :one
+-- When the transaction began: a fact's time when its caller names none.
+SELECT transaction_timestamp()::timestamptz AS started_at;
+
 -- name: GetNoticeFact :one
--- A customer fact as its notice job delivers it: recorded_at is the notice's
--- sequence. An erased or pruned fact delivers nothing.
+-- A customer fact as its notice and message jobs deliver it: recorded_at is
+-- the notice's sequence. An erased or pruned fact delivers nothing.
 SELECT event_type, occurred_at, recorded_at, subject_id::text AS customer_id, data FROM billing.eventlog_events
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::text
   AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL;
