@@ -182,7 +182,8 @@ func TestOrphans(t *testing.T) {
 			read, err := tw.alpha.Payments().Get(t.Context(), billing.PaymentID(paid))
 			return err == nil && len(read.Refunds) == 1
 		}, 30*time.Second, 50*time.Millisecond, "its chargeback reverses the charge once")
-		require.Empty(t, tw.orphans(t))
+		// The placement clears the record after the replay commits.
+		require.Eventually(t, func() bool { return len(tw.orphans(t)) == 0 }, 30*time.Second, 50*time.Millisecond, "the kept event clears once placed")
 		require.NotNil(t, tw.findings(t, "life.charge.unknown")[charge].ResolvedAt)
 	})
 
