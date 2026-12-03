@@ -28,7 +28,9 @@ const (
 // process.
 func paged[P, T any](ctx context.Context, c *Client, route string, params *P, cursor *string, direct func(*service.Service, context.Context, P) (billing.ListPage[T], error)) iter.Seq2[T, error] {
 	return pages(cursor, func() (billing.ListPage[T], error) {
-		return call(ctx, c, route, nil, "", *params, func(ctx context.Context, s *service.Service) (billing.ListPage[T], error) { return direct(s, ctx, *params) })
+		return call(ctx, c, route, nil, "", *params, func(ctx context.Context, s *service.Service) (billing.ListPage[T], error) {
+			return direct(s, ctx, *params)
+		})
 	})
 }
 
