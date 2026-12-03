@@ -127,10 +127,10 @@ func TestServerOperations(t *testing.T) {
 		code, _ = w.serverCall(t, "server-list-psps", "alpha", "", billing.PSPListParams{}, &listed)
 		require.Empty(t, code)
 		require.Len(t, listed.Items, 1)
-		require.Equal(t, on, listed.Items[0])
+		same(t, on, listed.Items[0])
 		overHTTP, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
-		require.Equal(t, *overHTTP, listed, "the server answers the route's view")
+		same(t, *overHTTP, listed, "the server answers the route's view")
 
 		// Another merchant's call never reaches alpha's PSP.
 		code, status = w.serverCall(t, "server-update-psp", "beta", created.ID.String(), billing.UpdatePSPParams{TakesNewPayments: ptr(false)}, nil)
@@ -151,7 +151,7 @@ func TestServerOperations(t *testing.T) {
 		require.Equal(t, billing.PSPStatusArchived, archived.Status)
 		read, err := invoke[*billing.PSP](t.Context(), w.alpha, "GetPSP", created.ID)
 		require.NoError(t, err)
-		require.Equal(t, archived, *read)
+		same(t, archived, *read)
 
 		var edits int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "destructive_actions"}.Sanitize()+
@@ -226,7 +226,7 @@ func TestServerOperations(t *testing.T) {
 		}
 		listed, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), w.alpha, "ListPaymentMethods", customer, billing.PaymentMethodListParams{IDs: append([]billing.PaymentMethodID{unknown}, cards...)})
 		require.NoError(t, err)
-		require.Equal(t, listed.Items, methods, "the server answers the route's view")
+		same(t, listed.Items, methods, "the server answers the route's view")
 		stranger := billing.CustomerID(uuid.New())
 		for _, other := range []struct {
 			slug     string
