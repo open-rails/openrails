@@ -262,9 +262,9 @@ products:
       monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
 `))
 		require.NoError(t, err)
-		receipt, err := iw.alpha.Catalog().Apply(t.Context(), document)
+		receipt, err := declare(t, iw.alpha, document)
 		require.NoError(t, err)
-		require.Empty(t, receipt.Conflicts)
+		require.Empty(t, receipt.Failed)
 		require.Empty(t, receipt.Warnings)
 		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), iw.alpha, "ListProducts", billing.ProductListParams{Keys: []string{"bronze"}})
 		require.NoError(t, err)
@@ -277,7 +277,10 @@ products:
 
 		counts := consoleBrowser(t, iw.authorityWorld,
 			map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, iw.authorityWorld)}, "monthly": prices.Items[0].ID, "flex": flex},
-			nil, "console-catalog-tree-folds-archived-and-shows-the-document")
+			map[string]consoleAction{"from-file": func(ctx context.Context) (any, error) {
+				_, err := iw.pool.Exec(ctx, "UPDATE "+pgx.Identifier{iw.schema, "merchants"}.Sanitize()+" SET catalog_source = 'file'")
+				return nil, err
+			}}, "console-catalog-tree-folds-archived-and-shows-the-document")
 		require.NotZero(t, counts["GET /v1/catalog/document"], "the YAML tab reads the catalog's document")
 		require.Empty(t, writes(counts), "browsing the tree and opening its dialogs writes nothing")
 	})

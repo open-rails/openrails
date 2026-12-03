@@ -5,11 +5,13 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,7 +144,67 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		}
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
 	}
+	for _, id := range declaredMerchants(w) {
+		worldsByMerchant.Store(id, w)
+		t.Cleanup(func() { worldsByMerchant.Delete(id) })
+	}
 	return w
+}
+
+// worldsByMerchant finds a fixture's world from one of its merchants.
+var worldsByMerchant sync.Map
+
+// declare makes what doc declares part of the merchant's catalog, as fixture
+// setup: the document applied is the catalog's own (GetCatalogDocument) with
+// doc's declarations in place of theirs, and the catalog comes from a file
+// for the apply only.
+func declare(t *testing.T, client *openrails.Client, doc *catalog.Application) (*billing.CatalogApplicationReceipt, error) {
+	t.Helper()
+	found, ok := worldsByMerchant.Load(client.MerchantID())
+	require.True(t, ok, "no world runs merchant %s", client.MerchantID())
+	w := found.(*world)
+	table := pgx.Identifier{w.schema, "merchants"}.Sanitize()
+	var source string
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT catalog_source FROM "+table+" WHERE id = $1", client.MerchantID().UUID()).Scan(&source))
+	setControl(t, w, "catalog_source", "file", client.MerchantID())
+	defer setControl(t, w, "catalog_source", source, client.MerchantID())
+	whole, err := invoke[*catalog.Application](t.Context(), client, "GetCatalogDocument")
+	require.NoError(t, err)
+	whole.EntitlementReplacements = doc.EntitlementReplacements
+	if doc.DefaultEntitlements.Set {
+		whole.DefaultEntitlements = doc.DefaultEntitlements
+	}
+	whole.TierEntitlements = overlaid(whole.TierEntitlements, doc.TierEntitlements)
+	whole.Products = overlaid(whole.Products, doc.Products)
+	whole.Meters = overlaid(whole.Meters, doc.Meters)
+	whole.Limits = overlaid(whole.Limits, doc.Limits)
+	return client.Catalog().Apply(t.Context(), whole)
+}
+
+func overlaid[T any](base, over map[string]T) map[string]T {
+	out := maps.Clone(base)
+	if out == nil {
+		out = map[string]T{}
+	}
+	maps.Copy(out, over)
+	return out
+}
+
+// catalogFromFile makes the declared merchants' catalogs come from a file, as
+// fixture setup: catalog documents apply, the catalog routes refuse writes.
+func catalogFromFile(t *testing.T, w *world) {
+	t.Helper()
+	for _, id := range declaredMerchants(w) {
+		setControl(t, w, "catalog_source", "file", id)
+	}
+}
+
+// catalogFromDashboard makes them the dashboard's again.
+func catalogFromDashboard(t *testing.T, w *world) {
+	t.Helper()
+	for _, id := range declaredMerchants(w) {
+		setControl(t, w, "catalog_source", "dashboard", id)
+	}
 }
 
 // declaredMerchants is the world's declared merchants. A declaration refused

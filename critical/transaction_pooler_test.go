@@ -184,6 +184,7 @@ var workerChannels = []string{"openrails_unverified", "openrails_solana_pay", "o
 func TestTransactionPooler(t *testing.T) {
 	t.Run("OR-J04-S86/behind-pgbouncer-each-statement-runs-as-its-merchant-and-no-setting-survives-its-transaction", func(t *testing.T) {
 		w := newWorld(t, behindPgBouncer(t))
+		catalogFromFile(t, w)
 		database := embedded.Graph(w.engine).Runtime.DB
 		merchants := []billing.MerchantID{w.alpha.MerchantID(), w.beta.MerchantID()}
 

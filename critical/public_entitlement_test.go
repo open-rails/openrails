@@ -336,20 +336,14 @@ func TestPublicEntitlements(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, page.Items, 3)
 
-		// A changed grant needs the catalog revision; then it leaves everyone.
-		stale, err := w.alpha.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{})})
-		require.NoError(t, err)
-		require.Len(t, stale.Conflicts, 1)
-		require.Equal(t, billing.CatalogObjectGrant, stale.Conflicts[0].Object)
-		require.True(t, check(false).Entitlements["site:read"], "a conflicting grant changes nothing")
+		// A file that grants every customer nothing takes the key from everyone.
 		doc, err := invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, catalog.Value([]string{"site:read"}), doc.DefaultEntitlements)
 		require.Equal(t, map[string][]string{"gold": {"site:priority"}}, doc.TierEntitlements)
-		applied, err := w.alpha.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-			ExpectedCatalogRevision: doc.ExpectedCatalogRevision, DefaultEntitlements: catalog.Value([]string{})})
+		applied, err := declare(t, w.alpha, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{})})
 		require.NoError(t, err)
-		require.Empty(t, applied.Conflicts)
+		require.Len(t, applied.Changes, 1)
 		require.False(t, check(false).Entitlements["site:read"])
 		require.Equal(t, []string{"site:plus", "site:priority"}, held())
 
@@ -433,11 +427,13 @@ func TestPublicEntitlements(t *testing.T) {
 		// window too, and reports the product's one holder.
 		document, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
-		receipt, err := a.alphaRemote.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-			ExpectedCatalogRevision: document.ExpectedCatalogRevision,
-			EntitlementReplacements: []catalog.EntitlementReplacement{{From: "library:extra", To: "library:moved"}}})
+		pass := document.Products["keyed-pass"]
+		pass.Entitlements = catalog.Value([]string{"library:moved"})
+		receipt, err := declare(t, a.alphaRemote, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+			EntitlementReplacements: []catalog.EntitlementReplacement{{From: "library:extra", To: "library:moved"}},
+			Products:                map[string]catalog.ApplyProduct{"keyed-pass": pass}})
 		require.NoError(t, err)
-		require.Empty(t, receipt.Conflicts)
+		require.Empty(t, receipt.Failed)
 		require.Equal(t, []billing.EntitlementChange{{ProductID: grant.ProductID, ProductKey: "keyed-pass", Added: []string{"library:moved"}, Removed: []string{"library:extra"}, Holders: 1}}, receipt.EntitlementChanges)
 		moved, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", grant.ProductID)
 		require.NoError(t, err)

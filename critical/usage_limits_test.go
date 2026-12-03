@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -54,7 +53,7 @@ func applyLimits(t *testing.T, client *openrails.Client, document string) *billi
 	t.Helper()
 	app, err := catalog.ParseApplicationYAML([]byte(document))
 	require.NoError(t, err)
-	receipt, err := client.Catalog().Apply(t.Context(), app)
+	receipt, err := declare(t, client, app)
 	require.NoError(t, err)
 	return receipt
 }
@@ -131,7 +130,7 @@ func TestUsageLimits(t *testing.T) {
 	t.Run("OR-J23-S07/limits-declare-apply-and-refuse-invalid-terms", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		receipt := applyLimits(t, a.alphaRemote, limitsCatalog)
-		require.Empty(t, receipt.Conflicts)
+		require.Empty(t, receipt.Failed)
 		five, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "five_hour")
 		require.NoError(t, err)
 		require.Equal(t, "usage_units", five.Unit)
@@ -162,27 +161,17 @@ func TestUsageLimits(t *testing.T) {
 		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "daily", dailyParams)
 		requireCode(t, err, billing.CodeRevisionMismatch)
 
-		// A changed limit requires its current revision.
+		// A dashboard edit takes the limit's current revision; the file,
+		// applied again, puts its own terms back.
 		edited, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "weekly", billing.SetLimitParams{Meter: weekly.Meter, Unit: weekly.Unit, Capacity: weekly.Capacity, Reset: weekly.Reset, Overrun: catalog.OverrunRequireEstimate, ExpectedRevision: &weekly.Revision})
 		require.NoError(t, err)
 		require.Greater(t, edited.Revision, weekly.Revision)
-		changed := limitsCatalog + "  extra: {display_name: Extra}\n"
-		conflict := applyLimits(t, a.alphaRemote, changed)
-		require.Len(t, conflict.Conflicts, 1)
-		require.Equal(t, billing.CatalogObjectLimit, conflict.Conflicts[0].Object)
-		require.Equal(t, "weekly", conflict.Conflicts[0].Key)
-		require.Nil(t, conflict.Conflicts[0].ExpectedRevision)
-		require.Equal(t, edited.Revision, *conflict.Conflicts[0].CurrentRevision)
+		reconciled := applyLimits(t, a.alphaRemote, limitsCatalog+"  extra: {display_name: Extra}\n")
+		require.Empty(t, reconciled.Failed)
 		kept, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "weekly")
 		require.NoError(t, err)
-		require.Equal(t, catalog.OverrunRequireEstimate, kept.Overrun)
-		limitProduct(t, a.alphaRemote, "extra")
-		changed = strings.Replace(changed, "  weekly:\n", fmt.Sprintf("  weekly:\n    expected_revision: %d\n", edited.Revision), 1)
-		reconciled := applyLimits(t, a.alphaRemote, changed)
-		require.Empty(t, reconciled.Conflicts)
-		kept, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "weekly")
-		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunAdmitWhilePositive, kept.Overrun)
+		limitProduct(t, a.alphaRemote, "extra")
 
 		for _, invalid := range []string{
 			"schema_version: 1\nlimits:\n  balance: {unit: credits, reset: {kind: lifetime}}\n",
@@ -209,13 +198,17 @@ func TestUsageLimits(t *testing.T) {
 			_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", key)
 			require.ErrorIs(t, err, billing.ErrNotFound, key)
 		}
+		// A limit naming no meter fails alone; the product granting it applies.
 		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  ghost: {display_name: Ghost, entitlements: [ghost_limit]}\nlimits:\n  ghost_limit: {meter: undeclared, capacity: 1, reset: {kind: week}}\n"))
 		require.NoError(t, err)
-		_, err = a.alphaRemote.Catalog().Apply(t.Context(), document)
-		require.ErrorIs(t, err, billing.ErrInvalid)
-		ghosts, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"ghost"}})
-		require.NoError(t, err)
-		require.Empty(t, ghosts.Items)
+		failedReceipt, err := declare(t, a.alphaRemote, document)
+		requireCode(t, err, billing.CodeCatalogApplyFailed)
+		require.Len(t, failedReceipt.Failed, 1)
+		require.Equal(t, billing.CatalogObjectLimit, failedReceipt.Failed[0].Object)
+		require.Equal(t, "ghost_limit", failedReceipt.Failed[0].Key)
+		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "ghost_limit")
+		requireCode(t, err, billing.CodeLimitNotFound)
+		limitProduct(t, a.alphaRemote, "ghost")
 
 		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "missing")
 		requireCode(t, err, billing.CodeLimitNotFound)

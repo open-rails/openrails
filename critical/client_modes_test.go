@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -150,6 +151,7 @@ type modesWorld struct {
 func newModesWorld(t *testing.T) *modesWorld {
 	t.Helper()
 	s := newCreditShop(t)
+	catalogFromFile(t, s.a.world)
 	doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
 	require.NoError(t, err)
 	_, err = s.a.alpha.Catalog().Apply(t.Context(), doc)
@@ -201,10 +203,14 @@ func TestClientModes(t *testing.T) {
 		payment, _ := m.buy(t, m.pack, 5_000_000, "modes-pack")
 		sub := m.subscribe(t, "modes-plan")
 
-		// Catalog.
+		// Catalog: each mode adds a product to the file.
+		added := map[string]catalog.ApplyProduct{}
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-				Products: map[string]catalog.ApplyProduct{"modes-" + md.name: {DisplayName: catalog.Value("Mode " + md.name)}}})
+			doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
+			require.NoError(t, err)
+			added["modes-"+md.name] = catalog.ApplyProduct{DisplayName: catalog.Value("Mode " + md.name)}
+			maps.Copy(doc.Products, added)
+			return md.c.Catalog().Apply(ctx, doc)
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return collect(t, md.c.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"modes-plan", "modes-pack"}})), nil

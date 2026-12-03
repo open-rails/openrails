@@ -95,7 +95,7 @@ products:
 		s.wire.mu.Lock()
 		before := s.wire.sent
 		s.wire.mu.Unlock()
-		_, err = s.alpha.Catalog().Apply(t.Context(), document)
+		_, err = declare(t, s.alpha, document)
 		require.Equal(t, http.StatusTooManyRequests, requireCode(t, err, billing.CodeRateLimitExceeded).Status, "the hour's budget is spent")
 		s.wire.mu.Lock()
 		after := s.wire.sent
@@ -121,10 +121,11 @@ products:
           sell_via: [solana]
 `))
 		require.NoError(t, err)
-		receipt, err := s.alpha.Catalog().Apply(t.Context(), document)
-		require.NoError(t, err, "a plan that cannot be published is no destructive change")
-		require.Len(t, receipt.Warnings, 1)
-		require.True(t, receipt.Warnings[0].Refused)
-		require.Contains(t, receipt.Warnings[0].Message, "solana.crankers")
+		receipt, err := declare(t, s.alpha, document)
+		requireCode(t, err, billing.CodeCatalogApplyFailed)
+		require.Len(t, receipt.Failed, 1, "a plan that cannot be published is no destructive change: the price alone fails")
+		require.Equal(t, "weekly", receipt.Failed[0].Key)
+		require.Contains(t, receipt.Failed[0].Message, "solana.crankers")
+		require.Len(t, collect(t, s.alpha.Catalog().ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"chain-uncranked"}})), 1)
 	})
 }

@@ -88,6 +88,7 @@ func TestEventStore(t *testing.T) {
 
 func noStoreRefusals(t *testing.T) {
 	a := newAuthorityWorld(t, withoutEventStore)
+	catalogFromFile(t, a.world)
 	ctx := t.Context()
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	document, err := catalog.ParseApplicationYAML([]byte(usageCatalog))

@@ -31,15 +31,16 @@ func feeWorld(t *testing.T) *world {
 		m.UsageBilling = &billing.UsageBillingSettings{BillingDay: 1, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 100_000_000, MinimumInvoiceAmount: 5_000_000}}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
-	receipt, err := w.alpha.Catalog().Apply(t.Context(), feeDocument(t, "0", nil))
+	catalogFromFile(t, w)
+	receipt, err := w.alpha.Catalog().Apply(t.Context(), feeDocument(t, "0"))
 	require.NoError(t, err)
-	require.Empty(t, receipt.Conflicts)
+	require.Empty(t, receipt.Failed)
 	return w
 }
 
 // feeDocument declares the fee meter and its price: unitAmount micros per
-// 10,000 micros of volume, at the price's revision expected when given.
-func feeDocument(t *testing.T, unitAmount string, expected *int64) *catalog.Application {
+// 10,000 micros of volume.
+func feeDocument(t *testing.T, unitAmount string) *catalog.Application {
 	t.Helper()
 	doc, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 meters:
@@ -51,9 +52,6 @@ products:
       ` + feeMeter + `: {kind: metered, currency: USD, metered: {meter: ` + feeMeter + `, pricing: {model: per_unit, per_unit: {unit_amount: "` + unitAmount + `", divide_by: 10000}}}}
 `))
 	require.NoError(t, err)
-	price := doc.Products["usage"].Prices[feeMeter]
-	price.ExpectedRevision = expected
-	doc.Products["usage"].Prices[feeMeter] = price
 	return doc
 }
 
@@ -75,17 +73,9 @@ func volume(customer billing.CustomerID, id string, amount int64, at time.Time) 
 
 func TestUsageReprice(t *testing.T) {
 	t.Run("OR-J26-S86/a-repriced-fee-bills-its-period-once-at-the-new-price-and-a-period-that-cost-nothing-carries", func(t *testing.T) {
-		t.Run("a-reprice-the-document-does-not-expect-is-a-conflict-and-the-period-that-cost-nothing-carries", func(t *testing.T) {
+		t.Run("a-period-that-cost-nothing-carries", func(t *testing.T) {
 			w := feeWorld(t)
-			// The price exists: changing its terms needs the revision the
-			// document saw. Without it the apply reports a conflict and
-			// changes nothing.
-			receipt, err := w.alpha.Catalog().Apply(t.Context(), feeDocument(t, "100", nil))
-			require.NoError(t, err)
-			require.Len(t, receipt.Conflicts, 1)
-			require.Equal(t, billing.CatalogObjectPrice, receipt.Conflicts[0].Object)
-			require.Equal(t, feeMeter, receipt.Conflicts[0].Key)
-			require.Zero(t, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount, "the fee is still priced at nothing")
+			require.Zero(t, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount, "the fee is priced at nothing")
 
 			customer := billing.CustomerID(uuid.New())
 			settleUsage(t, w.alpha, newStream(), numbered(1, volume(customer, "small", 17_000_000, w.clock.Now()))...)
@@ -99,9 +89,11 @@ func TestUsageReprice(t *testing.T) {
 
 		t.Run("december-volume-bills-once-at-the-new-price-on-the-second-bill-date", func(t *testing.T) {
 			w := feeWorld(t)
-			receipt, err := w.alpha.Catalog().Apply(t.Context(), feeDocument(t, "100", feePrice(t, w).ExpectedRevision))
+			// The file, applied again at the new price, reprices it.
+			receipt, err := w.alpha.Catalog().Apply(t.Context(), feeDocument(t, "100"))
 			require.NoError(t, err)
-			require.Empty(t, receipt.Conflicts)
+			require.Empty(t, receipt.Failed)
+			require.Len(t, receipt.Changes, 1)
 			require.EqualValues(t, 100, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount)
 
 			customer := billing.CustomerID(uuid.New())

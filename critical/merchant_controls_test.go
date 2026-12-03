@@ -254,9 +254,9 @@ func TestMerchantControls(t *testing.T) {
 		w := newWorld(t, fullWrites)
 		out := operator(t, w, "rebills", "hold", "", "platform incident")
 		for _, slug := range []string{"alpha", "beta"} {
-			require.Contains(t, out, "merchant "+slug+": writes full, rebills held, destructive disarmed (changed by critical operator)")
+			require.Contains(t, out, "merchant "+slug+": writes full, rebills held, destructive disarmed, catalog from dashboard (changed by critical operator)")
 		}
-		require.Contains(t, operator(t, w, "rebills", "hold", "", "platform incident"), "merchant alpha: writes full, rebills held, destructive disarmed (unchanged)",
+		require.Contains(t, operator(t, w, "rebills", "hold", "", "platform incident"), "merchant alpha: writes full, rebills held, destructive disarmed, catalog from dashboard (unchanged)",
 			"a control already set is not changed again")
 		operator(t, w, "writes", "limited", "beta", "beta review")
 		operator(t, w, "rebills", "release", "", "incident resolved")

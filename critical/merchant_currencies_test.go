@@ -211,14 +211,14 @@ func TestMerchantCurrencies(t *testing.T) {
 		} {
 			parsed, err := catalog.ParseApplicationYAML([]byte(document))
 			require.NoError(t, err)
-			_, err = a.alphaRemote.Catalog().Apply(t.Context(), parsed)
+			_, err = declare(t, a.alphaRemote, parsed)
 			require.Error(t, err, param)
 			refusal := requireCode(t, err, billing.CodeCurrencyUnsupported)
 			require.Equal(t, param, *refusal.Param)
 		}
 		prices, err = invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductID: pack.ID})
 		require.NoError(t, err)
-		require.Empty(t, prices.Items, "an invalid stale parent prevents its independently new price from applying")
+		require.Empty(t, prices.Items, "a refused document applies nothing")
 		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"sword", "metered"}})
 		require.NoError(t, err)
 		require.Empty(t, products.Items, "a refused document applies nothing")

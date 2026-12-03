@@ -60,7 +60,7 @@ products:
           billing_interval: 30 days
 `))
 		require.NoError(t, err)
-		_, err = a.alpha.Catalog().Apply(t.Context(), document)
+		_, err = declare(t, a.alpha, document)
 		require.NoError(t, err)
 		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{Keys: []string{"calendar-doc"}})
 		require.NoError(t, err)

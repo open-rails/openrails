@@ -64,6 +64,7 @@ func requireNewMerchantControls(t *testing.T, client *openrails.Client) {
 	require.Equal(t, billing.ProviderWritesReadOnly, c.Writes, "a new merchant writes nothing")
 	require.True(t, c.RebillsHeld, "its renewals wait")
 	require.False(t, c.DestructiveArmed)
+	require.Equal(t, billing.CatalogSourceFile, c.CatalogSource, "its catalog comes from a file")
 	require.Nil(t, c.ChangedBy, "no one changed them")
 }
 
@@ -96,6 +97,7 @@ func TestReadonlyDefault(t *testing.T) {
 		t.Run("nmi", func(t *testing.T) {
 			a, p := newNMIWorld(t, asCreated)
 			requireNewMerchantControls(t, a.alpha)
+			catalogFromDashboard(t, a.world)
 			require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
 			psp := pspArmed(t, a)
 			card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
@@ -116,6 +118,7 @@ func TestReadonlyDefault(t *testing.T) {
 				w.deps.StripeTransport = wire
 			})
 			requireNewMerchantControls(t, a.alpha)
+			catalogFromDashboard(t, a.world)
 			psp := pspArmed(t, a)
 			refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", saleInput(t, a, p), "readonly-stripe-sale")
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken,
@@ -130,6 +133,7 @@ func TestReadonlyDefault(t *testing.T) {
 	t.Run("OR-J06-S90/writes-turn-on-only-explicitly-by-the-go-method-the-console-route-or-the-cli-each-in-the-history", func(t *testing.T) {
 		a, p := newPaymentWorld(t, asCreated)
 		requireNewMerchantControls(t, a.alpha)
+		catalogFromDashboard(t, a.world)
 		pspArmed(t, a)
 		input := saleInput(t, a, p)
 		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "before-writes")

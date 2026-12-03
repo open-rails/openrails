@@ -674,12 +674,12 @@ products:
 		require.NoError(t, err)
 		// Applying an unrelated document without ClickHouse must preserve the
 		// dormant meter and its terms for the next store attachment.
-		applied, err := client.Catalog().Apply(ctx, &catalog.Application{
+		applied, err := declare(t, client, &catalog.Application{
 			SchemaVersion: catalog.ApplicationSchemaVersion,
 			Products:      map[string]catalog.ApplyProduct{"standalone": {DisplayName: catalog.Value("Standalone product")}},
 		})
 		require.NoError(t, err)
-		require.Empty(t, applied.Conflicts)
+		require.Empty(t, applied.Failed)
 		require.Equal(t, 1, applied.ProductsChanged)
 		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(other, "metered", 1))})
 		requireNoStore(t, err)
@@ -863,25 +863,8 @@ products:
 		restoredFixed, err := invoke[*billing.Price](t.Context(), client, "GetPrice", fixed.ID)
 		require.NoError(t, err)
 		require.Equal(t, fixed.FixedPriceTerms, restoredFixed.FixedPriceTerms)
-		stale := &catalog.Application{
-			SchemaVersion: catalog.ApplicationSchemaVersion,
-			Products: map[string]catalog.ApplyProduct{product.Key: {
-				Prices: map[string]catalog.ApplyPrice{restored.Key: {
-					Kind: catalog.PriceMetered, ID: restored.ID.String(),
-					Archived: catalog.Value(false), ExpectedRevision: &initial.Revision,
-				}},
-			}},
-		}
-		refusedReceipt, err := client.Catalog().Apply(t.Context(), stale)
-		require.NoError(t, err)
-		require.Empty(t, refusedReceipt.Changes)
-		require.Equal(t, []billing.CatalogConflict{{
-			Object: billing.CatalogObjectPrice, ProductKey: &product.Key, Key: restored.Key,
-			ExpectedRevision: &initial.Revision, CurrentRevision: &restored.Revision,
-		}}, refusedReceipt.Conflicts)
-		stillArchived, err := invoke[*billing.Price](t.Context(), client, "GetPrice", restored.ID)
-		require.NoError(t, err)
-		same(t, restored, stillArchived)
+		// The restored key keeps its revision: an edit read before the archive
+		// is stale.
 		_, err = invoke[*billing.Price](t.Context(), client, "UpdatePrice", archived.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(false), ExpectedRevision: &initial.Revision})
 		require.ErrorIs(t, err, billing.ErrConflict)

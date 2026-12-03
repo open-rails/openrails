@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/hostevents"
@@ -241,6 +242,11 @@ func TestServerFixture(t *testing.T) {
 	issuerKeys := map[string]ed25519.PrivateKey{}
 	for _, slug := range []string{"alpha", "beta"} {
 		created, err := srv.ProvisionMerchant(t.Context(), billing.ProvisionMerchantParams{Slug: slug})
+		require.NoError(t, err)
+		// A hosted merchant's catalog is its dashboard's.
+		host, err := srv.Engine().Merchant(created.MerchantID)
+		require.NoError(t, err)
+		_, err = host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(billing.CatalogSourceDashboard), Reason: "a hosted merchant"})
 		require.NoError(t, err)
 		group := iam.GroupByID(created.GroupID)
 		owner, ok := server.MerchantRole("owner")

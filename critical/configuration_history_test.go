@@ -126,6 +126,7 @@ func TestConfigurationHistory(t *testing.T) {
 
 	t.Run("OR-J43-S02/a-document-apply-records-each-changed-object-once", func(t *testing.T) {
 		a := newAuthorityWorld(t)
+		catalogFromFile(t, a.world)
 		document := func(plus, basicKeys string) *catalog.Application {
 			app, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 meters:
@@ -202,55 +203,28 @@ products:
 		require.Len(t, products.Items, 1)
 		require.EqualValues(t, products.Items[0].Revision, *changeOf(t, basic[0]).Revision)
 
-		edition, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{
-			Key: "edition", DisplayName: "Edition", Entitlements: []string{"hd"},
-		})
+		// A replacement renames a key across the products granting it: one
+		// rename, not a removal and an addition. Applied again it has nothing
+		// left to rename.
+		renamed, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
-		stale, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
+		renamed.EntitlementReplacements = []catalog.EntitlementReplacement{{From: "hd", To: "hdr"}}
+		plusRenamed := renamed.Products["plus"]
+		plusRenamed.Entitlements = catalog.Value([]string{"hdr", "uhd"})
+		renamed.Products["plus"] = plusRenamed
+		applied, err := a.alphaRemote.Catalog().Apply(t.Context(), renamed)
 		require.NoError(t, err)
-		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", edition.ID, billing.UpdateProductParams{
-			DisplayName: catalog.Value("New edition"), ExpectedRevision: &edition.Revision,
-		})
+		require.Len(t, applied.Changes, 1)
+		require.Len(t, applied.EntitlementChanges, 1)
+		require.Equal(t, []string{"hdr"}, applied.EntitlementChanges[0].Added)
+		require.Equal(t, []string{"hd"}, applied.EntitlementChanges[0].Removed)
+		require.Equal(t, billing.LogActionKeyRename, objectHistory(t, a.alphaRemote, billing.LogObjectProduct, "plus")[0].Action)
+		repeated, err := a.alphaRemote.Catalog().Apply(t.Context(), renamed)
 		require.NoError(t, err)
-		staleGroup := &catalog.Application{
-			SchemaVersion:           catalog.ApplicationSchemaVersion,
-			ExpectedCatalogRevision: stale.ExpectedCatalogRevision,
-			EntitlementReplacements: []catalog.EntitlementReplacement{{From: "hd", To: "hdr"}},
-			Products:                map[string]catalog.ApplyProduct{"unrelated": {DisplayName: catalog.Value("Unaffected")}},
-		}
-		rejected, err := a.alphaRemote.Catalog().Apply(t.Context(), staleGroup)
-		require.NoError(t, err)
-		require.Len(t, rejected.Conflicts, 1)
-		require.Equal(t, billing.CatalogObjectEntitlementReplacements, rejected.Conflicts[0].Object)
-		require.Equal(t, *stale.ExpectedCatalogRevision, *rejected.Conflicts[0].ExpectedRevision)
-		require.Equal(t, 1, rejected.ProductsChanged)
-		unchanged, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
-		require.NoError(t, err)
-		require.Equal(t, []string{"hd", "uhd"}, unchanged.Products["plus"].Entitlements.Value)
-		require.Equal(t, []string{"hd"}, unchanged.Products["edition"].Entitlements.Value)
-		retry, err := a.alphaRemote.Catalog().Apply(t.Context(), staleGroup)
-		require.NoError(t, err)
-		require.Len(t, retry.Conflicts, 1)
-		require.Empty(t, retry.Changes)
-
-		// The group is authorized by the merchant revision. The exact product
-		// declaration is an explicit post-replacement override.
-		staleGroup.ExpectedCatalogRevision = unchanged.ExpectedCatalogRevision
-		staleGroup.Products["plus"] = catalog.ApplyProduct{
-			ExpectedRevision: unchanged.Products["plus"].ExpectedRevision,
-			Entitlements:     unchanged.Products["plus"].Entitlements,
-		}
-		allowed, err := a.alphaRemote.Catalog().Apply(t.Context(), staleGroup)
-		require.NoError(t, err)
-		require.Empty(t, allowed.Conflicts)
-		require.Len(t, allowed.Changes, 2)
+		require.Empty(t, repeated.Changes)
 		grouped, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
-		require.Equal(t, []string{"hd", "uhd"}, grouped.Products["plus"].Entitlements.Value)
-		require.Equal(t, []string{"hdr"}, grouped.Products["edition"].Entitlements.Value)
-		require.Greater(t, *grouped.Products["plus"].ExpectedRevision, *unchanged.Products["plus"].ExpectedRevision)
-		require.Greater(t, *grouped.ExpectedCatalogRevision, *unchanged.ExpectedCatalogRevision)
-
+		require.Equal(t, []string{"hdr", "uhd"}, grouped.Products["plus"].Entitlements.Value)
 	})
 
 	t.Run("OR-J43-S03/a-configuration-change-through-the-api-is-recorded-with-its-actor-and-no-secret", func(t *testing.T) {

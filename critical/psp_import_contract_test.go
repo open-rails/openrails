@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -1307,7 +1306,7 @@ func TestPSPImport(t *testing.T) {
 		apply := func(planTerms string) *billing.CatalogApplicationReceipt {
 			document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  gold:\n    display_name: Gold\n    entitlements: [member:gold]\n    provider_prices:\n" + planTerms))
 			require.NoError(t, err)
-			receipt, err := iw.alphaRemote.Catalog().Apply(t.Context(), document)
+			receipt, err := declare(t, iw.alphaRemote, document)
 			require.NoError(t, err)
 			return receipt
 		}
@@ -1322,7 +1321,6 @@ func TestPSPImport(t *testing.T) {
 		// unconfirmed, with a warning.
 		receipt := apply("      nmi-gold: {psp: nmi, plan_id: gold, amount: 20 USD, billing_interval: 30 days, archived: true}\n")
 		require.Len(t, receipt.Warnings, 1)
-		require.False(t, receipt.Warnings[0].Refused)
 		require.Equal(t, "nmi-gold", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "declared terms")
 		gold := price("nmi-gold")
@@ -1348,7 +1346,6 @@ func TestPSPImport(t *testing.T) {
 		receipt = apply("      nmi-gold: {psp: nmi, plan_id: gold, amount: 20 USD, billing_interval: 30 days, archived: true}\n" +
 			"      nmi-silver: {psp: nmi, plan_id: silver, amount: 12 USD, billing_interval: 30 days, archived: true}\n")
 		require.Len(t, receipt.Warnings, 1)
-		require.False(t, receipt.Warnings[0].Refused)
 		require.Equal(t, "nmi-silver", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "12.00")
 		silver := price("nmi-silver")
@@ -1596,7 +1593,7 @@ func TestPSPImport(t *testing.T) {
 			t.Helper()
 			document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  gold:\n    display_name: Gold\n    entitlements: [member:gold]\n    provider_prices:\n" + prices))
 			require.NoError(t, err)
-			receipt, err := iw.alphaRemote.Catalog().Apply(t.Context(), document)
+			receipt, err := declare(t, iw.alphaRemote, document)
 			require.NoError(t, err)
 			return receipt
 		}
@@ -1611,14 +1608,13 @@ func TestPSPImport(t *testing.T) {
 		gold := price("nmi-gold")
 
 		// NMI deletes gold, which no import staged: an apply reading it again
-		// (an unchanged declaration is read only at its revision) keeps its
+		// (a changed declaration is read; an unchanged one is not) keeps its
 		// price's terms with a warning and lands the rest.
 		iw.nmi.RemovePlan("gold")
-		receipt := apply(fmt.Sprintf("      nmi-gold: {psp: nmi, plan_id: gold, archived: true, expected_revision: %d}\n", gold.Revision) +
+		receipt := apply("      nmi-gold: {psp: nmi, plan_id: gold}\n" +
 			"      nmi-silver: {psp: nmi, plan_id: silver, archived: true}\n")
 		require.Len(t, receipt.Warnings, 1)
 		require.Equal(t, "nmi-gold", receipt.Warnings[0].Key)
-		require.False(t, receipt.Warnings[0].Refused)
 		require.Contains(t, receipt.Warnings[0].Message, "keeps its terms")
 		kept := price("nmi-gold")
 		require.Equal(t, gold.ID, kept.ID)

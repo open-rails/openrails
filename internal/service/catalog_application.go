@@ -480,7 +480,11 @@ func (s *Service) applyCatalogMeters(ctx context.Context, declarations map[strin
 		meter := catalogrules.Meter{Key: key, EventType: decl.EventType.Value, ValueProperty: decl.ValueProperty.Value,
 			Aggregation: decl.Aggregation.Value, Unit: decl.Unit.Value, GroupBy: decl.GroupBy.Value}
 		ok, err := s.applyCatalogObject(ctx, receipt, meterObject(key), func(ctx context.Context, s *Service) error {
-			return s.ensureUsageMeter(ctx, meter, false)
+			err := s.ensureUsageMeter(ctx, meter, false)
+			if errors.Is(err, ErrMeterInUse) {
+				return apperr.New(http.StatusConflict, billing.CodeMeterInUse, fmt.Sprintf("meter %q has recorded usage and keeps its definition", key))
+			}
+			return err
 		})
 		if err != nil {
 			return nil, err

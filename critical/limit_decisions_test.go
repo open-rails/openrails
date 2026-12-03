@@ -190,10 +190,10 @@ func grantTierKeys(t *testing.T, client *openrails.Client, tier string, keys ...
 	require.NoError(t, err)
 	granted := append(slices.Clone(doc.TierEntitlements[tier]), keys...)
 	slices.Sort(granted)
-	receipt, err := client.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-		ExpectedCatalogRevision: doc.ExpectedCatalogRevision, TierEntitlements: map[string][]string{tier: slices.Compact(granted)}})
+	receipt, err := declare(t, client, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+		TierEntitlements: map[string][]string{tier: slices.Compact(granted)}})
 	require.NoError(t, err)
-	require.Empty(t, receipt.Conflicts)
+	require.Empty(t, receipt.Failed)
 }
 
 // grantDefaultKeys grants keys to every customer, beside the keys every
@@ -204,10 +204,10 @@ func grantDefaultKeys(t *testing.T, client *openrails.Client, keys ...string) {
 	require.NoError(t, err)
 	granted := append(slices.Clone(doc.DefaultEntitlements.Value), keys...)
 	slices.Sort(granted)
-	receipt, err := client.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-		ExpectedCatalogRevision: doc.ExpectedCatalogRevision, DefaultEntitlements: catalog.Value(slices.Compact(granted))})
+	receipt, err := declare(t, client, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+		DefaultEntitlements: catalog.Value(slices.Compact(granted))})
 	require.NoError(t, err)
-	require.Empty(t, receipt.Conflicts)
+	require.Empty(t, receipt.Failed)
 }
 
 func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) {
