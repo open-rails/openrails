@@ -565,8 +565,8 @@ type BillingInvoice struct {
 	// A usage invoice's paid part: its payments, remittances and the funded balance that repaid it. Complete once it is the total.
 	AmountPaid      *int64
 	UncollectibleAt *time.Time
-	// A usage invoice's collection: charge_automatically (charged to the currency's collection card) or send_invoice (the customer remits).
-	CollectionMethod *string
+	// How every bill is collected, whatever its origin: charge_automatically (OpenRails, or the provider that bills it, charges the card on file when it is due, then retries on the merchant's current dunning policy) or send_invoice (the customer pays it by its due-by, its case's end for a renewal; nothing is charged automatically). Set at issue: a renewal charge_automatically when its card can be charged, else send_invoice until a card is supplied; a checkout's and a provider's bill charge_automatically; a usage invoice by its billing policy; a merchant's invoice as the merchant sends it.
+	CollectionMethod string
 	PoNumber         *string
 	Memo             *string
 	Tax              []byte

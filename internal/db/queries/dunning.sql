@@ -27,7 +27,8 @@ ORDER BY i.subscription_id, i.created_at, i.id;
 -- name: SaveDunningCase :execrows
 -- Writes a bill's dunning case as the dunning decision left it.
 UPDATE billing.invoices
-SET next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz,
+SET collection_method = sqlc.arg(collection_method)::text,
+    next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz,
     dunning_declines = sqlc.arg(declines)::int,
     dunning_transient_declines = sqlc.arg(transient_declines)::int,
     dunning_declined_at = sqlc.narg(declined_at)::timestamptz,
@@ -52,11 +53,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
 
 -- name: ListDunningReplans :many
 -- A merchant's open dunning cases a policy edit re-plans: a retry scheduled
--- after a charged decline, and a renewal's wait for a card. Locked, on the
--- due and wait indexes: as many as cases are open.
+-- after a charged decline, and a renewal's wait (its card wait re-ended, its
+-- member's access re-granted). Locked, on the due and wait indexes: as many
+-- as cases are open.
 SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open'
   AND ((next_collection_attempt_at IS NOT NULL AND payment_status <> 'processing' AND dunning_declines > 0 AND dunning_declined_at IS NOT NULL)
-       OR (dunning_wait = 'payment_method' AND dunning_ends_at IS NOT NULL))
+       OR (dunning_wait IS NOT NULL AND dunning_ends_at IS NOT NULL))
 ORDER BY id
 FOR UPDATE;

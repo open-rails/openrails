@@ -272,7 +272,7 @@ billing_policies:
     delinquency_amount_floor: "0"
     # CollectionCycleBoundary is declarable and REFUSED: statement periods must tile a customer's lifetime, and rebinding is a live lever, so the boundary stays merchant-wide.
     collection_cycle_boundary: ""
-    # BadSpendWindows are the #497 per-CUSTOMER direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
+    # BadSpendWindows are the per-CUSTOMER direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
     bad_spend_windows:
         # Key names the window.
       - key: ""

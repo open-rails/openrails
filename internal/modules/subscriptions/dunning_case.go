@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 )
 
@@ -113,6 +116,30 @@ func openCase(ctx context.Context, d *db.DB, sub *models.Subscription, now time.
 	return c, err
 }
 
+// regrantDunningAccess applies the current access_during_dunning to a
+// dunned member: its grace grant while access is kept, none under suspend.
+func regrantDunningAccess(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, now time.Time) error {
+	sub, err := NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscriptionID)
+	if err != nil || (sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) {
+		return err
+	}
+	ent := entitlements.NewEntitlementService(d, clockwork.NewFakeClockAt(now))
+	return dunningAccess(ctx, d, ent, sub, now)
+}
+
+// CaseInvoiceFor is the open renewal invoice of sub's current due, its
+// dunning case's, read without a lock; false when it has none.
+func CaseInvoiceFor(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingInvoice, bool, error) {
+	if sub == nil {
+		return gen.BillingInvoice{}, false, nil
+	}
+	rows, err := d.Gen(ctx).ListSubscriptionCases(ctx, gen.ListSubscriptionCasesParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
+	if err != nil || len(rows) == 0 {
+		return gen.BillingInvoice{}, false, err
+	}
+	return rows[0], true, nil
+}
+
 // CaseFor is sub's dunning case, read without a lock (a quote, a view);
 // false when its due has no open renewal invoice.
 func CaseFor(ctx context.Context, d *db.DB, sub *models.Subscription) (collection.Case, bool, error) {
@@ -138,17 +165,32 @@ func DueInstant(sub *models.Subscription, c collection.Case, ok bool) time.Time 
 	return time.Time{}
 }
 
-// ReplanDunning re-plans a merchant's open dunning cases after its policy
-// changed: every decision reads the current policy, so the steps it derived
-// move with it. A retry scheduled after a charged decline is spaced from that
-// decline by the new interval, never before standing advice; one the new
-// policy no longer allows keeps its time, and the due pass ends the case then
-// (EndPolicySpent). A renewal's wait for a card ends the new window after its
-// start.
+// ReplanDunning re-plans a merchant's open dunning cases under its current
+// policy, everything derived from the policy re-derived
+// (ReplanDunningPolicy with no prior policy).
 func ReplanDunning(ctx context.Context, d *db.DB, merchantID uuid.UUID, now time.Time) error {
 	policy, err := DunningPolicy(ctx, d)
 	if err != nil {
 		return err
+	}
+	return ReplanDunningPolicy(ctx, d, merchantID, nil, policy, now)
+}
+
+// ReplanDunningPolicy re-plans a merchant's open dunning cases after its
+// policy changed from before (nil: unknown, everything re-derived) to after:
+// every decision reads the current policy, so the steps it derived move with
+// it. When the schedule changed, a retry scheduled after a charged decline is
+// spaced from that decline by the new interval, never before standing advice;
+// one the new policy no longer allows keeps its time, and the due pass ends
+// the case then (EndPolicySpent); a renewal's wait for a card ends the new
+// window after its start. When access_during_dunning changed, every dunned
+// member's access follows it. Bounded by the merchant's open cases.
+func ReplanDunningPolicy(ctx context.Context, d *db.DB, merchantID uuid.UUID, before *collection.Policy, after collection.Policy, now time.Time) error {
+	policy := after
+	schedule := before == nil || !reflect.DeepEqual(before.Tiers, after.Tiers)
+	access := before == nil || before.SuspendAccess != after.SuspendAccess
+	if !schedule && !access {
+		return nil
 	}
 	rows, err := d.Gen(ctx).ListDunningReplans(ctx, merchantID)
 	if err != nil {
@@ -157,6 +199,14 @@ func ReplanDunning(ctx context.Context, d *db.DB, merchantID uuid.UUID, now time
 	for _, inv := range rows {
 		c, ok := collection.CaseOf(inv)
 		if !ok {
+			continue
+		}
+		if access && c.Renewal && inv.SubscriptionID != nil {
+			if err := regrantDunningAccess(ctx, d, *inv.SubscriptionID, now); err != nil {
+				return err
+			}
+		}
+		if !schedule {
 			continue
 		}
 		switch {

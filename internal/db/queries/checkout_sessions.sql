@@ -116,11 +116,11 @@ LIMIT sqlc.arg(row_limit)::integer;
 -- An invoice is issued only in the checkout's settlement transaction.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    checkout_session_id, created_at, updated_at
+    checkout_session_id, created_at, updated_at, collection_method
 )
 SELECT merchant_id, sqlc.arg(invoice_id)::uuid, customer_id, 'checkout',
     'open', 'requires_payment_method', currency, total, id,
-    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'charge_automatically'
 FROM billing.checkout_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(checkout_session_id)::uuid
   AND status IN ('open', 'expired') AND invoice_id IS NULL;

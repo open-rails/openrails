@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
@@ -198,7 +199,10 @@ func (s *MoneyService) OpenDueRenewalInvoice(ctx context.Context, subscriptionID
 		if terms, err = subscriptions.SelectEngineRenewalPeriod(terms, at); err != nil {
 			return err
 		}
-		_, err = invoices.OpenRenewal(ctx, q, mid.UUID(), RenewalInvoiceOf(terms), at)
+		// The card cannot be charged: the customer pays it by its case's end.
+		renewal := RenewalInvoiceOf(terms)
+		renewal.CollectionMethod = string(billing.CollectSendInvoice)
+		_, err = invoices.OpenRenewal(ctx, q, mid.UUID(), renewal, at)
 		return err
 	})
 }
