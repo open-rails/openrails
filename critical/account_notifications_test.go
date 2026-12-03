@@ -22,12 +22,9 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
-	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/user-intelligence/inbox"
@@ -721,7 +718,7 @@ func TestNoticesFollowState(t *testing.T) {
 		authenticationNoticeClosed(t, false)
 	})
 
-	t.Run("OR-J39-S61/a-resolution-an-operator-command-records-reaches-the-inbox", func(t *testing.T) {
+	t.Run("OR-J39-S61/a-retry-whose-answer-was-lost-is-settled-by-the-runner-and-withdraws-the-notice", func(t *testing.T) {
 		authenticationNoticeClosed(t, true)
 	})
 
@@ -1090,9 +1087,10 @@ func TestNoticesFollowState(t *testing.T) {
 }
 
 // authenticationNoticeClosed is a renewal's authentication notice, withdrawn
-// when its retried invoice closes; operator closes it from a process with no
-// notice channel bound, whose resolution's job the fleet delivers.
-func authenticationNoticeClosed(t *testing.T, operator bool) {
+// when its retried invoice closes. The challenge is abandoned and the
+// customer's retry admitted on the engine's own paths; lost, the retry's
+// answer is settled by the runner, as its job would.
+func authenticationNoticeClosed(t *testing.T, lost bool) {
 	t.Helper()
 	var inbox *notifypg.Store
 	a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
@@ -1116,63 +1114,41 @@ func authenticationNoticeClosed(t *testing.T, operator bool) {
 	key := "invoice:" + invoiceID.String() + ":payment_authentication_required"
 	require.Equal(t, key, item.Origin.ID)
 
-	// The authentication is abandoned and the renewal retried on a new
-	// attempt, which leaves the invoice processing with no error.
-	var awaited, psp uuid.UUID
-	var rail string
-	operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.operation_id, i.psp_id, x.rail FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" i JOIN "+
-		operations+" x ON x.merchant_id = i.merchant_id AND x.id = i.operation_id WHERE i.id = $1", invoiceID).Scan(&awaited, &psp, &rail))
-	rt := embedded.Graph(a.engine).Runtime
-	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-	mid, retry := a.alpha.MerchantID().UUID(), uuid.New()
-	abandoned := billing.PaymentFailure{Reason: "authentication_abandoned", Message: "The customer never authenticated the renewal."}
-	require.NoError(t, rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := rt.DB.NewWithPgxTx(tx)
-		// The awaited collection's runner completes it unpaid, in the
-		// transaction that returns its invoice.
-		if _, err := tx.Exec(ctx, "UPDATE "+operations+" SET status = 'failed_terminal', updated_at = now() WHERE merchant_id = $1 AND id = $2", mid, awaited); err != nil {
-			return err
-		}
-		if err := invoices.RenewalUnpaid(ctx, d, mid, invoiceID, awaited, abandoned, a.clock.Now()); err != nil {
-			return err
-		}
-		invoice, err := d.Gen(ctx).LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid, ID: invoiceID})
-		if err != nil {
-			return err
-		}
-		// The retry: a running collection operation, as the due pass admits one.
-		if _, err := tx.Exec(ctx, "INSERT INTO "+operations+" (id, merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, lease_expires_at, origin, psp_id)"+
-			" VALUES ($1, $2, $3, 'subscription_collection', $4, 'in_flight', now(), now() + interval '1 day', 'system', $5)", retry, mid, rail, "critical-retry:"+retry.String(), psp); err != nil {
-			return err
-		}
-		return invoices.StartRenewalCollection(ctx, d.Gen(ctx), invoice, retry, psp, nil, a.clock.Now())
-	}))
+	// The customer never authenticates: past the window the runner cancels
+	// the challenged payment at Stripe and the renewal's collection ends
+	// unpaid, which returns the invoice to the customer.
+	var awaited uuid.UUID
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT operation_id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE id = $1", invoiceID).Scan(&awaited))
+	p.core.SetDecline("4242", "")
+	a.clock.Advance(subscriptions.EngineAuthenticationWindow + time.Minute)
+	runToEnd(t, a.world, awaited, "failed_terminal")
 	noticesDelivered(t, a.world)
-	require.Contains(t, noticeIDs(t, inbox, a.alice.ID), key, "a retry resolves nothing")
+	require.Contains(t, noticeIDs(t, inbox, a.alice.ID), key, "an abandoned challenge resolves nothing")
 
-	// The subscription ends and the retry moves no money: the renewal is
-	// void, and its authentication request goes with it.
-	_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Membership ends now", RevokeAccess: true})
-	require.NoError(t, err)
-	subscriptionState(t, a, sub.ID, "canceled")
-	closer := rt.DB
-	if operator {
-		// An operator command's process: River bound, as the openrails
-		// CLI and host tools bind it, and no notice channel.
-		var err error
-		closer, err = producerDB(a.pool, a.schema)
-		require.NoError(t, err)
-		closer.SetMerchantConfig(declaredConfig{a.world})
+	// The customer retries the renewal in person.
+	invoice := myRenewalInvoice(t, a, sub.ID)
+	require.Equal(t, invoiceID, invoice.ID.UUID())
+	if lost {
+		p.interruptPaymentResponses()
 	}
-	require.NoError(t, closer.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return invoices.RenewalUnpaid(ctx, closer.NewWithPgxTx(tx), mid, invoiceID, retry, abandoned, a.clock.Now())
-	}))
-	voided, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(invoiceID))
+	status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "retry-renewal")
+	if lost {
+		p.restorePaymentResponses()
+		require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, string(raw))
+		var retry uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE invoice_id = $1 AND id <> $2", invoiceID, awaited).Scan(&retry))
+		noticesDelivered(t, a.world)
+		require.Contains(t, noticeIDs(t, inbox, a.alice.ID), key, "a retry in flight resolves nothing")
+		runToEnd(t, a.world, retry, "succeeded")
+	} else {
+		require.Equal(t, http.StatusOK, status, string(raw))
+	}
+	paid, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(invoiceID))
 	require.NoError(t, err)
-	require.Equal(t, billing.InvoiceVoid, voided.Status)
+	require.Equal(t, billing.InvoicePaid, paid.Status)
 	require.Eventually(t, func() bool { return !slices.Contains(noticeIDs(t, inbox, a.alice.ID), key) }, 20*time.Second, 20*time.Millisecond,
-		"the attempt that awaited the customer is the evidence")
+		"the challenge the invoice awaited is withdrawn when the retried invoice closes")
 }
 
 // noticeGate holds each notice change until a scenario allows its sequence.

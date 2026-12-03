@@ -26,7 +26,7 @@ The billing pass closes due sessions. A session with a processing payment stays 
 
 A verified late payment can complete an expired checkout if the customer still qualifies to buy its products. Lines the customer owns by then are refunded, as for any settlement. A payment that cannot complete the checkout is recorded for refund or operator action. Card rails queue the refund where supported. CCBill refunds and cancellation use the provider's console. Solana refunds use the merchant wallet. A second payment on a completed session is recorded against its invoice and handled as a duplicate.
 
-A payment page or wallet collection that expired without reaching a provider is removed 90 days after it expired; an expired session with no payment and no collection is eligible for removal 397 days after expiry. Sessions with payment activity carry the evidence for receipts and late provider results.
+A Stripe Checkout page or Solana Pay collection that expired with nothing paid is removed 90 days after it expired (a CCBill FlexForm link never expires, so its collection stays); an expired session with no payment and no collection is eligible for removal 397 days after expiry. Sessions with payment activity carry the evidence for receipts and late provider results.
 
 ## Interfaces and reporting
 

@@ -4550,7 +4550,7 @@
     {
       "id": "OR-J04-S78",
       "journey": "J04",
-      "name": "InvoicePayment reads back a pay whose answer was lost with getInvoiceCollectionAttempt under its key, and retries a pay that never arrived under the same key: one attempt"
+      "name": "InvoicePayment reads back a pay whose answer was lost with getInvoiceCollection under its key, and retries a pay that never arrived under the same key: one attempt"
     },
     {
       "id": "OR-J04-S79",
@@ -5610,7 +5610,7 @@
     {
       "id": "OR-J39-S61",
       "journey": "J39",
-      "name": "A resolution recorded by an operator command's process, which binds River and no notice channel, still queues its delivery: a renewal's authentication notice goes when the operator's process voids its invoice"
+      "name": "A renewal retry whose provider answer was lost is settled by the runner: its invoice is paid and the authentication notice it awaited is withdrawn"
     },
     {
       "id": "OR-J39-S62",
@@ -6695,7 +6695,17 @@
     {
       "id": "OR-J29-S79",
       "journey": "J29",
-      "name": "An expired payment page collection is deleted 90 days after it expired, its session kept, while a settled collection is permanent"
+      "name": "An expired Stripe Checkout page collection with nothing paid is deleted 90 days after it expired, its session kept, while a settled collection is permanent"
+    },
+    {
+      "id": "OR-J29-S80",
+      "journey": "J29",
+      "name": "A CCBill FlexForm collection, whose link never expires, is kept past 90 days, and a sale on the old link settles as late money on it"
+    },
+    {
+      "id": "OR-J28-S25",
+      "journey": "J28",
+      "name": "A paid Stripe Checkout Session naming no collection OpenRails holds grants nothing, raises one refund repair across a replay, and is refused for good"
     }
   ]
 }

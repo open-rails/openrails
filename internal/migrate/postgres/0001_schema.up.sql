@@ -2461,7 +2461,7 @@ CREATE TABLE billing.provider_intents (
     -- Only a collection waits on its customer, and only until its deadline.
     CONSTRAINT provider_intents_waiting_check CHECK (status <> 'requires_action' OR (expires_at IS NOT NULL AND num_nonnulls(invoice_id, checkout_session_id) = 1))
 );
-COMMENT ON TABLE billing.provider_intents IS 'Operations OpenRails asks a PSP or card vault to take (charge, open a payment page, refund, cancel, update a card...), each written before it is tried, run once per idempotency key and tracked to a verified result; a row is the record of its operation: what, where, who asked, when it ran and its outcome. A collection pays one invoice or checkout session, and each has at most one live collection. Retention: a payment page or wallet collection that expired without reaching a provider is deleted 90 days after expires_at; finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent.';
+COMMENT ON TABLE billing.provider_intents IS 'Operations OpenRails asks a PSP or card vault to take (charge, open a payment page, refund, cancel, update a card...), each written before it is tried, run once per idempotency key and tracked to a verified result; a row is the record of its operation: what, where, who asked, when it ran and its outcome. A collection pays one invoice or checkout session, and each has at most one live collection. Retention: a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent.';
 COMMENT ON COLUMN billing.provider_intents.intent_type IS 'Registry key of the type''s executor, verifier, relevance and backoff.';
 COMMENT ON COLUMN billing.provider_intents.idempotency_key IS 'The logical intent: a re-enqueue refreshes a pending one, revives a superseded or expired one, and leaves any other.';
 COMMENT ON COLUMN billing.provider_intents.lease_expires_at IS 'An in_flight intent, claimed in a commit before its provider call, becomes unknown_needs_verify past its lease; a provider read settles it before any retry.';
@@ -2528,9 +2528,10 @@ CREATE INDEX provider_intents_customer_unsettled_idx ON billing.provider_intents
 -- Collections waiting on their customer, by deadline: the expiry pass.
 CREATE INDEX provider_intents_waiting_idx ON billing.provider_intents (merchant_id, expires_at)
     WHERE status = 'requires_action';
--- Payment pages and wallets that expired without reaching a provider: retention.
+-- Stripe pages and Solana wallets that expired with nothing paid: retention.
+-- A CCBill FlexForm link never expires, so its collection is kept.
 CREATE INDEX provider_intents_abandoned_idx ON billing.provider_intents (merchant_id, expires_at)
-    WHERE status = 'expired' AND intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay') AND payment_id IS NULL AND transaction_id IS NULL;
+    WHERE status = 'expired' AND intent_type IN ('stripe_checkout', 'solana_pay') AND payment_id IS NULL AND transaction_id IS NULL;
 CREATE INDEX provider_intents_payment_id_idx ON billing.provider_intents (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
 CREATE UNIQUE INDEX provider_intents_psp_id_reference_key ON billing.provider_intents (merchant_id, psp_id, reference)

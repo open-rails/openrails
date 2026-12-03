@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -54,6 +56,29 @@ func collectionsOf(t *testing.T, w *world, column string, payable uuid.UUID) []c
 	return out
 }
 
+// runToEnd drives one operation through the engine's own runner, as its
+// River job would, until it reaches want: a verification while it waits on
+// its outcome, an execution while it waits to retry.
+func runToEnd(t *testing.T, w *world, id uuid.UUID, want string) {
+	t.Helper()
+	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+	var last string
+	require.Eventually(t, func() bool {
+		var status string
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			w.alpha.MerchantID().UUID(), id).Scan(&status))
+		switch status {
+		case "unknown_needs_verify":
+			_, _ = runner.VerifyByID(ctx, id)
+		case "failed_retryable", "pending":
+			_, _ = runner.ExecuteNowByID(ctx, id)
+		}
+		last = status
+		return status == want
+	}, 20*time.Second, 50*time.Millisecond, "operation %s reaches %s (last %s)", id, want, last)
+}
+
 func wireErrorCode(t *testing.T, raw []byte) billing.ErrorCode {
 	t.Helper()
 	var body struct {
@@ -70,43 +95,58 @@ func TestOneOperationsTable(t *testing.T) {
 		invoice, err := a.alpha.CreateInvoice(t.Context(), "two-tabs", billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: input.Lines})
 		require.NoError(t, err)
 		path := "/v1/me/invoices/" + invoice.ID.String() + "/pay"
-		first := billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: invoice.Total, Reusable: ptr(true)}
+		tabs := map[string]billing.PayParams{}
+		for _, key := range []string{"tab-one", "tab-two"} {
+			tabs[key] = billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: invoice.Total, Reusable: ptr(true)}
+		}
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		p.mu.Lock()
 		p.responseGate = gate
 		p.mu.Unlock()
 		defer gate.unblock()
 		type answer struct {
+			key    string
 			status int
 			raw    []byte
 			err    error
 		}
-		finished := make(chan answer, 1)
-		go func() {
-			status, raw, err := a.do(context.WithoutCancel(t.Context()), http.MethodPost, path, a.aliceToken, first, map[string]string{"Idempotency-Key": "tab-one"})
-			finished <- answer{status, raw, err}
-		}()
+		answers := make(chan answer, 2)
+		for key, body := range tabs {
+			go func() {
+				status, raw, err := a.do(context.WithoutCancel(t.Context()), http.MethodPost, path, a.aliceToken, body, map[string]string{"Idempotency-Key": key})
+				answers <- answer{key, status, raw, err}
+			}()
+		}
 		select {
 		case <-gate.arrived:
 		case <-time.After(10 * time.Second):
-			t.Fatal("the first tab's sale did not reach the held provider response")
+			t.Fatal("no tab's sale reached the held provider response")
 		}
 
-		// The first tab's sale is the invoice's one live collection, written
-		// before its provider call.
+		// Both tabs raced through the payable's lock: one tab's sale is held
+		// at the provider and the other was refused while it runs.
+		var refused answer
+		select {
+		case refused = <-answers:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the second tab was not answered while the first ran")
+		}
+		require.NoError(t, refused.err)
+		require.Equal(t, http.StatusConflict, refused.status, string(refused.raw))
+		require.Equal(t, billing.CodePaymentInProgress, wireErrorCode(t, refused.raw))
+		winner := "tab-one"
+		if refused.key == winner {
+			winner = "tab-two"
+		}
+
+		// The winning tab's sale is the invoice's one live collection,
+		// written before its provider call; the refused tab wrote none.
 		live := collectionsOf(t, a.world, "invoice_id", invoice.ID.UUID())
 		require.Len(t, live, 1)
 		require.Equal(t, "nmi_sale", live[0].Type)
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, live[0].Status)
 		require.Equal(t, customerOf(a.alice).UUID(), *live[0].CustomerID)
 		require.EqualValues(t, invoice.Total, *live[0].Amount)
-
-		// The second tab is refused while it runs, and charges nothing.
-		second := billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: invoice.Total, Reusable: ptr(true)}
-		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, second, map[string]string{"Idempotency-Key": "tab-two"})
-		require.Equal(t, http.StatusConflict, status, string(raw))
-		require.Equal(t, billing.CodePaymentInProgress, wireErrorCode(t, raw))
-		require.Len(t, collectionsOf(t, a.world, "invoice_id", invoice.ID.UUID()), 1, "a refused tab writes no collection")
 
 		// The lock is the schema's: a second live collection of the invoice
 		// is refused however it is written.
@@ -123,15 +163,21 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Equal(t, "provider_intents_invoice_live_key", pgErr.ConstraintName)
 
 		gate.unblock()
-		paid := <-finished
+		var paid answer
+		select {
+		case paid = <-answers:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the winning tab was not answered")
+		}
+		require.Equal(t, winner, paid.key)
 		require.NoError(t, paid.err)
 		require.Equal(t, http.StatusOK, paid.status, string(paid.raw))
 		var completed billing.Invoice
 		require.NoError(t, json.Unmarshal(paid.raw, &completed))
 		require.Equal(t, billing.InvoicePaid, completed.Status)
 
-		// The first tab's replay joins its collection: no second debit.
-		status, raw = a.request(t, http.MethodPost, path, a.aliceToken, first, map[string]string{"Idempotency-Key": "tab-one"})
+		// The winning tab's replay joins its collection: no second debit.
+		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, tabs[winner], map[string]string{"Idempotency-Key": winner})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, p.effects(t), 1, "one debit across both tabs and the replay")
 		done := collectionsOf(t, a.world, "invoice_id", invoice.ID.UUID())
@@ -273,7 +319,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoices", "id = $2 AND status = 'paid' AND payment_id = $3 AND operation_id = $4", renewal, *tries[1].PaymentID, tries[1].ID))
 	})
 
-	t.Run("OR-J29-S79/an-expired-payment-page-is-deleted-after-90-days-and-a-settled-one-is-kept", func(t *testing.T) {
+	t.Run("OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) {
 			w.clock.Advance(-100 * 24 * time.Hour)
 			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
@@ -307,12 +353,75 @@ func TestOneOperationsTable(t *testing.T) {
 
 		a.clock.Advance(2 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		require.Empty(t, collectionsOf(t, a.world, "checkout_session_id", abandoned.ID.UUID()), "a page that reached no provider is deleted")
+		require.Empty(t, collectionsOf(t, a.world, "checkout_session_id", abandoned.ID.UUID()), "a Stripe page that expired with nothing paid is deleted")
 		require.Equal(t, 1, recoveryCount(t, a.world, "checkout_sessions", "id = $2 AND status = 'expired' AND operation_id IS NULL", abandoned.ID.UUID()),
 			"its session stays, forgetting it")
 		settled := collectionsOf(t, a.world, "checkout_session_id", paid.ID.UUID())
 		require.Len(t, settled, 1, "a settled collection is permanent")
 		require.Equal(t, kept[0].ID, settled[0].ID)
 		require.NotNil(t, settled[0].PaymentID)
+	})
+
+	t.Run("OR-J29-S80/a-ccbill-page-is-kept-past-90-days-and-a-late-sale-on-it-settles", func(t *testing.T) {
+		a, _, lines, page := ccbillMembership(t, func(w *world) { w.clock.Advance(-100 * 24 * time.Hour) })
+		fleet := passlessFleet(t, a.world)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
+		status, raw = a.request(t, http.MethodPost, checkoutPath(session)+"/pay", a.aliceToken,
+			billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "old-flexform"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		reservation := ccbillReservation(t, raw)
+		status, raw = a.request(t, http.MethodPost, checkoutPath(session)+"/expire", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		closed := collectionsOf(t, a.world, "checkout_session_id", session.ID.UUID())
+		require.Len(t, closed, 1)
+		require.Equal(t, "ccbill_flexform", closed[0].Type)
+		require.Equal(t, "expired", closed[0].Status)
+
+		// A FlexForm link never expires: its collection outlives retention.
+		a.clock.Advance(92 * 24 * time.Hour)
+		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
+		kept := collectionsOf(t, a.world, "checkout_session_id", session.ID.UUID())
+		require.Len(t, kept, 1, "a CCBill page's collection is kept for a sale on its link")
+		require.Equal(t, closed[0].ID, kept[0].ID)
+
+		// The customer pays the old link: the sale settles as late money on
+		// its collection, not a sale CCBill refuses.
+		sale := ccbillLateSale(a, reservation, "0778899001122334491", "0812233445566778891")
+		status, body := ccbillNotice(t, a, "NewSaleSuccess", sale)
+		require.Equal(t, http.StatusOK, status, body)
+		settled := collectionsOf(t, a.world, "checkout_session_id", session.ID.UUID())
+		require.Len(t, settled, 1)
+		require.Equal(t, "succeeded", settled[0].Status)
+		require.NotNil(t, settled[0].PaymentID)
+		payment, err := a.alpha.GetPayment(t.Context(), billing.PaymentID(*settled[0].PaymentID))
+		require.NoError(t, err)
+		require.Equal(t, sale["transactionId"], payment.TransactionID)
+		require.Zero(t, recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND resolved_at IS NULL"),
+			"nothing to refund by hand")
+	})
+
+	t.Run("OR-J28-S25/a-paid-stripe-page-that-names-no-collection-raises-a-refund-repair-once", func(t *testing.T) {
+		a, p := ownershipWorld(t)
+		_, price := soleProduct(t, a, "orphan-page", 5_000_000, nil, nil)
+		session := newCheckout(t, a, "orphan", price)
+		page := startHosted(t, a, session, "orphan-pay")
+		// The page's collection is gone (a book restored without it): the
+		// paid page names an operation OpenRails does not hold.
+		_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND checkout_session_id = $2",
+			a.alpha.MerchantID().UUID(), session.ID.UUID())
+		require.NoError(t, err)
+		event, err := p.core.CompleteCheckoutSession(t.Context(), page)
+		require.NoError(t, err)
+		repairs := func() int {
+			return recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND evidence::text LIKE '%' || $2 || '%'", "stripe_checkout_unhonored")
+		}
+		require.Eventually(t, func() bool { return repairs() == 1 }, 20*time.Second, 50*time.Millisecond, "the paid page asks for a refund by hand")
+		current, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.Payment.PaymentID, "nothing is granted for it")
+		require.NoError(t, p.core.Redeliver(t.Context(), event))
+		require.Never(t, func() bool { return repairs() > 1 }, time.Second, 100*time.Millisecond, "a replay raises it once")
 	})
 }

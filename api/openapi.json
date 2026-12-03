@@ -21838,8 +21838,6 @@
               "catalog_revision_conflict",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
-              "collection_closed",
-              "collection_expired",
               "consumption_not_found",
               "credential_expired",
               "credential_revoked",
@@ -28865,8 +28863,6 @@
               "catalog_revision_conflict",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
-              "collection_closed",
-              "collection_expired",
               "consumption_not_found",
               "credential_expired",
               "credential_revoked",
@@ -33865,16 +33861,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The checkout is complete or expired."
-    },
-    "collection_closed": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The collection already completed or was canceled."
-    },
-    "collection_expired": {
-      "status": 410,
-      "type": "invalid_request_error",
-      "meaning": "The collection expired before it was paid."
     },
     "consumption_not_found": {
       "status": 404,

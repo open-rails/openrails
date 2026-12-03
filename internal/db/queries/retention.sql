@@ -27,7 +27,7 @@ FROM (
     (SELECT DISTINCT ca.merchant_id AS mid
        FROM billing.provider_intents ca
       WHERE (sqlc.narg(after)::uuid IS NULL OR ca.merchant_id > sqlc.narg(after)::uuid)
-        AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')
+        AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
         AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
         AND ca.expires_at < sqlc.arg(abandoned_collection_cutoff)::timestamptz
         AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.operation_id = ca.id)
@@ -141,16 +141,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- A payment page or wallet collection that expired without reaching a
--- provider: no payment or provider transaction, and no Solana Pay reference
--- or receipt names it. Its invoice or checkout session stays and forgets it.
+-- A Stripe Checkout page or Solana Pay collection that expired with nothing
+-- paid: no payment or provider transaction, and no Solana Pay reference or
+-- receipt names it. Its invoice or checkout session stays and forgets it. A
+-- CCBill FlexForm link never expires: a sale on it can come any time, so its
+-- collection is kept for it.
 -- name: DeleteAbandonedCollectionsBefore :execrows
 DELETE FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
     SELECT ca.id FROM billing.provider_intents ca
     WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')
+      AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
       AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < sqlc.arg(cutoff)::timestamptz
       AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.operation_id = ca.id)

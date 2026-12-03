@@ -49,7 +49,7 @@ var Tables = map[string]Table{
 	"mrr_log":                 {Permanent, permanent},
 
 	"subscription_changes":     {Rows, "rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms changes are permanent."},
-	"provider_intents":         {Rows, "a payment page or wallet collection that expired without reaching a provider is deleted 90 days after expires_at; finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent."},
+	"provider_intents":         {Rows, "a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent."},
 	"operator_findings":        {Rows, "resolved findings are deleted 12 months (366 days) after they were resolved and last seen."},
 	"operator_finding_records": {Rows, "deleted with their finding; a kept body is dropped when its record is placed, and 540 days after it was last seen, its open record then clearing."},
 	"invoices":                 {Permanent, permanent},

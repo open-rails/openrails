@@ -61,30 +61,16 @@ type SolanaPlanSource func(ctx context.Context) ([]string, error)
 // every known ref. Nil disables due-window filtering (every ref every tick).
 type SolanaDueSubscriptionSource func(ctx context.Context, before time.Time) (map[string]struct{}, error)
 
-// SolanaLocalRecord kinds: the two record types a memo is stamped for.
-const (
-	SolanaLocalKindCollection = "collection_attempt"
-	SolanaLocalKindPullIntent = "pull_intent"
-)
+// SolanaLocalKindPullIntent is the local record a pull's memo names: its
+// operation. A Solana Pay transfer settles through its reference ledger and
+// its collection, never a memo.
+const SolanaLocalKindPullIntent = "pull_intent"
 
-// SolanaLocalRecord is what a memo local-id resolves to locally. The
-// expected* fields are the collection's bound quote, which the wallet
-// scan verifies the on-chain transfer against (a mismatch parks the finding).
+// SolanaLocalRecord is what a memo local-id resolves to locally.
 type SolanaLocalRecord struct {
-	Kind string // SolanaLocalKindCollection | SolanaLocalKindPullIntent
+	Kind string // SolanaLocalKindPullIntent
 	Rail string
 
-	// collection_attempt fields.
-	CustomerID           uuid.UUID
-	PriceID              uuid.UUID
-	PublicPriceID        string
-	SessionStatus        string
-	SettledTransactionID string // session.transaction_id once succeeded
-	ExpectedRecipient    string
-	ExpectedMint         string // "" / wrapped-SOL mint = native SOL
-	ExpectedTokenAmount  uint64 // token base units bound at quote time
-
-	// pull_intent fields.
 	SubscriptionPDA string
 }
 
@@ -728,8 +714,8 @@ func classifySolanaTx(tx *solanago.Transaction) (solanaTxClass, bool) {
 	return class, class.Kind != ""
 }
 
-// wrappedSOLMint is the canonical wrapped-SOL mint; collections bind
-// native-SOL quotes as "" or this mint.
+// wrappedSOLMint is the canonical wrapped-SOL mint; native SOL is named "" or
+// this mint.
 const wrappedSOLMint = "So11111111111111111111111111111111111111112"
 
 func isNativeSolanaMint(mint string) bool {
@@ -751,7 +737,7 @@ type solanaDiscovery struct {
 	ParkReason    string `json:"park_reason,omitempty"`
 	Kind          string `json:"kind"` // one_off | pull
 	MemoLocalID   string `json:"memo_local_id"`
-	LocalKind     string `json:"local_kind"` // collection_attempt | pull_intent | none
+	LocalKind     string `json:"local_kind"` // pull_intent | none
 	CustomerID    string `json:"customer_id,omitempty"`
 	PriceID       string `json:"price_id,omitempty"`
 	PublicPriceID string `json:"public_price_id,omitempty"`
@@ -1062,30 +1048,6 @@ func (f *SolanaFetcher) verifyWalletDiscovery(ctx context.Context, c *walletScan
 	}
 
 	switch rec.Kind {
-	case SolanaLocalKindCollection:
-		d.LocalKind = rec.Kind
-		switch {
-		case c.kind != solanaDiscoveryKindOneOff:
-			park("memo resolves to a collection but the transaction is a subscription pull")
-		case rec.Rail != "" && rec.Rail != string(ProviderSolana):
-			park(fmt.Sprintf("memo resolves to a %s collection, not a solana one", rec.Rail))
-		case rec.ExpectedRecipient != "" && rec.ExpectedRecipient != wallet:
-			park("collection expects a different recipient wallet than the scanned merchant wallet")
-		case !c.hasMoney:
-			park("memo claims a collection but the transaction moved no money into the wallet: " + c.moneyNote)
-		case rec.ExpectedTokenAmount == 0:
-			park("collection carries no bound solana token quote to verify against")
-		case !sameSolanaAsset(rec.ExpectedMint, c.transfer.Mint):
-			park(fmt.Sprintf("transfer asset %s disagrees with the session's quoted mint %s", assetName(c.transfer.Mint), assetName(rec.ExpectedMint)))
-		case rec.ExpectedTokenAmount != c.transfer.BaseUnits:
-			park(fmt.Sprintf("transfer of %d base units disagrees with the session's quoted %d", c.transfer.BaseUnits, rec.ExpectedTokenAmount))
-		case rec.SettledTransactionID != "" && rec.SettledTransactionID != c.txn.TransactionID:
-			park("collection already settled by a different signature: " + rec.SettledTransactionID)
-		default:
-			d.CustomerID = rec.CustomerID.String()
-			d.PriceID = rec.PriceID.String()
-			d.PublicPriceID = rec.PublicPriceID
-		}
 	case SolanaLocalKindPullIntent:
 		d.LocalKind = rec.Kind
 		switch {
@@ -1104,13 +1066,6 @@ func (f *SolanaFetcher) verifyWalletDiscovery(ctx context.Context, c *walletScan
 		park(fmt.Sprintf("memo resolves to an unrecognized local record kind %q", rec.Kind))
 	}
 	return false, nil
-}
-
-func sameSolanaAsset(expectedMint, actualMint string) bool {
-	if isNativeSolanaMint(expectedMint) {
-		return isNativeSolanaMint(actualMint)
-	}
-	return strings.TrimSpace(expectedMint) == strings.TrimSpace(actualMint)
 }
 
 func assetName(mint string) string {

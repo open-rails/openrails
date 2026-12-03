@@ -422,6 +422,12 @@ func (s *CollectionService) CloseInvoiceHosted(ctx context.Context, attemptID uu
 	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
+		// An expired page closes expired, as the expiry pass closes it.
+		if !failed {
+			if err := closeLapsed(ctx, d.Gen(ctx), attempt, s.now().UTC()); err != nil {
+				return err
+			}
+		}
 		if attempt.CheckoutSessionID != nil && s.checkouts != nil {
 			return s.checkouts.Declined(ctx, d, *attempt.CheckoutSessionID, attemptID, failure)
 		}

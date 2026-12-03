@@ -328,14 +328,14 @@ func (l *PayLedger) RaiseReview(ctx context.Context, r Receipt, customerID strin
 		return nil
 	}
 	meta := map[string]any{
-		"reference":             r.Reference,
-		"collection_attempt_id": r.SessionID.String(),
-		"review_reason":         r.ReviewReason,
-		"recipient":             r.Recipient,
-		"token_mint":            r.TokenMint,
-		"expected_amount":       strconv.FormatUint(r.ExpectedAmount, 10),
-		"received_amount":       strconv.FormatUint(r.ReceivedAmount, 10),
-		"payer":                 r.Payer,
+		"reference":       r.Reference,
+		"operation_id":    r.SessionID.String(),
+		"review_reason":   r.ReviewReason,
+		"recipient":       r.Recipient,
+		"token_mint":      r.TokenMint,
+		"expected_amount": strconv.FormatUint(r.ExpectedAmount, 10),
+		"received_amount": strconv.FormatUint(r.ReceivedAmount, 10),
+		"payer":           r.Payer,
 	}
 	if r.LandedAt != nil {
 		meta["landed_at"] = r.LandedAt.UTC().Format(time.RFC3339)
@@ -381,15 +381,15 @@ func RecordLateSettlement(ctx context.Context, database *db.DB, landedAt time.Ti
 		IdempotencyKey: "solana-late:" + signature,
 		Err:            fmt.Errorf("transfer landed %s after its quote expired", landedAt.Sub(late.ExpiresAt).Round(time.Second)),
 		Metadata: map[string]any{
-			"reference":             reference,
-			"collection_attempt_id": strings.TrimSpace(late.SessionID),
-			"price_id":              late.PriceID,
-			"quote_expired_at":      late.ExpiresAt.UTC().Format(time.RFC3339),
-			"landed_at":             landedAt.UTC().Format(time.RFC3339),
-			"token":                 late.Token,
-			"token_amount":          strconv.FormatUint(late.TokenAmount, 10),
-			"fiat_amount":           strconv.FormatInt(late.Amount, 10),
-			"currency":              late.Currency,
+			"reference":        reference,
+			"operation_id":     strings.TrimSpace(late.SessionID),
+			"price_id":         late.PriceID,
+			"quote_expired_at": late.ExpiresAt.UTC().Format(time.RFC3339),
+			"landed_at":        landedAt.UTC().Format(time.RFC3339),
+			"token":            late.Token,
+			"token_amount":     strconv.FormatUint(late.TokenAmount, 10),
+			"fiat_amount":      strconv.FormatInt(late.Amount, 10),
+			"currency":         late.Currency,
 		},
 	}); err != nil {
 		return fmt.Errorf("record late Solana settlement alert: %w", err)
@@ -452,10 +452,10 @@ func RecordOrphanedFirstPull(ctx context.Context, database *db.DB, now time.Time
 		IdempotencyKey: "solana-subscribe-slot-taken:" + signature,
 		Err:            fmt.Errorf("first pull %s landed but the customer already holds this product's subscription; refund it", signature),
 		Metadata: map[string]any{
-			"collection_attempt_id": strings.TrimSpace(late.SessionID),
-			"price_id":              late.PriceID,
-			"token":                 late.Token,
-			"token_amount":          strconv.FormatUint(late.TokenAmount, 10),
+			"operation_id": strings.TrimSpace(late.SessionID),
+			"price_id":     late.PriceID,
+			"token":        late.Token,
+			"token_amount": strconv.FormatUint(late.TokenAmount, 10),
 		},
 	})
 }

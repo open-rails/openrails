@@ -404,7 +404,12 @@ func TestBackgroundJobs(t *testing.T) {
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt(), "only the checkout expiry closes a collection")
 		require.Zero(t, orphans())
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Contains(t, []string{"failed_retryable", "failed_terminal"}, attempt(), "the expired session's challenged sale is canceled at its provider")
+		// The expired session's challenged sale is canceled at Stripe and
+		// closes unpaid: it no longer holds the session or the customer.
+		var challenge uuid.UUID
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&challenge))
+		runToEnd(t, w, challenge, "failed_terminal")
+		require.Equal(t, "failed_terminal", attempt())
 
 		w.clock.Advance(91 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)

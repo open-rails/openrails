@@ -33,8 +33,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
 | `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or its payment is processing. |
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired. |
-| `collection_closed` | 409 | `invalid_request_error` | The collection already completed or was canceled. |
-| `collection_expired` | 410 | `invalid_request_error` | The collection expired before it was paid. |
 | `consumption_not_found` | 404 | `invalid_request_error` | No consumption has this id. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |

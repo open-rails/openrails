@@ -217,6 +217,9 @@ func (s *CollectionService) releaseLapsedCCBill(ctx context.Context, d *db.DB, c
 	if !ccbillCollection(attempt) || ccbillPageLive(attempt, now) {
 		return nil
 	}
+	if err := closeLapsed(ctx, q, attempt, now); err != nil {
+		return err
+	}
 	if err := s.invoices.Declined(ctx, d, current.ID, attempt.ID, ccbillPageLapsed); err != nil {
 		return err
 	}
@@ -242,6 +245,9 @@ func (s *CollectionService) releaseLapsedCheckoutCCBill(ctx context.Context, d *
 	if !ccbillCollection(attempt) || ccbillPageLive(attempt, now) {
 		return nil
 	}
+	if err := closeLapsed(ctx, q, attempt, now); err != nil {
+		return err
+	}
 	if err := s.checkouts.Declined(ctx, d, current.ID, attempt.ID, ccbillPageLapsed); err != nil {
 		return err
 	}
@@ -249,6 +255,15 @@ func (s *CollectionService) releaseLapsedCheckoutCCBill(ctx context.Context, d *
 	if err == nil {
 		*current = next
 	}
+	return err
+}
+
+// closeLapsed ends a page collection whose window passed unpaid as expired,
+// as the expiry pass does, whichever closes it first; its payable's decline
+// then leaves it so.
+func closeLapsed(ctx context.Context, q *gen.Queries, collection gen.BillingProviderIntent, now time.Time) error {
+	reason := "the payment page expired before it was paid"
+	_, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: collection.MerchantID, ID: collection.ID, Status: models.OperationExpired, Reason: &reason, Now: now})
 	return err
 }
 

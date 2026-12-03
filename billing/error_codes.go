@@ -212,15 +212,13 @@ const (
 	CodeRefundFailed                   ErrorCode = "refund_failed"
 )
 
-// Pay URL and collection codes.
+// Pay URL codes.
 const (
 	CodePayURLNotFound          ErrorCode = "pay_url_not_found"
 	CodePayURLExpired           ErrorCode = "pay_url_expired"
 	CodePayURLUnavailable       ErrorCode = "pay_url_unavailable"
 	CodePayURLAttemptsExhausted ErrorCode = "pay_url_attempts_exhausted"
 	CodeEmbedOriginsRequired    ErrorCode = "embed_origins_required"
-	CodeCollectionClosed        ErrorCode = "collection_closed"
-	CodeCollectionExpired       ErrorCode = "collection_expired"
 )
 
 // Subscription codes.
@@ -407,8 +405,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePayURLUnavailable, 400, invalid, "This deployment serves no checkout origin, or the invoice cannot take a pay URL."},
 	{CodePayURLAttemptsExhausted, 409, invalid, "The pay URL took its most card attempts; the merchant creates a new invoice."},
 	{CodeEmbedOriginsRequired, 400, invalid, "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins."},
-	{CodeCollectionClosed, 409, invalid, "The collection already completed or was canceled."},
-	{CodeCollectionExpired, 410, invalid, "The collection expired before it was paid."},
 
 	// Invoices.
 	{CodeAlreadyOwned, 409, invalid, "The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume."},

@@ -740,7 +740,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	purchaseService.StripeClients = stripeClients
 	purchaseService.StripeService.StripeClients = stripeClients
 	purchaseService.SetSubscriptionLifecycleService(subscriptionLifecycleService)
-	collectionAttemptService := payment.NewCollectionService(
+	collectionService := payment.NewCollectionService(
 		database,
 		priceService,
 		productService,
@@ -754,11 +754,11 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		railConfigs,
 		clock,
 	)
-	webhookDispatcher.CollectionService = collectionAttemptService
+	webhookDispatcher.CollectionService = collectionService
 
 	// The poller settles through the collection service, the one
 	// crediting path for Solana Pay purchases.
-	solanaPayPoller := solanamodule.NewSolanaPayPoller(database, collectionAttemptService, clock)
+	solanaPayPoller := solanamodule.NewSolanaPayPoller(database, collectionService, clock)
 
 	return &servicesInstances{
 		HyperSwitchErr:               hyperSwitchErr,
@@ -784,7 +784,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		DeduplicationService:         deduplicationService,
 		WebhookDispatcher:            webhookDispatcher,
 		PurchaseService:              purchaseService,
-		CollectionService:            collectionAttemptService,
+		CollectionService:            collectionService,
 		Idempotency:                  idempotencyService,
 		MoneyService:                 moneyService,
 		MetricsService:               metricsService,

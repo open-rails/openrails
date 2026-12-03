@@ -840,16 +840,16 @@ func TestCCBillIdentity(t *testing.T) {
 
 // ccbillMembership is a world whose alpha sells a monthly membership by card
 // or on a CCBill FlexForm: the lines that buy it and the FlexForm's PSP.
-func ccbillMembership(t *testing.T) (*authorityWorld, *providerLedger, []billing.LineParams, billing.PSPID) {
+func ccbillMembership(t *testing.T, configure ...func(*world)) (*authorityWorld, *providerLedger, []billing.LineParams, billing.PSPID) {
 	t.Helper()
 	// A payment is never recorded in the database's future.
-	a, provider := newPaymentWorld(t, func(w *world) {
+	a, provider := newPaymentWorld(t, append([]func(*world){func(w *world) {
 		w.clock.Advance(-30 * 24 * time.Hour)
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
 		setCfgMerchant(&w.cfg, "alpha", m)
-	})
+	}}, configure...)...)
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,

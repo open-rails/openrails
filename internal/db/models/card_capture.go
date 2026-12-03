@@ -43,12 +43,9 @@ type CardCapture struct {
 type CardCaptureStatus string
 
 const (
-	CardCaptureCreated        CardCaptureStatus = "created"
 	CardCaptureRequiresAction CardCaptureStatus = "requires_action"
 	CardCaptureSucceeded      CardCaptureStatus = "succeeded"
 	CardCaptureExpired        CardCaptureStatus = "expired"
-	CardCaptureCanceled       CardCaptureStatus = "canceled"
-	CardCaptureFailed         CardCaptureStatus = "failed"
 )
 
 func DecodeCardCapture(raw []byte, merchantID, sessionCustomerID, pspID uuid.UUID, status CardCaptureStatus, expiry *time.Time) (CardCapture, error) {
@@ -73,10 +70,6 @@ func DecodeCardCapture(raw []byte, merchantID, sessionCustomerID, pspID uuid.UUI
 		return capture, ErrCardCaptureBinding
 	}
 	switch status {
-	case CardCaptureCreated:
-		if capture.VendorSessionID != "" || capture.SecretCiphertext != "" || capture.PaymentMethodID != uuid.Nil {
-			return capture, ErrCardCaptureBinding
-		}
 	case CardCaptureRequiresAction:
 		if capture.VendorSessionID == "" || capture.SecretCiphertext == "" || capture.PaymentMethodID != uuid.Nil {
 			return capture, ErrCardCaptureBinding
@@ -86,7 +79,7 @@ func DecodeCardCapture(raw []byte, merchantID, sessionCustomerID, pspID uuid.UUI
 		if capture.SecretCiphertext != "" || capture.VendorSessionID == "" || capture.PaymentMethodID == uuid.Nil || capture.VendorMethodID == "" || err != nil || len(decoded) != 32 {
 			return capture, ErrCardCaptureBinding
 		}
-	case CardCaptureExpired, CardCaptureCanceled, CardCaptureFailed:
+	case CardCaptureExpired:
 		if capture.SecretCiphertext != "" || capture.PaymentMethodID != uuid.Nil {
 			return capture, ErrCardCaptureBinding
 		}

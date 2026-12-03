@@ -29,8 +29,8 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // merchantOwnedTables lists the merchant-owned data in purge order.
 // The customer_contacts inventory key counts the directory fields on customers.
 //
-// The order is load-bearing, not cosmetic. prices→products, subscriptions→prices
-// and provider_intents→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
+// The order is load-bearing, not cosmetic. prices→products and subscriptions→prices
+// are RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
 // whole purge (SQLSTATE 23001) for any merchant that owned a product with a
 // price — i.e. every real one. Nothing caught it because the only test seeded a
 // single entitlement row.

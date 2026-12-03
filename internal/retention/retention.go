@@ -31,9 +31,9 @@ const (
 	// PaymentAttempts keeps payment attempts, and so the renewals they make,
 	// and NMI history months 25 months.
 	PaymentAttempts = 761 * Day
-	// AbandonedCollections keeps a payment page or wallet collection
-	// (AbandonedCollectionTypes) that expired without reaching a provider 90
-	// days past its expiry.
+	// AbandonedCollections keeps a Stripe page or Solana wallet collection
+	// (AbandonedCollectionTypes) that expired with nothing paid 90 days past
+	// its expiry.
 	AbandonedCollections = 90 * Day
 	// AbandonedCheckouts keeps an expired checkout session with no payment and
 	// no collection 397 days past its expiry: the checkout funnel
@@ -86,11 +86,13 @@ func Days(period time.Duration) int32 {
 	return int32(days)
 }
 
-// AbandonedCollectionTypes are the collections no runner executes: a payment
-// page or wallet, which one that expired with nothing paid leaves no record
-// of money. provider_intents_abandoned_idx and DeleteAbandonedCollectionsBefore
-// list the same types.
-var AbandonedCollectionTypes = []string{"stripe_checkout", "ccbill_flexform", "solana_pay"}
+// AbandonedCollectionTypes are the waiting collections that, expired with
+// nothing paid, can no longer take money: a Stripe Checkout Session closes
+// with its page, and a Solana reference stops being watched. A CCBill
+// FlexForm link never expires, so its collection is kept for a sale on it.
+// provider_intents_abandoned_idx and DeleteAbandonedCollectionsBefore list the
+// same types.
+var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 
 // OutboxIntentTypes are the provider intents that only carried an instruction
 // to a provider: once finished, nothing reads them back, and they are deleted
