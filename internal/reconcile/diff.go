@@ -920,6 +920,8 @@ func perSubscriptionSnapshot(snap *RemoteSnapshot, rail, psid string) *RemoteSna
 // action. Nil when the decider has no evidence-justified move.
 func decideApply(s *LocalSubscription, snap *RemoteSnapshot, now time.Time, opts diffOptions) *ApplyAction {
 	state := SubscriptionState{
+		CycleHours:         s.CycleHours,
+		CycleMonths:        s.CycleMonths,
 		Status:             s.Status,
 		Rail:               s.Rail,
 		CollectionPolicy:   s.CollectionPolicy,

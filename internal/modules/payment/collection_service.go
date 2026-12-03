@@ -28,6 +28,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
+	"github.com/open-rails/openrails/internal/modules/solana/settlement"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -670,18 +672,35 @@ func (s *CollectionService) buildSolanaSubscribeTransaction(ctx context.Context,
 func (s *CollectionService) ConfirmSolanaSubscribeSession(ctx context.Context, attemptID uuid.UUID, signature string) error {
 	attempt, err := s.repo.GetByID(ctx, attemptID)
 	if err != nil {
-		return ErrCollectionNotFound
+		if db.IsNotFound(err) {
+			return fmt.Errorf("%w: %w", solanamodule.ErrSolanaSubscribeRejected, ErrCollectionNotFound)
+		}
+		return err
 	}
 	if attempt.Status == models.OperationSucceeded {
 		return nil
 	}
 	if !solanaSubscribes(attempt) {
-		return fmt.Errorf("%w: attempt %s subscribes to nothing", ErrCollectionValidation, attemptID)
+		return fmt.Errorf("%w: %w: attempt %s subscribes to nothing", solanamodule.ErrSolanaSubscribeRejected, ErrCollectionValidation, attemptID)
 	}
 	if strings.TrimSpace(signature) == "" {
-		return fmt.Errorf("%w: signature is required", ErrCollectionValidation)
+		return fmt.Errorf("%w: %w: signature is required", solanamodule.ErrSolanaSubscribeRejected, ErrCollectionValidation)
 	}
-	return s.enrollSolanaInvoice(ctx, attempt, signature)
+	err = s.enrollSolanaInvoice(ctx, attempt, signature)
+	var late *recurring.LatePaymentError
+	switch {
+	case err == nil, errors.Is(err, solanamodule.ErrSolanaSubscribePending):
+		return err
+	case errors.Is(err, recurring.ErrPaymentUnverified),
+		errors.As(err, &late),
+		errors.Is(err, settlement.ErrClaimed),
+		subscriptions.IsMembershipSlotTaken(err),
+		errors.Is(err, errSolanaInvoiceClosed),
+		errors.Is(err, ErrCollectionValidation):
+		return fmt.Errorf("%w: %w", solanamodule.ErrSolanaSubscribeRejected, err)
+	default:
+		return err
+	}
 }
 
 // solanaSettleDeadline: a Solana one-off attempt stays open while its

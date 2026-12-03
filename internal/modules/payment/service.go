@@ -550,6 +550,7 @@ func (s *PurchaseService) processTierChangeStripe(
 		}
 		payload.ProrationBehavior, payload.PeriodStart, payload.PeriodEnd = "none", periodStart.UTC(), existingSub.CurrentPeriodEndsAt.UTC()
 		payload.BillingCycleDays = newPrice.RecurringCycleDays()
+		payload.BillingIntervalMonths = newPrice.BillingIntervalMonths
 	} else {
 		// Model B: Stripe resets the cycle to now and invoices the proration
 		// immediately. The frozen now-amount is the local estimate (matching

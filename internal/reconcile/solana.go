@@ -1231,8 +1231,7 @@ func (f *SolanaFetcher) mintDecimals(ctx context.Context, mint string) (int, boo
 // isUSDStablecoinMint reports whether the mint is mainnet USDC. Devnet
 // amounts stay unnormalized: devnet money is fake.
 func isUSDStablecoinMint(mint string) bool {
-	mint = strings.TrimSpace(mint)
-	return mint == solanatokens.MainnetUSDCMint || mint == solanatokens.DevnetUSDCMint
+	return strings.TrimSpace(mint) == solanatokens.MainnetUSDCMint
 }
 
 // solanaFiatCents converts mint base units to integer cents (the fetchers'

@@ -459,7 +459,11 @@ func MigrationMoves(ctx context.Context, d *db.DB, subs []*models.Subscription) 
 		if target == nil {
 			return nil, fmt.Errorf("price migration %s: target price is gone", m.ID)
 		}
-		class, blocked := moveOf(prices[sub.PriceID], target, sub.Rail, sub.CollectionPolicy, strings.TrimSpace(sub.RailSubscriptionID) != "", row.PushStatus)
+		srcPrice, dstPrice := prices[sub.PriceID], target
+		if sub.PspID != uuid.Nil {
+			srcPrice, dstPrice = srcPrice.ForPSP(sub.PspID), target.ForPSP(sub.PspID)
+		}
+		class, blocked := moveOf(srcPrice, dstPrice, sub.Rail, sub.CollectionPolicy, strings.TrimSpace(sub.RailSubscriptionID) != "", row.PushStatus)
 		out[sub.ID] = &Move{Migration: m, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, Target: target, EffectiveAt: moveInstant(m),
 			Pushed: class == movePush && row.PushStatus == "succeeded", Blocked: blocked}
 	}

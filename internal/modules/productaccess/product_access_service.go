@@ -141,7 +141,7 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 
 // sameGrantTerms reports whether g asks for the grant recorded under its key.
 func sameGrantTerms(recorded gen.BillingProductAccess, g Grant) bool {
-	if *recorded.GrantReason != string(g.Reason) || (recorded.Note == nil) != (g.Note == nil) {
+	if models.DerefStr(recorded.GrantReason) != string(g.Reason) || (recorded.Note == nil) != (g.Note == nil) {
 		return false
 	}
 	if recorded.Note != nil && *recorded.Note != *g.Note {

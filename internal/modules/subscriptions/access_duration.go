@@ -7,6 +7,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 func validateAccessDuration(hours *int) error {
@@ -50,7 +51,7 @@ func periodSpan(sub *models.Subscription, start *time.Time, end time.Time) time.
 	}
 	if p := sub.Price; p != nil {
 		if p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0 {
-			return end.Sub(end.AddDate(0, -*p.BillingIntervalMonths, 0))
+			return end.Sub(calendarutil.AddMonths(end, -*p.BillingIntervalMonths))
 		}
 		if p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0 {
 			return time.Duration(*p.BillingIntervalHours) * time.Hour

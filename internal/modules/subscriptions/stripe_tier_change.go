@@ -269,15 +269,16 @@ func (s *StripeService) CreateScheduleFromSubscription(ctx context.Context, subs
 // StripeSchedulePhasesParams is the frozen two-phase downgrade: the current
 // phase as Stripe recorded it at creation, then the new price.
 type StripeSchedulePhasesParams struct {
-	ScheduleID       string
-	Key              string
-	Current          StripeSchedulePhase
-	NewPriceID       string
-	BillingCycleDays *int
+	ScheduleID            string
+	Key                   string
+	Current               StripeSchedulePhase
+	NewPriceID            string
+	BillingCycleDays      *int
+	BillingIntervalMonths *int
 }
 
 func (p StripeSchedulePhasesParams) values() url.Values {
-	values := schedulePhasesForm(p.Current, p.NewPriceID, p.BillingCycleDays)
+	values := schedulePhasesForm(p.Current, p.NewPriceID, p.BillingCycleDays, p.BillingIntervalMonths)
 	values.Set("metadata["+StripeTierChangeKeyMetadata+"]", p.Key)
 	return values
 }
@@ -285,9 +286,16 @@ func (p StripeSchedulePhasesParams) values() url.Values {
 // schedulePhasesForm is the two-phase schedule every price change at period
 // end writes: the current phase as Stripe copied it from the subscription,
 // then the new price for the same seats, released when it ends.
-func schedulePhasesForm(current StripeSchedulePhase, newPriceID string, billingCycleDays *int) url.Values {
+func schedulePhasesForm(current StripeSchedulePhase, newPriceID string, billingCycleDays, billingIntervalMonths *int) url.Values {
 	interval, intervalCount := "month", 1
-	if billingCycleDays != nil && *billingCycleDays > 0 {
+	switch {
+	case billingIntervalMonths != nil && *billingIntervalMonths > 0:
+		if *billingIntervalMonths%12 == 0 {
+			interval, intervalCount = "year", *billingIntervalMonths/12
+		} else {
+			interval, intervalCount = "month", *billingIntervalMonths
+		}
+	case billingCycleDays != nil && *billingCycleDays > 0:
 		interval, intervalCount = sharedformat.BillingCycleDaysToStripeRecurring(*billingCycleDays)
 	}
 	seats := strconv.FormatInt(max(current.Quantity, 1), 10)

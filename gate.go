@@ -404,8 +404,12 @@ func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.Usage
 		Source: u.Source, SourceID: u.SourceID, Outcome: billing.UsageSucceeded, EventType: u.EventType,
 		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: statedAmount(p), OccurredAt: now.UTC(),
 	}
-	if p.Resource != "" {
-		item.Resource = &p.Resource
+	res := p.Resource
+	if r := strings.TrimSpace(u.Resource); r != "" {
+		res = r
+	}
+	if res != "" {
+		item.Resource = &res
 	}
 	at := t.admittedAt.UTC()
 	item.AdmittedAt = &at

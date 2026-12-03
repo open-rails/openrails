@@ -828,8 +828,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		}
 
 		if err := s.updateAccessForUpgrade(ctx, entitlementService, priceService, subscription, oldPriceID, newPrice.ID); err != nil {
-			s.Log.ErrorContext(ctx, "failed to update product access for subscription upgrade", logx.Err(err))
-			// Don't fail the webhook - access issues shouldn't block subscription updates
+			return fmt.Errorf("update product access for subscription upgrade: %w", err)
 		}
 
 		{
@@ -876,14 +875,24 @@ func ccbillUpgradeBill(sub *models.Subscription, price *models.Price, event *CCB
 			AccessDurationHours: price.AccessDurationHours, ProviderAccessDefault: price.ProviderAccessDefault}}}
 }
 
+type upgradeEntitlements interface {
+	RevokeAccess(ctx context.Context, p entitlements.RevokeAccessParams) error
+	PushAccess(ctx context.Context, p entitlements.PushAccessParams) (*models.ProductAccess, error)
+}
+
+type upgradePriceLookup interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*models.Price, error)
+}
+
 // updateAccessForUpgrade moves the subscription's access from the old product
-// to the new one: the old product's window closes now and the new product is
-// granted for the rest of the period. A price change within one product keeps
-// its window.
+// to the new one: the old product's subscription and grace windows close now
+// as superseded and the new product is granted for the rest of the paid
+// period. A delayed webhook whose period already ended grants nothing (never
+// indefinite access). A price change within one product keeps its window.
 func (s *CCBillWebhookService) updateAccessForUpgrade(
 	ctx context.Context,
-	entitlementService *entitlements.EntitlementService,
-	priceService *catalog.PriceService,
+	entitlementService upgradeEntitlements,
+	priceService upgradePriceLookup,
 	subscription *models.Subscription,
 	oldPriceID uuid.UUID,
 	newPriceID uuid.UUID,
@@ -900,25 +909,23 @@ func (s *CCBillWebhookService) updateAccessForUpgrade(
 		return nil
 	}
 	now := s.now()
-	st := models.AccessSourceSubscription
 	sid := subscription.ID.String()
-	if err := entitlementService.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-		UserID: subscription.CustomerID.String(), ProductID: oldPrice.ProductID,
-		SourceType: &st, SourceID: &sid, Reason: models.AccessRevokeDowngrade,
-	}); err != nil {
-		return fmt.Errorf("revoke old product access: %w", err)
+	for _, source := range []models.AccessSourceType{models.AccessSourceSubscription, models.AccessSourceGrace} {
+		st := source
+		if err := entitlementService.RevokeAccess(ctx, entitlements.RevokeAccessParams{
+			UserID: subscription.CustomerID.String(), ProductID: oldPrice.ProductID,
+			SourceType: &st, SourceID: &sid, Reason: models.AccessRevokeSuperseded,
+		}); err != nil {
+			return fmt.Errorf("revoke old product %s access: %w", source, err)
+		}
 	}
-	exists, err := entitlementService.AccessExistsBySource(ctx, st, sid, newPrice.ProductID)
-	if err != nil || exists {
-		return err
+	if subscription.CurrentPeriodEndsAt == nil || !subscription.CurrentPeriodEndsAt.After(now) {
+		return nil
 	}
+	end := subscription.CurrentPeriodEndsAt.UTC()
 	params := entitlements.PushAccessParams{
 		UserID: subscription.CustomerID.String(), CustomerID: subscription.CustomerID, ProductID: newPrice.ProductID,
-		NotBefore: &now, Indefinite: true, SourceType: st, SourceID: sid, Quantity: subscription.Quantity,
-	}
-	if subscription.CurrentPeriodEndsAt != nil && subscription.CurrentPeriodEndsAt.After(now) {
-		end := subscription.CurrentPeriodEndsAt.UTC()
-		params.Indefinite, params.EndsAt = false, &end
+		NotBefore: &now, EndsAt: &end, SourceType: models.AccessSourceSubscription, SourceID: sid, Quantity: subscription.Quantity,
 	}
 	if _, err := entitlementService.PushAccess(ctx, params); err != nil {
 		return fmt.Errorf("grant new product access: %w", err)

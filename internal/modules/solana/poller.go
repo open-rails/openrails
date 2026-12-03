@@ -68,6 +68,11 @@ type InvoiceSettler interface {
 // pending.
 var ErrSolanaSubscribePending = errors.New("solana: recurring subscribe pending subscribe step")
 
+// ErrSolanaSubscribeRejected: a candidate signature on a subscribe reference
+// permanently does not settle it (foreign, late, already claimed, or closed),
+// so confirmMirror skips it without blocking watch completion.
+var ErrSolanaSubscribeRejected = errors.New("solana: recurring subscribe candidate rejected")
+
 // SolanaPayPoller reads the chain for every watched collection's reference.
 // Replicas share the work through ClaimDue; all state is on the collections.
 // Between passes it sleeps until the earliest next read, or until a watch
@@ -357,12 +362,20 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderInte
 	if w, err = WatchOf(current); err != nil {
 		return 0, false, errors.Join(readErr, err)
 	}
-	// The watch's end never waits on the chain read: settlement judges a
-	// transfer by when it landed, so a read past the deadline still credits
-	// an on-time one.
 	now := p.clock.Now()
-	if !now.Before(w.EndsAt) || (w.Kind == ReferenceSubscribe && w.Paid()) {
-		return 0, true, errors.Join(readErr, EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, now))
+	next, end, stepErr := decideWatchStep(w, now, readErr)
+	if end {
+		return 0, true, errors.Join(stepErr, EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, now))
+	}
+	return next, false, stepErr
+}
+
+// decideWatchStep decides whether a watch ends or when to read it again.
+// EndWatch is gated on readErr == nil and an empty ScanStack so transient RPC
+// errors or incomplete signature pagination never abandon a live watch.
+func decideWatchStep(w Watch, now time.Time, readErr error) (time.Duration, bool, error) {
+	if w.Kind == ReferenceSubscribe && w.Paid() {
+		return 0, true, readErr
 	}
 	if readErr != nil {
 		return 0, false, readErr
@@ -370,7 +383,10 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderInte
 	if len(w.ScanStack) > 0 {
 		return pendingRecheck, false, nil
 	}
-	if w.Pending(now) {
+	if !now.Before(w.EndsAt) {
+		return 0, true, nil
+	}
+	if w.Pending(now) || (w.Kind == ReferenceSubscribe && !w.Paid()) {
 		return pendingInterval(now.Sub(w.CreatedAt)), false, nil
 	}
 	return watchInterval(now.Sub(w.CreatedAt)), false, nil
@@ -507,10 +523,19 @@ func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RP
 	return nil
 }
 
+func (p *SolanaPayPoller) log() *slog.Logger {
+	if p != nil && p.Log != nil {
+		return p.Log
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
 // confirmMirror routes a landed subscribe to its attempt's enrollment, which
 // settles the collection with its transaction. awaiting reports a subscribe
-// whose funded step has not landed.
+// whose funded step has not landed. Transient errors are returned so the
+// poller retries instead of prematurely closing the watch.
 func (p *SolanaPayPoller) confirmMirror(ctx context.Context, w Watch, sigs []solanarpc.SignatureInfo) (bool, error) {
+	var transient error
 	for _, sig := range sigs {
 		if sig.HasError {
 			continue
@@ -520,12 +545,15 @@ func (p *SolanaPayPoller) confirmMirror(ctx context.Context, w Watch, sigs []sol
 			return true, nil
 		}
 		if err != nil {
-			p.Log.WarnContext(ctx, "Solana session mirror failed", logx.Err(err), "reference", w.Reference, "signature", sig.Signature)
+			p.log().WarnContext(ctx, "Solana session mirror failed", logx.Err(err), "reference", w.Reference, "signature", sig.Signature)
+			if !errors.Is(err, ErrSolanaSubscribeRejected) {
+				transient = errors.Join(transient, err)
+			}
 			continue
 		}
 		return false, nil
 	}
-	return false, nil
+	return false, transient
 }
 
 // pendingInterval spaces idle pending reads out as a collection ages, up to 30 seconds.

@@ -31,6 +31,10 @@ const (
 // so a second or late transfer to it is recorded rather than lost.
 const watchWindow = 7 * 24 * time.Hour
 
+// subscribeFinalityBuffer keeps a subscribe's reference watched past its credit
+// deadline long enough for a transaction landing at the deadline to finalize.
+const subscribeFinalityBuffer = 2 * time.Minute
+
 type Disposition string
 
 const (
@@ -200,18 +204,22 @@ func Decide(w Watch, sessionOpen bool, expected uint64, t ObservedTransfer, now 
 	return Credited, ""
 }
 
+func watchEndsAt(kind ReferenceKind, deadline time.Time) time.Time {
+	if kind == ReferencePurchase {
+		return deadline.Add(watchWindow)
+	}
+	return deadline.Add(subscribeFinalityBuffer)
+}
+
 // StartWatch puts the collection's reference under the poller's watch: a
-// purchase's until a week past its credit deadline, a subscribe's until the
-// deadline. A watched collection keeps its watch.
+// purchase's until a week past its credit deadline, a subscribe's until a
+// finality buffer past its deadline. A watched collection keeps its watch.
 func StartWatch(ctx context.Context, d *db.DB, kind ReferenceKind, collectionID uuid.UUID, reference string, deadline, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	ends := deadline
-	if kind == ReferencePurchase {
-		ends = ends.Add(watchWindow)
-	}
+	ends := watchEndsAt(kind, deadline)
 	n, err := d.Gen(ctx).WatchSolanaPayCollection(ctx, gen.WatchSolanaPayCollectionParams{MerchantID: mid.UUID(), ID: collectionID,
 		Reference: reference, WatchEndsAt: ends.UTC().Format(time.RFC3339Nano), Now: now})
 	if err != nil || n == 0 {
