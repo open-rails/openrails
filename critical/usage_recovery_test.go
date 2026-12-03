@@ -126,6 +126,8 @@ func TestUsageRecovery(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S85/usage-reported-after-a-lapse-is-split-at-it-and-only-what-came-before-draws-the-lot", func(t *testing.T) {
+		// The posting before the lapse takes what occurred before it from
+		// history's quarter hours and the raw events of the last.
 		w := newWorld(t, earlyInMonth, calendarMonths)
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
@@ -141,25 +143,6 @@ func TestUsageRecovery(t *testing.T) {
 		after := usageInput(customer, "after", 25)
 		after.OccurredAt = lapse.Add(10 * time.Minute)
 		settleUsage(t, w.alpha, newStream(), numbered(1, before, after)...)
-		type segment struct {
-			at       time.Time
-			quantity int64
-		}
-		var segments []segment
-		rows, err := w.pool.Query(t.Context(), "SELECT lapse_at, sum(quantity)::bigint FROM "+pgx.Identifier{w.schema, "usage_totals"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 GROUP BY lapse_at ORDER BY lapse_at", w.alpha.MerchantID().UUID(), customer.UUID())
-		require.NoError(t, err)
-		for rows.Next() {
-			var s segment
-			require.NoError(t, rows.Scan(&s.at, &s.quantity))
-			segments = append(segments, s)
-		}
-		require.NoError(t, rows.Err())
-		require.Len(t, segments, 2, "the running totals split at the lapse")
-		require.EqualValues(t, 60, segments[0].quantity)
-		require.True(t, segments[1].at.Equal(lapse), "what came after the lapse is its own segment: %s", segments[1].at)
-		require.EqualValues(t, 25, segments[1].quantity)
-
 		fleet := quietFleet(t, w)
 		require.False(t, runPass(t, fleet))
 		eventually(t, func() bool { return lotExpired(t, w.alpha, grants[0].ID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the lot")
@@ -194,7 +177,7 @@ func TestUsageRecovery(t *testing.T) {
 		require.EqualValues(t, 70, grant.ExpiredAmount, "the look expired the rest")
 	})
 
-	t.Run("OR-J24-S62/usage-the-store-lost-is-not-a-price-that-fell", func(t *testing.T) {
+	t.Run("OR-J24-S62/a-store-total-below-what-posted-posts-and-credits-nothing-until-it-passes-it", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
@@ -206,27 +189,32 @@ func TestUsageRecovery(t *testing.T) {
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 700, 0, 700)
 		// Fixture: the store is restored from a backup older than that usage.
-		for _, table := range []string{"usage_events", "limit_usage", "usage_history"} {
+		for _, table := range []string{"usage_events", "usage_periods", "limit_usage", "usage_history"} {
 			require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE `"+w.schema+"`."+table+" DELETE WHERE merchant_id = toUUID(?) SETTINGS mutations_sync = 2",
 				w.alpha.MerchantID().String()))
 		}
-		// Usage of the same day, reported after the restore, posts at the
-		// next period's end.
+		// Usage of the same day reported after the restore leaves the
+		// period's total below what posted: nothing is pending, nothing
+		// posts, nothing is credited back.
 		after := usageInput(customer, "after-the-restore", 2)
 		after.OccurredAt = day.Add(time.Minute)
 		settleUsage(t, w.alpha, stream, numbered(2, after)...)
-		balance(t, w.alpha, customer, 500, 200, 700)
+		balance(t, w.alpha, customer, 700, 0, 700)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 500, 0, 500)
+		balance(t, w.alpha, customer, 700, 0, 700)
+		require.Len(t, usageDeductions(t, w.alpha, customer), 1)
+		// Once the total passes what posted, the rest is pending and posts.
+		more := usageInput(customer, "past-what-posted", 2)
+		more.OccurredAt = day.Add(2 * time.Minute)
+		settleUsage(t, w.alpha, stream, numbered(3, more)...)
+		balance(t, w.alpha, customer, 600, 100, 700)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 600, 0, 600)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 2)
-		require.EqualValues(t, -200, deductions[0].Amount, "the usage since the restore is charged on top of what posted")
-		// Its late window closed: nothing that posted is credited back.
-		w.clock.Advance(70 * 24 * time.Hour)
-		postDays(t, fleet)
-		balance(t, w.alpha, customer, 500, 0, 500)
-		require.Len(t, usageDeductions(t, w.alpha, customer), 2)
+		require.EqualValues(t, -100, deductions[0].Amount, "4 of the period less the 3 posted")
 	})
 
 	t.Run("OR-J24-S63/an-erasure-run-again-after-stopping-part-way-clears-the-events-and-leaves-history-alone", func(t *testing.T) {
@@ -243,9 +231,8 @@ func TestUsageRecovery(t *testing.T) {
 		w := a.world
 
 		// The erasure's job stops at the events' update; River runs it again.
-		history := func() [3]uint64 {
-			return [3]uint64{storeCount(t, w, "SELECT toUInt64(sum(amount)) FROM {db}.usage_history WHERE merchant_id = {m}"),
-				storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"),
+		history := func() [2]uint64 {
+			return [2]uint64{storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"),
 				storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}")}
 		}
 		before := history()
@@ -258,7 +245,7 @@ func TestUsageRecovery(t *testing.T) {
 
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR metadata != '')"))
 		require.Equal(t, before, history(), "history names no invoker: erasure leaves it as it was")
-		require.EqualValues(t, [3]uint64{500, 2, 5}, before, "each event once, quantities and amounts once")
+		require.EqualValues(t, [2]uint64{2, 5}, before, "each event once, quantities once")
 		balance(t, a.alpha, customer, 500, 500, 1000)
 	})
 

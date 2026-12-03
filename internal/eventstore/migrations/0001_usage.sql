@@ -26,18 +26,19 @@ CREATE TABLE IF NOT EXISTS {database}.usage_intake (
     admitted_at DateTime64(6, 'UTC'),
     ingested_at DateTime64(6, 'UTC'),
     period_starts_at DateTime64(6, 'UTC'),
+    period_ends_at DateTime64(6, 'UTC'),
     dimensions Map(LowCardinality(String), Int64),
     metadata String,
     stated Nullable(Int64),
     charged Int64,
     forgiven Int64,
-    charges Nested(meter LowCardinality(String), cell String, price_id UUID, quantity Int64, stated Int64, amount Int64, discount Int64),
+    charges Nested(meter LowCardinality(String), cell String, price_id UUID, quantity Int64, stated Int64),
     limits Nested(key String, window_starts_at DateTime64(6, 'UTC'), window_ends_at Nullable(DateTime64(6, 'UTC')), units Int64)
 ) ENGINE = Null;
 
 -- Raw usage: what was reported, its identity (event_id: the merchant, usage
--- stream and number, or the request id) and its priced meter cells, each
--- under the price version that priced it, in its pricing period. Kept the
+-- stream and number, or the request id) and its meter cells, each under the
+-- price version in force, in its pricing period: quantities, never prices. Kept the
 -- deployment's Config.ClickHouse.EventsKeptDays after ingestion (Open sets
 -- the TTL; 7 days here), in whole days: usage dated back to the late window
 -- still reaches the rollups, and reads by invoker reach back that far. A copy
@@ -70,9 +71,7 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     `charges.cell` Array(String),
     `charges.price_id` Array(UUID) CODEC(ZSTD(1)),
     `charges.quantity` Array(Int64),
-    `charges.stated` Array(Int64),
-    `charges.amount` Array(Int64) CODEC(ZSTD(1)),
-    `charges.discount` Array(Int64) CODEC(ZSTD(1))
+    `charges.stated` Array(Int64)
 ) ENGINE = ReplacingMergeTree(redacted)
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, customer_id, event_id)
@@ -83,18 +82,21 @@ SETTINGS ttl_only_drop_parts = 1, non_replicated_deduplication_window = 100000, 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_mv TO {database}.usage_events AS
 SELECT merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, stream_id, n,
        occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, toUInt8(empty(invoker) AND empty(metadata)) AS redacted,
-       stated, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated, charges.amount, charges.discount
+       stated, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated
 FROM {database}.usage_intake;
 
 -- Usage per pricing period, kept indefinitely: per customer, currency,
--- period, meter cell and price version, the quantity a posting prices
--- (stated, a dynamic price's amounts) and the requests that took it. A row
--- with no meter counts the period's events and its failed ones.
+-- period, meter cell and price version, the running total a posting prices
+-- (quantity; stated, a dynamic price's amounts) and the requests that took
+-- it. Pending usage is this less what postings took (PostgreSQL's
+-- usage_totals). A row with no meter counts the period's events and its
+-- failed ones.
 CREATE TABLE IF NOT EXISTS {database}.usage_periods (
     merchant_id UUID,
     customer_id UUID,
     currency LowCardinality(String),
     period_starts_at DateTime64(6, 'UTC'),
+    period_ends_at DateTime64(6, 'UTC'),
     meter LowCardinality(String),
     cell String,
     price_id UUID,
@@ -104,17 +106,17 @@ CREATE TABLE IF NOT EXISTS {database}.usage_periods (
     failed_requests Int64
 ) ENGINE = SummingMergeTree((quantity, stated, requests, failed_requests))
 PARTITION BY toYYYYMM(period_starts_at)
-ORDER BY (merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id)
+ORDER BY (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter, cell, price_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 100000, replicated_deduplication_window = 100000,
     replicated_deduplication_window_seconds = 604800;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_periods_events_mv TO {database}.usage_periods AS
-SELECT merchant_id, customer_id, currency, period_starts_at, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
+SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
        toInt128(0) AS quantity, toInt128(ifNull(stated, 0)) AS stated, toInt64(1) AS requests, toInt64(outcome = 'failed') AS failed_requests
 FROM {database}.usage_intake;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_periods_charges_mv TO {database}.usage_periods AS
-SELECT merchant_id, customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
+SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
        toInt128(charges.quantity) AS quantity, toInt128(charges.stated) AS stated, toInt64(1) AS requests, toInt64(0) AS failed_requests
 FROM {database}.usage_intake
 ARRAY JOIN charges;
@@ -124,9 +126,9 @@ ARRAY JOIN charges;
 -- are exact when read. A row with no meter counts a bucket's events
 -- (requests; failed_requests, failed_amount and forgiven of the failed
 -- ones); a meter cell's row counts what they took of it under one price
--- version in one pricing period (requests, quantity, stated, amount at
--- intake's price and discount). The invoker is not kept: reads by invoker
--- read raw usage. A customer's rows sort by UTC day, then by what they
+-- version in one pricing period (requests, quantity, stated): a bucket's
+-- cost is priced when read. The invoker is not kept: reads by invoker read
+-- raw usage. A customer's rows sort by UTC day, then by what they
 -- count, then by bucket. A merchant purge deletes its rows.
 CREATE TABLE IF NOT EXISTS {database}.usage_history (
     merchant_id UUID,
@@ -141,12 +143,10 @@ CREATE TABLE IF NOT EXISTS {database}.usage_history (
     requests Int64,
     quantity Int128,
     stated Int128,
-    amount Int64,
-    discount Int64,
     failed_requests Int64,
     failed_amount Int64,
     forgiven Int64
-) ENGINE = SummingMergeTree((requests, quantity, stated, amount, discount, failed_requests, failed_amount, forgiven))
+) ENGINE = SummingMergeTree((requests, quantity, stated, failed_requests, failed_amount, forgiven))
 PARTITION BY toYYYYMM(bucket_at)
 ORDER BY (merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, price_id, period_starts_at, bucket_at)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 100000, replicated_deduplication_window = 100000,
@@ -155,20 +155,21 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 100000,
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_history_events_mv TO {database}.usage_history AS
 SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, currency, event_type, '' AS meter, '' AS cell,
        toUUID('00000000-0000-0000-0000-000000000000') AS price_id, period_starts_at, toInt64(1) AS requests, toInt128(0) AS quantity,
-       toInt128(ifNull(stated, 0)) AS stated, toInt64(0) AS amount, toInt64(0) AS discount, toInt64(outcome = 'failed') AS failed_requests,
+       toInt128(ifNull(stated, 0)) AS stated, toInt64(outcome = 'failed') AS failed_requests,
        charged AS failed_amount, forgiven
 FROM {database}.usage_intake;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_history_charges_mv TO {database}.usage_history AS
 SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, currency, event_type, charges.meter AS meter,
        charges.cell AS cell, charges.price_id AS price_id, period_starts_at, toInt64(1) AS requests, toInt128(charges.quantity) AS quantity,
-       toInt128(charges.stated) AS stated, charges.amount AS amount, charges.discount AS discount, toInt64(0) AS failed_requests,
+       toInt128(charges.stated) AS stated, toInt64(0) AS failed_requests,
        toInt64(0) AS failed_amount, toInt64(0) AS forgiven
 FROM {database}.usage_intake
 ARRAY JOIN charges;
 
 -- Units per limit window (fixed, session, billing period, lifetime, a rolling
--- or rate limit's bucket, spend and failed-usage windows), summed exactly. A
+-- or rate limit's bucket, and failed-usage windows), summed exactly; rated
+-- spend is priced from history when read. A
 -- finished window's units go a day after it ends: nothing reads a window once
 -- it is over, and the day covers clock skew and syncs in flight. A window
 -- without an end (a lifetime or rate limit) stays.

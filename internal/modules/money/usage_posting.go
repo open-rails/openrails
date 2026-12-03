@@ -32,15 +32,16 @@ import (
 
 // Usage and running charges reach the balance in postings, and are billed on
 // the period's usage invoice (internal/modules/invoices/usage): a draft per
-// customer and currency, issued once its period ends. Until a posting takes
-// them, a customer's balance deducts usage's provisional price (the
-// unposted running totals, usage_totals) and what its running charges
-// accrued.
+// customer and currency, issued an hour's grace after its period ends.
+// Until a posting takes them, a customer's balance deducts its pending usage
+// (the event store's running totals less the posted positions, priced) and
+// what its running charges accrued.
 //
-// A posting prices each period it takes usage of from the running totals:
-// per meter cell and price version, the price of the period's settled
-// quantity (posted and taken) less the price of what posted before; and
-// each running charge from its last posting. It adds both to the draft's
+// A posting prices each period it takes usage of from the event store's
+// running totals: per meter cell and price version, the price of the
+// period's total (or, before a cut, of what occurred before it) less the
+// price of what posted before, and records the total it took; and each
+// running charge from its last posting. It adds both to the draft's
 // lines and moves the balance at (usage_posting, usage_invoice:<id>,
 // posting), every leg naming the invoice: net of what a period whose price
 // fell gives back, the lots first, the rest owed in owed_accruals split by
@@ -48,8 +49,9 @@ import (
 // a lot. In a merchant's unit, never owed, a fall first takes back what its
 // period forgave, and what the lots cannot take is forgiven.
 //
-// The posting at a period's end takes the usage of the periods that began
-// before it and the running charges through it, and issues the draft. A
+// The posting an hour after a period's end takes the usage of the periods
+// that began before that end and the running charges through it, and issues
+// the draft. A
 // credit lot's lapse, revocation or refund, an invoice paid from the
 // balance and a merchant purge post into the draft first, so lots are spent
 // in time order; a threshold, a chargeback, an agreement's end and an
@@ -197,31 +199,30 @@ func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchant
 }
 
 // pendingUsage is what a customer's account has that no posting took: its
-// running totals, posted and not, and its running charges not posted
-// through their stop.
+// usage (the event store's running totals and the posted positions) and its
+// running charges not posted through their stop.
 type pendingUsage struct {
-	totals  []gen.BillingUsageTotal
+	usage   *customerUsage
 	charges []gen.BillingRunningCharge
 }
 
+// pending reads what the account has that no posting took. A store out of
+// reach fails the posting, which retries.
 func (s *MoneyService) pending(ctx context.Context, q *gen.Queries, a *usageAccount) (pendingUsage, error) {
-	key := gen.ListUsageTotalsParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency}
-	totals, err := q.ListUsageTotals(ctx, key)
+	usage, err := s.readUsage(ctx, q, a.merchant, a.currency, []uuid.UUID{a.customer}, a.now)
 	if err != nil {
 		return pendingUsage{}, err
 	}
-	charges, err := q.ListUnpostedRunningCharges(ctx, gen.ListUnpostedRunningChargesParams(key))
-	return pendingUsage{totals: totals, charges: charges}, err
+	charges, err := q.ListUnpostedRunningCharges(ctx, gen.ListUnpostedRunningChargesParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+	return pendingUsage{usage: usage[a.customer], charges: charges}, err
 }
 
-// earliest is the start of the oldest of it: an unposted total's pricing
-// period as intake stored it, else a running charge's last posting, whose
-// period the caller finds.
+// earliest is the start of the oldest of it: the pricing period of usage
+// not posted, as intake stamped it, else a running charge's last posting,
+// whose period the caller finds.
 func (p pendingUsage) earliest() (at time.Time, stored, ok bool) {
-	for _, t := range p.totals {
-		if t.StreamID != uuid.Nil && (at.IsZero() || t.PeriodStartsAt.Before(at)) {
-			at, stored = t.PeriodStartsAt.UTC(), true
-		}
+	if p.usage != nil {
+		at, stored = p.usage.earliest()
 	}
 	for _, c := range p.charges {
 		if at.IsZero() || c.PostedThroughAt.Before(at) {
@@ -342,8 +343,8 @@ func (s *MoneyService) takePeriod(ctx context.Context, q *gen.Queries, a *usageA
 // began before before, before cut (all of it with a zero cut), and the
 // running charges through through (none when zero), drawing the lots live
 // just before liveAt (zero: the cut, never past now). It opens the draft
-// when it bills something and none is open, folds the totals it took into
-// the posted rows and leaves the rest pending.
+// when it bills something and none is open, and records the totals it took
+// as the posted positions; the rest stays pending.
 func (s *MoneyService) post(ctx context.Context, q *gen.Queries, a *usageAccount, p pendingUsage, before, cut, through, liveAt time.Time) (bool, error) {
 	everything := cut.IsZero()
 	if horizon := a.now.Add(retention.UsageClockSkew); everything || cut.After(horizon) {
@@ -360,31 +361,49 @@ func (s *MoneyService) post(ctx context.Context, q *gen.Queries, a *usageAccount
 	if r.start, r.end, _, err = s.draftPeriod(ctx, q, a, p, a.now); err != nil {
 		return false, err
 	}
-
+	u := p.usage
+	if len(u.below) > 0 && s.db.Log != nil {
+		// No evidence, no action: the store holds less than posted, so the
+		// posted positions stand and nothing is credited back.
+		s.db.Log.WarnContext(ctx, "usage posting: the event store's total is below what posted", "customer_id", a.customer, "currency", a.currency, "lines", len(u.below))
+	}
+	// Before a cut a posting takes what occurred before it: history's quarter
+	// hours and the raw events of the last.
+	var occurred periodTotals
+	if !everything {
+		if occurred, err = s.usageBefore(ctx, q, a, u, before, cut); err != nil {
+			return false, err
+		}
+	}
 	posted, taken := periodTotals{}, periodTotals{}
 	ends := map[time.Time]time.Time{}
-	for _, t := range p.totals {
-		period := t.PeriodStartsAt.UTC()
-		switch {
-		case !period.Before(before):
+	for period, lines := range u.total {
+		if !period.Before(before) || !everything && !period.Before(cut) || !u.unposted(period) {
 			continue
-		case t.StreamID == uuid.Nil:
-			posted.add(period, t)
-		case !everything && !(t.LapseAt.Before(cut) && period.Before(cut)):
-			continue
-		default:
-			ends[period] = t.PeriodEndsAt.UTC()
 		}
-		taken.add(period, t)
-	}
-	if len(ends) > 0 {
-		var ids []uuid.UUID
-		for period := range ends {
-			for k := range taken[period] {
-				ids = append(ids, k.version)
+		for k, t := range lines {
+			was := u.posted.get(period, k)
+			target := *t
+			if !everything {
+				// What occurred before the cut, never less than what posted.
+				o := occurred.get(period, k)
+				target.quantity, target.stated = 0, 0
+				if o != nil {
+					target.quantity, target.stated = min(o.quantity, t.quantity), min(o.stated, t.stated)
+				}
+				if was != nil {
+					target.quantity, target.stated = max(target.quantity, was.quantity), max(target.stated, was.stated)
+				}
+			}
+			taken.set(period, k, target.quantity, target.stated)
+			if was != nil {
+				posted.set(period, k, was.quantity, was.stated)
 			}
 		}
-		versions, err := loadVersions(ctx, q, a.merchant, ids)
+		ends[period] = u.ends[period]
+	}
+	if len(ends) > 0 {
+		versions, err := loadVersions(ctx, q, a.merchant, u.versionIDs())
 		if err != nil {
 			return false, err
 		}
@@ -408,11 +427,54 @@ func (s *MoneyService) post(ctx context.Context, q *gen.Queries, a *usageAccount
 		}
 		moved = true
 	}
-	fold := gen.FoldUsageTotalsParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency, Before: before, Now: a.now}
-	if !everything {
-		fold.Cut = &cut
+	return moved, s.recordPositions(ctx, q, a, u, taken, ends)
+}
+
+// usageBefore is what of the account's usage in the periods that began
+// before before occurred before cut, from the oldest unposted period on.
+func (s *MoneyService) usageBefore(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage, before, cut time.Time) (periodTotals, error) {
+	from, ok := u.earliest()
+	out := periodTotals{}
+	if !ok || !from.Before(before) || !from.Before(cut) {
+		return out, nil
 	}
-	return moved, q.FoldUsageTotals(ctx, fold)
+	store := s.eventStore(q)
+	if store == nil {
+		return out, eventstore.Required("usage posting")
+	}
+	rows, err := store.UsageBefore(merchant.WithID(ctx, billing.MerchantID(a.merchant)), billing.CustomerID(a.customer), a.currency, from, cut)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out.add(r.PeriodStartsAt, lineKey{r.Meter, r.Cell, r.PriceID}, r.Quantity, r.Stated)
+	}
+	return out, nil
+}
+
+// recordPositions records, as the posted positions, the totals a posting
+// took that moved.
+func (s *MoneyService) recordPositions(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage, taken periodTotals, ends map[time.Time]time.Time) error {
+	arg := gen.SetUsagePositionsParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency, Now: a.now}
+	periods := make([]time.Time, 0, len(taken))
+	for period := range taken {
+		periods = append(periods, period)
+	}
+	slices.SortFunc(periods, func(x, y time.Time) int { return x.Compare(y) })
+	for _, period := range periods {
+		for _, t := range taken.quantities(period) {
+			if was := u.posted.get(period, t.key); was != nil && was.quantity == t.quantity && was.stated == t.stated {
+				continue
+			}
+			arg.PeriodStartsAts, arg.PeriodEndsAts = append(arg.PeriodStartsAts, period), append(arg.PeriodEndsAts, ends[period])
+			arg.MeterKeys, arg.Cells, arg.PriceIds = append(arg.MeterKeys, t.key.meter), append(arg.Cells, t.key.cell), append(arg.PriceIds, t.key.version)
+			arg.Quantities, arg.Stateds = append(arg.Quantities, t.quantity), append(arg.Stateds, t.stated)
+		}
+	}
+	if len(arg.PeriodStartsAts) == 0 {
+		return nil
+	}
+	return q.SetUsagePositions(ctx, arg)
 }
 
 // reschedule leaves the account due at the end of its draft's period, or of
@@ -428,7 +490,7 @@ func (s *MoneyService) reschedule(ctx context.Context, q *gen.Queries, a *usageA
 	}
 	var due *time.Time
 	if ok {
-		due = &end
+		due = ptr(end.Add(UsageInvoiceGrace))
 	}
 	return q.SetUsagePostingDue(ctx, gen.SetUsagePostingDueParams{DueAt: due, Now: a.now,
 		MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
@@ -764,8 +826,8 @@ func (s *MoneyService) openDraftFor(ctx context.Context, q *gen.Queries, a *usag
 		return err
 	}
 	a.draft = &draft
-	// Due at its period's end, whatever pends.
-	return q.SetUsagePostingDue(ctx, gen.SetUsagePostingDueParams{DueAt: &end, Now: a.now, MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+	// Due at its period's end and grace, whatever pends.
+	return q.SetUsagePostingDue(ctx, gen.SetUsagePostingDueParams{DueAt: ptr(end.Add(UsageInvoiceGrace)), Now: a.now, MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
 }
 
 // periodForgiveness is what the usage invoices of each period whose price
@@ -834,21 +896,28 @@ func (s *MoneyService) creditFall(ctx context.Context, q *gen.Queries, a *usageA
 	return db.MarkBalanceChanged(ctx, q, a.merchant, a.customer, a.currency)
 }
 
-// periodTotals are a customer's running totals a posting prices, by period,
-// meter cell and price version.
+// periodTotals are a customer's usage by period, meter cell and price
+// version: the store's running totals, or the posted positions.
 type periodTotals map[time.Time]map[lineKey]*periodQuantity
 
-func (p periodTotals) add(period time.Time, t gen.BillingUsageTotal) {
+func (p periodTotals) add(period time.Time, k lineKey, quantity, stated int64) {
+	q := p.get(period, k)
+	if q == nil {
+		p.set(period, k, quantity, stated)
+		return
+	}
+	q.quantity, q.stated = addSat(q.quantity, quantity), addSat(q.stated, stated)
+}
+
+func (p periodTotals) set(period time.Time, k lineKey, quantity, stated int64) {
 	if p[period] == nil {
 		p[period] = map[lineKey]*periodQuantity{}
 	}
-	k := lineKey{t.MeterKey, t.Cell, t.PriceID}
-	q := p[period][k]
-	if q == nil {
-		q = &periodQuantity{period: period, key: k}
-		p[period][k] = q
-	}
-	q.quantity, q.stated = addSat(q.quantity, t.Quantity), addSat(q.stated, t.Stated)
+	p[period][k] = &periodQuantity{period: period, key: k, quantity: quantity, stated: stated}
+}
+
+func (p periodTotals) get(period time.Time, k lineKey) *periodQuantity {
+	return p[period][k]
 }
 
 // quantities are one period's totals, in line order.
@@ -895,9 +964,10 @@ func postingDelta(target, posted map[lineKey]*postingLine) ([]postingLine, int64
 }
 
 // PostDueUsage closes, in its own transaction, a customer's usage periods in
-// a currency that ended by now: lots that lapsed expire first, each once
-// what came before its lapse posted; then each ended period's usage and
-// running charges post and its invoice is issued.
+// a currency that ended an hour's grace (UsageInvoiceGrace) before now, so
+// late usage dated in them still makes their invoice: lots that lapsed
+// expire first, each once what came before its lapse posted; then each
+// ended period's usage and running charges post and its invoice is issued.
 func (s *MoneyService) PostDueUsage(ctx context.Context, customer uuid.UUID, currency string, now time.Time) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -913,7 +983,7 @@ func (s *MoneyService) PostDueUsage(ctx context.Context, customer uuid.UUID, cur
 		if err != nil || !a.queued {
 			return err
 		}
-		if posted, err = svc.closeEndedPeriods(ctx, q, a, a.now); err != nil {
+		if posted, err = svc.closeEndedPeriods(ctx, q, a, a.now.Add(-UsageInvoiceGrace)); err != nil {
 			return err
 		}
 		return svc.reschedule(ctx, q, a)

@@ -68,6 +68,21 @@ type viewing struct {
 	order  []viewKey
 	rates  map[viewKey]int64
 	tiers  map[viewKey]billing.EffectiveTrustLevel
+	spends map[uuid.UUID]limits.SpendFunc
+}
+
+// spend is how a viewed customer's rated-spend limits price its usage, one
+// reader per customer so its windows' history is read once.
+func (v *viewing) spend(customer uuid.UUID) limits.SpendFunc {
+	if f, ok := v.spends[customer]; ok {
+		return f
+	}
+	if v.spends == nil {
+		v.spends = map[uuid.UUID]limits.SpendFunc{}
+	}
+	f := v.money.RatedSpend(customer, v.run.FX)
+	v.spends[customer] = f
+	return f
 }
 
 // views answers each ViewParams with its limit set (null once the sync is
@@ -318,7 +333,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	}
 	if len(eligible) > 0 {
 		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID,
+			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}

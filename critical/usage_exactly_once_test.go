@@ -77,7 +77,7 @@ func committedStream(t *testing.T, w *world, items []billing.UsageItem) billing.
 	return stream
 }
 
-// exactlyOnceWorld meters compute at 1 a unit with an hourly spend window,
+// exactlyOnceWorld meters compute at 1 a unit with an hourly limit on it,
 // on a ClickHouse whose usage inserts can be refused or lose their
 // acknowledgment, its merges held.
 func exactlyOnceWorld(t *testing.T) (*world, *refusingInserts) {
@@ -87,8 +87,11 @@ func exactlyOnceWorld(t *testing.T) (*world, *refusingInserts) {
 		conn = &refusingInserts{Conn: w.deps.ClickHouse}
 		w.deps.ClickHouse = conn
 	})
-	setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 	usageMeter(t, w.alpha, 1)
+	_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "hourly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
+		Reset: catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600}})
+	require.NoError(t, err)
+	grantTierKeys(t, w.alpha, "free", "hourly")
 	holdMerges(t, w)
 	return w, conn
 }
@@ -143,8 +146,8 @@ func storeRows(t *testing.T, w *world, query string) [][]string {
 
 // requireRollupsMatchRaw compares every rollup with the sums of the raw
 // events it is made of (FINAL: one row an event): the periods and history by
-// each of their keys, price version included, and the spend window's units
-// with what the events cost.
+// each of their keys, price version included, and the hourly limit's units
+// with the events' quantities.
 func requireRollupsMatchRaw(t *testing.T, w *world) {
 	t.Helper()
 	for _, c := range []struct{ what, rollup, raw string }{
@@ -160,27 +163,27 @@ FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = '' GROUP BY customer
 			`SELECT toString(customer_id), toString(period_starts_at), toString(count()), toString(countIf(outcome = 'failed')), toString(sum(toInt128(ifNull(stated, 0))))
 FROM {db}.usage_events FINAL WHERE merchant_id = {m} GROUP BY customer_id, period_starts_at ORDER BY ALL`},
 		{"usage_history", `SELECT toString(customer_id), toString(bucket_at), event_type, meter, cell, toString(price_id), toString(period_starts_at),
-       toString(sum(requests)), toString(sum(quantity)), toString(sum(stated)), toString(sum(amount)), toString(sum(discount)),
+       toString(sum(requests)), toString(sum(quantity)), toString(sum(stated)),
        toString(sum(failed_requests)), toString(sum(failed_amount)), toString(sum(forgiven))
 FROM {db}.usage_history WHERE merchant_id = {m} GROUP BY customer_id, bucket_at, event_type, meter, cell, price_id, period_starts_at ORDER BY ALL`,
 			`SELECT toString(customer_id), toString(bucket_at), event_type, meter, cell, toString(price_id), toString(period_starts_at),
-       toString(sum(requests)), toString(sum(quantity)), toString(sum(stated)), toString(sum(amount)), toString(sum(discount)),
+       toString(sum(requests)), toString(sum(quantity)), toString(sum(stated)),
        toString(sum(failed_requests)), toString(sum(failed_amount)), toString(sum(forgiven))
 FROM (
     SELECT customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, event_type, '' AS meter, '' AS cell,
            toUUID('00000000-0000-0000-0000-000000000000') AS price_id, period_starts_at, toInt64(1) AS requests, toInt128(0) AS quantity,
-           toInt128(ifNull(stated, 0)) AS stated, toInt64(0) AS amount, toInt64(0) AS discount, toInt64(outcome = 'failed') AS failed_requests,
+           toInt128(ifNull(stated, 0)) AS stated, toInt64(outcome = 'failed') AS failed_requests,
            charged AS failed_amount, forgiven
     FROM {db}.usage_events FINAL WHERE merchant_id = {m}
     UNION ALL
     SELECT customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')), event_type, charges.meter, charges.cell, charges.price_id,
-           period_starts_at, toInt64(1), toInt128(charges.quantity), toInt128(charges.stated), charges.amount, charges.discount,
+           period_starts_at, toInt64(1), toInt128(charges.quantity), toInt128(charges.stated),
            toInt64(0), toInt64(0), toInt64(0)
     FROM {db}.usage_events FINAL ARRAY JOIN charges WHERE merchant_id = {m}
 )
 GROUP BY customer_id, bucket_at, event_type, meter, cell, price_id, period_starts_at ORDER BY ALL`},
-		{"limit_usage's spend window", `SELECT toString(sum(units)) FROM {db}.limit_usage WHERE merchant_id = {m} AND limit_key = 'hourly'`,
-			`SELECT toString(sum(toInt128(arraySum(charges.amount)))) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'succeeded'`},
+		{"limit_usage's hourly limit", `SELECT toString(sum(units)) FROM {db}.limit_usage WHERE merchant_id = {m} AND limit_key = 'hourly'`,
+			`SELECT toString(sum(toInt128(arraySum(charges.quantity)))) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'succeeded'`},
 	} {
 		raw := storeRows(t, w, c.raw)
 		require.NotEmpty(t, raw, c.what)

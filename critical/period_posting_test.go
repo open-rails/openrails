@@ -64,6 +64,9 @@ func owedInItsPeriod(t *testing.T) {
 	fleet := startFleet(t, w)
 	w.clock.advanceTo(boundary.Add(time.Minute))
 	postDays(t, fleet)
+	require.Zero(t, owed(t, w.alpha, customer), "the ended period waits out its grace")
+	w.clock.advanceTo(boundary.Add(time.Hour + time.Minute))
+	postDays(t, fleet)
 	require.EqualValues(t, 200, owed(t, w.alpha, customer), "the ended period posts; the new one's usage waits for its own end")
 
 	type dated struct {
@@ -196,7 +199,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 
 	// The period's end posts its usage and the charge through it, on the
 	// period's invoice, paid from the lot.
-	w.clock.advanceTo(end.Add(3 * time.Minute))
+	w.clock.advanceTo(end.Add(time.Hour + 3*time.Minute))
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, invoices, 1)

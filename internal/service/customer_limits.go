@@ -42,7 +42,7 @@ func (s *Service) limitReader(ctx context.Context, database *db.DB, q *gen.Queri
 		currencies[string(level.Currency)] = level.TrustLevel
 	}
 	return limits.Customer{Q: q, Events: s.rt.EventStore, MerchantID: merchantID, CustomerID: customerID,
-		Tiers: tiers, CurrencyTiers: currencies, Now: now,
+		Tiers: tiers, CurrencyTiers: currencies, Now: now, Spend: money.RatedSpend(customerID, s.rt.FXProvider),
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return money.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
 		}}, nil

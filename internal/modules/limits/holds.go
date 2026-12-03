@@ -52,6 +52,9 @@ type Claim struct {
 	// Members are the keys of the limit's group, which count its usage
 	// alike; nil is Key alone.
 	Members []string
+	// Rated: a rated-spend limit, whose usage is priced from history when
+	// read (Holder.Spend), not counted.
+	Rated bool
 }
 
 // keys are the claim's group's keys.
@@ -72,12 +75,17 @@ type Standing struct {
 // Remaining is Capacity - Settled - Held, saturating.
 func (s Standing) Remaining() int64 { return subSat(subSat(s.Capacity, s.Settled), s.Held) }
 
+// SpendFunc is what a customer's usage that occurred in [from, to) cost, in
+// unit (a currency): its charges priced from history, converted.
+type SpendFunc func(ctx context.Context, unit string, from, to time.Time) (int64, error)
+
 // Holder reads where one customer's limits stand. What usage took of a
 // window is its consumptions' and the event store's (Events, else the one
 // bound to Q's transaction); Loaded, when set, is the customer's rows of both
-// already read. ExceptStream leaves one stream's usage holds out of what it
-// reads as held. Exact adds Pending, the customer's usage awaiting delivery,
-// where a read would otherwise refuse while it waits.
+// already read; a rated-spend limit's is Spend's. ExceptStream leaves one
+// stream's usage holds out of what it reads as held. Exact adds Pending, the
+// customer's usage awaiting delivery, where a read would otherwise refuse
+// while it waits.
 type Holder struct {
 	Q            *gen.Queries
 	Events       *eventstore.Store
@@ -88,6 +96,7 @@ type Holder struct {
 	CustomerID   uuid.UUID
 	Now          time.Time
 	ExceptStream *uuid.UUID
+	Spend        SpendFunc
 }
 
 // ResetsAt is when a refused claim's limit resets.
@@ -129,6 +138,11 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 		}
 		s.Held = addSat(s.Held, held)
 	}
+	if c.Rated {
+		var err error
+		s.Settled, err = h.spent(ctx, c)
+		return s, err
+	}
 	switch c.Reset.Kind {
 	case catalog.ResetRolling:
 		buckets, err := h.groupUnits(ctx, c, from, h.Now)
@@ -157,6 +171,31 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 	}
 	return s, nil
 }
+
+// spent is what usage cost in a rated-spend claim's window, priced from
+// history by quarter hour: a rolling or rate limit's span back from now.
+func (h Holder) spent(ctx context.Context, c Claim) (int64, error) {
+	if c.Opens {
+		return 0, nil
+	}
+	if h.Spend == nil {
+		return 0, eventstore.Required("rated spend")
+	}
+	from, to := c.Window.StartsAt, h.Now.Add(SpendSkew)
+	switch c.Reset.Kind {
+	case catalog.ResetRolling:
+		from = RollingFrom(c.Reset.WindowSeconds, h.Now)
+	case catalog.ResetRate:
+		from = RateFrom(c.Reset.WindowSeconds, h.Now)
+	}
+	if c.Window.EndsAt != nil && c.Window.EndsAt.Before(to) {
+		to = *c.Window.EndsAt
+	}
+	return h.Spend(ctx, c.Unit, from, to)
+}
+
+// SpendSkew is how far past now rated spend reads usage dated ahead.
+const SpendSkew = 5 * time.Minute
 
 // groupUnits is what usage took of a claim's group in each window (or
 // bucket) starting within [from, to]: the most any member counted, so a

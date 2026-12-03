@@ -316,6 +316,7 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 		CustomerID uuid.UUID `json:"customer_id"`
 		Currency   string    `json:"currency"`
 		Threshold  *int64    `json:"effective_threshold"`
+		Pending    int64     `json:"pending"`
 	}
 	now := s.now()
 	accounts := make([]account, 0, len(inputs))
@@ -334,6 +335,26 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 			threshold = t
 		}
 		accounts = append(accounts, account{CustomerID: in.CustomerID, Currency: in.Currency, Threshold: threshold})
+	}
+	// Pending usage is the event store's, read for the queued accounts.
+	byCurrency := map[string][]uuid.UUID{}
+	for _, a := range accounts {
+		byCurrency[a.Currency] = append(byCurrency[a.Currency], a.CustomerID)
+	}
+	for currency, customers := range byCurrency {
+		queued, err := q.ListQueuedUsageAccounts(ctx, gen.ListQueuedUsageAccountsParams{MerchantID: mid.UUID(), Currency: currency, CustomerIds: customers})
+		if err != nil {
+			return err
+		}
+		pending, err := s.pendingUsage(ctx, q, mid.UUID(), currency, queued)
+		if err != nil {
+			return err
+		}
+		for i := range accounts {
+			if accounts[i].Currency == currency {
+				accounts[i].Pending = pending[accounts[i].CustomerID]
+			}
+		}
 	}
 	encodedAccounts, err := json.Marshal(accounts)
 	if err != nil {

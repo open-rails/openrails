@@ -71,9 +71,10 @@ func Enqueue(ctx context.Context, q *gen.Queries, merchantID, streamID uuid.UUID
 }
 
 // Deliver writes a committed envelope under its token and removes it only
-// after acknowledgment. The row lock orders delivery with another attempt or
-// an erasure of its data; an attempt whose acknowledgment was lost is
-// delivered again and taken once.
+// after acknowledgment, in the transaction that queues its usage's posting
+// and checks the balances it moved (db.UsageLedger.StoreUsage). The row lock
+// orders delivery with another attempt or an erasure of its data; an
+// attempt whose acknowledgment was lost is delivered again and taken once.
 func Deliver(ctx context.Context, database *db.DB, args Args) error {
 	store := database.EventStore()
 	if store == nil {
@@ -92,7 +93,12 @@ func Deliver(ctx context.Context, database *db.DB, args Args) error {
 		if err := json.Unmarshal(row.Events, &events); err != nil {
 			return fmt.Errorf("decode usage delivery %s: %w", row.ID, err)
 		}
-		if err := store.InsertUsage(ctx, args.Token(), events); err != nil {
+		ledger := db.UsageLedgerOf(q)
+		if ledger == nil {
+			return errors.New("usage delivery: no usage ledger is bound")
+		}
+		insert := func() error { return store.InsertUsage(ctx, args.Token(), events) }
+		if err := ledger.StoreUsage(ctx, q, args.MerchantID, events, insert); err != nil {
 			return err
 		}
 		return q.DeleteUsageDelivery(ctx, gen.DeleteUsageDeliveryParams{MerchantID: args.MerchantID, ID: args.DeliveryID})

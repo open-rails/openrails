@@ -6,11 +6,11 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 )
 
-// intake settles a chunk of the sync's usage in its transaction: priced and
-// located, then written to PostgreSQL. Its events join the sync's
+// intake settles a chunk of the sync's usage in its transaction: stamped and
+// located, then what PostgreSQL keeps written. Its events join the sync's
 // settlement, which the event store takes once the sync committed.
 func (r *syncRun) intake(items []money.UsageItem) ([]money.UsageResult, error) {
-	in, err := r.money.PrepareUsageTx(r.ctx, r.q, r.settled, items, r.FX)
+	in, err := r.money.PrepareUsageTx(r.ctx, r.q, r.settled, items)
 	if err != nil {
 		return nil, err
 	}

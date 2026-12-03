@@ -24,8 +24,8 @@ const (
 )
 
 // UsageEvent is one settled usage item as intake takes it in; its merchant is
-// the context's. usage_events keeps what was reported, its identity, its
-// pricing; Limits only feed the rollups.
+// the context's. usage_events keeps what was reported, its identity and its
+// meter cells; PeriodEndsAt and Limits only feed the rollups.
 type UsageEvent struct {
 	// EventID is the intake identity: StreamEventID of (merchant, stream, n), or
 	// RequestEventID of the request id.
@@ -45,6 +45,7 @@ type UsageEvent struct {
 	AdmittedAt     time.Time
 	IngestedAt     time.Time
 	PeriodStartsAt time.Time
+	PeriodEndsAt   time.Time
 	Dimensions     map[string]int64
 	Metadata       string
 	// Stated is a host-stated amount; Charged and Forgiven split failed usage.
@@ -55,18 +56,15 @@ type UsageEvent struct {
 	Limits   []UsageLimit
 }
 
-// UsageCharge is a priced meter cell of an item under PriceID, the price
-// version that priced it (prices.id): Amount is the price intake took it
-// at, never below zero, and Discount what a volume tier's fall took off the
-// period's price there, so Amount less Discount sums to the period's price.
+// UsageCharge is a meter cell of an item under PriceID, the price version in
+// force (prices.id): its quantity, and what it stated under a dynamic price.
+// Nothing is priced at intake: postings and reads price the totals.
 type UsageCharge struct {
 	Meter    string    `json:"meter"`
 	Cell     string    `json:"cell"`
 	PriceID  uuid.UUID `json:"price_id"`
 	Quantity int64     `json:"quantity"`
 	Stated   int64     `json:"stated"`
-	Amount   int64     `json:"amount"`
-	Discount int64     `json:"discount"`
 }
 
 // UsageLimit is a limit window that counts an item, located at admission.
@@ -78,9 +76,9 @@ type UsageLimit struct {
 }
 
 const insertUsage = "INSERT INTO {database}.usage_intake (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
-	"invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, " +
+	"invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, period_ends_at, " +
 	"dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, " +
-	"`charges.quantity`, `charges.stated`, `charges.amount`, `charges.discount`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
+	"`charges.quantity`, `charges.stated`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
 // InsertUsage waits for ClickHouse to apply the raw events and their rollups.
 // token names the insert: the same token again, from a resend, another
@@ -118,8 +116,8 @@ func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEve
 		}
 		if err := batch.Append(uuid.UUID(mid), e.EventID, uuid.UUID(e.CustomerID), e.Currency, e.EventType, e.Invoker,
 			e.InvokerType, string(e.Outcome), e.Source, e.SourceID, e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
-			e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated, e.Charged, e.Forgiven,
-			c.meter, c.cell, c.price, c.quantity, c.stated, c.amount, c.discount, l.key, l.startsAt, l.endsAt, l.units); err != nil {
+			e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), e.PeriodEndsAt.UTC(), dimensions, e.Metadata, e.Stated, e.Charged, e.Forgiven,
+			c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
 		}
 	}
@@ -132,17 +130,16 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 type charges struct {
-	meter, cell                        []string
-	price                              []uuid.UUID
-	quantity, stated, amount, discount []int64
+	meter, cell      []string
+	price            []uuid.UUID
+	quantity, stated []int64
 }
 
 func chargeColumns(in []UsageCharge) charges {
-	out := charges{meter: []string{}, cell: []string{}, price: []uuid.UUID{}, quantity: []int64{}, stated: []int64{}, amount: []int64{}, discount: []int64{}}
+	out := charges{meter: []string{}, cell: []string{}, price: []uuid.UUID{}, quantity: []int64{}, stated: []int64{}}
 	for _, c := range in {
 		out.meter, out.cell, out.price = append(out.meter, c.Meter), append(out.cell, c.Cell), append(out.price, c.PriceID)
 		out.quantity, out.stated = append(out.quantity, c.Quantity), append(out.stated, c.Stated)
-		out.amount, out.discount = append(out.amount, c.Amount), append(out.discount, c.Discount)
 	}
 	return out
 }

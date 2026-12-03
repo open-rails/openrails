@@ -72,7 +72,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 			k := key{c.CustomerID, c.Currency}
 			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], AsOf: now}
 			if hasBalance[k] {
-				row, err := balance.ReadUnposted(ctx, q, mid.UUID(), k.customer, k.currency, now, nil)
+				row, err := balance.ReadUnposted(ctx, q, s, mid.UUID(), k.customer, k.currency, now, nil)
 				if err != nil {
 					return err
 				}
@@ -135,7 +135,13 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		if err != nil {
 			return nil, err
 		}
-		capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, accrued[customer]))
+		var pending map[uuid.UUID]int64
+		if row.Queued {
+			if pending, err = s.pendingUsage(ctx, q, mid.UUID(), a.Currency, []uuid.UUID{customer}); err != nil {
+				return nil, err
+			}
+		}
+		capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, pending[customer], accrued[customer]))
 		if err != nil {
 			return nil, err
 		}

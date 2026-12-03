@@ -43,9 +43,20 @@ func (s *MoneyService) ViewCapacities(ctx context.Context, q *gen.Queries, custo
 	return out, failed, nil
 }
 
-// capacities reads the customers' balances, pending usage and accrual.
+// capacities reads the customers' balances, pending usage (the event
+// store's, for the accounts queued for posting, in one read) and accrual.
 func (s *MoneyService) capacities(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, currency string) (map[uuid.UUID]AdmissionCapacity, error) {
 	rows, err := q.ListViewCapacities(ctx, gen.ListViewCapacitiesParams{MerchantID: merchantID, Currency: currency, CustomerIds: customers})
+	if err != nil {
+		return nil, err
+	}
+	var queued []uuid.UUID
+	for _, r := range rows {
+		if r.Queued {
+			queued = append(queued, r.CustomerID)
+		}
+	}
+	pending, err := s.pendingUsage(ctx, q, merchantID, currency, queued)
 	if err != nil {
 		return nil, err
 	}
@@ -55,14 +66,15 @@ func (s *MoneyService) capacities(ctx context.Context, q *gen.Queries, merchantI
 	}
 	out := make(map[uuid.UUID]AdmissionCapacity, len(rows))
 	for _, r := range rows {
-		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Pending: r.Pending, Accrued: accrued[r.CustomerID], BillingMode: r.BillingMode,
+		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Pending: pending[r.CustomerID], Accrued: accrued[r.CustomerID], BillingMode: r.BillingMode,
 			CreditLimit: r.CreditLimitAmount, OutstandingOwed: r.OutstandingOwed}
 	}
 	return out, nil
 }
 
-// FinishUsageActions checks the balances used by this settlement and admits any
-// new arrears invoice in its transaction.
+// FinishUsageActions checks the balances usage moved, in the transaction
+// that moved them: their alerts, and whether what they owe and their pending
+// usage reach the collection threshold.
 func (s *MoneyService) FinishUsageActions(ctx context.Context, q *gen.Queries, changed []UsageAccount) error {
 	if len(changed) == 0 {
 		return nil

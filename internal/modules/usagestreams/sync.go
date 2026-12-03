@@ -3,11 +3,12 @@
 // its usage holds; once it committed it inserts the usage into the event
 // store and answers views of the customers it serves.
 //
-// A sync locks its stream, shares the merchant's catalog fence, and locks
-// customers in ID order before settling new usage. Stream progress, balance
-// alerts, and the usage delivery envelope commit in the same transaction.
-// Delivery runs after commit, and views are read in batches from a snapshot
-// (views.go).
+// A sync locks its stream and shares the merchant's catalog fence; it locks
+// a customer only to open a window or charge a failure. Stream progress and
+// the usage delivery envelope commit in the same transaction. Delivery runs
+// after commit, queueing the usage's posting and checking the balances it
+// moved as the event store takes it, and views are read in batches from a
+// snapshot (views.go).
 package usagestreams
 
 import (
@@ -404,20 +405,6 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 		return nil, err
 	}
 	r.prefix = r.usagePrefix()
-	if r.prefix.first < r.prefix.end {
-		customers := make([]uuid.UUID, 0, r.prefix.end-r.prefix.first)
-		for _, item := range r.p.Usage[r.prefix.first:r.prefix.end] {
-			if item.CustomerID.IsZero() || r.Allows != nil && !r.Allows(item.CustomerID) {
-				continue
-			}
-			customers = append(customers, item.CustomerID.UUID())
-		}
-		if err := r.q.LockBalanceCustomers(r.ctx, gen.LockBalanceCustomersParams{
-			MerchantID: r.merchant, CustomerIds: customers,
-		}); err != nil {
-			return nil, err
-		}
-	}
 	r.result = &billing.SyncUsageResult{Views: []billing.View{}, LimitSets: make([]*billing.LimitSet, len(r.p.Views)), RefusedViews: []billing.ViewRefusal{}, Pricing: []billing.ViewPricing{},
 		Usage: billing.UsageItemsResult{Refused: []billing.UsageItemRefusal{}}}
 	// Usage settles first, always.

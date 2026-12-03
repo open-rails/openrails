@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -194,6 +195,11 @@ func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, c
 	ctx = merchant.WithID(ctx, billing.MerchantID(change.MerchantID))
 	svc := s.WithDatabase(s.db.InTx(q))
 	bal, err := svc.deriveBalance(ctx, q, change.MerchantID, change.CustomerID, change.Currency)
+	if errors.Is(err, eventstore.ErrUnavailable) {
+		// Pending usage is the event store's: with it out of reach the
+		// check waits for the next change, and what moved the balance stands.
+		return nil
+	}
 	if err != nil {
 		return err
 	}

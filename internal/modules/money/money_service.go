@@ -135,9 +135,9 @@ func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer billi
 // AdmissionCapacity is the affordability snapshot consumed by the SQL
 // service-admit gate.
 type AdmissionCapacity struct {
-	// Balance is the account's balance; Pending is usage not yet posted, at its
-	// provisional prices; Accrued is running charges' accrual since their
-	// last posting.
+	// Balance is the account's balance; Pending is usage not yet posted,
+	// priced from the event store's totals; Accrued is running charges'
+	// accrual since their last posting.
 	Balance, Pending, Accrued int64
 	BillingMode               string
 	// CreditLimit is the arrears credit line once usageAdmissionCapacity
@@ -153,10 +153,10 @@ type AdmissionCapacity struct {
 // Unposted is what the balance has not taken: pending usage and accrual.
 func (c AdmissionCapacity) Unposted() int64 { return satAdd(c.Pending, c.Accrued) }
 
-func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, accrued int64) AdmissionCapacity {
+func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued int64) AdmissionCapacity {
 	return AdmissionCapacity{
 		Balance:         row.Balance,
-		Pending:         row.Pending,
+		Pending:         pending,
 		Accrued:         accrued,
 		BillingMode:     row.BillingMode,
 		CreditLimit:     row.CreditLimitAmount,
@@ -601,7 +601,7 @@ func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenant
 		return out, nil
 	}
 	out.Balance = row.Balance
-	unposted, err := balance.ReadUnposted(ctx, q, tenantID, customerID, cur, now, s.accruedAsOf())
+	unposted, err := balance.ReadUnposted(ctx, q, s, tenantID, customerID, cur, now, s.accruedAsOf())
 	if err != nil {
 		return nil, err
 	}

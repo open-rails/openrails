@@ -12,107 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const addUsageTotals = `-- name: AddUsageTotals :exec
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, lapse_at, stream_id,
-    quantity, stated, amount, updated_at)
-SELECT $1::uuid, m.customer_id, m.currency, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell, m.price_id, m.lapse_at,
-       $2::uuid, m.quantity, m.stated, m.amount, $3::timestamptz
-FROM unnest($4::uuid[], $5::text[], $6::timestamptz[], $7::timestamptz[],
-    $8::text[], $9::text[], $10::uuid[], $11::timestamptz[], $12::bigint[],
-    $13::bigint[], $14::bigint[])
-    AS m(customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, lapse_at, quantity, stated, amount)
-ORDER BY m.customer_id, m.currency, m.period_starts_at, m.meter_key, m.cell, m.price_id, m.lapse_at
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, lapse_at, stream_id) DO UPDATE SET
-    quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated,
-    amount = t.amount + EXCLUDED.amount, updated_at = EXCLUDED.updated_at
-`
-
-type AddUsageTotalsParams struct {
-	MerchantID      uuid.UUID
-	StreamID        uuid.UUID
-	Now             time.Time
-	CustomerIds     []uuid.UUID
-	Currencies      []string
-	PeriodStartsAts []time.Time
-	PeriodEndsAts   []time.Time
-	MeterKeys       []string
-	Cells           []string
-	PriceIds        []uuid.UUID
-	LapseAts        []time.Time
-	Quantities      []int64
-	Stateds         []int64
-	Amounts         []int64
-}
-
-// Intake adds what one stream settled, per customer, currency, pricing period,
-// meter cell, price version and lapse segment, in key order. Only that
-// stream's syncs write its rows; the caller sums each key once.
-func (q *Queries) AddUsageTotals(ctx context.Context, arg AddUsageTotalsParams) error {
-	_, err := q.db.Exec(ctx, addUsageTotals,
-		arg.MerchantID,
-		arg.StreamID,
-		arg.Now,
-		arg.CustomerIds,
-		arg.Currencies,
-		arg.PeriodStartsAts,
-		arg.PeriodEndsAts,
-		arg.MeterKeys,
-		arg.Cells,
-		arg.PriceIds,
-		arg.LapseAts,
-		arg.Quantities,
-		arg.Stateds,
-		arg.Amounts,
-	)
-	return err
-}
-
-const foldUsageTotals = `-- name: FoldUsageTotals :exec
-WITH taken AS (
-    DELETE FROM billing.usage_totals
-    WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
-      AND stream_id <> '00000000-0000-0000-0000-000000000000'::uuid
-      AND period_starts_at < $5::timestamptz
-      AND ($6::timestamptz IS NULL OR lapse_at < $6::timestamptz AND period_starts_at < $6::timestamptz)
-    RETURNING merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated
-)
-INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, lapse_at, stream_id,
-    quantity, stated, amount, updated_at)
-SELECT merchant_id, customer_id, currency, period_starts_at, max(period_ends_at), meter_key, cell, price_id, period_starts_at,
-       '00000000-0000-0000-0000-000000000000'::uuid, sum(quantity)::bigint, sum(stated)::bigint, 0, $1::timestamptz
-FROM taken
-GROUP BY merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id
-ORDER BY period_starts_at, meter_key, cell, price_id
-ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id, lapse_at, stream_id) DO UPDATE SET
-    quantity = t.quantity + EXCLUDED.quantity, stated = t.stated + EXCLUDED.stated,
-    updated_at = EXCLUDED.updated_at
-`
-
-type FoldUsageTotalsParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Before     time.Time
-	Cut        *time.Time
-}
-
-// A posting folds the unposted rows it took into each period's posted row:
-// those of the periods that began before before, all of them or those of the
-// lapse segments and periods before a cut. The caller holds the customer's
-// queue row, so no intake writes meanwhile.
-func (q *Queries) FoldUsageTotals(ctx context.Context, arg FoldUsageTotalsParams) error {
-	_, err := q.db.Exec(ctx, foldUsageTotals,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.Before,
-		arg.Cut,
-	)
-	return err
-}
-
 const getUsagePosting = `-- name: GetUsagePosting :one
 SELECT usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
@@ -224,34 +123,76 @@ func (q *Queries) ListMerchantUsagePostings(ctx context.Context, merchantID uuid
 	return items, nil
 }
 
+const listQueuedUsageAccounts = `-- name: ListQueuedUsageAccounts :many
+SELECT customer_id FROM billing.money_accounts
+WHERE merchant_id = $1::uuid AND currency = $2::text
+  AND customer_id = ANY($3::uuid[]) AND usage_post_due_at IS NOT NULL
+ORDER BY customer_id
+`
+
+type ListQueuedUsageAccountsParams struct {
+	MerchantID  uuid.UUID
+	Currency    string
+	CustomerIds []uuid.UUID
+}
+
+// Which of the customers' accounts in a currency are queued for posting: only
+// those can have pending usage.
+func (q *Queries) ListQueuedUsageAccounts(ctx context.Context, arg ListQueuedUsageAccountsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listQueuedUsageAccounts, arg.MerchantID, arg.Currency, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, customer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsagePositions = `-- name: ListUsagePositions :many
-SELECT customer_id, currency, period_starts_at, meter_key, cell, sum(quantity)::bigint AS quantity
+SELECT customer_id, period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated
 FROM billing.usage_totals
-WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-  AND period_starts_at >= $3::timestamptz
-GROUP BY customer_id, currency, period_starts_at, meter_key, cell
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND currency = $3::text
+  AND period_ends_at > $4::timestamptz
+ORDER BY customer_id, period_starts_at, meter_key, cell, price_id
 `
 
 type ListUsagePositionsParams struct {
-	MerchantID     uuid.UUID
-	CustomerIds    []uuid.UUID
-	PeriodStartsAt time.Time
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Currency    string
+	EndedAfter  time.Time
 }
 
 type ListUsagePositionsRow struct {
 	CustomerID     uuid.UUID
-	Currency       string
 	PeriodStartsAt time.Time
+	PeriodEndsAt   time.Time
 	MeterKey       string
 	Cell           string
+	PriceID        uuid.UUID
 	Quantity       int64
+	Stated         int64
 }
 
-// Where customers stand in each meter cell of their pricing periods from one
-// start on, every stream's settled usage and what posted: the tier position
-// intake prices the next items at.
+// Customers' posted positions in a currency, of the pricing periods that end
+// after ended_after: what postings took of the event store's totals.
 func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositionsParams) ([]ListUsagePositionsRow, error) {
-	rows, err := q.db.Query(ctx, listUsagePositions, arg.MerchantID, arg.CustomerIds, arg.PeriodStartsAt)
+	rows, err := q.db.Query(ctx, listUsagePositions,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.Currency,
+		arg.EndedAfter,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -261,11 +202,13 @@ func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositions
 		var i ListUsagePositionsRow
 		if err := rows.Scan(
 			&i.CustomerID,
-			&i.Currency,
 			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
 			&i.MeterKey,
 			&i.Cell,
+			&i.PriceID,
 			&i.Quantity,
+			&i.Stated,
 		); err != nil {
 			return nil, err
 		}
@@ -325,54 +268,6 @@ func (q *Queries) ListUsagePriceVersions(ctx context.Context, arg ListUsagePrice
 	return items, nil
 }
 
-const listUsageTotals = `-- name: ListUsageTotals :many
-SELECT merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, lapse_at, stream_id, quantity, stated, amount, updated_at FROM billing.usage_totals
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-ORDER BY period_starts_at, meter_key, cell, price_id, lapse_at, stream_id
-`
-
-type ListUsageTotalsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// A customer's running totals in a currency: what a posting prices.
-func (q *Queries) ListUsageTotals(ctx context.Context, arg ListUsageTotalsParams) ([]BillingUsageTotal, error) {
-	rows, err := q.db.Query(ctx, listUsageTotals, arg.MerchantID, arg.CustomerID, arg.Currency)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingUsageTotal
-	for rows.Next() {
-		var i BillingUsageTotal
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.Currency,
-			&i.PeriodStartsAt,
-			&i.PeriodEndsAt,
-			&i.MeterKey,
-			&i.Cell,
-			&i.PriceID,
-			&i.LapseAt,
-			&i.StreamID,
-			&i.Quantity,
-			&i.Stated,
-			&i.Amount,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockUsageEventTypes = `-- name: LockUsageEventTypes :exec
 SELECT pg_advisory_xact_lock(hashtextextended('openrails.usage_activity:' || $1::uuid::text || ':' || e.event_type, 0))
 FROM (SELECT DISTINCT unnest($2::text[]) AS event_type ORDER BY 1) e
@@ -404,7 +299,7 @@ type LockUsagePostingParams struct {
 	Currency   string
 }
 
-// FOR UPDATE: it waits for the intakes holding the account by key share.
+// FOR UPDATE: it waits for the deliveries holding the account by key share.
 func (q *Queries) LockUsagePosting(ctx context.Context, arg LockUsagePostingParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, lockUsagePosting, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var due_at time.Time
@@ -431,13 +326,14 @@ type QueueUsagePostingParams struct {
 }
 
 // What the ledger took of usage and running charges: who has either that no
-// posting has taken (money_accounts.usage_post_due_at), the running totals
-// intake settles and postings price, and the price versions that priced them.
+// posting has taken (money_accounts.usage_post_due_at), the positions
+// postings took of the event store's running totals, and the price versions
+// that price them.
 // What a posting takes is billed on the period's usage invoice
 // (usage_invoices.sql).
-// Intake queues customers' usage in a currency for posting, in the
-// transaction that settles it, in customer order, and a running charge's
-// start its customer: the earliest due date wins.
+// Customers' usage in a currency is queued for posting by the transaction
+// that saw the event store take it, in customer order, and a running
+// charge's start its customer: the earliest due date wins.
 func (q *Queries) QueueUsagePosting(ctx context.Context, arg QueueUsagePostingParams) error {
 	_, err := q.db.Exec(ctx, queueUsagePosting,
 		arg.MerchantID,
@@ -445,6 +341,52 @@ func (q *Queries) QueueUsagePosting(ctx context.Context, arg QueueUsagePostingPa
 		arg.Now,
 		arg.CustomerIds,
 		arg.DueAts,
+	)
+	return err
+}
+
+const setUsagePositions = `-- name: SetUsagePositions :exec
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
+    quantity, stated, updated_at)
+SELECT $1::uuid, $2::uuid, $3::text, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
+       m.price_id, m.quantity, m.stated, $4::timestamptz
+FROM unnest($5::timestamptz[], $6::timestamptz[], $7::text[], $8::text[],
+    $9::uuid[], $10::bigint[], $11::bigint[])
+    AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated)
+ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id) DO UPDATE SET
+    quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at
+`
+
+type SetUsagePositionsParams struct {
+	MerchantID      uuid.UUID
+	CustomerID      uuid.UUID
+	Currency        string
+	Now             time.Time
+	PeriodStartsAts []time.Time
+	PeriodEndsAts   []time.Time
+	MeterKeys       []string
+	Cells           []string
+	PriceIds        []uuid.UUID
+	Quantities      []int64
+	Stateds         []int64
+}
+
+// A posting records the running totals it took, in key order, under the
+// customer's lock: the next posting takes the event store's total less them.
+func (q *Queries) SetUsagePositions(ctx context.Context, arg SetUsagePositionsParams) error {
+	_, err := q.db.Exec(ctx, setUsagePositions,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Now,
+		arg.PeriodStartsAts,
+		arg.PeriodEndsAts,
+		arg.MeterKeys,
+		arg.Cells,
+		arg.PriceIds,
+		arg.Quantities,
+		arg.Stateds,
 	)
 	return err
 }
@@ -511,11 +453,12 @@ type ShareUsagePostingRow struct {
 	DueAt      time.Time
 }
 
-// An intake's hold on the queued accounts of its customers in a currency,
-// taken before it writes its usage and kept until it commits: a posting,
-// which locks the account FOR UPDATE, waits for every intake that may have
-// settled usage, and later intakes settle theirs after it commits. Intakes
-// and spends never wait on each other here.
+// A delivery's hold on the queued accounts of its customers in a currency,
+// taken before the event store takes its usage and kept until it commits: a
+// posting, which locks the account FOR UPDATE, waits for every delivery that
+// may have stored usage, and later deliveries store theirs after it commits,
+// then queue the account again. Deliveries and spends never wait on each
+// other here.
 func (q *Queries) ShareUsagePosting(ctx context.Context, arg ShareUsagePostingParams) ([]ShareUsagePostingRow, error) {
 	rows, err := q.db.Query(ctx, shareUsagePosting, arg.MerchantID, arg.Currency, arg.CustomerIds)
 	if err != nil {
