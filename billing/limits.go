@@ -41,9 +41,10 @@ type CustomerLimitListParams struct {
 
 // CustomerLimit is where one customer stands on one limit in its current
 // window: on each named meter and reset, the limit with the largest capacity
-// it holds, and each rated-spend limit it holds. Capacity is the limit's,
-// Used is settled usage and consumptions and Held is what live gates' usage
-// holds claim.
+// it holds, each rated-spend limit it holds, and its balance in each
+// currency. Capacity is the limit's (the balance plus any credit line), Used
+// is settled usage and consumptions (for balance, what is owed, pending and
+// accrued) and Held is what live gates' usage holds claim.
 // Remaining is Capacity - Used - Held and may be negative. A window not yet
 // opened (a session or first-use window before its first use), a rate limit
 // and a lifetime limit have no WindowStartsAt; ResetsAt is null when nothing

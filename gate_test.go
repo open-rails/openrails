@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1344,9 +1345,14 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	gate := newGateState(nil, nil)
 	gate.tickets[&Ticket{view: usd, takes: dollars.takes}] = struct{}{}
 	gate.tickets[&Ticket{view: eur, takes: euros.takes}] = struct{}{}
-	holds := gate.holdsLocked(nil, 1)
-	if len(holds) != 1 || holds[0].Limit != quota.Limit || holds[0].Unit != "USD" || holds[0].Amount != 100 {
-		t.Fatalf("want one 100-USD quota hold, got %+v", holds)
+	// The quota is held once in its unit; each balance in its own currency.
+	held := map[[2]string]int64{}
+	for _, h := range gate.holdsLocked(nil, 1) {
+		held[[2]string{h.Limit, h.Unit}] += h.Amount
+	}
+	want := map[[2]string]int64{{quota.Limit, "USD"}: 100, {catalog.BalanceLimit, "USD"}: 50, {catalog.BalanceLimit, "EUR"}: 40}
+	if !maps.Equal(held, want) {
+		t.Fatalf("holds %v, want %v", held, want)
 	}
 }
 

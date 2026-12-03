@@ -28,17 +28,16 @@ func TestCredits(t *testing.T) {
 		require.NoError(t, err)
 		_, err = setMeterAndPrice(t.Context(), w.alpha, "compute", billing.SetMeterParams{
 			EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
-		}, billing.CreatePriceParams{Kind:
-
-		// The balance takes no usage hold: other gates see usage once it
-		// settles.
-		catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
+		}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"},
 		)
 		require.NoError(t, err)
 
+		// A gate's hold on the balance names its currency and moves no money;
+		// the usage that settles takes its place.
 		lease := newLease()
-		_, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "balance", Unit: "USD", Amount: 600}}})
-		require.Equal(t, "holds[0].limit", *requireCode(t, err, billing.CodeInvalidParam).Param)
+		_, err = w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "balance", Unit: "units", Amount: 600}}})
+		require.Equal(t, "holds[0].unit", *requireCode(t, err, billing.CodeInvalidParam).Param)
+		syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Holds: balanceHold(customer, 600)})
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 		item := numbered(1, billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 			EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(int64(450)), Source: "critical", SourceID: "reserved-work"})

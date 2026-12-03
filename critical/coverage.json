@@ -770,7 +770,7 @@
     {
       "id": "OR-J22-S01",
       "journey": "J22",
-      "name": "Settled usage is pending in the balance at once and posts at the end of its accounting day; the balance takes no usage hold"
+      "name": "Settled usage is pending in the balance at once and posts at the end of its accounting day; a gate's hold on the balance names its currency, moves no money and gives way to the usage that settles"
     },
     {
       "id": "OR-J22-S62",
@@ -1680,7 +1680,7 @@
     {
       "id": "OR-J23-S14",
       "journey": "J23",
-      "name": "A request past the balance or a monthly spend cap takes from neither; an open ticket's usage hold claims the spend window, never the balance"
+      "name": "A request past the balance or a monthly spend cap takes from neither; an open ticket's usage hold claims the spend window and the balance alike, and moves no money"
     },
     {
       "id": "OR-J23-S16",
@@ -6831,6 +6831,31 @@
       "id": "OR-J38-S135",
       "journey": "J38",
       "name": "A paced refresh of a CCBill account no longer paced reads nothing from DataLink, and the merchant's refresh reads the account"
+    },
+    {
+      "id": "OR-J23-S69",
+      "journey": "J23",
+      "name": "A long job's balance hold reduces another gate's available balance: its view states the balance, what is spent for sure, what other gates hold and what is left, the customer's limits read the same, and the balance moves no money"
+    },
+    {
+      "id": "OR-J23-S70",
+      "journey": "J23",
+      "name": "A request past what another gate's balance hold leaves is refused insufficient_balance at the second gate, which admits exactly the remainder"
+    },
+    {
+      "id": "OR-J23-S71",
+      "journey": "J23",
+      "name": "A balance hold that settles lower returns the difference in the sync that settles it, a released job's hold resolves to nothing, and another gate admits exactly what is left"
+    },
+    {
+      "id": "OR-J23-S72",
+      "journey": "J23",
+      "name": "A lapsed lease releases its balance holds though no sync cleared them: other gates' views and the customer's limits count them no more, and no money moved"
+    },
+    {
+      "id": "OR-J23-S73",
+      "journey": "J23",
+      "name": "Two gates racing long jobs on a small prepaid balance overshoot by at most what the other admits in about four sync intervals plus one request a gate, whatever the jobs run for"
     }
   ]
 }

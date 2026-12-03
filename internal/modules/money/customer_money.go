@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
@@ -103,9 +104,10 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 
 // BalanceLimits are the customer's built-in limit balance in each currency
 // it holds a balance in, as admission sees it: capacity is the balance plus
-// the credit line usage billing gives (none when prepaid), used what it owes,
-// and held its pending usage and running charges' accrual. Display values: a
-// billing policy's own cap is not applied.
+// the credit line usage billing gives (none when prepaid), used what is spent
+// for sure (what it owes, its pending usage and running charges' accrual),
+// and held what live gates' usage holds claim. Display values: a billing
+// policy's own cap is not applied.
 func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, customer uuid.UUID) ([]billing.CustomerLimit, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -116,6 +118,14 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		return nil, err
 	}
 	now := s.now()
+	heldRows, err := q.ListBalanceHeld(ctx, gen.ListBalanceHeldParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, LeaseLiveSince: limits.LeaseLiveSince(now)})
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]int64{}
+	for _, h := range heldRows {
+		held[h.Currency] = h.Held
+	}
 	out := []billing.CustomerLimit{}
 	for _, a := range accounts {
 		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency})
@@ -131,11 +141,11 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 			return nil, err
 		}
 		line := billing.CustomerLimit{CustomerID: billing.CustomerID(customer), Limit: catalog.BalanceLimit, Unit: a.Currency,
-			Capacity: capacity.Balance, Used: capacity.OutstandingOwed, Held: capacity.Unposted()}
+			Capacity: capacity.Balance, Used: satAdd(capacity.OutstandingOwed, capacity.Unposted()), Held: held[a.Currency]}
 		if capacity.BillingMode == BillingModeArrears && capacity.CreditLimit > 0 {
 			line.Capacity += capacity.CreditLimit
 		}
-		line.Remaining = line.Capacity - line.Used - line.Held
+		line.Remaining = satAdd(satAdd(line.Capacity, -line.Used), -line.Held)
 		out = append(out, line)
 	}
 	return out, nil

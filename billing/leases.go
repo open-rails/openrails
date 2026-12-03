@@ -57,15 +57,17 @@ type SyncLeasesParams struct {
 	Close bool         `json:"close,omitempty"`
 }
 
-// UsageHold is a gate's upper-bound claim on one customer's declared limit
-// or spend window, for work it has had open across at least one sync:
+// UsageHold is a gate's upper-bound claim on one customer's balance, declared
+// limit or spend window, for work it has had open across at least one sync:
 // tickets admitted before its previous sync, at their estimates, and usage a
-// previous sync left unsettled. The usage replaces it once it settles. Other
-// leases' views count it as held while the lease is live. The balance takes
-// no usage hold: a sync refuses one.
+// previous sync left unsettled. Other leases' views count it as held while
+// the lease is live, so long-running work bounds what other gates admit. The
+// usage replaces it once it settles, at its final amount (zero for released
+// work): the rest returns to what is left.
 type UsageHold struct {
 	CustomerID CustomerID `json:"customer_id"`
-	// Limit is a declared limit or a spend window's key; Unit is its unit.
+	// Limit is "balance", a declared limit or a spend window's key; Unit is
+	// its unit (the balance's currency).
 	Limit  string `json:"limit"`
 	Unit   string `json:"unit"`
 	Amount int64  `json:"amount,string"`
@@ -183,8 +185,10 @@ type View struct {
 	Limits     []ViewLimit      `json:"limits"`
 }
 
-// ViewLimit is one limit of a view in its current window. Held is what other
-// live leases' usage holds claim; Remaining is Capacity − Used − Held (for
+// ViewLimit is one limit of a view in its current window. Used is what
+// usage took (for balance, what is spent for sure: pending usage, running
+// charges' accrual and, prepaid, what is owed); Held is what other live
+// leases' usage holds claim; Remaining is Capacity − Used − Held (for
 // balance, what the customer may spend before any credit line). A session
 // not yet open has no window.
 type ViewLimit struct {

@@ -4380,6 +4380,21 @@
     ],
     "OR-J38-S135": [
       "TestWithoutLeases/OR-J38-S135/a-paced-refresh-of-a-psp-no-longer-paced-reads-nothing-and-the-merchants-refresh-reads-it"
+    ],
+    "OR-J23-S69": [
+      "TestBalanceHolds/OR-J23-S69/a-long-jobs-balance-hold-reduces-another-gates-available-balance"
+    ],
+    "OR-J23-S70": [
+      "TestBalanceHolds/OR-J23-S70/a-request-past-the-remainder-is-refused-at-the-second-gate"
+    ],
+    "OR-J23-S71": [
+      "TestBalanceHolds/OR-J23-S71/a-hold-that-settles-lower-returns-the-difference"
+    ],
+    "OR-J23-S72": [
+      "TestBalanceHolds/OR-J23-S72/a-lapsed-lease-releases-its-balance-holds"
+    ],
+    "OR-J23-S73": [
+      "TestBalanceHolds/OR-J23-S73/two-gates-racing-long-jobs-on-a-small-prepaid-balance-overshoot-at-most-the-bound"
     ]
   }
 }

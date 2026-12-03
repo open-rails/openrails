@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
@@ -632,11 +631,12 @@ func headLocked(q *usageQueue, limit int) []*queued {
 
 // holdsLocked is the gate's usage holds: the takes of tickets open since
 // before the previous sync (number prev) was built, and the costs of usage
-// captured before it that no sync has settled, by customer and limit. The
-// balance takes none: other gates see usage once it settles. carried is this
-// sync's usage: an item it carries is never also held, first send or
-// resend, so no view counts it twice. What the server had no time to settle
-// is carried again by the next sync, at once.
+// captured before it that no sync has settled, by customer and limit, the
+// balance (in its currency) included. Other gates' views count them, so a
+// long job's estimate is off their balance and limits while it runs.
+// carried is this sync's usage: an item it carries is never also held, first
+// send or resend, so no view counts it twice. What the server had no time to
+// settle is carried again by the next sync, at once.
 func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.UsageHold {
 	type key struct {
 		customer    billing.CustomerID
@@ -649,9 +649,6 @@ func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.
 			return
 		}
 		for _, t := range takes {
-			if t.limit == catalog.BalanceLimit {
-				continue
-			}
 			k := key{v.key.customer, t.limit, t.unit}
 			if _, ok := sum[k]; !ok {
 				order = append(order, k)

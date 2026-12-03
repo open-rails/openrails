@@ -1599,7 +1599,7 @@ type BillingUsageDelivery struct {
 	CreatedAt   time.Time
 }
 
-// A gate's upper-bound claims on a customer's limit or spend window for work it admitted and has not settled, per lease; other gates count them against the window's capacity. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
+// A gate's upper-bound claims on a customer's balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per lease; other gates count them against what is left. Retention: rows; each sync replaces its lease's rows, close clears them, and they go with the lease.
 type BillingUsageHold struct {
 	MerchantID uuid.UUID
 	LeaseID    uuid.UUID

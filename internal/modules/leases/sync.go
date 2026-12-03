@@ -173,8 +173,8 @@ func validate(p billing.SyncLeasesParams) error {
 		switch {
 		case h.CustomerID.IsZero():
 			return invalid(fmt.Sprintf("holds[%d].customer_id", i), "customer_id is required")
-		case h.Limit == catalog.BalanceLimit:
-			return invalid(fmt.Sprintf("holds[%d].limit", i), "the balance takes no usage hold: other gates see usage once it settles")
+		case h.Limit == catalog.BalanceLimit && (moneyutil.ValidateBalanceCurrency(h.Unit) != nil || moneyutil.NormalizeCurrency(h.Unit) != h.Unit):
+			return invalid(fmt.Sprintf("holds[%d].unit", i), "a balance hold's unit is its currency code")
 		case !limitKeyPattern.MatchString(h.Limit):
 			return invalid(fmt.Sprintf("holds[%d].limit", i), "limit must be a limit key or a spend window")
 		case !unitPattern.MatchString(h.Unit):
@@ -507,8 +507,10 @@ func (r *syncRun) lockLease() error {
 	return r.q.RenewLease(r.ctx, gen.RenewLeaseParams{Now: r.now, MerchantID: r.merchant, ID: id})
 }
 
-// replaceHolds replaces the lease's usage holds, writing only the ones that
-// changed: its own rows, never the customer's.
+// replaceHolds replaces the lease's usage holds, on the balance and limits
+// alike, writing only the ones that changed: its own rows, never the
+// customer's. In the transaction that settles usage, the usage takes its
+// hold's place at once.
 func (r *syncRun) replaceHolds() error {
 	type line struct {
 		customer    uuid.UUID
@@ -838,7 +840,6 @@ func deref[T any](v *T) T {
 }
 
 func satAdd(a, b int64) int64 {
-	const maxInt64 = int64(^uint64(0) >> 1)
 	switch {
 	case b > 0 && a > maxInt64-b:
 		return maxInt64
@@ -848,10 +849,19 @@ func satAdd(a, b int64) int64 {
 	return a + b
 }
 
-// clampHolds caps each usage hold at limits.MaxUnits. A hold is short, each
-// sync replaces it and it only makes limits stricter, so an absurd one (open
-// tickets of absurd estimates) holds the most rather than failing the sync,
-// which would leave the gate's every customer unsettled.
+func subSat(a, b int64) int64 {
+	if b == -maxInt64-1 {
+		return satAdd(satAdd(a, maxInt64), 1)
+	}
+	return satAdd(a, -b)
+}
+
+const maxInt64 = int64(^uint64(0) >> 1)
+
+// clampHolds caps each usage hold, on the balance too, at limits.MaxUnits. A
+// hold is short, each sync replaces it and it only makes limits stricter, so
+// an absurd one (open tickets of absurd estimates) holds the most rather than
+// failing the sync, which would leave the gate's every customer unsettled.
 func clampHolds(holds []billing.UsageHold) []billing.UsageHold {
 	out := slices.Clone(holds)
 	for i := range out {
