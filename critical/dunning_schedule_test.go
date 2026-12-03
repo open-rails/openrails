@@ -434,7 +434,8 @@ func TestDunningSchedule(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionStatus("canceled")
 		}, 20*time.Second, 20*time.Millisecond)
-		require.Len(t, p.effects(t), 7, "enrollment, the first charge and five retries")
+		require.Equal(t, 7, p.core.Attempts(""), "enrollment, the first charge and five retries reached Stripe")
+		require.Len(t, p.effects(t), 1, "and only the enrollment was paid")
 	})
 
 	t.Run("OR-J16-S203/a-policy-change-followed-by-another-edit-before-its-follow-up-still-moves-open-cases", func(t *testing.T) {

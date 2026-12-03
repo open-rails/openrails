@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/http/wireform"
 	"github.com/open-rails/openrails/internal/service"
 )
 
@@ -150,6 +151,12 @@ func call[T any](ctx context.Context, c *Client, route string, args []string, ke
 		out, err = direct(ctx, s)
 		return err
 	})
+	if err == nil {
+		// The answer as its route writes it: times in UTC, empty lists [].
+		if wire, ok := wireform.Of(out).(T); ok {
+			out = wire
+		}
+	}
 	return out, err
 }
 
