@@ -4,6 +4,11 @@
 // (results.json) and a summary (summary.md), and fails when a check does.
 //
 //	load run -out DIR [-plan plan.json] [-ramp 2000,4000] [-scale-ramp 4000,10000] [-heavy-rows N] [-worlds http,embedded,posting,storage,scale]
+//	load compare -world NAME -old OLD/results.json -new NEW/results.json [-old-label L] [-new-label L]
+//
+// A plan file in worlds/ pins a whole world, so two commits run the same one
+// (.github/workflows/load.yaml takes the commit and the world). compare
+// renders two runs of a world side by side.
 //
 // run starts the server and gate processes it needs as children of the same
 // binary (load serve, load gates). It needs disposable services only: every
@@ -36,7 +41,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: load run|serve|gates ...")
+		fmt.Fprintln(os.Stderr, "usage: load run|compare|serve|gates ...")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -49,6 +54,8 @@ func main() {
 		err = serveCmd(ctx, os.Args[2:])
 	case "gates":
 		err = gatesCmd(ctx, os.Args[2:])
+	case "compare":
+		err = compareCmd(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

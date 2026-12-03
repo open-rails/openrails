@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -116,6 +117,8 @@ type env struct {
 	out  string
 	pool *pgxpool.Pool
 	ch   driver.Conn
+	// rdb is the services' Redis, when the plan names one.
+	rdb  redis.UniversalClient
 	self string
 }
 
@@ -144,8 +147,15 @@ func coordinate(ctx context.Context, plan Plan, out string) error {
 		return fmt.Errorf("clickhouse: %w", err)
 	}
 	defer ch.Close()
+	rdb, err := openRedis(plan.RedisURL)
+	if err != nil {
+		return fmt.Errorf("redis: %w", err)
+	}
+	if rdb != nil {
+		defer rdb.Close()
+	}
 	res.Postgres = postgresSettings(ctx, pool)
-	e := &env{plan: plan, out: out, pool: pool, ch: ch, self: self}
+	e := &env{plan: plan, out: out, pool: pool, ch: ch, rdb: rdb, self: self}
 	for _, name := range plan.Worlds {
 		if ctx.Err() != nil {
 			break

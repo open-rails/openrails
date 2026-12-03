@@ -1,0 +1,32 @@
+{
+ "units": [10, 300],
+ "unit_price": 1000,
+ "work_mean_ms": 300,
+ "long_share": 0.05,
+ "release_share": 0.03,
+ "drain_funding": 10000000,
+ "drain_rate": 4,
+ "warm_seconds": 15,
+ "cooldown_seconds": 20,
+ "scale": {
+  "hot": {"slug": "hot", "customers": 30000, "rate": 2000},
+  "normal": [
+   {"slug": "n1", "customers": 250, "rate": 100},
+   {"slug": "n2", "customers": 250, "rate": 100},
+   {"slug": "n3", "customers": 250, "rate": 100},
+   {"slug": "n4", "customers": 250, "rate": 100}
+  ],
+  "customer_rate": 2,
+  "process_rate": 5000,
+  "normal_processes": 2,
+  "gate_max_procs": 2,
+  "pool_conns": 64,
+  "ramp": [4000, 10000, 40000, 80000, 150000],
+  "step_seconds": 40,
+  "reference": 10000,
+  "max_backlog": 12000000,
+  "drain_customers": 10,
+  "drain_seconds": 30
+ },
+ "worlds": ["scale"]
+}

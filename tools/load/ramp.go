@@ -44,6 +44,9 @@ type Step struct {
 	// results; Warm is their count.
 	WarmP99US int64  `json:"warm_p99_us"`
 	Warm      uint64 `json:"warm"`
+	// DecisionP99US is the p99 of every hot decision of the step, whatever
+	// its path and outcome.
+	DecisionP99US int64 `json:"decision_p99_us"`
 	// Load is what Postgres and ClickHouse did, when the world meters it.
 	Load *StepLoad `json:"load,omitempty"`
 }
@@ -156,10 +159,14 @@ func stepPhase(rate int) string { return fmt.Sprintf("ramp-%d", rate) }
 
 // warmDecisions merges the hot merchant's decisions made on a view without
 // waiting in phase, whatever their outcome.
-func warmDecisions(w *WorldResult, phase string) *Hist {
+func warmDecisions(w *WorldResult, phase string) *Hist { return hotDecisions(w, phase, "local") }
+
+// hotDecisions merges the hot merchant's decisions in phase on path, or on
+// every path when path is empty, whatever their outcome.
+func hotDecisions(w *WorldResult, phase, path string) *Hist {
 	h := newHist()
 	for k, d := range w.Decisions {
-		if parts := strings.SplitN(k, "|", 4); len(parts) == 4 && parts[0] == phase && parts[1] == "hot" && parts[2] == "local" {
+		if parts := strings.SplitN(k, "|", 4); len(parts) == 4 && parts[0] == phase && parts[1] == "hot" && (path == "" || parts[2] == path) {
 			h.Merge(d)
 		}
 	}
