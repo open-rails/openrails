@@ -33,6 +33,15 @@ func ReplaceMethod(ctx context.Context, d *db.DB, sub *models.Subscription, now 
 	if sub.Status == models.StatusPastDue {
 		// A card to charge: a send_invoice renewal is charged from now on.
 		c.Method, c.Wait, c.EndsAt, c.NextAttemptAt = collection.MethodChargeAutomatically, collection.WaitNone, nil, &now
+		// The new card is charged once more whatever the old one spent (a
+		// held or spent case): that charge is the last the policy allows.
+		policy, err := DunningPolicy(ctx, d)
+		if err != nil {
+			return err
+		}
+		if most, err := policy.MaxFailures(c.CycleHours()); err == nil && c.Declines >= most {
+			c.Declines = most - 1
+		}
 		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.MethodReplaced{}))
 	}
 	return SaveCase(ctx, d, sub.MerchantID, c, now)
