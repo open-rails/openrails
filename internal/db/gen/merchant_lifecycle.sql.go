@@ -11,25 +11,40 @@ import (
 	"github.com/google/uuid"
 )
 
-const clearAbandonedCheckoutPaymentMethods = `-- name: ClearAbandonedCheckoutPaymentMethods :exec
-UPDATE billing.checkout_sessions
-SET payment_method_id = NULL
-WHERE merchant_id = $1 AND status = 'expired' AND payment_id IS NULL AND payment_method_id IS NOT NULL
-`
-
-// An abandoned session keeps its funnel history without pinning a card that
-// could no longer be charged through it.
-func (q *Queries) ClearAbandonedCheckoutPaymentMethods(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, clearAbandonedCheckoutPaymentMethods, merchantID)
-	return err
-}
-
 const countMerchantKeptProviderFacts = `-- name: CountMerchantKeptProviderFacts :one
 SELECT count(*) FROM billing.incident_items WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
 `
 
 func (q *Queries) CountMerchantKeptProviderFacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantKeptProviderFacts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsCheckoutSessionLines = `-- name: CountMerchantRowsCheckoutSessionLines :one
+SELECT count(*) FROM billing.checkout_session_lines l
+JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+`
+
+// The inventory counts only lines whose checkout will be deleted.
+func (q *Queries) CountMerchantRowsCheckoutSessionLines(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCheckoutSessionLines, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsCheckoutSessions = `-- name: CountMerchantRowsCheckoutSessions :one
+SELECT count(*) FROM billing.checkout_sessions WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCheckoutSessions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCheckoutSessions, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -173,6 +188,16 @@ func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID
 	return count, err
 }
 
+const lockMerchantCheckoutSessionsForPurge = `-- name: LockMerchantCheckoutSessionsForPurge :exec
+SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR UPDATE
+`
+
+// Hold parent locks while counting the deleted lines and removing their sessions.
+func (q *Queries) LockMerchantCheckoutSessionsForPurge(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockMerchantCheckoutSessionsForPurge, merchantID)
+	return err
+}
+
 const purgeMerchantKeptProviderFacts = `-- name: PurgeMerchantKeptProviderFacts :exec
 UPDATE billing.incident_items SET body = body - 'event' - 'transaction', updated_at = now()
 WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
@@ -183,6 +208,41 @@ WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
 func (q *Queries) PurgeMerchantKeptProviderFacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantKeptProviderFacts, merchantID)
 	return err
+}
+
+const purgeMerchantRowsCheckoutSessionLines = `-- name: PurgeMerchantRowsCheckoutSessionLines :execrows
+DELETE FROM billing.checkout_session_lines l USING billing.checkout_sessions s
+WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
+  AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+`
+
+func (q *Queries) PurgeMerchantRowsCheckoutSessionLines(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeMerchantRowsCheckoutSessionLines, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeMerchantRowsCheckoutSessions = `-- name: PurgeMerchantRowsCheckoutSessions :execrows
+DELETE FROM billing.checkout_sessions s
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+`
+
+// Invoice history can refer to a checkout in either direction. A checkout
+// holding captured funds keeps the payment's existing retained-history guard.
+func (q *Queries) PurgeMerchantRowsCheckoutSessions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeMerchantRowsCheckoutSessions, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const purgeMerchantRowsConsumptions = `-- name: PurgeMerchantRowsConsumptions :exec
@@ -296,4 +356,26 @@ DELETE FROM billing.subscriptions WHERE merchant_id = $1
 func (q *Queries) PurgeMerchantRowsSubscriptions(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsSubscriptions, merchantID)
 	return err
+}
+
+const scrubMerchantCheckoutSessions = `-- name: ScrubMerchantCheckoutSessions :execrows
+UPDATE billing.checkout_sessions
+SET payment_method_id = NULL, last_payment_error = NULL,
+    idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
+    pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
+    saved_payment_methods = NULL, embedded = NULL,
+    customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
+    billing_country = NULL, ip_country = NULL, language = NULL,
+    attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL,
+    attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL,
+    attribution_affiliate = NULL
+WHERE merchant_id = $1
+`
+
+func (q *Queries) ScrubMerchantCheckoutSessions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, scrubMerchantCheckoutSessions, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -10,15 +10,54 @@ DELETE FROM billing.mandates WHERE merchant_id = $1;
 -- name: CountMerchantRowsPaymentMethods :one
 SELECT count(*) FROM billing.payment_methods WHERE merchant_id = $1;
 
--- name: ClearAbandonedCheckoutPaymentMethods :exec
--- An abandoned session keeps its funnel history without pinning a card that
--- could no longer be charged through it.
-UPDATE billing.checkout_sessions
-SET payment_method_id = NULL
-WHERE merchant_id = $1 AND status = 'expired' AND payment_id IS NULL AND payment_method_id IS NOT NULL;
-
 -- name: PurgeMerchantRowsPaymentMethods :exec
 DELETE FROM billing.payment_methods WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsCheckoutSessions :one
+SELECT count(*) FROM billing.checkout_sessions WHERE merchant_id = $1;
+
+-- name: LockMerchantCheckoutSessionsForPurge :exec
+-- Hold parent locks while counting the deleted lines and removing their sessions.
+SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR UPDATE;
+
+-- name: CountMerchantRowsCheckoutSessionLines :one
+-- The inventory counts only lines whose checkout will be deleted.
+SELECT count(*) FROM billing.checkout_session_lines l
+JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  );
+
+-- name: PurgeMerchantRowsCheckoutSessionLines :execrows
+DELETE FROM billing.checkout_session_lines l USING billing.checkout_sessions s
+WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
+  AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  );
+
+-- name: PurgeMerchantRowsCheckoutSessions :execrows
+-- Invoice history can refer to a checkout in either direction. A checkout
+-- holding captured funds keeps the payment's existing retained-history guard.
+DELETE FROM billing.checkout_sessions s
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  );
+
+-- name: ScrubMerchantCheckoutSessions :execrows
+UPDATE billing.checkout_sessions
+SET payment_method_id = NULL, last_payment_error = NULL,
+    idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
+    pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
+    saved_payment_methods = NULL, embedded = NULL,
+    customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
+    billing_country = NULL, ip_country = NULL, language = NULL,
+    attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL,
+    attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL,
+    attribution_affiliate = NULL
+WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1;
