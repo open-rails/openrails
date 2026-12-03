@@ -2174,6 +2174,7 @@ CREATE UNIQUE INDEX balance_transactions_lot_once_key ON billing.balance_transac
     WHERE type IN ('deposit', 'expire');
 COMMENT ON INDEX billing.balance_transactions_lot_once_key IS 'One deposit and one expiry per lot.';
 CREATE INDEX balance_transactions_customer_id_created_at_idx ON billing.balance_transactions (merchant_id, customer_id, currency, created_at DESC, id);
+CREATE INDEX balance_transactions_customer_id_source_idx ON billing.balance_transactions (merchant_id, customer_id, source);
 CREATE INDEX balance_transactions_lot_id_idx ON billing.balance_transactions (merchant_id, lot_id, id)
     WHERE lot_id IS NOT NULL;
 CREATE INDEX balance_transactions_occurred_at_idx ON billing.balance_transactions (merchant_id, occurred_at);
@@ -2953,37 +2954,19 @@ CREATE TABLE billing.usage_streams (
     created_at timestamptz NOT NULL DEFAULT now(),
     last_sync_at timestamptz NOT NULL,
     settled_through_n bigint NOT NULL CHECK (settled_through_n >= 0),
+    settled_at timestamptz NOT NULL,
     closed_at timestamptz,
-    receipts jsonb NOT NULL CHECK (jsonb_typeof(receipts) = 'array' AND octet_length(receipts::text) <= 262144),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT usage_streams_last_sync_at_check CHECK (last_sync_at >= created_at),
     CONSTRAINT usage_streams_closed_at_check CHECK (closed_at IS NULL OR closed_at >= created_at)
 );
-COMMENT ON TABLE billing.usage_streams IS 'One reporter''s (a usage gate''s or a batch job''s) numbered stream of usage: each item settles once, in order, and a resend answers its receipt. It is live 10 seconds after each sync, and its usage holds lapse with it. Retention: rows are deleted 61 days after last_sync_at.';
+COMMENT ON TABLE billing.usage_streams IS 'One reporter''s (a usage gate''s or a batch job''s) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync, and its usage holds lapse with it. Retention: rows are deleted 61 days after last_sync_at.';
 COMMENT ON COLUMN billing.usage_streams.id IS 'The UUID the client chose; ust_ on the wire.';
 COMMENT ON COLUMN billing.usage_streams.settled_through_n IS 'The highest usage item number settled; items settle in order.';
+COMMENT ON COLUMN billing.usage_streams.settled_at IS 'When a sync of the stream last committed, by the database''s clock. A gate sends its unsettled items from the next number on every sync, so each was first sent after it: an earlier copy in the event store is looked for no further back, and a stream unsettled longer than the store keeps raw events refuses its next items as usage_expired.';
 COMMENT ON COLUMN billing.usage_streams.closed_at IS 'Usage against a closed stream still settles.';
-COMMENT ON COLUMN billing.usage_streams.receipts IS 'The latest settlements'' receipts, oldest first.';
 
 CREATE INDEX usage_streams_last_sync_at_idx ON billing.usage_streams (merchant_id, last_sync_at);
-
-CREATE TABLE billing.usage_deliveries (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    stream_id uuid NOT NULL,
-    customer_ids uuid[] NOT NULL CHECK (cardinality(customer_ids) > 0),
-    events bytea NOT NULL CHECK (octet_length(events) > 0),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    ambiguous_since timestamptz,
-    parked_at timestamptz,
-    PRIMARY KEY (merchant_id, id)
-);
-COMMENT ON TABLE billing.usage_deliveries IS 'Accepted stream usage awaiting ClickHouse. The row is deleted on acknowledgment. The stream may be pruned before delivery.';
-COMMENT ON COLUMN billing.usage_deliveries.ambiguous_since IS 'When an attempt that may have reached ClickHouse first began: set, before its insert, by every attempt whose store answered its ping, and never cleared. An attempt refused before anything was sent leaves it.';
-COMMENT ON COLUMN billing.usage_deliveries.parked_at IS 'When it was parked: its first attempt that may have reached ClickHouse is older than the store keeps insert tokens (eventstore.ResendHorizon), so it is never inserted or resent, and stays for an operator.';
-CREATE INDEX usage_deliveries_stream_idx ON billing.usage_deliveries (merchant_id, stream_id, id);
-CREATE INDEX usage_deliveries_customers_idx ON billing.usage_deliveries USING gin (customer_ids);
-CREATE INDEX usage_deliveries_created_at_idx ON billing.usage_deliveries (created_at, merchant_id, id);
 
 CREATE TABLE billing.usage_holds (
     merchant_id uuid NOT NULL,

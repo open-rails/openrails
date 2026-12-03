@@ -180,10 +180,6 @@ func (v *viewing) answer() error {
 			continue
 		}
 		k := viewKey{vp.CustomerID.UUID(), money.NormalizeCurrency(string(vp.Currency))}
-		if v.usage.pending[k.customer] {
-			// Keep the previous view's age while its quota is incomplete.
-			continue
-		}
 		if err := failed[k]; err != nil {
 			refuse(i, err)
 			continue

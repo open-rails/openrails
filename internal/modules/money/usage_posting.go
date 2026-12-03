@@ -31,7 +31,6 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Usage and running charges reach the balance in postings, and are billed on
@@ -141,14 +140,10 @@ type usageAccount struct {
 	draft   *gen.BillingInvoice
 }
 
-// lockUsage takes the customer's lock and its queued account's (every
-// delivery of the customer's usage finished, and later ones wait), then its
-// draft. Usage awaiting delivery is not in the store yet: a posting would
-// miss it, so it waits (usagedelivery.ErrPending) and retries.
+// lockUsage takes the customer's lock and its queued account's (every sync
+// that queued the customer's usage committed, its usage in the store, and
+// later ones wait), then its draft.
 func (s *MoneyService) lockUsage(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
-	if err := usagedelivery.RequireVisible(ctx, q, merchantID, []uuid.UUID{customer}); err != nil {
-		return nil, err
-	}
 	a := &usageAccount{merchant: merchantID, customer: customer, currency: currency, now: s.now()}
 	// The merchant's configuration is read before the balance moves: a first
 	// read loads it on its own connection, which must not wait for this
@@ -184,8 +179,7 @@ func (s *MoneyService) lockUsage(ctx context.Context, q *gen.Queries, merchantID
 // periods that began before it.
 func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, cut, through time.Time) (bool, error) {
 	if _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}); errors.Is(err, pgx.ErrNoRows) {
-		// Nothing queued, unless usage awaits delivery: the posting waits.
-		return false, usagedelivery.RequireVisible(ctx, q, merchantID, []uuid.UUID{customer})
+		return false, nil
 	} else if err != nil {
 		return false, err
 	}
@@ -222,7 +216,7 @@ type pendingUsage struct {
 // pending reads what the account has that no posting took. A store out of
 // reach fails the posting, which retries.
 func (s *MoneyService) pending(ctx context.Context, q *gen.Queries, a *usageAccount) (pendingUsage, error) {
-	usage, err := s.readUsage(ctx, q, a.merchant, a.currency, []uuid.UUID{a.customer}, a.now, nil)
+	usage, err := s.readUsage(ctx, q, a.merchant, a.currency, []uuid.UUID{a.customer}, a.now)
 	if err != nil {
 		return pendingUsage{}, err
 	}

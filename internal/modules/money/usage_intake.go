@@ -29,7 +29,6 @@ import (
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Usage is taken in, not priced: intake stamps each item with its meter
@@ -41,12 +40,11 @@ import (
 // not priced either: what its grace leaves is charged at once, with its own
 // balance transactions.
 //
-// Intake is two steps per batch in the caller's transaction, gathered in its
+// Intake is two steps per sync in the caller's transaction, gathered in its
 // UsageSettlement: PrepareUsageTx validates, stamps and locates, writing
-// nothing; then CommitUsageTx writes what PostgreSQL keeps. The event store
-// takes the settlement's events only once the transaction committed, so a
-// resend inserts nothing again; the transaction that sees it take them
-// queues their posting (UsageStored). Intake takes no customer's lock,
+// nothing; then CommitUsageTx writes what PostgreSQL keeps. The sync has the
+// event store take the settlement's events last before it commits, and
+// queues their posting (QueueUsage). Intake takes no customer's lock,
 // except to change what that lock guards: to open a session or first-use
 // window (two first uses in different seconds would open two), or to charge
 // a failed item's grace (a balance movement).
@@ -712,18 +710,13 @@ func failedLimitKey(currency, window string, delegated bool, invoker string) str
 // delegated invoker's failure, or one with no grace windows, is not charged.
 func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now time.Time) error {
 	var customers []billing.CustomerID
-	var customerIDs []uuid.UUID
 	for i, it := range b.items {
 		if b.Results[i].Err == nil && it.Failed && !it.Delegated && len(it.FailedWindows) > 0 {
 			customers = append(customers, billing.CustomerID(it.Customer.UUID()))
-			customerIDs = append(customerIDs, it.Customer.UUID())
 		}
 	}
 	if len(customers) == 0 {
 		return nil
-	}
-	if err := usagedelivery.RequireVisible(ctx, q, b.merchant, customerIDs); err != nil {
-		return err
 	}
 	rows, err := b.settled.store.LimitUsage(ctx, customers, now.Add(-retention.UsageIngestWindow))
 	if err != nil {
@@ -807,7 +800,7 @@ func (b *UsageIntake) event(i int, it UsageItem, p stampedItem) *eventstore.Usag
 	}
 	return &eventstore.UsageEvent{EventID: it.EventID, CustomerID: billing.CustomerID(it.Customer.UUID()), Currency: it.Currency, EventType: it.EventType,
 		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, SourceID: it.SourceID, StreamID: it.StreamID,
-		N: uint64(max(it.N, 0)), OccurredAt: it.OccurredAt, AdmittedAt: admitted, IngestedAt: b.now, PeriodStartsAt: p.period, PeriodEndsAt: p.end,
+		N: uint64(max(it.N, 0)), OccurredAt: it.OccurredAt, AdmittedAt: admitted, PeriodStartsAt: p.period, PeriodEndsAt: p.end,
 		Dimensions: it.Dimensions, Metadata: it.metadata, Stated: it.Amount,
 		Charged: charged, Forgiven: forgiven, Charges: p.charges, Limits: p.limits}
 }

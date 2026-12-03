@@ -81,7 +81,6 @@ var Tables = map[string]Table{
 	"subscriptions":          {Class: State},
 	"stored_card_checks":     {Class: State},
 	"product_access":         {Class: State},
-	"usage_deliveries":       {Class: State},
 	"psp_refresh_watermarks": {Class: State},
 	"psp_sync_state":         {Class: State},
 	"psp_reads":              {Class: State},

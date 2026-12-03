@@ -123,6 +123,10 @@ const (
 	// CodeUsageOutOfOrder: a usage item skips a number its stream has not
 	// settled.
 	CodeUsageOutOfOrder ErrorCode = "usage_out_of_order"
+	// CodeUsageExpired: a usage item of a stream that had not settled for
+	// longer than the event store keeps raw usage: an earlier attempt of it
+	// may have been stored and dropped since, so it is refused, not billed.
+	CodeUsageExpired ErrorCode = "usage_expired"
 )
 
 // CodePSPProbeLimited: the provider refused this login twice within the hour,
@@ -500,6 +504,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeTrustTierPending, 503, fault, "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."},
 	{CodeUsageStreamNotFound, 404, invalid, "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."},
 	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number its stream has not settled; send the items in order."},
+	{CodeUsageExpired, 422, invalid, "The usage stream had not settled for longer than the event store keeps raw usage; its unsettled items are refused and not billed."},
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
 	// Incidents.

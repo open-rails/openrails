@@ -202,12 +202,6 @@ func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, c
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	if waiting, err := awaitingDelivery(ctx, q, change.MerchantID, []uuid.UUID{change.CustomerID}); err != nil || len(waiting) > 0 {
-		if err != nil {
-			return err
-		}
-		return checkAfterCommit(ctx, q, later)
-	}
 	return s.applyBalanceAction(ctx, q, change)
 }
 

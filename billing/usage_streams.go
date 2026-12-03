@@ -32,7 +32,7 @@ func (id *UsageStreamID) UnmarshalText(text []byte) error {
 
 // Bounds of one SyncUsage call.
 const (
-	MaxSyncUsageItems = 1000
+	MaxSyncUsageItems = 10_000
 	MaxSyncViews      = 1000
 	MaxSyncHolds      = 10_000
 )

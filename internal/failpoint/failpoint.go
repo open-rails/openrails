@@ -34,9 +34,9 @@ const (
 	// BeforeLock fires inside an operation's transaction, before it locks the
 	// row it changes.
 	BeforeLock Point = "before-lock"
-	// AfterChunk fires after a usage sync settled a chunk of its usage,
-	// before it decides whether to start the next.
-	AfterChunk Point = "after-chunk"
+	// AfterStore fires after the event store took a usage sync's events,
+	// before the sync commits.
+	AfterStore Point = "after-store"
 )
 
 // Site is one hit: the point, the operation and its subscription.

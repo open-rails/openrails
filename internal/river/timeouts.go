@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 	"github.com/open-rails/openrails/internal/usageerasure"
 )
 
@@ -45,7 +44,6 @@ const RescueAfter = 10 * time.Minute
 // uses its scan budgets.
 var kinds = map[string]time.Duration{
 	balancedeadline.Kind:                 DefaultTimeout,
-	usagedelivery.Kind:                   DefaultTimeout,
 	usageerasure.Kind:                    DefaultTimeout,
 	money.KindUsageInvoices:              DefaultTimeout,
 	money.KindUsageBalances:              DefaultTimeout,
@@ -73,6 +71,7 @@ var kinds = map[string]time.Duration{
 	KindSignalRules:                      time.Hour,
 	KindHoldRecheck:                      DefaultTimeout,
 	KindReplicaSet:                       DefaultTimeout,
+	KindUsageRollup:                      DefaultTimeout,
 	controls.DueKind:                     DefaultTimeout,
 	blocks.PlaceKind:                     DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,
