@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -390,5 +391,72 @@ products:
 			}
 		}
 		require.Equal(t, []any{"file", "dashboard", "file"}, switches)
+	})
+	t.Run("OR-J05-S31/a-catalog-grown-past-a-documents-cap-still-applies-its-file", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx := t.Context()
+		posts := func(from, to int) *catalog.Application {
+			products := map[string]catalog.ApplyProduct{}
+			for i := from; i < to; i++ {
+				products[fmt.Sprintf("post-%04d", i)] = catalog.ApplyProduct{DisplayName: catalog.Value(fmt.Sprintf("Post %d", i))}
+			}
+			return &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: products}
+		}
+		// While the dashboard has the catalog it stores a text no document
+		// may hold.
+		_, err := invoke[*billing.Product](ctx, a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "essay", DisplayName: "Essay", Description: strings.Repeat("words ", 4000)})
+		require.NoError(t, err)
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		first, err := a.alphaRemote.Catalog().Apply(ctx, posts(0, catalog.MaxApplicationItems))
+		require.NoError(t, err)
+		require.Len(t, first.Changes, catalog.MaxApplicationItems+1, "every post, and the essay archived")
+		require.True(t, productByKey(t, a.alphaRemote, "essay").Archived)
+
+		// The next file retires the first post and adds one: the catalog now
+		// holds more objects than a document may declare, the file fewer.
+		next := posts(1, catalog.MaxApplicationItems+1)
+		moved, err := a.alphaRemote.Catalog().Apply(ctx, next)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"product post-0000", "product post-2000"}, changed(moved))
+		require.True(t, productByKey(t, a.alphaRemote, "post-0000").Archived)
+		again, err := a.alphaRemote.Catalog().Apply(ctx, next)
+		require.NoError(t, err)
+		require.Empty(t, again.Changes)
+		require.Empty(t, again.Failed)
+	})
+
+	t.Run("OR-J05-S32/a-document-whose-product-grants-a-key-it-replaces-is-refused", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx := t.Context()
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		_, err := a.alphaRemote.Catalog().Apply(ctx, catalogFile(t, "schema_version: 1\nproducts:\n  pass: {display_name: Pass, entitlements: [reader]}\n"))
+		require.NoError(t, err)
+		pass := productByKey(t, a.alphaRemote, "pass")
+
+		// The file renames reader but still grants it: every apply would move
+		// the key and grant it back. It is refused whole.
+		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nentitlement_replacements: [{from: reader, to: viewer}]\nproducts:\n  pass: {display_name: Pass, entitlements: [reader]}\n"))
+		require.ErrorContains(t, err, `product "pass" grants "reader"`)
+		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, json.RawMessage(`{"schema_version":1,"entitlement_replacements":[{"from":"reader","to":"viewer"}],"products":{"pass":{"display_name":"Pass","entitlements":["reader"]}}}`))
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"invalid_request_body"`)
+		same(t, pass, productByKey(t, a.alphaRemote, "pass"), "nothing applied")
+
+		// Declaring the product with the new key renames it once; the file
+		// applied again changes nothing.
+		renamed := catalogFile(t, "schema_version: 1\nentitlement_replacements: [{from: reader, to: viewer}]\nproducts:\n  pass: {display_name: Pass, entitlements: [viewer]}\n")
+		receipt, err := a.alphaRemote.Catalog().Apply(ctx, renamed)
+		require.NoError(t, err)
+		require.Equal(t, []string{"product pass"}, changed(receipt))
+		require.Len(t, receipt.EntitlementChanges, 1)
+		require.Equal(t, []string{"viewer"}, receipt.EntitlementChanges[0].Added)
+		require.Equal(t, []string{"reader"}, receipt.EntitlementChanges[0].Removed)
+		after := productByKey(t, a.alphaRemote, "pass")
+		require.Equal(t, []string{"viewer"}, after.Entitlements)
+		again, err := a.alphaRemote.Catalog().Apply(ctx, renamed)
+		require.NoError(t, err)
+		require.Empty(t, again.Changes)
+		require.Empty(t, again.EntitlementChanges)
+		require.Equal(t, after.Revision, productByKey(t, a.alphaRemote, "pass").Revision)
 	})
 }
