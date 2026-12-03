@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pspreads"
@@ -114,5 +115,31 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.ErrorAs(t, err, &snooze, "a run that cannot tell waits")
 		require.Equal(t, before, p.core.Reads(), "it reads nothing from NMI")
 		require.Equal(t, 1, queued(), "the read stays queued for the run that can tell")
+	})
+	t.Run("OR-J25-S301/a-stop-naming-no-instant-after-a-replica-ahead-posted-the-charge-stops-where-it-was-posted", func(t *testing.T) {
+		w := runningChargeWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		input := billing.StartRunningChargeParams{Reference: "skewed-stop", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
+		_, err := w.alpha.StartRunningCharge(t.Context(), input)
+		require.NoError(t, err)
+		w.clock.Advance(600 * time.Second)
+		// Replica one's clock runs two seconds ahead: its posting takes the
+		// charge through its own now.
+		money := embedded.Graph(w.engine).Runtime.MoneyService
+		_, err = money.PostUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), "USD", w.clock.Now().Add(2*time.Second))
+		require.NoError(t, err)
+		posted, err := w.alpha.GetRunningCharge(t.Context(), input.Reference)
+		require.NoError(t, err)
+		require.EqualValues(t, 602, posted.PostedAmount)
+		// Replica two's host stops it at once, naming no instant.
+		stopped, err := w.alpha.StopRunningCharge(t.Context(), input.Reference, billing.StopRunningChargeParams{})
+		require.NoError(t, err, "a stop is never refused for another replica's clock")
+		require.Equal(t, billing.RunningChargeStopped, stopped.State)
+		require.EqualValues(t, 602, stopped.ChargedAmount)
+		w.clock.Advance(time.Hour)
+		final, err := w.alpha.GetRunningCharge(t.Context(), input.Reference)
+		require.NoError(t, err)
+		require.EqualValues(t, 602, final.ChargedAmount, "a stopped charge accrues nothing more")
+		require.EqualValues(t, 602, final.PostedAmount)
 	})
 }

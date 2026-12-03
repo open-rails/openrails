@@ -6956,6 +6956,11 @@
       "id": "OR-J15-S301",
       "journey": "J15",
       "name": "A PSP read run that cannot tell whether another run reads the PSP (its queue check fails) waits: it reads nothing and the queued read stays for the run that can tell"
+    },
+    {
+      "id": "OR-J25-S301",
+      "journey": "J25",
+      "name": "A running charge another replica, its clock ahead, posted through its own now stops when its host names no instant: at that posting, accruing nothing more"
     }
   ]
 }

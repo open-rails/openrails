@@ -4455,6 +4455,9 @@
     ],
     "OR-J15-S301": [
       "TestConcurrentRepairs/OR-J15-S301/a-psp-read-run-that-cannot-tell-whether-another-run-reads-the-psp-waits"
+    ],
+    "OR-J25-S301": [
+      "TestConcurrentRepairs/OR-J25-S301/a-stop-naming-no-instant-after-a-replica-ahead-posted-the-charge-stops-where-it-was-posted"
     ]
   }
 }
