@@ -129,7 +129,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   `billing.Rail` enum). A **PSP** (payment service provider) is a merchant's concrete
   ACCOUNT on a rail (e.g. "mobius", "paykings" on nmi): credentials + `account_id` + key
   (`psps.key`). A PSP is NOT the acquiring bank. Solana is the self-custody wallet slot.
-- PSP routes are `/v1/merchant/psps` (`ListPSPs`, `CreatePSP`, `UpdatePSP`, which also archives);
+- PSP routes are `/v1/merchant/psps` (`ListPSPs`, `CreatePSP`, `UpdatePSP`, which also archives), run in process by `server.Server`'s methods of the same names for a hosted product;
   rails are read in `GET /v1/config` (`rails`). Provider callbacks land on
   `/v1/webhooks/{rail}/{account_id}`.
 - A table that stores both `rail` and `psp_id` keeps them in agreement by a composite

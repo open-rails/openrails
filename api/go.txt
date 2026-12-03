@@ -4778,6 +4778,7 @@ pkg openrails/server, method (*Server) AuthKit() *authkit.Client
 pkg openrails/server, method (*Server) CheckoutPage() (string, http.Handler)
 pkg openrails/server, method (*Server) Close(context.Context) error
 pkg openrails/server, method (*Server) CompletePendingGroupDeletions(context.Context, int) (int, error)
+pkg openrails/server, method (*Server) CreatePSP(context.Context, billing.MerchantID, billing.CreatePSPParams) (*billing.PSP, error)
 pkg openrails/server, method (*Server) DeleteMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
 pkg openrails/server, method (*Server) DeleteUnusedMerchant(context.Context, billing.MerchantID, string) (billing.UnusedMerchantDeletion, error)
 pkg openrails/server, method (*Server) Engine() *openrails.Engine
@@ -4791,6 +4792,7 @@ pkg openrails/server, method (*Server) ListEvents(context.Context, billing.Merch
 pkg openrails/server, method (*Server) ListMerchants(context.Context, billing.MerchantListParams) (*billing.ListPage[billing.Merchant], error)
 pkg openrails/server, method (*Server) ListMerchantsForSubject(context.Context, string) ([]billing.MerchantRef, error)
 pkg openrails/server, method (*Server) ListOpenDestructiveHolds(context.Context, billing.PageRequest) (*billing.ListPage[billing.DestructiveHoldReview], error)
+pkg openrails/server, method (*Server) ListPSPs(context.Context, billing.MerchantID, billing.PSPListParams) (*billing.ListPage[billing.PSP], error)
 pkg openrails/server, method (*Server) ListUnusedMerchants(context.Context, billing.UnusedMerchantListParams) (billing.UnusedMerchantPage, error)
 pkg openrails/server, method (*Server) ListUserMerchants(context.Context, string) ([]billing.UserMerchant, error)
 pkg openrails/server, method (*Server) ListWorkerHealth(context.Context) ([]billing.WorkerHealth, error)
@@ -4800,6 +4802,7 @@ pkg openrails/server, method (*Server) MerchantScope(context.Context, billing.Me
 pkg openrails/server, method (*Server) MetricsHandler() http.Handler
 pkg openrails/server, method (*Server) ProvisionMerchant(context.Context, billing.ProvisionMerchantParams) (*billing.ProvisionMerchantResult, error)
 pkg openrails/server, method (*Server) PurgeMerchant(context.Context, billing.MerchantID, billing.PurgeMerchantParams) (*billing.MerchantPurge, error)
+pkg openrails/server, method (*Server) RemoveWalletPaymentMethod(context.Context, billing.MerchantID, billing.CustomerID, billing.PaymentMethodID, *auth.Invoker) error
 pkg openrails/server, method (*Server) RenameMerchant(context.Context, billing.MerchantID, billing.RenameMerchantParams) (*billing.MerchantName, error)
 pkg openrails/server, method (*Server) RenameUserMerchant(context.Context, billing.MerchantID, string, billing.RenameMerchantParams) (*billing.MerchantName, error)
 pkg openrails/server, method (*Server) RestoreMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
@@ -4809,6 +4812,9 @@ pkg openrails/server, method (*Server) Serve(context.Context) error
 pkg openrails/server, method (*Server) Start(context.Context) error
 pkg openrails/server, method (*Server) SubjectHasVaultedPaymentMethod(context.Context, billing.MerchantID, string) (bool, error)
 pkg openrails/server, method (*Server) UnlockAdminLockout(context.Context, string) error
+pkg openrails/server, method (*Server) UpdatePSP(context.Context, billing.MerchantID, billing.PSPID, billing.UpdatePSPParams) (*billing.PSP, error)
+pkg openrails/server, method (*Server) WalletPaymentMethods(context.Context, billing.MerchantID, billing.CustomerID, []billing.PaymentMethodID) ([]billing.PaymentMethod, error)
+pkg openrails/server, method (*Server) WalletPaymentReceipt(context.Context, billing.MerchantID, billing.InvoiceID, string) (*billing.Collection, error)
 pkg openrails/server, method (Config) Addr() string
 pkg openrails/server, method (Config) WithDefaults() Config
 pkg openrails/server, type AdminConsole struct

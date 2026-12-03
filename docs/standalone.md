@@ -476,6 +476,8 @@ The server's own accounts are staff. The first is the owner the setup link creat
 
 A hosted product built on `server` sets its own account policy (open registration with `MerchantCreation`, agreements, usernames, group OAuth clients, SMS countries, AuthKit's opt-in route groups) in code, with `server.Config.AuthKit`: it adjusts the derived configuration before the fixed parts apply.
 
+It manages a merchant's PSPs and its network wallet's cards and receipts with `server.Server` methods: `ListPSPs`, `CreatePSP` and `UpdatePSP`, and `WalletPaymentMethods`, `RemoveWalletPaymentMethod` and `WalletPaymentReceipt`. Each runs its route's checks and service in process for the merchant it names; the caller authorizes and audits it.
+
 ### The account directory
 
 The server's AuthKit is single-tenant: `openrails migrate up`, or the first boot, creates its one operator account directory on a fresh database and adopts the one an existing database holds; a database with several refuses to start. Nothing names it in configuration.

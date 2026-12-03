@@ -5,6 +5,7 @@ package serverfixture_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -196,6 +198,40 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		result, err = srv.AuthKit().Group(t.Context(), iam.GroupByID(mid.String()))
 	case "host-memberships":
 		result, err = srv.ListUserMerchants(t.Context(), cmd.ID)
+	case "server-list-psps":
+		var p billing.PSPListParams
+		if err = json.Unmarshal(cmd.Body, &p); err == nil {
+			result, err = srv.ListPSPs(t.Context(), mid, p)
+		}
+	case "server-create-psp":
+		var p billing.CreatePSPParams
+		if err = json.Unmarshal(cmd.Body, &p); err == nil {
+			result, err = srv.CreatePSP(t.Context(), mid, p)
+		}
+	case "server-update-psp":
+		var p billing.UpdatePSPParams
+		var id billing.PSPID
+		if id, err = billing.ParsePSPID(cmd.ID); err == nil {
+			if err = json.Unmarshal(cmd.Body, &p); err == nil {
+				result, err = srv.UpdatePSP(t.Context(), mid, id, p)
+			}
+		}
+	case "wallet-methods":
+		var in walletCall
+		if err = json.Unmarshal(cmd.Body, &in); err == nil {
+			result, err = srv.WalletPaymentMethods(t.Context(), mid, in.Customer, in.IDs)
+		}
+	case "wallet-remove":
+		var in walletCall
+		if err = json.Unmarshal(cmd.Body, &in); err == nil {
+			err = srv.RemoveWalletPaymentMethod(t.Context(), mid, in.Customer, in.ID, in.Invoker)
+			result = true
+		}
+	case "wallet-receipt":
+		var in walletCall
+		if err = json.Unmarshal(cmd.Body, &in); err == nil {
+			result, err = srv.WalletPaymentReceipt(t.Context(), mid, in.Invoice, in.Key)
+		}
 	case "advance":
 		var duration time.Duration
 		duration, err = time.ParseDuration(cmd.ID)
@@ -207,7 +243,22 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		return answer{Error: "unknown fixture command"}
 	}
 	if err != nil {
-		return answer{Error: err.Error()}
+		out := answer{Error: err.Error()}
+		var refusal *billing.StatusError
+		if errors.As(err, &refusal) {
+			out.Code, out.Status = refusal.Code, refusal.Status
+		}
+		return out
 	}
 	return answer{Result: result}
+}
+
+// walletCall is the arguments of a wallet command.
+type walletCall struct {
+	Customer billing.CustomerID
+	IDs      []billing.PaymentMethodID
+	ID       billing.PaymentMethodID
+	Invoker  *auth.Invoker
+	Invoice  billing.InvoiceID
+	Key      string
 }

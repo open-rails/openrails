@@ -22,6 +22,7 @@ import (
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit"
@@ -57,7 +58,10 @@ type config struct {
 	PoolMaxConns                               int32
 	Schema, Ready, ControlKey, FXURL, RedisURL string
 	CheckoutOrigin, PaymentAssets              string
-	At                                         time.Time
+	// VaultMount holds merchant configuration in the Vault at VaultAddr
+	// (Config.Vault); NMIURL is a fake NMI gateway the parent runs.
+	VaultAddr, VaultToken, VaultMount, NMIURL string
+	At                                        time.Time
 }
 type merchant struct {
 	ID                                          billing.MerchantID
@@ -85,6 +89,9 @@ type command struct {
 type answer struct {
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Code and Status are a refusal's (*billing.StatusError).
+	Code   billing.ErrorCode `json:"code,omitempty"`
+	Status int               `json:"status,omitempty"`
 }
 type wire struct {
 	target *url.URL
@@ -186,8 +193,18 @@ func TestServerFixture(t *testing.T) {
 	totpKey := make([]byte, 32)
 	_, err = rand.Read(totpKey)
 	require.NoError(t, err)
+	engineCfg := openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin}
+	var vault *vaultapi.Client
+	if cfg.VaultMount != "" {
+		vaultCfg := vaultapi.DefaultConfig()
+		vaultCfg.Address = cfg.VaultAddr
+		vault, err = vaultapi.NewClient(vaultCfg) //openrails:connection test fixture
+		require.NoError(t, err)
+		vault.SetToken(cfg.VaultToken)
+		engineCfg.Vault = billing.VaultConfig{KVMount: cfg.VaultMount}
+	}
 	srv, err := server.New(t.Context(), server.Config{
-		Engine: openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin},
+		Engine: engineCfg,
 		// A hosted product's account policy: a host-owned consent scope and
 		// network terms; a test rig's lifted limits.
 		AuthKit: func(c *authkit.Config) {
@@ -205,7 +222,7 @@ func TestServerFixture(t *testing.T) {
 		},
 		AdminConsole:     server.AdminConsole{Disabled: !cfg.Console},
 		MerchantCreation: merchantCreation(cfg),
-	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Clock: clock, FXTransport: wire{fx, transport}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totpKey}}})
+	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
 	handler := srv.Handler()
