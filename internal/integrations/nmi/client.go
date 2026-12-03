@@ -451,6 +451,17 @@ func (c *NMIClient) tagged(ctx context.Context, requestType string, body []byte)
 	return append(body, "&"+booktag.NMIField+"="+url.QueryEscape(id)...)
 }
 
+// TagBook sets the book id on a sale or validate form a card custodian's
+// proxy sends to NMI as this account, as tagged does on a direct one.
+func (c *NMIClient) TagBook(ctx context.Context, form url.Values) {
+	if c == nil {
+		return
+	}
+	if id := booktag.For(c.accountMerchantID).ID(ctx); id != "" {
+		form.Set(booktag.NMIField, id)
+	}
+}
+
 // sendQueryRequest posts to the Query API: a POST on the wire but a read, so
 // it takes the read bound and its failures are never ambiguous. A read NMI
 // rate-limits is sent again once the account's backoff ends.
