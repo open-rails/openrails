@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/opsmetric"
 )
 
 // Invoices: a customer previews, buys (one call, or create then pay), confirms
@@ -67,7 +66,7 @@ func (s *Service) attribution(ctx context.Context, given *billing.Attribution) b
 	kept, drops := invoices.CheckAttribution(given)
 	for _, drop := range drops {
 		mid, _ := merchant.FromContext(ctx)
-		opsmetric.Emit(ctx, s.Log, opsmetric.MetricAttributionDropped, []any{"merchant_id", mid.String(), "field", drop.Field, "reason", drop.Reason})
+		logx.EmitMetric(ctx, s.Log, logx.MetricAttributionDropped, []any{"merchant_id", mid.String(), "field", drop.Field, "reason", drop.Reason})
 	}
 	return kept
 }

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/internal/providerposture"
-	"github.com/open-rails/openrails/internal/shared/redact"
+	"github.com/open-rails/openrails/internal/logx"
 )
 
 // Cluster genesis hashes are the authoritative identity of a Solana network.
@@ -57,7 +57,7 @@ func (c *RPCClient) CheckPosture(ctx context.Context) (providerposture.Verdict, 
 	for i, client := range c.clients {
 		hash, err := client.GetGenesisHash(ctx)
 		if err != nil {
-			return providerposture.Unknown, fmt.Errorf("solana genesis read (%s): %s", c.endpoints[i].Name, redact.Secrets(err.Error()))
+			return providerposture.Unknown, fmt.Errorf("solana genesis read (%s): %s", c.endpoints[i].Name, logx.RedactSecrets(err.Error()))
 		}
 		network := genesisNetworks[hash.String()]
 		switch {

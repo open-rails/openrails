@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
-	"github.com/open-rails/openrails/internal/shared/opsmetric"
 )
 
 // Engine is the pull-plane engine: it fetches each provider's declared state,
@@ -497,7 +496,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		tripped, reason := e.rosterBreaker().Implausible(provider, len(snap.Subscriptions), localLive)
 		// The ratio is emitted on every absence-capable pass, not only when it
 		// trips, so a roster degrading toward the threshold can be trended.
-		opsmetric.Emit(ctx, e.Log, opsmetric.MetricRosterRatio, []any{"provider", string(provider), "remote_live", len(snap.Subscriptions), "local_live", localLive, "ratio", ratioOf(len(snap.Subscriptions), localLive), "threshold", e.rosterBreaker().ratio(), "tripped", tripped})
+		logx.EmitMetric(ctx, e.Log, logx.MetricRosterRatio, []any{"provider", string(provider), "remote_live", len(snap.Subscriptions), "local_live", localLive, "ratio", ratioOf(len(snap.Subscriptions), localLive), "threshold", e.rosterBreaker().ratio(), "tripped", tripped})
 		if tripped {
 			rep.Aborted = true
 			return rep, nil, nil, nil, errors.New(reason)
@@ -614,7 +613,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		}
 		capExceeded, capReason = !admitted, reason
 	}
-	opsmetric.Emit(ctx, e.Log, opsmetric.MetricCancellationsPerPass, []any{"provider", string(provider), "planned_cancellations", plannedCancels, "local_live", localLive, "local_endable", endable, "allowed", e.CancelBudget.Limit(endable), "capped", capExceeded, "path", "pull"})
+	logx.EmitMetric(ctx, e.Log, logx.MetricCancellationsPerPass, []any{"provider", string(provider), "planned_cancellations", plannedCancels, "local_live", localLive, "local_endable", endable, "allowed", e.CancelBudget.Limit(endable), "capped", capExceeded, "path", "pull"})
 	if capExceeded {
 		findings = append(findings, cancellationCapFinding(provider, plannedCancels, endable, len(snap.Subscriptions), capReason))
 	}

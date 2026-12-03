@@ -19,11 +19,11 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -184,7 +184,7 @@ func (r *SubscriptionRepo) create(ctx context.Context, s *models.Subscription) e
 	}
 	s.RowVersion = 0
 	s.RememberLifecycle()
-	return convergejob.Queue(ctx, r.db, tid, s.CustomerID)
+	return jobargs.QueueCustomerConverge(ctx, r.db, tid, s.CustomerID)
 }
 
 // Update saves s dated by the repo clock.
@@ -306,12 +306,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		stopped := s.StoppedBilling()
 		s.RowVersion++
 		s.RememberLifecycle()
-		if err := convergejob.Queue(ctx, r.db, scopeMerchantID, s.CustomerID); err != nil || !stopped {
+		if err := jobargs.QueueCustomerConverge(ctx, r.db, scopeMerchantID, s.CustomerID); err != nil || !stopped {
 			return err
 		}
 		// A duplicate matched by email is the other customer's record: its
 		// run clears it.
-		return convergejob.QueueEmailSharers(ctx, r.db, scopeMerchantID, s.CustomerID)
+		return jobargs.QueueCustomerConvergeEmailSharers(ctx, r.db, scopeMerchantID, s.CustomerID)
 	}
 	rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.UpdateSubscriptionAt(ctx, p)

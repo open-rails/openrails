@@ -310,43 +310,6 @@ func transactionAmount(body *NMITransactionEventBody, currency string) (moneyuti
 	return 0, fmt.Errorf("amount not provided")
 }
 
-type NMIBillingError struct {
-	Type    string                 `json:"type"`
-	Message string                 `json:"message"`
-	Context map[string]interface{} `json:"context"`
-	Err     error                  `json:"-"`
-}
-
-func (be *NMIBillingError) Error() string {
-	if be.Err != nil {
-		return fmt.Sprintf("%s: %s (%v)", be.Type, be.Message, be.Err)
-	}
-	return fmt.Sprintf("%s: %s", be.Type, be.Message)
-}
-
-func (be *NMIBillingError) Unwrap() error {
-	return be.Err
-}
-
-const (
-	ErrorTypeNMIValidation    = "validation_error"
-	ErrorTypeNMIAmount        = "amount_mismatch"
-	ErrorTypeNMIDuplicate     = "duplicate_transaction"
-	ErrorTypeNMIStatusChange  = "invalid_status_change"
-	ErrorTypeNMIBusinessLogic = "business_logic_error"
-	ErrorTypeNMIDatabase      = "db_error"
-	ErrorTypeNMINotFound      = "not_found"
-)
-
-func newNMIBillingError(errorType string, message string, context map[string]interface{}, err error) *NMIBillingError {
-	return &NMIBillingError{
-		Type:    errorType,
-		Message: message,
-		Context: context,
-		Err:     err,
-	}
-}
-
 func (s *NMIWebhookService) HandleNMIWebhook(ctx context.Context) error {
 	if s.DeduplicationService != nil {
 		return s.DeduplicationService.ProcessWebhook(
@@ -404,7 +367,7 @@ func (s *NMIWebhookService) markDirtyFromRecurringEvent(ctx context.Context) err
 	if nmiSubID == "" {
 		// Redelivery resends the same bytes; a payload with no identity can
 		// never converge — terminal.
-		return MarkWebhookErrorNonRetryable(newNMIBillingError(ErrorTypeNMIValidation, "Missing subscription ID", map[string]interface{}{
+		return MarkWebhookErrorNonRetryable(newBillingError(ErrorTypeValidation, "Missing subscription ID", map[string]interface{}{
 			"event_type": s.Data.EventType,
 		}, nil))
 	}
@@ -422,7 +385,7 @@ func (s *NMIWebhookService) markDirtyFromTransactionEvent(ctx context.Context) e
 	}
 	reference := transactionSubscriptionID(body)
 	if reference == "" {
-		return MarkWebhookErrorNonRetryable(newNMIBillingError(ErrorTypeNMIValidation, "Missing subscription reference", map[string]interface{}{
+		return MarkWebhookErrorNonRetryable(newBillingError(ErrorTypeValidation, "Missing subscription reference", map[string]interface{}{
 			"event_type": s.Data.EventType,
 		}, nil))
 	}
@@ -1113,7 +1076,7 @@ func (s *NMIWebhookService) handleNMIOneOffRefund(ctx context.Context, body *NMI
 		return fmt.Errorf("payment service is required for NMI refund")
 	}
 	if txnID == "" {
-		return MarkWebhookErrorNonRetryable(newNMIBillingError(ErrorTypeNMIValidation, "Missing refund transaction ID", map[string]interface{}{}, nil))
+		return MarkWebhookErrorNonRetryable(newBillingError(ErrorTypeValidation, "Missing refund transaction ID", map[string]interface{}{}, nil))
 	}
 	rail := models.Rail(s.Rail)
 	var original *models.Payment
@@ -1163,7 +1126,7 @@ func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransacti
 	}); alertErr != nil {
 		return 0, fmt.Errorf("record NMI refund amount parse repair alert: %w", alertErr)
 	}
-	return 0, MarkWebhookErrorNonRetryable(newNMIBillingError(ErrorTypeNMIValidation, "Invalid refund amount", map[string]interface{}{
+	return 0, MarkWebhookErrorNonRetryable(newBillingError(ErrorTypeValidation, "Invalid refund amount", map[string]interface{}{
 		"transaction_id": txnID,
 	}, err))
 }

@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/retention"
-	"github.com/open-rails/openrails/internal/shared/opsmetric"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -229,7 +228,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "usage_streams", result.UsageStreams, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
+	logx.EmitMetric(ctx, w.Log, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "usage_streams", result.UsageStreams, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)

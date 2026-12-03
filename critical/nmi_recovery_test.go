@@ -320,7 +320,7 @@ func drainReads(t *testing.T, v *reconcile.Verifier, mid billing.MerchantID, psp
 // worldVerifier is the Verifier as the runtime's workers build it.
 func worldVerifier(w *world) *reconcile.Verifier {
 	rt := embedded.Graph(w.engine).Runtime
-	return &reconcile.Verifier{DB: rt.DB, Clock: w.clock, DeferDelete: rt.DeferredDeletes, Notifications: rt.NotificationService, Log: slog.Default(),
+	return &reconcile.Verifier{DB: rt.DB, Clock: w.clock, DeferDelete: rt.DeferredDeletes, Log: slog.Default(),
 		Builder: reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
 			NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Log: slog.Default()}}
 }

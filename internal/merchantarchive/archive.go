@@ -15,12 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
-	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 	"github.com/open-rails/openrails/internal/paymentlog"
@@ -288,7 +287,7 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 			return err
 		}
 		for _, account := range accounts {
-			args := balancedeadline.Args{MerchantID: id.UUID(), CustomerID: account.CustomerID, Currency: account.Currency, At: restoreNow.UTC()}
+			args := jobargs.BalanceDeadlineArgs{MerchantID: id.UUID(), CustomerID: account.CustomerID, Currency: account.Currency, At: restoreNow.UTC()}
 			if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
 				return err
 			}
@@ -342,7 +341,7 @@ func queueWakes(ctx context.Context, database *db.DB, tx pgx.Tx, q *gen.Queries,
 			return err
 		}
 		for _, op := range ops {
-			if err := wake.Queue(ctx, database, tx, op); err != nil {
+			if err := jobargs.QueueProviderOperation(ctx, database, tx, op); err != nil {
 				return err
 			}
 		}

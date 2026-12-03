@@ -102,7 +102,7 @@ const maxCatalogSnapshotAttempts = 3
 // locked snapshot.
 func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
 	return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.CatalogApplicationReceipt, error) {
-		scoped.catalogApplying = true
+		scoped.catalog.applying = true
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
@@ -127,13 +127,13 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		if err := q.SetCatalogBatchMerchant(ctx, mid.String()); err != nil {
 			return nil, err
 		}
-		scoped.localCatalogOnly = true
-		scoped.catalogPreparedLinks = prepared.links
-		scoped.catalogPreparedProviders = prepared.providers
+		scoped.catalog.localOnly = true
+		scoped.catalog.preparedLinks = prepared.links
+		scoped.catalog.preparedProviders = prepared.providers
 		receipt := &billing.CatalogApplicationReceipt{ApplicationID: id, BaseRevision: revision,
 			EntitlementChanges: []billing.EntitlementChange{}, Changes: []billing.CatalogChange{}, Conflicts: plan.conflicts, Warnings: prepared.warnings}
-		scoped.catalogApplicationID = receipt.ApplicationID
-		scoped.catalogKeyChanges = &receipt.EntitlementChanges
+		scoped.catalog.applicationID = receipt.ApplicationID
+		scoped.catalog.keyChanges = &receipt.EntitlementChanges
 		if err := scoped.replaceEntitlements(ctx, plan.document.EntitlementReplacements, receipt); err != nil {
 			return nil, err
 		}
@@ -162,7 +162,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		if err != nil {
 			return nil, err
 		}
-		changes, err := catalogApplyChanges(ctx, q, mid.UUID(), scoped.catalogBefore, after)
+		changes, err := catalogApplyChanges(ctx, q, mid.UUID(), scoped.catalog.before, after)
 		if err != nil {
 			return nil, err
 		}
@@ -336,7 +336,7 @@ func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Produ
 			continue
 		}
 		same := current != nil && samePriceTerms(*current, req)
-		preparedLinks, ok := s.catalogPreparedLinks[[2]string{product.Key, key}]
+		preparedLinks, ok := s.catalog.preparedLinks[[2]string{product.Key, key}]
 		if !ok {
 			return fmt.Errorf("price %q has no prepared application state", key)
 		}
@@ -400,7 +400,7 @@ func (s *Service) applyCatalogProviderPrices(ctx context.Context, product *billi
 		return productLookup(err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(declarations)) {
-		prepared, ok := s.catalogPreparedProviders[[2]string{product.Key, key}]
+		prepared, ok := s.catalog.preparedProviders[[2]string{product.Key, key}]
 		if !ok {
 			return fmt.Errorf("provider price %q has no prepared application state", key)
 		}

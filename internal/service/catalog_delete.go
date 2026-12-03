@@ -40,7 +40,7 @@ func (s *Service) deleteProductCommand(ctx context.Context, id billing.ProductID
 			return struct{}{}, apperr.Invalidf("product_id required")
 		}
 		if expected != nil {
-			obj, _, err := catalogObjectWithProductID(scoped.catalogBefore, id)
+			obj, _, err := catalogObjectWithProductID(scoped.catalog.before, id)
 			if err != nil {
 				return struct{}{}, err
 			}

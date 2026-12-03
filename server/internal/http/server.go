@@ -183,9 +183,6 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	if deps.Runtime.RailPaymentMethodService == nil {
 		return nil, fmt.Errorf("server runtime payment method service is required")
 	}
-	if deps.Runtime.RailCustomerService == nil {
-		return nil, fmt.Errorf("server runtime rail customer service is required")
-	}
 	if deps.Runtime.RiverProducer == nil {
 		return nil, fmt.Errorf("server runtime river producer is required")
 	}

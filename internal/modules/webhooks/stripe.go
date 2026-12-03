@@ -54,7 +54,6 @@ type StripeWebhookService struct {
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
 	DeduplicationService         *DeduplicationService
-	RailCustomerService          *payments.RailCustomerService
 	CollectionService            *payment.CollectionService
 	Clock                        clockwork.Clock
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
@@ -477,7 +476,7 @@ func (s *StripeWebhookService) foldPaymentMethod(ctx context.Context, eventID st
 	}
 
 	err := s.withStripePaymentStateTx(ctx, pm.Customer, pm.ID, func(txdb *db.DB, tx pgx.Tx) error {
-		_, life, err := payments.MirrorAttachedStripePaymentMethod(ctx, txdb, payments.NewRailCustomerService(txdb), s.Clock, s.StripePaymentState, pm.ID, source)
+		_, life, err := payments.MirrorAttachedStripePaymentMethod(ctx, txdb, s.Clock, s.StripePaymentState, pm.ID, source)
 		if err != nil {
 			return fmt.Errorf("mirror stripe payment method: %w", err)
 		}
@@ -528,7 +527,7 @@ func (s *StripeWebhookService) handlePaymentMethodDetached(ctx context.Context, 
 			// An old detach event cannot override current attached provider
 			// truth. Preserve the method and converge the provider's current
 			// defaults without creating a detached finding.
-			if _, _, err := payments.UpsertStripeCardForCustomer(ctx, txdb, payments.NewRailCustomerService(txdb), s.Clock, truth.CustomerID, truth); err != nil {
+			if _, _, err := payments.UpsertStripeCardForCustomer(ctx, txdb, s.Clock, truth.CustomerID, truth); err != nil {
 				return err
 			}
 			if err := s.convergeStripeCustomerPaymentState(ctx, txdb, truth.CustomerID); err != nil {
@@ -545,8 +544,8 @@ func (s *StripeWebhookService) handlePaymentMethodDetached(ctx context.Context, 
 				return err
 			}
 			if customerID == "" {
-				customerID, err = payments.NewRailCustomerService(txdb).GetAccountIDForPSP(
-					ctx, method.CustomerID, string(models.RailStripe),
+				customerID, err = payments.GetRailAccountIDForPSP(
+					ctx, txdb, method.CustomerID, string(models.RailStripe),
 				)
 				if db.IsNotFound(err) {
 					customerID = ""
@@ -619,7 +618,6 @@ func (s *StripeWebhookService) convergeStripeCustomerPaymentState(ctx context.Co
 	err := payments.ConvergeStripeCustomerPaymentState(
 		ctx,
 		txdb,
-		payments.NewRailCustomerService(txdb),
 		s.Clock,
 		s.StripePaymentState,
 		customerID,
@@ -755,10 +753,10 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 	if userID == "" {
 		return fmt.Errorf("stripe checkout missing user_id metadata")
 	}
-	if s.RailCustomerService != nil {
+	if s.DB != nil {
 		customerID := strings.TrimSpace(sess.Customer)
 		if customerID != "" {
-			_ = s.RailCustomerService.Upsert(ctx, userID, string(models.RailStripe), customerID)
+			_ = payments.UpsertRailCustomer(ctx, s.DB, userID, string(models.RailStripe), customerID)
 		}
 	}
 	// Its subscription may have converged before the customer was linked.

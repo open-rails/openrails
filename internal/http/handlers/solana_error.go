@@ -9,7 +9,7 @@ import (
 	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
-	"github.com/open-rails/openrails/internal/shared/redact"
+	"github.com/open-rails/openrails/internal/logx"
 )
 
 // solanaUnavailable is the refusal for a transient Solana outage, or nil. An
@@ -22,7 +22,7 @@ func solanaUnavailable(logger *slog.Logger, err error) *api.APIError {
 	case errors.Is(err, vault.ErrUnavailable):
 		return api.Coded(billing.CodeServiceUnavailable, "Solana signer is temporarily unavailable; please retry")
 	case errors.Is(err, solanarpc.ErrAllRPCEndpointsFailed):
-		logger.Warn("solana: RPC chain unavailable; returning a generic error to the client (#SEC-17)", "detail", redact.Secrets(err.Error()))
+		logger.Warn("solana: RPC chain unavailable; returning a generic error to the client (#SEC-17)", "detail", logx.RedactSecrets(err.Error()))
 		return api.Coded(billing.CodeSolanaRPCUnavailable, "Solana RPC is temporarily unavailable; please retry")
 	}
 	return nil
@@ -35,5 +35,5 @@ func solanaClientError(logger *slog.Logger, err error) *api.APIError {
 	if refusal := solanaUnavailable(logger, err); refusal != nil {
 		return refusal
 	}
-	return api.Coded(billing.CodeSolanaTransactionRefused, redact.Secrets(err.Error()))
+	return api.Coded(billing.CodeSolanaTransactionRefused, logx.RedactSecrets(err.Error()))
 }

@@ -28,7 +28,6 @@ import (
 func MirrorAttachedStripePaymentMethod(
 	ctx context.Context,
 	database *db.DB,
-	customers *RailCustomerService,
 	clock clockwork.Clock,
 	reader *HTTPStripePaymentStateReader,
 	paymentMethodID string,
@@ -44,7 +43,7 @@ func MirrorAttachedStripePaymentMethod(
 	if truth == nil || strings.TrimSpace(truth.CustomerID) == "" || truth.Card == nil {
 		return nil, paymentmethods.CardLifecycle{}, nil
 	}
-	pm, created, err := UpsertStripeCardForCustomer(ctx, database, customers, clock, truth.CustomerID, truth)
+	pm, created, err := UpsertStripeCardForCustomer(ctx, database, clock, truth.CustomerID, truth)
 	if err != nil || pm == nil || created {
 		return pm, paymentmethods.CardLifecycle{}, err
 	}
@@ -82,7 +81,6 @@ func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clo
 func ConvergeStripeCustomerPaymentState(
 	ctx context.Context,
 	database *db.DB,
-	customers *RailCustomerService,
 	clock clockwork.Clock,
 	reader *HTTPStripePaymentStateReader,
 	customerID string,
@@ -92,7 +90,7 @@ func ConvergeStripeCustomerPaymentState(
 		return queryScopeErr
 	}
 
-	if database == nil || customers == nil {
+	if database == nil {
 		return errors.New("stripe payment state dependencies are not configured")
 	}
 	if reader == nil {
@@ -118,7 +116,7 @@ func ConvergeStripeCustomerPaymentState(
 		}
 		var localMethodID *uuid.UUID
 		if method := remote.PaymentMethod; method != nil && method.Card != nil {
-			local, _, err := UpsertStripeCardForCustomer(ctx, database, customers, clock, state.CustomerID, method)
+			local, _, err := UpsertStripeCardForCustomer(ctx, database, clock, state.CustomerID, method)
 			if err != nil {
 				return err
 			}

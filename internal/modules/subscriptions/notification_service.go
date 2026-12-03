@@ -21,25 +21,17 @@ import (
 // stale news, never told.
 const AccessEndedLookback = 30 * 24 * time.Hour
 
-// NotificationService records customer facts in its database transaction;
-// the facts' jobs send their email and deliver their account-inbox notices.
-type NotificationService struct {
-	db *db.DB
-}
-
-func NewNotificationService(d *db.DB) *NotificationService { return &NotificationService{db: d} }
-
-// CreateIfAbsent records notification once by its caller-supplied ID, with its
-// customer message (billingfact.Record). An existing ID is success, which lets
-// retrying fan-out jobs converge without duplicating deliveries that already
-// succeeded. An Ongoing one recorded before updates its notice instead: a
-// notice_updated fact with its content now, while the email stays one a case.
-// A start or a renewal that restores a product resolves the access-ended
-// notices of the subscriptions that lost it.
-func (r *NotificationService) CreateIfAbsent(ctx context.Context, notification *models.NotificationEvent) error {
-	return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := r.db.NewWithPgxTx(tx)
-		fact, err := NewNotificationService(txdb).fact(ctx, notification)
+// CreateNotificationIfAbsent records notification once by its caller-supplied
+// ID, with its customer message (billingfact.Record). An existing ID is
+// success, which lets retrying fan-out jobs converge without duplicating
+// deliveries that already succeeded. An Ongoing one recorded before updates its
+// notice instead: a notice_updated fact with its content now, while the email
+// stays one a case. A start or a renewal that restores a product resolves the
+// access-ended notices of the subscriptions that lost it.
+func CreateNotificationIfAbsent(ctx context.Context, database *db.DB, notification *models.NotificationEvent) error {
+	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		fact, err := buildNotificationFact(ctx, txdb, notification)
 		if err != nil {
 			return err
 		}
@@ -71,11 +63,11 @@ func (r *NotificationService) CreateIfAbsent(ctx context.Context, notification *
 }
 
 // RecordAccessEnded records the customer's access-ended notice once per close.
-func (r *NotificationService) RecordAccessEnded(ctx context.Context, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
+func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
 	if closedAt.Before(now.Add(-AccessEndedLookback)) {
 		return nil
 	}
-	return r.CreateIfAbsent(ctx, &models.NotificationEvent{
+	return CreateNotificationIfAbsent(ctx, database, &models.NotificationEvent{
 		ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+closedAt.Format(time.RFC3339Nano)),
 		CustomerID: customer,
 		EventType:  models.NotificationPremiumEnded,
@@ -91,11 +83,11 @@ func (r *NotificationService) RecordAccessEnded(ctx context.Context, customer uu
 	})
 }
 
-func (r *NotificationService) fact(ctx context.Context, notification *models.NotificationEvent) (billingfact.Fact, error) {
-	if err := db.EnsureCustomerRow(ctx, r.db.Qx(ctx), uuid.Nil, notification.CustomerID); err != nil {
+func buildNotificationFact(ctx context.Context, database *db.DB, notification *models.NotificationEvent) (billingfact.Fact, error) {
+	if err := db.EnsureCustomerRow(ctx, database.Qx(ctx), uuid.Nil, notification.CustomerID); err != nil {
 		return billingfact.Fact{}, err
 	}
-	if err := r.membershipAccess(ctx, notification); err != nil {
+	if err := qualifyMembershipAccessNotification(ctx, database, notification); err != nil {
 		return billingfact.Fact{}, err
 	}
 	data, err := notification.DataJSONB()
@@ -116,9 +108,10 @@ func (r *NotificationService) fact(ctx context.Context, notification *models.Not
 	}, nil
 }
 
-// membershipAccess qualifies an end fact against the grants in the same
-// transaction. A canceled renewal cannot claim that retained paid access ended.
-func (r *NotificationService) membershipAccess(ctx context.Context, n *models.NotificationEvent) error {
+// qualifyMembershipAccessNotification qualifies an end fact against the grants
+// in the same transaction. A canceled renewal cannot claim that retained paid
+// access ended.
+func qualifyMembershipAccessNotification(ctx context.Context, database *db.DB, n *models.NotificationEvent) error {
 	if n.EventType != models.NotificationPremiumEnded || n.Data.SubscriptionID.IsZero() {
 		return nil
 	}
@@ -129,7 +122,7 @@ func (r *NotificationService) membershipAccess(ctx context.Context, n *models.No
 	if err != nil {
 		return err
 	}
-	access, err := r.db.Gen(ctx).SubscriptionNotificationAccess(ctx, gen.SubscriptionNotificationAccessParams{
+	access, err := database.Gen(ctx).SubscriptionNotificationAccess(ctx, gen.SubscriptionNotificationAccessParams{
 		MerchantID: mid.UUID(), CustomerID: n.CustomerID, SubscriptionID: n.Data.SubscriptionID.UUID().String(), AtTime: n.CreatedAt,
 	})
 	if err != nil {

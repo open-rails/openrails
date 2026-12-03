@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -39,7 +40,7 @@ func CreateStripePortalSession(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeRouteNotFound, "")
 		return
 	}
-	customerID, err := r.State.RailCustomerService.GetCustomerID(r.Request.Context(), user.ID, string(models.RailStripe))
+	customerID, err := payments.GetRailCustomerID(r.Request.Context(), r.State.DB, user.ID, string(models.RailStripe))
 	if err != nil || strings.TrimSpace(customerID) == "" {
 		r.ErrorCode(billing.CodeResourceNotFound, "stripe customer not found")
 		return
@@ -50,8 +51,7 @@ func CreateStripePortalSession(r *httprequest.Request) {
 		return
 	}
 	returnURL += "/account"
-	service := &subscriptions.StripePortalService{StripeClients: r.State.StripeClients, Config: r.State.Config, Rails: r.State.RailConfigs}
-	urlStr, err := service.CreatePortalSession(r.Request.Context(), customerID, returnURL)
+	urlStr, err := subscriptions.CreateStripePortalSession(r.Request.Context(), r.State.StripeClients, r.State.RailConfigs, customerID, returnURL)
 	if err != nil {
 		writeRefusal(r, err, "billing portal unavailable")
 		return

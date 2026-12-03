@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
-	"github.com/open-rails/openrails/internal/http/routesurface"
 )
 
 // ValidateRoutes refuses a selection without the Auth its routes need,
@@ -59,7 +58,7 @@ func ConfiguredRoutes(logger *slog.Logger, a *app.App, sel config.Routes) (*rout
 }
 
 // mountedProviderRoutes is the provider routes ConfiguredRoutes mounts.
-func mountedProviderRoutes(a *app.App) (routesurface.ProviderRoutes, error) {
+func mountedProviderRoutes(a *app.App) (httproutes.ProviderRoutes, error) {
 	providers, err := ConfiguredProviderRoutes(context.Background(), a.Runtime)
 	if err != nil {
 		return providers, err

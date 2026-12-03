@@ -14,10 +14,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -26,10 +26,9 @@ import (
 type Verifier struct {
 	DB            *db.DB
 	Clock         clockwork.Clock
-	Builder       MerchantFetcherBuilder
-	DeferDelete   subscriptions.ProviderCancelScheduler
-	Notifications *subscriptions.NotificationService
-	Log           *slog.Logger
+	Builder     MerchantFetcherBuilder
+	DeferDelete subscriptions.ProviderCancelScheduler
+	Log         *slog.Logger
 
 	once     sync.Once
 	listener sync.WaitGroup
@@ -101,15 +100,15 @@ func (v *Verifier) RetryDue(ctx context.Context) error {
 	return errs
 }
 
-// wakeRead runs the PSP's reads job now (pspreads.Wake).
+// wakeRead runs the PSP's reads job now (jobargs.WakePSPReads).
 func (v *Verifier) wakeRead(ctx context.Context, mid, psp uuid.UUID) error {
 	return v.DB.MerchantTx(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context, tx pgx.Tx) error {
-		return pspreads.Wake(ctx, v.DB.NewWithPgxTx(tx).Gen(ctx), mid, psp)
+		return jobargs.WakePSPReads(ctx, v.DB.NewWithPgxTx(tx).Gen(ctx), mid, psp)
 	})
 }
 
 func (v *Verifier) lifecycle() *subscriptions.SubscriptionLifecycleService {
-	lc := subscriptions.NewSubscriptionLifecycleService(v.DB, nil, nil, nil, v.Notifications, nil, v.Clock)
+	lc := subscriptions.NewSubscriptionLifecycleService(v.DB, nil, nil, nil, nil, v.Clock)
 	lc.SetConfig(v.Builder.Config)
 	if v.DeferDelete != nil {
 		lc.SetProviderCancelScheduler(v.DeferDelete)
@@ -130,7 +129,7 @@ func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 			return err
 		}
 		for _, psp := range psps {
-			if err := pspreads.Wake(ctx, d.Gen(ctx), mid.UUID(), psp); err != nil {
+			if err := jobargs.WakePSPReads(ctx, d.Gen(ctx), mid.UUID(), psp); err != nil {
 				return err
 			}
 		}

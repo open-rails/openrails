@@ -23,8 +23,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -171,7 +171,7 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		if !out.BecameChargeback {
 			// A notice of a pulled chargeback no longer waits for arming.
 			if out.Noticed && out.Kind == string(billing.DisputeChargeback) && out.RespondedAt == nil {
-				return disputejob.QueueProtection(ctx, txDB, mid.UUID(), out.BillingDispute.ID)
+				return jobargs.QueueDisputeProtection(ctx, txDB, mid.UUID(), out.BillingDispute.ID)
 			}
 			return nil
 		}
@@ -182,10 +182,10 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		if err := raiseCustomerReview(ctx, txDB, out.BillingDispute, note); err != nil {
 			return err
 		}
-		if err := disputejob.QueueProtection(ctx, txDB, mid.UUID(), out.BillingDispute.ID); err != nil {
+		if err := jobargs.QueueDisputeProtection(ctx, txDB, mid.UUID(), out.BillingDispute.ID); err != nil {
 			return err
 		}
-		return disputejob.QueueMonitor(ctx, txDB, mid.UUID(), r.PSPID)
+		return jobargs.QueueDisputeMonitor(ctx, txDB, mid.UUID(), r.PSPID)
 	})
 	return out, err
 }

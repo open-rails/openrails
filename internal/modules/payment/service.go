@@ -58,9 +58,6 @@ type PurchaseService struct {
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	MerchantSecrets          merchants.MerchantSecretReader
 	ProviderSecrets          *merchants.Service
-	// RailCustomerService maps users to rail customer ids: one Stripe customer
-	// per user, recorded at purchase rather than only by webhooks.
-	RailCustomerService *payments.RailCustomerService
 	// StripeService resolves or creates the Stripe customer and runs the
 	// webhook-independent duplicate guard.
 	StripeService *subscriptions.StripeService
@@ -101,7 +98,6 @@ func NewPurchaseService(logger *slog.Logger,
 	paymentService *payments.PaymentService,
 	entitlementService *entitlements.EntitlementService,
 	railPMService *paymentmethods.RailPaymentMethodService,
-	railCustomerService *payments.RailCustomerService,
 	cfg *billing.Config,
 	railSet railresolve.Source,
 	clocks ...clockwork.Clock,
@@ -114,7 +110,6 @@ func NewPurchaseService(logger *slog.Logger,
 		PaymentService:           paymentService,
 		EntitlementService:       entitlementService,
 		RailPaymentMethodService: railPMService,
-		RailCustomerService:      railCustomerService,
 		StripeService:            &subscriptions.StripeService{Config: cfg, Rails: railSet},
 		clock:                    clock,
 		Config:                   cfg,
@@ -208,11 +203,11 @@ func (s *PurchaseService) processCCBillUpgrade(
 // on the account that minted it, so another account's mapping is never read.
 // "" (no error) only when the dependencies are unavailable; the caller then
 // falls back to customer_email.
-func resolveStripeCustomerWith(ctx context.Context, store *payments.RailCustomerService, client *subscriptions.StripeService, user *CustomerIdentity) (string, error) {
+func resolveStripeCustomerWith(ctx context.Context, database *db.DB, client *subscriptions.StripeService, user *CustomerIdentity) (string, error) {
 	if user == nil || strings.TrimSpace(user.ID) == "" {
 		return "", nil
 	}
-	if store == nil || client == nil {
+	if database == nil || client == nil {
 		// Without these wired we cannot manage a durable customer; fall back to
 		// the email-only path rather than failing the purchase.
 		return "", nil
@@ -228,7 +223,7 @@ func resolveStripeCustomerWith(ctx context.Context, store *payments.RailCustomer
 	}
 
 	// 1. Local mapping.
-	customerID, err := store.GetAccountIDForPSP(ctx, customer, "stripe")
+	customerID, err := payments.GetRailAccountIDForPSP(ctx, database, customer, "stripe")
 	if err != nil && !db.IsNotFound(err) {
 		return "", fmt.Errorf("lookup stripe customer mapping: %w", err)
 	}
@@ -257,7 +252,7 @@ func resolveStripeCustomerWith(ctx context.Context, store *payments.RailCustomer
 	}
 
 	// Record the mapping at purchase time, not only via webhook.
-	if err := store.Upsert(ctx, user.ID, "stripe", customerID); err != nil {
+	if err := payments.UpsertRailCustomer(ctx, database, user.ID, "stripe", customerID); err != nil {
 		return "", fmt.Errorf("record stripe customer mapping: %w", err)
 	}
 	return customerID, nil

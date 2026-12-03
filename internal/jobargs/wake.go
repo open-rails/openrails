@@ -1,9 +1,4 @@
-// Package wakejobs holds the wake-up jobs: a webhook or a fixed cause marks
-// one provider object dirty, and a coalesced job reads it. A job is unique per
-// object until it completes and debounced, so a burst collapses to one read; a
-// wake landing on a running job chains a follow-up behind it, because that job
-// may have read before the cause. The workers live in riverjobs.
-package wakejobs
+package jobargs
 
 import (
 	"context"
@@ -22,14 +17,12 @@ const (
 	KindSubscriptionConverge  = "openrails.subscription_converge"
 	KindProviderObjectObserve = "openrails.provider_object_observe"
 
-	// Queue is the billing queue both kinds run on.
-	Queue = "billing"
-	// Debounce delays the read so a burst of events about one object
+	// WakeDebounce delays the read so a burst of events about one object
 	// coalesces into one provider read.
-	Debounce = 5 * time.Second
-	// maxChain bounds the follow-up chain. A follow-up waits for its
+	WakeDebounce = 5 * time.Second
+	// maxWakeChain bounds the follow-up chain. A follow-up waits for its
 	// predecessor, so at most two jobs per object run at once.
-	maxChain = 4
+	maxWakeChain = 4
 )
 
 // SubscriptionConvergeArgs identifies one dirty subscription. EventType and
@@ -47,8 +40,8 @@ type SubscriptionConvergeArgs struct {
 
 func (SubscriptionConvergeArgs) Kind() string { return KindSubscriptionConverge }
 
-func (a SubscriptionConvergeArgs) follow(id int64) Args { a.After = id; return a }
-func (a SubscriptionConvergeArgs) ref() string          { return a.SubscriptionReference }
+func (a SubscriptionConvergeArgs) follow(id int64) WakeArgs { a.After = id; return a }
+func (a SubscriptionConvergeArgs) ref() string              { return a.SubscriptionReference }
 
 // ProviderObjectObserveArgs identifies one provider catalog object to read.
 type ProviderObjectObserveArgs struct {
@@ -63,71 +56,61 @@ type ProviderObjectObserveArgs struct {
 
 func (ProviderObjectObserveArgs) Kind() string { return KindProviderObjectObserve }
 
-func (a ProviderObjectObserveArgs) follow(id int64) Args { a.After = id; return a }
-func (a ProviderObjectObserveArgs) ref() string          { return a.ObjectKind + " " + a.Ref }
+func (a ProviderObjectObserveArgs) follow(id int64) WakeArgs { a.After = id; return a }
+func (a ProviderObjectObserveArgs) ref() string              { return a.ObjectKind + " " + a.Ref }
 
-// Args are a wake job's arguments.
-type Args interface {
+// WakeArgs are a wake job's arguments.
+type WakeArgs interface {
 	river.JobArgs
-	follow(after int64) Args
+	follow(after int64) WakeArgs
 	ref() string
 }
 
-// UniqueStates is River's default unique set minus completed, so a finished
-// job never blocks the next wake. River requires running in the set.
-var UniqueStates = []rivertype.JobState{
-	rivertype.JobStateAvailable,
-	rivertype.JobStatePending,
-	rivertype.JobStateRetryable,
-	rivertype.JobStateRunning,
-	rivertype.JobStateScheduled,
-}
-
-// Inserter is where a wake is inserted.
-type Inserter interface {
+// WakeInserter is where a wake is inserted.
+type WakeInserter interface {
 	Insert(ctx context.Context, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error)
 	// Retry makes a scheduled job available now.
 	Retry(ctx context.Context, id int64) error
 }
 
-// Client inserts through the River client, each insert committing alone.
-type Client struct{ River *river.Client[pgx.Tx] }
+// WakeClient inserts through the River client, each insert committing alone.
+type WakeClient struct{ River *river.Client[pgx.Tx] }
 
-func (c Client) Insert(ctx context.Context, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
+func (c WakeClient) Insert(ctx context.Context, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
 	if c.River == nil {
 		return nil, fmt.Errorf("wake job: river client unavailable")
 	}
 	return c.River.Insert(ctx, args, opts)
 }
 
-func (c Client) Retry(ctx context.Context, id int64) error {
+func (c WakeClient) Retry(ctx context.Context, id int64) error {
 	_, err := c.River.JobRetry(ctx, id)
 	return err
 }
 
-// Tx inserts in a transaction-scoped DB's transaction: the wake commits with
-// the cause it follows.
-type Tx struct{ DB *db.DB }
+// WakeTx inserts in a transaction-scoped DB's transaction: the wake commits
+// with the cause it follows.
+type WakeTx struct{ DB *db.DB }
 
-func (t Tx) Insert(ctx context.Context, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
+func (t WakeTx) Insert(ctx context.Context, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
 	return t.DB.InsertRiverJob(ctx, args, opts)
 }
 
-func (t Tx) Retry(ctx context.Context, id int64) error { return t.DB.RetryRiverJob(ctx, id) }
+func (t WakeTx) Retry(ctx context.Context, id int64) error { return t.DB.RetryRiverJob(ctx, id) }
 
-// Enqueue wakes args' object after debounce (Debounce when zero). A job not
-// running yet reads after this wake; one scheduled past the debounce (a
+// EnqueueWake wakes args' object after debounce (WakeDebounce when zero). A job
+// not running yet reads after this wake; one scheduled past the debounce (a
 // snoozed one) is woken now; a running one gets a follow-up chained behind it.
-func Enqueue(ctx context.Context, ins Inserter, args Args, debounce time.Duration) error {
+func EnqueueWake(ctx context.Context, ins WakeInserter, args WakeArgs, debounce time.Duration) error {
 	if debounce <= 0 {
-		debounce = Debounce
+		debounce = WakeDebounce
 	}
 	opts := &river.InsertOpts{
 		Queue:       Queue,
 		ScheduledAt: time.Now().Add(debounce),
 		UniqueOpts:  river.UniqueOpts{ByArgs: true, ByState: UniqueStates},
 	}
-	for range maxChain {
+	for range maxWakeChain {
 		res, err := ins.Insert(ctx, args, opts)
 		if err != nil {
 			return err
@@ -143,5 +126,5 @@ func Enqueue(ctx context.Context, ins Inserter, args Args, debounce time.Duratio
 		}
 		args = args.follow(res.Job.ID)
 	}
-	return fmt.Errorf("wake job %s: follow-up chain for %s exceeds %d running jobs", args.Kind(), args.ref(), maxChain)
+	return fmt.Errorf("wake job %s: follow-up chain for %s exceeds %d running jobs", args.Kind(), args.ref(), maxWakeChain)
 }

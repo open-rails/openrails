@@ -1,8 +1,4 @@
-// Package usageerasure is the erasure of one customer's personal data from
-// the usage event store: queued in the transaction that erases the customer,
-// it clears its events' invoker and metadata. History names no invoker;
-// quantities and what posted stay.
-package usageerasure
+package erasure
 
 import (
 	"context"
@@ -19,28 +15,28 @@ import (
 	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
-const Kind = "openrails.usage_erasure"
+const UsageKind = "openrails.usage_erasure"
 
-// Args names the customer whose usage is erased.
-type Args struct {
+// UsageArgs names the customer whose usage is erased.
+type UsageArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
 	CustomerID uuid.UUID `json:"customer_id" river:"unique"`
 }
 
-func (Args) Kind() string { return Kind }
+func (UsageArgs) Kind() string { return UsageKind }
 
 // InsertOpts: one erasure per customer while one is outstanding; River
 // retries it until the store answers.
-func (Args) InsertOpts() river.InsertOpts {
+func (UsageArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: "billing", MaxAttempts: 25, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled,
 	}}}
 }
 
-// Erase erases the customer's usage from store under its spend lock in q's
+// EraseUsage erases the customer's usage from store under its spend lock in q's
 // transaction: no intake adds to its events while they are cleared. A
 // customer with no row has no usage to wait for.
-func Erase(ctx context.Context, q *gen.Queries, store *eventstore.Store, merchantID, customer uuid.UUID) error {
+func EraseUsage(ctx context.Context, q *gen.Queries, store *eventstore.Store, merchantID, customer uuid.UUID) error {
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}

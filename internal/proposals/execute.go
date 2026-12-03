@@ -123,7 +123,7 @@ func (x *execution) apply(ctx context.Context) (map[string]any, error) {
 func (x *execution) clock() clockwork.Clock { return clockwork.NewFakeClockAt(x.now) }
 
 func (x *execution) lifecycle() *subscriptions.SubscriptionLifecycleService {
-	lc := subscriptions.NewSubscriptionLifecycleService(x.e.DB, nil, nil, nil, nil, nil, x.clock())
+	lc := subscriptions.NewSubscriptionLifecycleService(x.e.DB, nil, nil, nil, nil, x.clock())
 	lc.SetConfig(x.e.Config)
 	return lc
 }

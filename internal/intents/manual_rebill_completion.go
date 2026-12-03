@@ -198,7 +198,7 @@ func (s *Store) RetainRecurringDecline(ctx context.Context, in gen.BillingProvid
 	return nil
 }
 func (h *ManualRebillHandler) lifecycle(d *db.DB) *subscriptions.SubscriptionLifecycleService {
-	lifecycle := subscriptions.NewSubscriptionLifecycleService(d, catalog.NewProductService(d), catalog.NewPriceService(d), entitlements.NewEntitlementService(d, h.Clock), nil, payments.NewPaymentService(d, h.Clock), h.Clock)
+	lifecycle := subscriptions.NewSubscriptionLifecycleService(d, catalog.NewProductService(d), catalog.NewPriceService(d), entitlements.NewEntitlementService(d, h.Clock), payments.NewPaymentService(d, h.Clock), h.Clock)
 	lifecycle.SetConfig(h.Config)
 	lifecycle.SetProviderCancelScheduler(h.DeferDelete)
 	return lifecycle

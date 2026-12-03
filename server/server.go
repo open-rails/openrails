@@ -26,7 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
-	"github.com/open-rails/openrails/internal/http/routebundle"
+	"github.com/open-rails/openrails/internal/http/router"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/server/internal/adminconsole"
 	"github.com/open-rails/openrails/server/internal/controlplane"
@@ -349,7 +349,7 @@ func (s *Server) Routes() ([]openrails.Route, error) {
 	if err := embedhttp.ValidateRouteTable(table); err != nil {
 		return nil, err
 	}
-	bundle := routebundle.FromTable(table)
+	bundle := router.FromTable(table)
 	out := make([]openrails.Route, len(bundle))
 	for i, r := range bundle {
 		out[i] = openrails.Route{Method: r.Method, Path: r.Path, Handler: r.Handler}

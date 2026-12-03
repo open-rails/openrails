@@ -7,22 +7,22 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/money"
 )
 
 // BalanceDeadlineWorker checks a crossing against the current balance under
 // the customer lock. The queued time only says when to check.
 type BalanceDeadlineWorker struct {
-	WorkerDefaults[balancedeadline.Args]
+	WorkerDefaults[jobargs.BalanceDeadlineArgs]
 	DB    *db.DB
 	Money *money.MoneyService
 }
 
-func (BalanceDeadlineWorker) Kind() string { return balancedeadline.Kind }
+func (BalanceDeadlineWorker) Kind() string { return jobargs.KindBalanceDeadline }
 
-func (w BalanceDeadlineWorker) Work(ctx context.Context, job *river.Job[balancedeadline.Args]) error {
+func (w BalanceDeadlineWorker) Work(ctx context.Context, job *river.Job[jobargs.BalanceDeadlineArgs]) error {
 	a := job.Args
 	if wait := a.At.Sub(workerNow(w.Money.Clock())); wait > 0 {
 		return river.JobSnooze(wait)

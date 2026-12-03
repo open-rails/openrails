@@ -54,7 +54,6 @@ type CCBillWebhookService struct {
 	CCBillClient                 *ccbill.RESTClient
 	ProductService               *catalog.ProductService
 	PriceService                 *catalog.PriceService
-	NotificationService          *subscriptions.NotificationService
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	ProfileRepo                  *identitydir.Customers

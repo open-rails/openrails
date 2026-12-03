@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/open-rails/openrails/internal/pgidentity"
 	"github.com/open-rails/openrails/internal/pgsession"
 )
 
@@ -51,7 +50,7 @@ func (d *DB) MigrationPool(ctx context.Context) (*pgxpool.Pool, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := pgidentity.RequireSameDatabase(ctx, d.pool, pool); err != nil {
+	if err := RequireSameDatabase(ctx, d.pool, pool); err != nil {
 		pool.Close()
 		return nil, nil, fmt.Errorf("direct Postgres session database: %w", err)
 	}

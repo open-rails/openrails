@@ -195,9 +195,8 @@ func (w *DunningWorker) newDueRun(now time.Time) *dueRun {
 	priceSvc := catalog.NewPriceService(w.DB)
 	productSvc := catalog.NewProductService(w.DB)
 	entitlementSvc := entitlements.NewEntitlementService(w.DB, w.Clock)
-	notifSvc := subscriptions.NewNotificationService(w.DB)
 	paymentSvc := payments.NewPaymentService(w.DB, w.Clock)
-	lifecycle := subscriptions.NewSubscriptionLifecycleService(w.DB, productSvc, priceSvc, entitlementSvc, notifSvc, paymentSvc, w.Clock)
+	lifecycle := subscriptions.NewSubscriptionLifecycleService(w.DB, productSvc, priceSvc, entitlementSvc, paymentSvc, w.Clock)
 	lifecycle.SetConfig(w.Config)
 	if w.DeferDelete != nil {
 		lifecycle.SetProviderCancelScheduler(w.DeferDelete)

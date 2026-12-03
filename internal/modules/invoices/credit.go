@@ -2,18 +2,41 @@ package invoices
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/purchasedcredits"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/money/owed"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
+
+// purchasedCreditParams contains the accepted payment's immutable benefit and
+// cash funding. Expiry is frozen by the purchase, never recomputed on replay.
+type purchasedCreditParams struct {
+	CustomerID    billing.CustomerID
+	PaymentID     uuid.UUID
+	ProductID     uuid.UUID
+	InvoiceLineID uuid.UUID
+	Currency      string
+	Amount        int64
+	PaidAmount    int64
+	StartsAt      time.Time
+	ExpiresAt     *time.Time
+	Description   string
+}
 
 // fundCreditLine delivers the invoice's frozen service-credit promise. Money paid
 // is the line's amount, independently of the credit granted. The caller owns
@@ -31,10 +54,144 @@ func fundCreditLine(ctx context.Context, d *db.DB, line gen.BillingInvoiceLine, 
 		return fmt.Errorf("invoice credit amount overflows")
 	}
 	expires := now.AddDate(0, 0, credit.ExpiresAfterDays)
-	_, err = purchasedcredits.New(d, clock).Fund(ctx, purchasedcredits.Params{
+	_, err = fundPurchasedCredit(ctx, d, clock, purchasedCreditParams{
 		CustomerID: billing.CustomerID(line.CustomerID), PaymentID: paymentID, ProductID: models.DerefUUID(line.ProductID), InvoiceLineID: line.ID,
 		Amount: credit.Amount * quantity, PaidAmount: line.Amount, Currency: credit.Currency, StartsAt: now, ExpiresAt: &expires,
 		Description: line.Description,
 	})
 	return err
+}
+
+// fundPurchasedCredit appends one credit lot per successful payment. A DB bound
+// to the payment transaction keeps settlement, grant and funding atomic.
+func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p purchasedCreditParams) (uuid.UUID, error) {
+	if d == nil {
+		return uuid.Nil, fmt.Errorf("money service not initialized")
+	}
+	if p.InvoiceLineID == uuid.Nil || p.PaymentID == uuid.Nil || p.ProductID == uuid.Nil || p.CustomerID.IsZero() || p.Amount <= 0 || p.PaidAmount <= 0 || p.StartsAt.IsZero() {
+		return uuid.Nil, fmt.Errorf("purchased credit requires payment, product, customer, positive amounts and accepted start time")
+	}
+	p.Currency = strings.ToUpper(strings.TrimSpace(p.Currency))
+	if err := moneyutil.ValidateBalanceCurrency(p.Currency); err != nil {
+		return uuid.Nil, err
+	}
+	p.StartsAt = p.StartsAt.UTC().Truncate(time.Microsecond)
+	if p.ExpiresAt != nil {
+		t := p.ExpiresAt.UTC().Truncate(time.Microsecond)
+		p.ExpiresAt = &t
+		if !t.After(p.StartsAt) {
+			return uuid.Nil, fmt.Errorf("credit expiry must follow accepted start")
+		}
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	now := timeutil.FirstClock(clock).Now
+	var result uuid.UUID
+	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		book := balance.New(q, mid.UUID(), now)
+		// A unit's first lot takes the units lock before the customer's.
+		if _, err := book.UnitScale(ctx, p.Currency); err != nil {
+			return err
+		}
+		held, _, err := lockCustomerBalance(ctx, q, mid.UUID(), p.CustomerID.UUID(), p.Currency, now)
+		if err != nil {
+			return err
+		}
+		payment, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: p.PaymentID})
+		if err != nil {
+			return fmt.Errorf("load credit funding payment: %w", err)
+		}
+		// A lot is in its payment's currency, or is a pack of a merchant's
+		// unit that payment bought.
+		inUnit := payment.Currency != p.Currency
+		if payment.CustomerID != p.CustomerID.UUID() || inUnit && !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
+			return fmt.Errorf("credit funding does not match its charge")
+		}
+		line, err := q.GetInvoiceLine(ctx, gen.GetInvoiceLineParams{MerchantID: mid.UUID(), ID: p.InvoiceLineID})
+		if err != nil {
+			return fmt.Errorf("load credit invoice line: %w", err)
+		}
+		if payment.InvoiceID == nil || line.InvoiceID != *payment.InvoiceID || line.ProductID == nil || *line.ProductID != p.ProductID || line.Amount != p.PaidAmount {
+			return fmt.Errorf("credit funding does not match its invoice line")
+		}
+		existing, err := q.GetPurchasedCreditGrant(ctx, gen.GetPurchasedCreditGrantParams{MerchantID: mid.UUID(), PaymentID: p.PaymentID})
+		if err == nil {
+			if existing.CustomerID != p.CustomerID.UUID() || existing.ProductID == nil || *existing.ProductID != p.ProductID || existing.Units != p.Amount || existing.Unit != p.Currency || !existing.StartsAt.Equal(p.StartsAt) || !sameCreditExpiry(existing.ExpiresAt, p.ExpiresAt) || derefInt64(existing.PaidAmount) != p.PaidAmount {
+				return fmt.Errorf("payment credit terms changed: %w", billing.ErrIdempotencyKeyReused)
+			}
+			result = existing.ID
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if held > math.MaxInt64-p.Amount {
+			return fmt.Errorf("credit purchase would overflow balance")
+		}
+		// A recurring price's line delivers its cycle's credit.
+		funding := balance.Purchase
+		if line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil {
+			funding = balance.Recurring
+		}
+		var description *string
+		if p.Description != "" {
+			description = &p.Description
+		}
+		grant, err := book.Issue(ctx, balance.Issue{
+			Customer: p.CustomerID.UUID(), Unit: p.Currency, Units: p.Amount, Funding: funding,
+			PaidAmount: &p.PaidAmount, PaidCurrency: &payment.Currency,
+			Source: "payment", SourceID: p.PaymentID.String(), Invoker: p.CustomerID.String(),
+			Product: &p.ProductID, InvoiceLine: &p.InvoiceLineID, Payment: &p.PaymentID, Description: description,
+			StartsAt: p.StartsAt, ExpiresAt: p.ExpiresAt,
+		})
+		if err != nil {
+			return err
+		}
+		// Only the paid part repays debt; promotional value never does. Nothing
+		// is owed in a merchant's unit.
+		if !inUnit {
+			if _, err := owed.Repay(ctx, d.NewWithPgxTx(tx), mid.UUID(), grant, min(p.Amount, p.PaidAmount), now()); err != nil {
+				return err
+			}
+		}
+		result = grant.ID
+		return nil
+	})
+	return result, err
+}
+
+func derefInt64(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func sameCreditExpiry(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+// lockCustomerBalance takes the customer's spend lock and reads its balance in
+// the currency and what the balance has not taken of it: pending usage and
+// running charges' accrual.
+func lockCustomerBalance(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID, currency string, now func() time.Time) (int64, int64, error) {
+	book := balance.New(q, mid, now)
+	if err := book.LockCustomer(ctx, customer); err != nil {
+		return 0, 0, err
+	}
+	row, found, err := book.Get(ctx, customer, currency)
+	if err != nil || !found {
+		return 0, 0, err
+	}
+	unposted, err := balance.ReadUnposted(ctx, q, mid, customer, currency, now(), nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	return row.Balance, unposted.Pending + unposted.Accrued, nil
 }

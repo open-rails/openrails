@@ -28,8 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/shared/iputil"
-	"github.com/open-rails/openrails/internal/shared/webhookutil"
-	"github.com/open-rails/openrails/internal/webhookauth"
 )
 
 // Per-rail webhook body caps, tighter than DefaultMaxBodyBytes and sized with
@@ -67,7 +65,7 @@ func readLimitedWebhookBody(r *httprequest.Request, maxBytes int64) ([]byte, boo
 }
 
 func Webhook(r *httprequest.Request) {
-	provider := webhookutil.CanonicalRail(r.Param("rail"))
+	provider := canonicalWebhookRail(r.Param("rail"))
 	if r.Param("token") != "" && provider != subscriptions.RailCCBill {
 		r.ErrorCode(billing.CodeRouteNotFound, "")
 		return
@@ -127,7 +125,7 @@ func dispatchStripeWebhook(r *httprequest.Request, signed stripeSigned, accountI
 	} else if hydrated != nil {
 		var err error
 		prepared.Body = hydrated
-		prepared.EventID, prepared.EventType, err = webhookutil.ParseStripeEventMeta(hydrated)
+		prepared.EventID, prepared.EventType, err = parseStripeEventMeta(hydrated)
 		if err != nil {
 			r.ErrorCode(billing.CodeServiceUnavailable, "the provider event could not be read; retry")
 			return
@@ -266,18 +264,18 @@ func processPSPWebhook(r *httprequest.Request, rail, routeAccountID, clientIP st
 }
 
 // ccbillWebhookIPAllowed binds the request to the CCBill source-IP gate,
-// webhookauth.CCBillIPAllowed.
+// CCBillIPAllowed.
 func ccbillWebhookIPAllowed(logger *slog.Logger, r *httprequest.Request, clientIP string) bool {
 	if r == nil || r.State == nil {
 		return iputil.IsValidCCBillIP(logger, clientIP)
 	}
-	return webhookauth.CCBillIPAllowed(r.Request.Context(), logger, r.State.ProviderEndpoints.CCBillWebhookSources, ccbillAccountProbe(r), clientIP)
+	return CCBillIPAllowed(r.Request.Context(), logger, r.State.ProviderEndpoints.CCBillWebhookSources, ccbillAccountProbe(r), clientIP)
 }
 
 // ccbillAccountProbe asks whether the CCBill account the webhook names moves
 // real money; a var so handler tests can stub it. Returning nil (no merchants
 // service) fails the gate closed.
-var ccbillAccountProbe = func(r *httprequest.Request) webhookauth.LiveRailProbe {
+var ccbillAccountProbe = func(r *httprequest.Request) LiveRailProbe {
 	if r.State.Merchants == nil {
 		return nil
 	}
@@ -289,7 +287,7 @@ var ccbillAccountProbe = func(r *httprequest.Request) webhookauth.LiveRailProbe 
 
 // livePSPProbe asks whether the request's merchant has a live card PSP; a var so handler
 // tests can stub it. Returning nil fails every gate on it closed.
-var livePSPProbe = func(r *httprequest.Request) webhookauth.LiveRailProbe {
+var livePSPProbe = func(r *httprequest.Request) LiveRailProbe {
 	if r.State.Merchants == nil {
 		return nil
 	}
@@ -497,7 +495,7 @@ func tokenMatches(presented, want string) bool {
 
 // nmiSigned is an NMI delivery and the key that verified it.
 type nmiSigned struct {
-	prepared webhookutil.Prepared
+	prepared preparedWebhook
 	key      string
 }
 
@@ -514,17 +512,17 @@ func checkNMIWebhook(r *httprequest.Request, body []byte) func(context.Context, 
 			return signedWebhook[nmiSigned]{}, err
 		}
 		key := keys.Current
-		prepared, err := webhookutil.PrepareNMI(rail, body, key, header)
+		prepared, err := prepareNMIWebhook(rail, body, key, header)
 		// The rotated-out secret verifies only inside its bounded overlap.
-		if errors.Is(err, webhookutil.ErrNMIWebhookSignatureInvalid) && strings.TrimSpace(keys.Previous) != "" {
-			if again, againErr := webhookutil.PrepareNMI(rail, body, keys.Previous, header); againErr == nil {
+		if errors.Is(err, errNMIWebhookSignatureInvalid) && strings.TrimSpace(keys.Previous) != "" {
+			if again, againErr := prepareNMIWebhook(rail, body, keys.Previous, header); againErr == nil {
 				prepared, err, key = again, nil, keys.Previous
 			}
 		}
 		return signedWebhook[nmiSigned]{
 			verified: nmiSigned{prepared: prepared, key: key},
 			keyed:    strings.TrimSpace(keys.Current) != "",
-			mismatch: errors.Is(err, webhookutil.ErrNMIWebhookSignatureInvalid),
+			mismatch: errors.Is(err, errNMIWebhookSignatureInvalid),
 			err:      err,
 		}, nil
 	}
@@ -534,16 +532,16 @@ func checkNMIWebhook(r *httprequest.Request, body []byte) func(context.Context, 
 func refuseNMIWebhook(r *httprequest.Request) func(error) bool {
 	return func(err error) bool {
 		switch {
-		case errors.Is(err, webhookutil.ErrNMIWebhookSecretMissing),
-			errors.Is(err, webhookutil.ErrNMIWebhookSignatureMissing):
+		case errors.Is(err, errNMIWebhookSecretMissing),
+			errors.Is(err, errNMIWebhookSignatureMissing):
 			r.ErrorCode(billing.CodeAuthenticationRequired, "Missing webhook signature")
 			return true
-		case errors.Is(err, webhookutil.ErrNMIWebhookSignatureInvalid):
+		case errors.Is(err, errNMIWebhookSignatureInvalid):
 			r.ErrorCode(billing.CodeAuthenticationRequired, "Invalid webhook signature")
 			return true
-		case errors.Is(err, webhookutil.ErrWebhookPayloadInvalid):
+		case errors.Is(err, errWebhookPayloadInvalid):
 			r.ErrorCode(billing.CodeInvalidParam, "Invalid JSON data")
-		case errors.Is(err, webhookutil.ErrWebhookEventIDMissing):
+		case errors.Is(err, errWebhookEventIDMissing):
 			r.ErrorCode(billing.CodeInvalidParam, "Missing event_id in payload")
 		default:
 			r.ErrorCode(billing.CodeInvalidParam, "Invalid webhook payload")
@@ -587,7 +585,7 @@ func dispatchNMIWebhook(r *httprequest.Request, signed nmiSigned, accountID stri
 // stripeSigned is a Stripe delivery and the credentials of the PSP that
 // verified it.
 type stripeSigned struct {
-	prepared webhookutil.Prepared
+	prepared preparedWebhook
 	creds    merchants.StripeCredentials
 }
 
@@ -621,7 +619,7 @@ func checkStripeWebhook(r *httprequest.Request, body []byte) func(context.Contex
 		return signedWebhook[stripeSigned]{
 			verified: stripeSigned{prepared: prepared, creds: creds},
 			keyed:    true,
-			mismatch: errors.Is(err, webhookutil.ErrWebhookSignatureInvalid),
+			mismatch: errors.Is(err, errWebhookSignatureInvalid),
 			err:      err,
 		}, nil
 	}
@@ -633,9 +631,9 @@ func refuseStripeWebhook(r *httprequest.Request) func(error) bool {
 		switch {
 		case errors.Is(err, errStripeWebhookUnkeyed):
 			rejectWebhook(r)
-		case errors.Is(err, webhookutil.ErrWebhookSignatureRequired),
-			errors.Is(err, webhookutil.ErrWebhookSignatureMissing),
-			errors.Is(err, webhookutil.ErrWebhookSignatureInvalid):
+		case errors.Is(err, errWebhookSignatureRequired),
+			errors.Is(err, errWebhookSignatureMissing),
+			errors.Is(err, errWebhookSignatureInvalid):
 			r.ErrorCode(billing.CodeAuthenticationRequired, "Invalid webhook signature")
 			return true
 		default:
@@ -663,34 +661,34 @@ type WebhookQuery struct {
 	EventType string `form:"eventType"`
 }
 
-func prepareCCBillWebhookWithAccountID(r *httprequest.Request, body []byte) (webhookutil.Prepared, string, bool) {
+func prepareCCBillWebhookWithAccountID(r *httprequest.Request, body []byte) (preparedWebhook, string, bool) {
 	var query WebhookQuery
 	if !r.BindQuery(&query) {
-		return webhookutil.Prepared{}, "", false
+		return preparedWebhook{}, "", false
 	}
-	prepared, err := webhookutil.PrepareCCBill(body, query.EventType)
+	prepared, err := prepareCCBillWebhook(body, query.EventType)
 	if err != nil {
 		switch {
-		case errors.Is(err, webhookutil.ErrWebhookPayloadInvalid):
+		case errors.Is(err, errWebhookPayloadInvalid):
 			r.ErrorCode(billing.CodeInvalidParam, "Invalid webhook payload")
-		case errors.Is(err, webhookutil.ErrWebhookEventTypeMissing):
+		case errors.Is(err, errWebhookEventTypeMissing):
 			r.ErrorCode(billing.CodeInvalidParam, "Missing eventType parameter")
-		case errors.Is(err, webhookutil.ErrWebhookEventTypeMismatch):
+		case errors.Is(err, errWebhookEventTypeMismatch):
 			r.ErrorCode(billing.CodeInvalidParam, "Webhook event type mismatch")
 		default:
 			r.ErrorCode(billing.CodeInvalidParam, "Invalid webhook payload")
 		}
-		return webhookutil.Prepared{}, "", false
+		return preparedWebhook{}, "", false
 	}
 	accountID := ccbillWebhookAccountID(prepared.Body)
 	if accountID == "" {
 		r.ErrorCode(billing.CodeInvalidParam, "CCBill webhook payload is missing client account identity")
-		return webhookutil.Prepared{}, "", false
+		return preparedWebhook{}, "", false
 	}
 	return prepared, accountID, true
 }
 
-func processMerchantCCBillWebhookPrepared(r *httprequest.Request, clientIP string, prepared webhookutil.Prepared, accountID string) bool {
+func processMerchantCCBillWebhookPrepared(r *httprequest.Request, clientIP string, prepared preparedWebhook, accountID string) bool {
 	// CCBill has no HMAC: IP-allowlisted, token-checked and well-formed IS its
 	// verified-accepted.
 	r.State.WebhookHealth.Accepted(r.Request.Context())
@@ -720,7 +718,7 @@ func processMerchantCCBillWebhookPrepared(r *httprequest.Request, clientIP strin
 // ccbillWebhookMessage builds the dispatch message for a CCBill event. CCBill
 // has no signature (the source-IP allowlist and URL token authenticate it), so
 // SignatureValid stays nil: never claimed.
-func ccbillWebhookMessage(clientIP string, prepared webhookutil.Prepared, accountID string) *webhooks.WebhookMessage {
+func ccbillWebhookMessage(clientIP string, prepared preparedWebhook, accountID string) *webhooks.WebhookMessage {
 	msg := &webhooks.WebhookMessage{
 		Rail:       subscriptions.RailCCBill,
 		EventID:    prepared.EventID,
@@ -741,22 +739,22 @@ func ccbillWebhookMessage(clientIP string, prepared webhookutil.Prepared, accoun
 // Destinations sign the same payload with their own secret, so a single endpoint
 // must try both. Non-signature errors (missing header, invalid payload)
 // short-circuit since they are not secret-specific.
-func prepareStripeMultiSecret(body []byte, secrets []string, header string, tolerance time.Duration) (webhookutil.Prepared, error) {
+func prepareStripeMultiSecret(body []byte, secrets []string, header string, tolerance time.Duration) (preparedWebhook, error) {
 	if len(secrets) == 0 {
-		return webhookutil.PrepareStripe(body, "", header, tolerance)
+		return prepareStripeWebhook(body, "", header, tolerance)
 	}
 	var lastErr error
 	for _, secret := range secrets {
-		prepared, err := webhookutil.PrepareStripe(body, secret, header, tolerance)
+		prepared, err := prepareStripeWebhook(body, secret, header, tolerance)
 		if err == nil {
 			return prepared, nil
 		}
 		lastErr = err
-		if !errors.Is(err, webhookutil.ErrWebhookSignatureInvalid) {
-			return webhookutil.Prepared{}, err
+		if !errors.Is(err, errWebhookSignatureInvalid) {
+			return preparedWebhook{}, err
 		}
 	}
-	return webhookutil.Prepared{}, lastErr
+	return preparedWebhook{}, lastErr
 }
 
 func nmiWebhookAccountID(body []byte) string {

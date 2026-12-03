@@ -15,12 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/balancedeadline"
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -248,7 +248,7 @@ func (s *MoneyService) ApplyBalanceAction(ctx context.Context, q *gen.Queries, c
 	if next == nil {
 		return nil
 	}
-	args := balancedeadline.Args{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency, At: next.UTC()}
+	args := jobargs.BalanceDeadlineArgs{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency, At: next.UTC()}
 	_, err = db.InsertRiverJobWith(ctx, q, args, nil)
 	if errors.Is(err, db.ErrNoRiverProducer) {
 		return nil

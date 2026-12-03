@@ -1,7 +1,4 @@
-// Package opsmetric emits operational measurements as structured log lines
-// carrying a stable `metric` name for log-based alerting. The names are a
-// contract with alert rules, so they live here, not at call sites.
-package opsmetric
+package logx
 
 import (
 	"context"
@@ -26,9 +23,10 @@ const (
 	MetricAttributionDropped = "checkout.attribution_dropped"
 )
 
-// Emit writes one metric line. Info level: these are measurements, not
-// incidents — the tripped/capped cases keep their own Error/Warn lines.
-func Emit(ctx context.Context, logger *slog.Logger, name string, fields []any) {
+// EmitMetric writes one operational measurement as a structured log line
+// carrying a stable `metric` name for log-based alerting. Info level: these are
+// measurements, not incidents.
+func EmitMetric(ctx context.Context, logger *slog.Logger, name string, fields []any) {
 	entry := logger
 	if len(fields) > 0 {
 		entry = entry.With(fields...)

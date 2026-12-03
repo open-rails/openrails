@@ -3,12 +3,12 @@ package models
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/open-rails/openrails/billing"
-	sharedformat "github.com/open-rails/openrails/internal/shared/format"
 
 	"github.com/google/uuid"
 )
@@ -147,11 +147,33 @@ func cardExpiry(v string) (month, year int) {
 	if len(v) == 4 && !strings.ContainsAny(v, "/-") {
 		v = v[:2] + "/" + v[2:]
 	}
-	m, y, err := sharedformat.ParseExpiry(v)
-	if err != nil {
+	sep := "/"
+	if strings.Contains(v, "-") {
+		sep = "-"
+	}
+	m, y, ok := strings.Cut(v, sep)
+	m, y = strings.TrimSpace(m), strings.TrimSpace(y)
+	if !ok || len(m) < 1 || len(m) > 2 || (len(y) != 2 && len(y) != 4) || !allDigits(m) || !allDigits(y) {
 		return 0, 0
 	}
-	return m, y
+	month, _ = strconv.Atoi(m)
+	year, _ = strconv.Atoi(y)
+	if len(y) == 2 {
+		year += 2000
+	}
+	if month < 1 || month > 12 || year < 2001 || year > 2099 {
+		return 0, 0
+	}
+	return month, year
+}
+
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // CardFromDetails reads a card's wire shape, keeping only well-formed facts.

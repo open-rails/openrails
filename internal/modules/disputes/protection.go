@@ -14,8 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -42,7 +42,7 @@ type gates struct {
 // ApplyProtection applies chargeback protection or the fraud-warning policy
 // to the case. A held step raises the merchant's waiting finding and ends the
 // job.
-func (s *Service) ApplyProtection(ctx context.Context, args disputejob.ResponseArgs) error {
+func (s *Service) ApplyProtection(ctx context.Context, args jobargs.DisputeResponseArgs) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err

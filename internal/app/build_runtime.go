@@ -1,59 +1,44 @@
 package app
 
 import (
-	"io/fs"
-	"log/slog"
-	"net/http"
-
-	"github.com/google/uuid"
-	"github.com/open-rails/helpers/message"
-
-	"github.com/open-rails/openrails/internal/disputerules"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
-	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/disputes"
-	"github.com/open-rails/openrails/internal/notificationinbox"
-
-	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
-	vaultapi "github.com/hashicorp/vault/api"
-
-	"github.com/open-rails/authkit/userinfo"
-
-	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/identity"
-	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/migrate"
-
 	"context"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"reflect"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver "pgx"
-
 	redis "github.com/redis/go-redis/v9"
-
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/identity"
+	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/pyth"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
+	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -70,6 +55,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhookhealth"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/railresolve"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
@@ -90,25 +76,6 @@ const (
 	// Deps.Postgres's configuration: count it in max_connections.
 	leaseConns = 4
 )
-
-type runtimeOverrides struct {
-	Logger          *slog.Logger
-	StripeTransport http.RoundTripper
-	// BasisTheoryTransport substitutes the Basis Theory wire; test custody only.
-	BasisTheoryTransport http.RoundTripper
-	NMITransport         http.RoundTripper
-	FXTransport          http.RoundTripper
-	ProviderEndpoints    config.ProviderEndpoints
-	DB                   *db.DB
-	Redis                redis.UniversalClient
-	Clock                clockwork.Clock
-	Email                message.Sender
-	UserInfo             userinfo.Lookup
-	Notifications        config.NotificationChannels
-	Migrations           fs.FS
-	Vault                *vaultapi.Client
-	ClickHouse           driver.Conn
-}
 
 // devnetParityPriceProvider wraps the Pyth client for a merchant whose
 // Solana PSP is on devnet. Devnet money is fake and a sandbox PSP must never
@@ -161,22 +128,21 @@ func createPythPriceProvider(logger *slog.Logger, network func(context.Context) 
 	return devnetParityPriceProvider{inner: client, network: network, Log: logger}, nil
 }
 
-func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrides *runtimeOverrides) (_ *Runtime, buildErr error) {
+func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opts *BootstrapOptions) (_ *Runtime, buildErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if overrides == nil {
-		overrides = &runtimeOverrides{}
+	if opts == nil {
+		opts = &BootstrapOptions{}
 	}
-	logger := overrides.Logger
+	logger := opts.Logger
 	// Create clock early so it can be passed to services.
-	clock := runtimeClock(overrides)
+	clock := timeutil.FirstClock(opts.Clock)
 
 	var (
 		redisClient redis.UniversalClient
 		err         error
 	)
-	database, chain := overrides.DB, overrides.Migrations
 	if database == nil {
 		return nil, fmt.Errorf("the database is required")
 	}
@@ -185,72 +151,62 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// OpenRails' and River's tables, before anything else touches the database.
 	migrationPool, releaseMigrationPool, err := database.MigrationPool(ctx)
 	if err == nil {
-		err = migrate.Apply(ctx, migrationPool, migrate.Options{Schema: config.SchemaName(cfg), RiverSchema: config.RiverSchemaName(cfg), Chain: chain, Logger: logger})
+		err = migrate.Apply(ctx, migrationPool, migrate.Options{Schema: config.SchemaName(cfg), RiverSchema: config.RiverSchemaName(cfg), Chain: opts.Migrations, Logger: logger})
 		releaseMigrationPool()
 	}
 	if err != nil {
 		return nil, err
 	}
 	var events *eventstore.Store
-	if overrides != nil && overrides.ClickHouse != nil {
-		if events, err = attachEventStore(ctx, cfg, database, overrides.ClickHouse, logger); err != nil {
+	if opts.ClickHouse != nil {
+		if events, err = attachEventStore(ctx, cfg, database, opts.ClickHouse, logger); err != nil {
 			return nil, err
 		}
 		database.SetEventStore(events)
 	}
-	var hostNotices config.NotificationChannels
-	if overrides != nil {
-		hostNotices = overrides.Notifications
-	}
-	noticeChannels := notificationinbox.NewChannels(hostNotices, database.MerchantConfig)
+	noticeChannels := notificationinbox.NewChannels(opts.Notifications, database.MerchantConfig)
 	database.SetNoticeChannels(noticeChannels)
 
-	if overrides != nil && !nilRedis(overrides.Redis) {
-		redisClient = overrides.Redis
+	if !nilRedis(opts.Redis) {
+		redisClient = opts.Redis
 	}
 
 	// ONE rail resolution seam for the whole runtime. The
 	// merchants service is wired after the services it arms, so every
 	// resolver closes over the runtime pointer assigned below.
-	var runtimeRef *Runtime
+	runtime := &Runtime{}
 	merchantsFn := func() *merchants.Service {
-		if runtimeRef == nil {
-			return nil
-		}
-		return runtimeRef.Merchants
+		return runtime.Merchants
 	}
 	railConfigs := railresolve.NewMerchantsSource(cfg, merchantsFn)
-	var endpoints config.ProviderEndpoints
-	if overrides != nil {
-		endpoints = overrides.ProviderEndpoints
-	}
+	endpoints := opts.ProviderEndpoints
 	var stripeTransport http.RoundTripper
 	if api := endpoints.StripeAPIURL; api != "" {
 		stripeTransport = stripeapi.HostRewriteTransport(api)
 	}
-	if overrides != nil && overrides.StripeTransport != nil {
-		stripeTransport = overrides.StripeTransport
+	if opts.StripeTransport != nil {
+		stripeTransport = opts.StripeTransport
 	}
 	// Every provider write waits on its merchant's write posture.
 	postures := controls.View{DB: database}
 	stripeClients := stripeapi.NewFactory(stripeTransport, postures)
 	// The ONE PSP-scoped NMI client factory every consumer shares.
-	nmiClients := &railresolve.NMIFactory{Gateway: endpoints.NMIGatewayURL, Postures: postures, Log: logger}
-	if overrides != nil {
-		nmiClients.Transport = overrides.NMITransport
+	nmiClients := &railresolve.NMIFactory{
+		Gateway:   endpoints.NMIGatewayURL,
+		Postures:  postures,
+		Transport: opts.NMITransport,
+		Log:       logger,
 	}
 	// The ONE store-armed per-merchant credential builder
 	// (invoice collection adapters, manual-rebill + cancel NMI clients).
 	collectionResolver := &money.MerchantCollectionAdapterBuilder{
-		StripeClients: stripeClients,
-		Config:        cfg,
-		DB:            database,
-		MerchantsFn:   merchantsFn,
-		NMIClients:    nmiClients,
-		Log:           logger,
-	}
-	if overrides != nil {
-		collectionResolver.BasisTheoryTransport = overrides.BasisTheoryTransport
+		StripeClients:        stripeClients,
+		Config:               cfg,
+		DB:                   database,
+		MerchantsFn:          merchantsFn,
+		NMIClients:           nmiClients,
+		BasisTheoryTransport: opts.BasisTheoryTransport,
+		Log:                  logger,
 	}
 	// Per-merchant Solana RPC (poller, crank, intent verify legs,
 	// request-plane transaction builds).
@@ -269,8 +225,8 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// behind it for the customers it does not name; else the kept copy alone.
 	kept := identity.Kept{DB: database}
 	var directory identity.Directory = kept
-	if overrides != nil && overrides.UserInfo != nil {
-		directory = identity.Layered{Live: identity.Live{Lookup: overrides.UserInfo, DB: database}, Kept: kept}
+	if opts.UserInfo != nil {
+		directory = identity.Layered{Live: identity.Live{Lookup: opts.UserInfo, DB: database}, Kept: kept}
 	}
 	customers := &identity.Customers{Directory: directory}
 	// Claims renew on their own connections (idempotency and webhook
@@ -284,29 +240,10 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 			_ = leaseDB.Close()
 		}
 	}()
-	var fxTransport http.RoundTripper
-	if overrides != nil {
-		fxTransport = overrides.FXTransport
-	}
-	fxRates := fx.NewRates(logger, fx.NewSource(fxTransport), clock.Now)
-	serviceInstances, err := createServices(database, leaseDB, cfg, railConfigs, collectionResolver, solanaRPCResolver, fxRates, clock, solanaPriceProvider, customers, stripeClients)
-	if err != nil {
-		return nil, err
-	}
-	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
-	// minutes), in Redis when configured.
-	if nilRedis(redisClient) {
-		serviceInstances.MetricsService.Cache(nil, clock.Now)
-	} else {
-		serviceInstances.MetricsService.Cache(redisClient, clock.Now)
-	}
-	database.SetUsageLedger(serviceInstances.MoneyService)
+	fxRates := fx.NewRates(logger, fx.NewSource(opts.FXTransport), clock.Now)
 
 	// One sender for all of OpenRails' messages: the host's.
-	var sender message.Sender
-	if overrides != nil {
-		sender = overrides.Email
-	}
+	sender := opts.Email
 	alertEmailSender := alerting.NewMailSender(sender, merchantconfig.NewStore(database))
 	alertService := alerting.NewService(alerting.Deps{
 		DB:    database,
@@ -326,13 +263,12 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 
 	// SEC-30: the card-testing ledger, in the abuse state.
 	cardFailureLedger := abuse.NewFailureLedger(abuseState, clock, abuse.DefaultCardAbuseConfig())
-	serviceInstances.CollectionService.SetCardFailureLedger(cardFailureLedger)
 
 	// Collection adapters arm PER MERCHANT from the armed rail
 	// state at charge time — no boot adapter map exists anymore.
 	moneyCharger := money.NewScopedCharger(database, nil)
 
-	runtime := &Runtime{
+	*runtime = Runtime{
 		NoticeChannels: noticeChannels,
 		Log:            logger,
 		EventStore:     events,
@@ -342,124 +278,96 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		RedisClient:    redisClient,
 		Config:         cfg,
 		Clock:          clock,
-		riverTime:      riverTime(overrides.Clock),
+		riverTime:      riverTime(opts.Clock),
 
 		ProviderEndpoints: endpoints,
 		// One proxy-aware client-IP resolver, built once from config
 		// and Cloudflare's ranges.
-		TrustedProxies: iputil.ParseTrustedProxies(cfg.TrustedProxies),
-		RailConfigs:    railConfigs,
+		TrustedProxies:      iputil.ParseTrustedProxies(cfg.TrustedProxies),
+		RailConfigs:         railConfigs,
+		SolanaPriceProvider: solanaPriceProvider,
+		FXProvider:          fxRates,
+		FXRates:             fxRates,
 
-		SubscriptionRepo:         serviceInstances.SubscriptionRepo,
-		ProductService:           serviceInstances.ProductService,
-		PriceService:             serviceInstances.PriceService,
-		NotificationService:      serviceInstances.NotificationService,
-		PaymentService:           serviceInstances.PaymentService,
-		EntitlementService:       serviceInstances.EntitlementService,
-		ProductAccessService:     serviceInstances.ProductAccessService,
-		RailPaymentMethodService: serviceInstances.RailPaymentMethodService,
-		SolanaPayService:         serviceInstances.SolanaPayService,
-		SolanaPayPoller:          serviceInstances.SolanaPayPoller,
-		SolanaTransactionService: serviceInstances.SolanaTransactionService,
-		SolanaPriceProvider:      solanaPriceProvider,
-		FXProvider:               serviceInstances.FXProvider,
-		FXRates:                  serviceInstances.FXRates,
-
-		CustomerSubscriptionService:  serviceInstances.CustomerSubscriptionService,
-		AdminSubscriptionService:     serviceInstances.AdminSubscriptionService,
-		PriceMigrationService:        serviceInstances.PriceMigrationService,
-		SubscriptionLifecycleService: serviceInstances.SubscriptionLifecycleService,
-		WebhookDispatcher:            serviceInstances.WebhookDispatcher,
-		DeduplicationService:         serviceInstances.DeduplicationService,
-
-		PurchaseService:     serviceInstances.PurchaseService,
-		CollectionService:   serviceInstances.CollectionService,
-		Invoices:            invoices.New(database, serviceInstances.SubscriptionLifecycleService, clock),
-		Idempotency:         serviceInstances.Idempotency,
-		CardAbuseGuard:      cardAbuseGuard,
-		AbuseState:          abuseState,
-		CaptchaStore:        captchaStore,
-		CardFailureLedger:   cardFailureLedger,
-		MoneyService:        serviceInstances.MoneyService,
-		MetricsService:      serviceInstances.MetricsService,
-		DashboardService:    serviceInstances.DashboardService,
-		AlertService:        alertService,
-		WebhookHealth:       &webhookhealth.Recorder{DB: database, Clock: clock, Log: logger},
-		MoneyCharger:        moneyCharger,
-		RailCustomerService: serviceInstances.RailCustomerService,
+		CardAbuseGuard:    cardAbuseGuard,
+		AbuseState:        abuseState,
+		CaptchaStore:      captchaStore,
+		CardFailureLedger: cardFailureLedger,
+		AlertService:      alertService,
+		WebhookHealth:     &webhookhealth.Recorder{DB: database, Clock: clock, Log: logger},
+		MoneyCharger:      moneyCharger,
 	}
 
-	runtime.Checkouts = checkout.New(database, runtime.Invoices, clock, serviceInstances.CollectionService.AbandonCollection)
-	serviceInstances.CollectionService.SetCheckouts(runtime.Checkouts)
+	if err := initServices(runtime, collectionResolver, solanaRPCResolver, customers); err != nil {
+		return nil, err
+	}
+
+	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
+	// minutes), in Redis when configured.
+	if nilRedis(redisClient) {
+		runtime.MetricsService.Cache(nil, clock.Now)
+	} else {
+		runtime.MetricsService.Cache(redisClient, clock.Now)
+	}
+	database.SetUsageLedger(runtime.MoneyService)
+	runtime.CollectionService.SetCardFailureLedger(cardFailureLedger)
+
+	runtime.Invoices = invoices.New(database, runtime.SubscriptionLifecycleService, clock)
+	runtime.Checkouts = checkout.New(database, runtime.Invoices, clock, runtime.CollectionService.AbandonCollection)
+	runtime.CollectionService.SetCheckouts(runtime.Checkouts)
 
 	runtime.Disputes = disputes.New(database, clock)
 	runtime.Disputes.Log = logger
 	runtime.Disputes.Limits = runtime.disputeRatioLimit
-	if serviceInstances.WebhookDispatcher != nil {
-		serviceInstances.WebhookDispatcher.Disputes = runtime.Disputes
+	if runtime.WebhookDispatcher != nil {
+		runtime.WebhookDispatcher.Disputes = runtime.Disputes
 	}
 
 	// Arm the late-bound resolvers built above: they close over
-	// runtimeRef, so every post-boot Merchants bind is visible immediately.
+	// runtime, so every post-boot Merchants bind is visible immediately.
 	runtime.DestructiveAdmissions = runtime.NewDestructiveAdmissions(clock)
 	runtime.Disputes.Admissions, runtime.Disputes.Postures = runtime.DestructiveAdmissions, runtime.Posture()
 	runtime.Disputes.Lifecycle = runtime.SubscriptionLifecycleService
 	// Redirect PSPs and bank challenges come back to the payment page itself.
-	serviceInstances.CollectionService.SetCheckoutOrigin(runtime.CheckoutOrigin)
-	serviceInstances.CollectionService.SetReturnOrigins(runtime.ReturnOrigins)
+	runtime.CollectionService.SetCheckoutOrigin(runtime.CheckoutOrigin)
+	runtime.CollectionService.SetReturnOrigins(runtime.ReturnOrigins)
 	runtime.AdminSubscriptionService.SetDestructiveAdmissions(runtime.DestructiveAdmissions)
 	runtime.PriceMigrationService.WithPushes(intents.PriceMigrationPushes{})
 	runtime.MoneyService.SetDestructiveAdmissions(runtime.DestructiveAdmissions)
 	runtime.ProductAccessService.SetDestructiveAdmissions(runtime.DestructiveAdmissions)
-	runtimeRef = runtime
-	if serviceInstances.HyperSwitchErr != nil {
-		runtime.Refuse("hyperswitch", serviceInstances.HyperSwitchErr)
-	}
 	runtime.CollectionResolver = collectionResolver
 	runtime.MoneyService.SetUsageRecoveryResolver(collectionResolver)
 	moneyCharger.SetAdapterResolver(collectionResolver)
 	// A loopback NMI gateway (Deps.ProviderEndpoints) reaches every NMI
 	// client through the shared factory.
 	runtime.NMIClients = nmiClients
-	if serviceInstances.PurchaseService != nil {
-		serviceInstances.PurchaseService.NMIClients = nmiClients
-		if held := serviceInstances.PurchaseService.CustodianSaleService; held != nil {
+	if runtime.PurchaseService != nil {
+		runtime.PurchaseService.NMIClients = nmiClients
+		if held := runtime.PurchaseService.CustodianSaleService; held != nil {
 			held.NMIClients = nmiClients
-			if overrides != nil {
-				held.BasisTheoryTransport = overrides.BasisTheoryTransport
-			}
+			held.BasisTheoryTransport = opts.BasisTheoryTransport
 		}
 	}
-	if serviceInstances.CollectionService != nil {
-		serviceInstances.CollectionService.SetPSPPosture(runtime.PSPPostureDisarmed)
+	if runtime.CollectionService != nil {
+		runtime.CollectionService.SetPSPPosture(runtime.PSPPostureDisarmed)
 	}
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.NMIClients = nmiClients
-		if overrides != nil {
-			runtime.RailPaymentMethodService.BasisTheoryTransport = overrides.BasisTheoryTransport
-		}
+		runtime.RailPaymentMethodService.BasisTheoryTransport = opts.BasisTheoryTransport
 	}
 	runtime.SolanaRPCResolver = solanaRPCResolver
 	// Decimals come from the SPL mint on-chain, read through the same
 	// per-merchant chain reader and cached (mint decimals are immutable).
 	runtime.SolanaMintDecimals = solanamodule.NewMintDecimals(solanaRPCResolver.ChainReader())
-	if serviceInstances.CollectionService != nil {
-		serviceInstances.CollectionService.SetSolanaMintDecimals(runtime.SolanaMintDecimals)
-		serviceInstances.CollectionService.SetSolanaMintInfo(solanaRPCResolver.ChainReader())
+	if runtime.CollectionService != nil {
+		runtime.CollectionService.SetSolanaMintDecimals(runtime.SolanaMintDecimals)
+		runtime.CollectionService.SetSolanaMintInfo(solanaRPCResolver.ChainReader())
 	}
-	if serviceInstances.SolanaPayPoller != nil {
-		serviceInstances.SolanaPayPoller.SetMerchantRPC(solanaRPCResolver)
+	if runtime.SolanaPayPoller != nil {
+		runtime.SolanaPayPoller.SetMerchantRPC(solanaRPCResolver)
 	}
-	var borrowedVault *vaultapi.Client
-	if overrides != nil {
-		borrowedVault = overrides.Vault
-	}
-	var custodianTransport http.RoundTripper
-	if overrides != nil {
-		custodianTransport = overrides.BasisTheoryTransport
-	}
-	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: custodianTransport}
-	if err := runtime.wireMerchantConfig(ctx, borrowedVault, custodianTransport); err != nil {
+	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: opts.BasisTheoryTransport}
+	if err := runtime.wireMerchantConfig(ctx, opts.Vault, opts.BasisTheoryTransport); err != nil {
 		return nil, fmt.Errorf("initialize merchant configuration: %w", err)
 	}
 
@@ -549,12 +457,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	return runtime, nil
 }
 
-// runtimeClock is the business clock every service reads: the host's test
-// clock when it passed one, else the real clock.
-func runtimeClock(overrides *runtimeOverrides) clockwork.Clock {
-	return timeutil.FirstClock(overrides.Clock)
-}
-
 // nilRedis reports a missing client, including a nil pointer a host passed
 // as Deps.Redis.
 func nilRedis(c redis.UniversalClient) bool {
@@ -565,218 +467,136 @@ func nilRedis(c redis.UniversalClient) bool {
 	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
-type servicesInstances struct {
-	// HyperSwitchErr is why the HyperSwitch deployment is not served.
-	HyperSwitchErr   error
-	SubscriptionRepo *subscriptions.SubscriptionRepo
-	// Idempotency claims request keys.
-	Idempotency *idempotency.Store
+func initServices(rt *Runtime, collectionResolver *money.MerchantCollectionAdapterBuilder, solanaRPCResolver *solanamodule.MerchantRPCBuilder, usernameResolver *identity.Customers) error {
+	database, leaseDB, cfg, clock := rt.DB, rt.leaseDB, rt.Config, rt.Clock
+	railConfigs, stripeClients := rt.RailConfigs, rt.StripeClients
 
-	ProductService           *catalog.ProductService
-	PriceService             *catalog.PriceService
-	NotificationService      *subscriptions.NotificationService
-	PaymentService           *payments.PaymentService
-	EntitlementService       *entitlements.EntitlementService
-	ProductAccessService     *productaccess.Service
-	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
-	SolanaPayService         *solanamodule.SolanaPayService
-	SolanaPayPoller          *solanamodule.SolanaPayPoller
-	SolanaTransactionService *solanamodule.SolanaTransactionService
-	SolanaPriceProvider      solanamodule.TokenPriceProvider
-	FXProvider               *fx.Rates
-	FXRates                  *fx.Rates
-
-	CustomerSubscriptionService *subscriptions.CustomerSubscriptionService
-	AdminSubscriptionService    *subscriptions.AdminSubscriptionService
-	// PriceMigrationService moves subscribers to another price at their
-	// renewal.
-	PriceMigrationService *subscriptions.PriceMigrationService
-
-	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
-	DeduplicationService         *webhooks.DeduplicationService
-
-	WebhookDispatcher *webhooks.WebhookDispatcher
-
-	PurchaseService     *payment.PurchaseService
-	CollectionService   *payment.CollectionService
-	MoneyService        *money.MoneyService
-	MetricsService      *metrics.Service
-	DashboardService    *dashboard.Service
-	RailCustomerService *payments.RailCustomerService
-}
-
-func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs railresolve.Source, collectionResolver *money.MerchantCollectionAdapterBuilder, solanaRPCResolver *solanamodule.MerchantRPCBuilder, fxRates *fx.Rates, clock clockwork.Clock, solanaPriceProvider solanamodule.TokenPriceProvider, usernameResolver *identity.Customers, stripeClients *stripeapi.Factory) (*servicesInstances, error) {
-	productService := catalog.NewProductService(database)
-	priceService := catalog.NewPriceService(database)
-	// Domain services record immutable notification facts; customer messages and applications read them.
-	notificationService := subscriptions.NewNotificationService(database)
-	paymentService := payments.NewPaymentService(database, clock)
-	entitlementService := entitlements.NewEntitlementService(database, clock)
-	productAccessService := productaccess.NewService(database, clock)
-	moneyService := money.NewMoneyService(database, clock)
-	var hyperSwitchErr error
+	rt.ProductService = catalog.NewProductService(database)
+	rt.PriceService = catalog.NewPriceService(database)
+	rt.PaymentService = payments.NewPaymentService(database, clock)
+	rt.EntitlementService = entitlements.NewEntitlementService(database, clock)
+	rt.ProductAccessService = productaccess.NewService(database, clock)
+	rt.MoneyService = money.NewMoneyService(database, clock)
 	if cfg.HyperSwitch != (billing.HyperSwitchConfig{}) {
-		if err := moneyService.SetHyperSwitchDeployment(cfg.HyperSwitch.APIBaseURL); err != nil {
-			hyperSwitchErr = fmt.Errorf("%w; HyperSwitch collection is off", err)
+		if err := rt.MoneyService.SetHyperSwitchDeployment(cfg.HyperSwitch.APIBaseURL); err != nil {
+			rt.Refuse("hyperswitch", fmt.Errorf("%w; HyperSwitch collection is off", err))
 		}
 	}
-	metricsService := metrics.NewService(database)
-	dashboardService := dashboard.NewService(database)
-	railCustomerService := payments.NewRailCustomerService(database)
-	// FX for Solana token quotes and policy-currency admission: live rates
-	// held in process memory. Never a flat 1.0 rate.
-	fxProvider := fxRates
+	rt.MetricsService = metrics.NewService(database)
+	rt.DashboardService = dashboard.NewService(database)
 
-	// Note: solanaPayService and SolanaPayPoller need purchaseService, which is created later
-	// We'll create solanaPayService with nil purchaseService and set it after purchaseService is created
-	solanaPayService := solanamodule.NewSolanaPayService(database, clock)
-	solanaTransactionService := solanamodule.NewSolanaTransactionService(database, nil, cfg, priceService, fxProvider, clock)
-	solanaTransactionService.SetMerchantRPC(solanaRPCResolver)
+	rt.SolanaTransactionService = solanamodule.NewSolanaTransactionService(database, nil, cfg, rt.PriceService, rt.FXRates, clock)
+	rt.SolanaTransactionService.SetMerchantRPC(solanaRPCResolver)
 
-	subscriptionLifecycleService := subscriptions.NewSubscriptionLifecycleService(
+	rt.SubscriptionLifecycleService = subscriptions.NewSubscriptionLifecycleService(
 		database,
-		productService,
-		priceService,
-		entitlementService,
-		notificationService,
-		paymentService, // For creating Payment records on renewal
+		rt.ProductService,
+		rt.PriceService,
+		rt.EntitlementService,
+		rt.PaymentService, // For creating Payment records on renewal
 		clock,
 	)
-	subscriptionLifecycleService.SetConfig(cfg)
+	rt.SubscriptionLifecycleService.SetConfig(cfg)
 
-	subscriptionRepo := subscriptions.NewSubscriptionRepo(database, clock)
+	rt.SubscriptionRepo = subscriptions.NewSubscriptionRepo(database, clock)
 
 	// Price migrations push to Stripe and to NMI gateway schedules through
 	// the per-merchant client resolver.
-	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionRepo, merchantconfig.NewStore(database),
+	rt.PriceMigrationService = subscriptions.NewPriceMigrationService(database, rt.PriceService, rt.SubscriptionRepo, merchantconfig.NewStore(database),
 		&subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
 
-	railPMService := paymentmethods.NewRailPaymentMethodService(subscriptionRepo, database, cfg, clock)
+	rt.RailPaymentMethodService = paymentmethods.NewRailPaymentMethodService(rt.SubscriptionRepo, database, cfg, clock)
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, payment.IdempotencyTTL, payment.IdempotencyLease)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	rt.Idempotency = idempotencyService
 	webhookClaims, err := idempotency.NewStore(database.Log, database, leaseDB, webhooks.WebhookClaimTTL, webhooks.WebhookClaimLease)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	postures := controls.View{DB: database}
-	userSubscriptionService := subscriptions.NewCustomerSubscriptionService(database.Log,
-		subscriptionRepo,
-		productService,
-		priceService,
-		paymentService,
-		notificationService,
-		entitlementService,
+	rt.CustomerSubscriptionService = subscriptions.NewCustomerSubscriptionService(database.Log,
+		rt.SubscriptionRepo,
+		rt.ProductService,
+		rt.PriceService,
+		rt.PaymentService,
+		rt.EntitlementService,
 		collectionResolver,
 		postures,
 		clock,
 	)
 
-	adminSubscriptionService := subscriptions.NewAdminSubscriptionService(
-		subscriptionRepo,
-		productService,
-		priceService,
-		entitlementService,
-		notificationService,
-		paymentService,
+	rt.AdminSubscriptionService = subscriptions.NewAdminSubscriptionService(
+		rt.SubscriptionRepo,
+		rt.ProductService,
+		rt.PriceService,
+		rt.EntitlementService,
+		rt.PaymentService,
 		postures,
 		clock,
 	)
-	adminSubscriptionService.StripeService = &subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}
+	rt.AdminSubscriptionService.StripeService = &subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}
 
 	// Deliveries are claimed in Postgres; webhook_events is the applied fact.
 	deduplicationService, err := webhooks.NewDeduplicationService(database.Log, webhookClaims, database)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	webhookDispatcher := &webhooks.WebhookDispatcher{
+	rt.DeduplicationService = deduplicationService
+	rt.WebhookDispatcher = &webhooks.WebhookDispatcher{
 		StripeClients:                stripeClients,
 		Config:                       cfg,
 		DB:                           database,
 		Clock:                        clock,
-		PriceService:                 priceService,
-		ProductService:               productService,
-		NotificationService:          notificationService,
-		SubscriptionRepo:             subscriptionRepo,
-		PaymentService:               paymentService,
-		SubscriptionLifecycleService: subscriptionLifecycleService,
+		PriceService:                 rt.PriceService,
+		ProductService:               rt.ProductService,
+		SubscriptionRepo:             rt.SubscriptionRepo,
+		PaymentService:               rt.PaymentService,
+		SubscriptionLifecycleService: rt.SubscriptionLifecycleService,
 		ProfileRepo:                  usernameResolver,
 		DeduplicationService:         deduplicationService,
-		RailCustomerService:          railCustomerService,
 		RailConfigs:                  railConfigs,
 		NMIResolver:                  collectionResolver,
-		MoneyService:                 moneyService,
+		MoneyService:                 rt.MoneyService,
 		Log:                          database.Log,
 	}
 
 	// Create purchase service for unified purchase endpoint
-	purchaseService := payment.NewPurchaseService(database.Log,
-		subscriptionRepo,
-		productService,
-		priceService,
-		paymentService,
-		entitlementService,
-		railPMService,
-		railCustomerService,
+	rt.PurchaseService = payment.NewPurchaseService(database.Log,
+		rt.SubscriptionRepo,
+		rt.ProductService,
+		rt.PriceService,
+		rt.PaymentService,
+		rt.EntitlementService,
+		rt.RailPaymentMethodService,
 		cfg,
 		railConfigs,
 		clock,
 	)
-	purchaseService.StripeClients = stripeClients
-	purchaseService.StripeService.StripeClients = stripeClients
-	purchaseService.SetSubscriptionLifecycleService(subscriptionLifecycleService)
-	collectionService := payment.NewCollectionService(
+	rt.PurchaseService.StripeClients = stripeClients
+	rt.PurchaseService.StripeService.StripeClients = stripeClients
+	rt.PurchaseService.SetSubscriptionLifecycleService(rt.SubscriptionLifecycleService)
+	rt.CollectionService = payment.NewCollectionService(
 		database,
-		priceService,
-		productService,
-		purchaseService,
-		solanaPayService,
-		solanaTransactionService,
-		fxProvider,
-		solanaPriceProvider,
+		rt.PriceService,
+		rt.ProductService,
+		rt.PurchaseService,
+		rt.SolanaTransactionService,
+		rt.FXRates,
+		rt.SolanaPriceProvider,
 		cfg,
 		railConfigs,
 		clock,
 	)
-	webhookDispatcher.CollectionService = collectionService
-	subscriptionLifecycleService.SetPreferredPSPs(collectionService.RenewalPSPs)
+	rt.WebhookDispatcher.CollectionService = rt.CollectionService
+	rt.SubscriptionLifecycleService.SetPreferredPSPs(rt.CollectionService.RenewalPSPs)
 
 	// The poller settles through the collection service, the one
 	// crediting path for Solana Pay purchases.
-	solanaPayPoller := solanamodule.NewSolanaPayPoller(database, collectionService, clock)
-
-	return &servicesInstances{
-		HyperSwitchErr:               hyperSwitchErr,
-		SubscriptionRepo:             subscriptionRepo,
-		ProductService:               productService,
-		PriceService:                 priceService,
-		NotificationService:          notificationService,
-		PaymentService:               paymentService,
-		EntitlementService:           entitlementService,
-		ProductAccessService:         productAccessService,
-		RailPaymentMethodService:     railPMService,
-		SolanaPayService:             solanaPayService,
-		SolanaPayPoller:              solanaPayPoller,
-		SolanaTransactionService:     solanaTransactionService,
-		SolanaPriceProvider:          solanaPriceProvider,
-		FXProvider:                   fxProvider,
-		FXRates:                      fxRates,
-		CustomerSubscriptionService:  userSubscriptionService,
-		AdminSubscriptionService:     adminSubscriptionService,
-		PriceMigrationService:        priceMigrationService,
-		SubscriptionLifecycleService: subscriptionLifecycleService,
-		DeduplicationService:         deduplicationService,
-		WebhookDispatcher:            webhookDispatcher,
-		PurchaseService:              purchaseService,
-		CollectionService:            collectionService,
-		Idempotency:                  idempotencyService,
-		MoneyService:                 moneyService,
-		MetricsService:               metricsService,
-		DashboardService:             dashboardService,
-		RailCustomerService:          railCustomerService,
-	}, nil
+	rt.SolanaPayPoller = solanamodule.NewSolanaPayPoller(database, rt.CollectionService, clock)
+	return nil
 }
 
 // runtimeConvergeEnqueuer adapts the runtime's enqueue-only River producer to

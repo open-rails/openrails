@@ -1,7 +1,4 @@
-// Package renewals keeps a subscription's open renewal invoices with it: void
-// when it ends, on its PSP when it moves. It imports no module, so the
-// subscription writer can call it.
-package renewals
+package subscriptionlog
 
 import (
 	"context"
@@ -14,11 +11,11 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 )
 
-// VoidEnded voids a canceled or deleted subscription's open renewal
+// voidEndedRenewals voids a canceled or deleted subscription's open renewal
 // invoices the engine collects, each told to the host once (invoice.voided).
 // Each write of a subscription's status or deletion calls it in its
 // transaction; a live subscription's invoices are left alone.
-func VoidEnded(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) error {
+func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) error {
 	if s.Status != "canceled" && s.DeletedAt == nil {
 		return nil
 	}
@@ -40,11 +37,11 @@ func VoidEnded(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) e
 	return nil
 }
 
-// Repoint moves a subscription's open engine renewal invoices on the PSP old
-// was on to the one s is on, in the write's transaction. One whose collection
-// is live stays: its attempt finishes where it runs. A moved invoice keeps
-// its last_payment_error: the decline happened on the old PSP.
-func Repoint(ctx context.Context, q *gen.Queries, old, s gen.BillingSubscription) error {
+// repointRenewals moves a subscription's open engine renewal invoices on the
+// PSP old was on to the one s is on, in the write's transaction. One whose
+// collection is live stays: its attempt finishes where it runs. A moved invoice
+// keeps its last_payment_error: the decline happened on the old PSP.
+func repointRenewals(ctx context.Context, q *gen.Queries, old, s gen.BillingSubscription) error {
 	if old.PspID == s.PspID {
 		return nil
 	}

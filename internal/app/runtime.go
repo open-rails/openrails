@@ -134,7 +134,6 @@ type Runtime struct {
 	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
-	NotificationService      *subscriptions.NotificationService
 	PaymentService           *payments.PaymentService
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	// PriceMigrationService moves subscribers to another price at their
@@ -176,9 +175,8 @@ type Runtime struct {
 	// class's published key, fetched over the Basis Theory wire.
 	BasisTheoryWebhooks *basistheory.WebhookVerifiers
 
-	MoneyCharger        *money.ScopedCharger
-	RailCustomerService *payments.RailCustomerService
-	Merchants           *merchants.Service
+	MoneyCharger *money.ScopedCharger
+	Merchants    *merchants.Service
 	// Vault is the runtime's Vault connection: the merchant configuration
 	// mount when one is named, and Transit signing.
 	Vault *vaultconn.Connection
@@ -202,7 +200,6 @@ type Runtime struct {
 	// merchant's psps row + scoped secrets through it.
 	RailConfigs railresolve.Source
 
-	SolanaPayService         *solanamodule.SolanaPayService
 	SolanaPayPoller          *solanamodule.SolanaPayPoller
 	SolanaTransactionService *solanamodule.SolanaTransactionService
 	// SolanaRPCResolver is the store-armed per-merchant RPC builder

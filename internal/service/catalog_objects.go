@@ -601,7 +601,7 @@ func (s *Service) expectCatalogRevision(obj catalogObject, expected *int64) erro
 		return nil
 	}
 	var current int64
-	if state := s.catalogBefore[obj]; state != nil {
+	if state := s.catalog.before[obj]; state != nil {
 		current = state.revision
 	}
 	return checkRevision(obj.String(), expected, current)

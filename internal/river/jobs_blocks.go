@@ -20,9 +20,9 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/wakejobs"
 )
 
 // KindBlockRecheck rechecks the causes work waits on.
@@ -227,7 +227,7 @@ func (w OrphanPlaceWorker) apply(ctx context.Context, mid uuid.UUID, cause block
 	switch facts.Kind {
 	case blocks.OrphanSubscription:
 		return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return wakejobs.Enqueue(ctx, wakejobs.Tx{DB: w.DB.NewWithPgxTx(tx)}, wakejobs.SubscriptionConvergeArgs{MerchantID: mid, PSPID: psp, Rail: facts.Rail,
+			return jobargs.EnqueueWake(ctx, jobargs.WakeTx{DB: w.DB.NewWithPgxTx(tx)}, jobargs.SubscriptionConvergeArgs{MerchantID: mid, PSPID: psp, Rail: facts.Rail,
 				SubscriptionReference: cmp.Or(facts.Subscription, facts.Ref)}, 0)
 		})
 	case blocks.OrphanPrice:

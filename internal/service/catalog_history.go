@@ -262,12 +262,12 @@ func catalogKeyHistory(obj catalogObject, before, after *catalogObjectState, rev
 // recordCatalogHistory records what the mutation changed, in its
 // transaction: the entries commit and roll back with the change.
 func (s *Service) recordCatalogHistory(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, after catalogState, revisions map[catalogObject]int64) error {
-	entries, err := catalogHistory(s.catalogBefore, after, revisions, s.catalogRenames, s.catalogApplicationID)
+	entries, err := catalogHistory(s.catalog.before, after, revisions, s.catalog.renames, s.catalog.applicationID)
 	if err != nil || len(entries) == 0 {
 		return err
 	}
 	p := history.ProvenanceAt(ctx, s.now())
-	if s.catalogApplying && p.Source != billing.LogSourceCLI {
+	if s.catalog.applying && p.Source != billing.LogSourceCLI {
 		p.Source = billing.LogSourceCatalogApply
 	}
 	return history.Record(ctx, q, merchantID, p, entries...)

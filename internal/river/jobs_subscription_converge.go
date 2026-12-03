@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -31,7 +32,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/pspimport"
-	"github.com/open-rails/openrails/internal/wakejobs"
 )
 
 // Webhooks are wake-up signals. This worker is the coalesced dirty-flag
@@ -41,18 +41,18 @@ import (
 // the job retrying, access intact.
 
 const (
-	KindSubscriptionConverge = wakejobs.KindSubscriptionConverge
+	KindSubscriptionConverge = jobargs.KindSubscriptionConverge
 
 	// SubscriptionConvergeDebounce delays the fetch so a burst of events about
 	// one subscription (dunning storms, renewal event fans) coalesces into one
 	// provider read.
-	SubscriptionConvergeDebounce = wakejobs.Debounce
+	SubscriptionConvergeDebounce = jobargs.WakeDebounce
 
 	subscriptionConvergeMissingClient = "converge: rail client not configured"
 )
 
 // SubscriptionConvergeArgs identifies one dirty subscription.
-type SubscriptionConvergeArgs = wakejobs.SubscriptionConvergeArgs
+type SubscriptionConvergeArgs = jobargs.SubscriptionConvergeArgs
 
 // SubscriptionConvergeEnqueuer implements webhooks.SubscriptionConvergeEnqueuer
 // on the enqueue-only River client.
@@ -73,7 +73,7 @@ func (e *SubscriptionConvergeEnqueuer) EnqueueSubscriptionConverge(ctx context.C
 	if req.PSPID == uuid.Nil {
 		return db.ErrNoPSPInContext
 	}
-	return wakejobs.Enqueue(ctx, wakejobs.Client{River: e.Client}, SubscriptionConvergeArgs{
+	return jobargs.EnqueueWake(ctx, jobargs.WakeClient{River: e.Client}, SubscriptionConvergeArgs{
 		MerchantID:            req.MerchantID,
 		PSPID:                 req.PSPID,
 		Rail:                  strings.ToLower(strings.TrimSpace(req.Rail)),
@@ -103,7 +103,6 @@ type SubscriptionConvergeWorker struct {
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
-	RailCustomerService          *payments.RailCustomerService
 	CollectionService            *payment.CollectionService
 	// Importer adopts live NMI subscriptions OpenRails does not hold.
 	Importer func() *pspimport.Importer
@@ -168,10 +167,8 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 			SubscriptionRepo:             w.SubscriptionRepo,
 			SubscriptionLifecycleService: w.SubscriptionLifecycleService,
 			PaymentService:               w.PaymentService,
-			MoneyService:                 w.MoneyService,
-
-			RailCustomerService: w.RailCustomerService,
-			CollectionService:   w.CollectionService,
+			MoneyService:      w.MoneyService,
+			CollectionService: w.CollectionService,
 			Log:                 w.Log,
 		}
 		return svc.Converge(ctx, args.SubscriptionReference)

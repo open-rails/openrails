@@ -55,7 +55,7 @@ func catalogCommandOnce[T any](ctx context.Context, s *Service, target string, t
 	if _, ok := ctx.Value(catalogAdmissionKey{}).(*catalogAdmission); ok {
 		return write(ctx, s)
 	}
-	if s.catalogWriteLocked {
+	if s.catalog.writeLocked {
 		return out, errors.New("catalog write has no outer command admission")
 	}
 	scope, err := catalogReadLocked(ctx, s, func(ctx context.Context, read *Service) (*catalogAdmission, error) {

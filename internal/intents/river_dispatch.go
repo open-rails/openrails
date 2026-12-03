@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -58,7 +58,7 @@ func (s *Store) WakeOperation(ctx context.Context, id uuid.UUID, now time.Time) 
 		if _, err := s.db.NewWithPgxTx(tx).Gen(ctx).AdvanceProviderIntentVerification(ctx, gen.AdvanceProviderIntentVerificationParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
 			return err
 		}
-		_, err = s.db.InsertRiverJobTx(ctx, tx, wake.Args{MerchantID: row.MerchantID, IntentID: row.ID}, wake.Opts(now))
+		_, err = s.db.InsertRiverJobTx(ctx, tx, jobargs.ProviderOperationArgs{MerchantID: row.MerchantID, IntentID: row.ID}, jobargs.ProviderOperationOpts(now))
 		return err
 	})
 }
@@ -97,7 +97,7 @@ func (s *Store) transitionAndWake(ctx context.Context, id uuid.UUID, transition 
 		if ManualPaymentMethodDelete(row) || at.IsZero() {
 			return nil
 		}
-		_, err = s.db.InsertRiverJobTx(ctx, tx, wake.Args{MerchantID: mid.UUID(), IntentID: id}, wake.Opts(at))
+		_, err = s.db.InsertRiverJobTx(ctx, tx, jobargs.ProviderOperationArgs{MerchantID: mid.UUID(), IntentID: id}, jobargs.ProviderOperationOpts(at))
 		woken = true
 		return err
 	}

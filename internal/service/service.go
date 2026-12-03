@@ -13,35 +13,42 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
+// catalogApplyTx holds the transaction-scoped state active during a catalog
+// mutation or document application. Stored by value on Service so scoping to a
+// nested transaction copies it cleanly.
+type catalogApplyTx struct {
+	tx            *db.DB
+	localOnly     bool
+	writeLocked   bool
+	committedWork *[]func(context.Context, *Service)
+	preparedLinks map[[2]string]map[string]map[string]string
+	// preparedProviders are an application's provider prices, read from their
+	// providers.
+	preparedProviders map[[2]string]*providerPrice
+	// keyChanges collects the key changes of existing products made inside a
+	// catalog application, for its receipt.
+	keyChanges *[]billing.EntitlementChange
+	// before is the catalog as the mutation found it, under its lock.
+	before catalogState
+	// applying marks a document application: it records ownership itself, as
+	// the apply manager.
+	applying bool
+	// applicationID is the application's id, for its history.
+	applicationID string
+	// renames are the key renames the mutation made, which history records as
+	// renames, not as a removal and an addition.
+	renames []catalogKeyRename
+}
+
 // Service is the exported, in-process billing API.
 //
 // It is intended for embedded hosts that want to call billing logic directly, without going
 // through the HTTP handlers. The standalone HTTP server should treat its routes as thin
 // adapters over this API.
 type Service struct {
-	rt                   *app.Runtime
-	catalogTx            *db.DB
-	localCatalogOnly     bool
-	catalogWriteLocked   bool
-	catalogCommittedWork *[]func(context.Context, *Service)
-	catalogPreparedLinks map[[2]string]map[string]map[string]string
-	// catalogPreparedProviders are an application's provider prices, read
-	// from their providers.
-	catalogPreparedProviders map[[2]string]*providerPrice
-	// catalogKeyChanges collects the key changes of existing products made
-	// inside a catalog application, for its receipt.
-	catalogKeyChanges *[]billing.EntitlementChange
-	// catalogBefore is the catalog as the mutation found it, under its lock.
-	catalogBefore catalogState
-	// catalogApplying marks a document application: it records ownership
-	// itself, as the apply manager.
-	catalogApplying bool
-	// catalogApplicationID is the application's id, for its history.
-	catalogApplicationID string
-	// catalogRenames are the key renames the mutation made, which history
-	// records as renames, not as a removal and an addition.
-	catalogRenames []catalogKeyRename
-	Log            *slog.Logger
+	rt      *app.Runtime
+	catalog catalogApplyTx
+	Log     *slog.Logger
 }
 
 func New(logger *slog.Logger, rt *app.Runtime) (*Service, error) {

@@ -1,6 +1,4 @@
-// Package pgidentity qualifies physical PostgreSQL database identity without
-// relying on connection strings, privileged server identifiers, or stored data.
-package pgidentity
+package db
 
 import (
 	"context"

@@ -11,8 +11,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -20,7 +20,7 @@ import (
 const (
 	// FindingThreshold is a PSP's ratio at a program's warning or excessive
 	// level in a month.
-	FindingThreshold reconcile.FindingType = disputejob.FindingThreshold
+	FindingThreshold reconcile.FindingType = jobargs.DisputeFindingThreshold
 	// FindingCustomerReview asks staff to review a customer a chargeback was
 	// filed against: only the disputed card is blocked.
 	FindingCustomerReview reconcile.FindingType = "life.disputes.customer_review"

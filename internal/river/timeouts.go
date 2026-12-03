@@ -4,20 +4,16 @@ import (
 	"slices"
 	"time"
 
-	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/eventnotice"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/notice"
-	"github.com/open-rails/openrails/internal/pspreads"
 
 	"github.com/riverqueue/river"
 
-	"github.com/open-rails/openrails/internal/balancedeadline"
-
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/blocks"
-	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/erasure"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -27,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/usagedelivery"
-	"github.com/open-rails/openrails/internal/usageerasure"
 )
 
 // DefaultTimeout is an OpenRails job's budget: River cancels the job past it,
@@ -43,21 +38,21 @@ const RescueAfter = 10 * time.Minute
 // hour, as does NMI history, PSP import gets two hours, and the billing pass
 // uses its scan budgets.
 var kinds = map[string]time.Duration{
-	balancedeadline.Kind:                 DefaultTimeout,
+	jobargs.KindBalanceDeadline:          DefaultTimeout,
 	usagedelivery.Kind:                   DefaultTimeout,
-	usageerasure.Kind:                    DefaultTimeout,
+	erasure.UsageKind:                    DefaultTimeout,
 	money.KindUsageInvoices:              DefaultTimeout,
 	KindSubscriptionConverge:             DefaultTimeout,
 	KindProviderObjectObserve:            DefaultTimeout,
-	convergejob.Kind:                     DefaultTimeout,
-	disputejob.MonitorKind:               DefaultTimeout,
-	disputejob.ProtectionKind:            DefaultTimeout,
+	jobargs.KindCustomerConverge:         DefaultTimeout,
+	jobargs.KindDisputeMonitor:           DefaultTimeout,
+	jobargs.KindDisputeResponse:          DefaultTimeout,
 	merchantconfig.TierRefreshKind:       DefaultTimeout,
 	alerting.DeliveryKind:                DefaultTimeout,
 	billingfact.SendKind:                 DefaultTimeout,
 	notice.JobKind:                       DefaultTimeout,
 	eventnotice.Kind:                     DefaultTimeout,
-	wake.Kind:                            DefaultTimeout,
+	jobargs.KindProviderOperation:        DefaultTimeout,
 	paymentmethods.KindStoredCardRefresh: DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,
 	merchants.SecretCleanupArgs{}.Kind(): DefaultTimeout,
@@ -75,7 +70,7 @@ var kinds = map[string]time.Duration{
 	blocks.PlaceKind:                     DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,
-	pspreads.Kind:                        time.Hour,
+	jobargs.KindPSPReads:                 time.Hour,
 	reconcile.KindPSPHistory:             time.Hour,
 	reconcile.KindPSPTransactions:        time.Hour,
 	KindStripeWebhookReconcile:           DefaultTimeout,

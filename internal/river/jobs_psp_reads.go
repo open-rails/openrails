@@ -12,8 +12,8 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/psphold"
-	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -23,20 +23,20 @@ import (
 // held PSP's (psphold) rows wait on its credentials and the job ends: the
 // cause's release wakes it.
 type PSPReadsWorker struct {
-	WorkerDefaults[pspreads.Args]
+	WorkerDefaults[jobargs.PSPReadsArgs]
 	Verifier *reconcile.Verifier
 	// NMIResolver tells a held NMI PSP.
 	NMIResolver railresolve.NMIClientResolver
 }
 
-func (PSPReadsWorker) Kind() string { return pspreads.Kind }
+func (PSPReadsWorker) Kind() string { return jobargs.KindPSPReads }
 
-func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[pspreads.Args]) error {
+func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPReadsArgs]) error {
 	if w.Verifier == nil {
 		return river.JobCancel(errors.New("psp reads: verifier not wired"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	if readingPSP(ctx, job.JobRow, pspreads.Kind, reconcile.KindPSPCatchUp) {
+	if readingPSP(ctx, job.JobRow, jobargs.KindPSPReads, reconcile.KindPSPCatchUp) {
 		// One run reads a PSP at a time: a run that began while another run
 		// of the job, or the PSP's catch-up, was reading waits, whichever
 		// job was queued first.

@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/usageerasure"
 )
 
 // Customer erases the customer's personal data and keeps its billing. A
@@ -116,9 +115,9 @@ func eraseUsage(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID) er
 	if store == nil {
 		return nil
 	}
-	_, err := db.InsertRiverJobWith(ctx, q, usageerasure.Args{MerchantID: mid, CustomerID: customer}, nil)
+	_, err := db.InsertRiverJobWith(ctx, q, UsageArgs{MerchantID: mid, CustomerID: customer}, nil)
 	if errors.Is(err, db.ErrNoRiverProducer) {
-		return usageerasure.Erase(ctx, q, store, mid, customer)
+		return EraseUsage(ctx, q, store, mid, customer)
 	}
 	return err
 }

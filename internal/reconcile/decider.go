@@ -1114,7 +1114,7 @@ type LifecycleDecisionApplier struct {
 // provider cancel of a terminal decision.
 func NewDecisionApplier(database *db.DB, deferDelete subscriptions.ProviderCancelScheduler, clocks ...clockwork.Clock) *LifecycleDecisionApplier {
 	clock := timeutil.FirstClock(clocks...)
-	lc := subscriptions.NewSubscriptionLifecycleService(database, nil, nil, nil, nil, nil, nil, clock)
+	lc := subscriptions.NewSubscriptionLifecycleService(database, nil, nil, nil, nil, clock)
 	if deferDelete != nil {
 		lc.SetProviderCancelScheduler(deferDelete)
 	}

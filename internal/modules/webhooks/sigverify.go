@@ -1,7 +1,4 @@
-// Package sigverify holds the HMAC webhook-signature primitives (Stripe, NMI).
-// It is a stdlib-only leaf so the public ingestion path (webhookutil) and the
-// queued re-verification path (modules/webhooks) share one implementation.
-package sigverify
+package webhooks
 
 import (
 	"crypto/hmac"
@@ -46,7 +43,7 @@ func VerifyStripe(secret, header string, body []byte, tolerance time.Duration) e
 		return fmt.Errorf("invalid stripe signature timestamp")
 	}
 	if tolerance > 0 {
-		now := time.Now().Unix()
+		now := time.Now().Unix() //openrails:clock webhook signature wall-clock tolerance
 		tol := int64(tolerance.Seconds())
 		if now-tsInt > tol || tsInt-now > tol {
 			return fmt.Errorf("stripe signature timestamp outside tolerance")

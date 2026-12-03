@@ -162,7 +162,7 @@ func revokeReason(sub *models.Subscription, opts EffectOptions) models.AccessRev
 // and period so a replayed transition never notifies twice.
 func (s *SubscriptionLifecycleService) queueNotice(ctx context.Context, d *db.DB, sub *models.Subscription, kind lifecycle.NoticeKind, granted *lifecycle.GrantPeriod, opts EffectOptions, now time.Time) (*models.NotificationEvent, error) {
 	n := NoticeOf(sub, kind, granted, opts, now)
-	if err := NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
+	if err := CreateNotificationIfAbsent(ctx, d, n); err != nil {
 		return nil, fmt.Errorf("queue %s notice for %s: %w", kind, sub.ID, err)
 	}
 	return n, nil

@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
-	"github.com/open-rails/openrails/internal/modules/solana/settlement"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -215,7 +214,7 @@ func (s *CollectionService) enrollSolanaInvoice(ctx context.Context, attempt *mo
 		}
 		// One landed payment settles one attempt, across merchants and PSPs.
 		if err := d.RunInTx(ctx, func(ctx context.Context, _ pgx.Tx) error {
-			return settlement.ClaimInvoice(ctx, d, attempt.ID, enrolled.Signature)
+			return claimSolanaInvoice(ctx, d, attempt.ID, enrolled.Signature)
 		}); err != nil {
 			return err
 		}
@@ -281,7 +280,7 @@ func (s *CollectionService) confirmInvoiceSolana(ctx context.Context, row gen.Bi
 		return apperr.Invalidf("signature is not this invoice's payment").WithParam("signature")
 	case errors.As(err, &late):
 		return apperr.Conflictf("the payment landed after the invoice's offer expired; it is held for review")
-	case errors.Is(err, settlement.ErrClaimed):
+	case errors.Is(err, errSolanaSettlementClaimed):
 		return apperr.Conflictf("the transaction pays another invoice")
 	case subscriptions.IsMembershipSlotTaken(err), errors.Is(err, errSolanaInvoiceClosed):
 		return apperr.Conflictf("the invoice no longer takes this payment; it is held for review")

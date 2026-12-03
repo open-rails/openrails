@@ -103,23 +103,7 @@ func BootstrapWithOptions(ctx context.Context, cfg *billing.Config, opts *Bootst
 		return nil, fmt.Errorf("use pgx pool: %w", err)
 	}
 
-	runtime, err := buildRuntimeWithOverrides(ctx, cfg, &runtimeOverrides{
-		Logger:               logger,
-		BasisTheoryTransport: opts.BasisTheoryTransport,
-		StripeTransport:      opts.StripeTransport,
-		NMITransport:         opts.NMITransport,
-		FXTransport:          opts.FXTransport,
-		ProviderEndpoints:    opts.ProviderEndpoints,
-		DB:                   database,
-		Vault:                opts.Vault,
-		Redis:                opts.Redis,
-		Clock:                opts.Clock,
-		Email:                opts.Email,
-		UserInfo:             opts.UserInfo,
-		Notifications:        opts.Notifications,
-		Migrations:           opts.Migrations,
-		ClickHouse:           opts.ClickHouse,
-	})
+	runtime, err := buildRuntime(ctx, cfg, database, opts)
 	if err != nil {
 		return nil, fmt.Errorf("initialise runtime: %w", err)
 	}

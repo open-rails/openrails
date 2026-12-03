@@ -18,17 +18,11 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
-type RailCustomerService struct {
-	DB *db.DB
-}
-
-func NewRailCustomerService(database *db.DB) *RailCustomerService {
-	return &RailCustomerService{DB: database}
-}
-
-func (s *RailCustomerService) Upsert(ctx context.Context, userID, rail, customerID string) error {
-	if s == nil || s.DB == nil {
-		return fmt.Errorf("rail customer service not initialized")
+// UpsertRailCustomer links a user to a person-level remote customer object on
+// the PSP pinned on ctx.
+func UpsertRailCustomer(ctx context.Context, database *db.DB, userID, rail, customerID string) error {
+	if database == nil {
+		return fmt.Errorf("rail customer database not initialized")
 	}
 	userID = strings.TrimSpace(userID)
 	rail = strings.TrimSpace(rail)
@@ -50,11 +44,11 @@ func (s *RailCustomerService) Upsert(ctx context.Context, userID, rail, customer
 		return fmt.Errorf("upsert rail customer %s/%s: %w", rail, customerID, err)
 	}
 	// The customer row the mapping references.
-	customerRowID, err := db.EnsureCustomerID(ctx, s.DB.Qx(ctx), uuid.Nil, userID)
+	customerRowID, err := db.EnsureCustomerID(ctx, database.Qx(ctx), uuid.Nil, userID)
 	if err != nil {
 		return err
 	}
-	return LinkPSPCustomer(ctx, s.DB, customerRowID, pspID, customerID, time.Now().UTC()) //openrails:clock audit timestamp
+	return LinkPSPCustomer(ctx, database, customerRowID, pspID, customerID, time.Now().UTC()) //openrails:clock audit timestamp
 }
 
 // LinkPSPCustomer links a PSP's remote customer to a customer, replacing the
@@ -117,9 +111,11 @@ func railHasRemoteCustomer(rail string) bool {
 	return rails.HasRemoteCustomer(models.Rail(rail))
 }
 
-func (s *RailCustomerService) GetCustomerID(ctx context.Context, userID, rail string) (string, error) {
-	if s == nil || s.DB == nil {
-		return "", fmt.Errorf("rail customer service not initialized")
+// GetRailCustomerID resolves a customer's most recent remote customer ref on
+// rail (portal/collection read without a pinned PSP).
+func GetRailCustomerID(ctx context.Context, database *db.DB, userID, rail string) (string, error) {
+	if database == nil {
+		return "", fmt.Errorf("rail customer database not initialized")
 	}
 	userID = strings.TrimSpace(userID)
 	rail = strings.TrimSpace(rail)
@@ -137,19 +133,19 @@ func (s *RailCustomerService) GetCustomerID(ctx context.Context, userID, rail st
 	// Rail-scoped, not PSP-scoped: this is the portal/collection read, whose
 	// callers legitimately hold no PSP. The query orders by recency so two
 	// accounts on one rail resolve deterministically instead of arbitrarily.
-	return s.DB.Gen(ctx).GetPSPCustomerRefForRail(ctx, gen.GetPSPCustomerRefForRailParams{
+	return database.Gen(ctx).GetPSPCustomerRefForRail(ctx, gen.GetPSPCustomerRefForRailParams{
 		MerchantID: tid.UUID(), CustomerID: tsid, Rail: rail,
 	})
 }
 
-// GetAccountIDForPSP returns the exact PSP-owned remote customer id for a
+// GetRailAccountIDForPSP returns the exact PSP-owned remote customer id for a
 // payable merchant subject on the PSP pinned on ctx: what a charge on that
 // account names, and what webhook repair paths use when an event omits the
 // former customer id but the local payment-method evidence still identifies
 // the subject.
-func (s *RailCustomerService) GetAccountIDForPSP(ctx context.Context, customerID uuid.UUID, rail string) (string, error) {
-	if s == nil || s.DB == nil {
-		return "", fmt.Errorf("rail customer service not initialized")
+func GetRailAccountIDForPSP(ctx context.Context, database *db.DB, customerID uuid.UUID, rail string) (string, error) {
+	if database == nil {
+		return "", fmt.Errorf("rail customer database not initialized")
 	}
 	rail = strings.TrimSpace(rail)
 	if customerID == uuid.Nil || rail == "" {
@@ -163,18 +159,18 @@ func (s *RailCustomerService) GetAccountIDForPSP(ctx context.Context, customerID
 	if err != nil {
 		return "", err
 	}
-	return s.DB.Gen(ctx).GetPSPCustomerRef(ctx, gen.GetPSPCustomerRefParams{
+	return database.Gen(ctx).GetPSPCustomerRef(ctx, gen.GetPSPCustomerRefParams{
 		MerchantID: merchantID.UUID(), CustomerID: customerID, PspID: pspID,
 	})
 }
 
-// GetUserIDByCustomerID resolves the platform user from a rail customer id,
-// for webhooks that carry the customer id but no user_id metadata. A remote
+// GetUserIDByRailCustomerID resolves the platform user from a rail customer
+// id, for webhooks that carry the customer id but no user_id metadata. A remote
 // customer id is unique only within the account that minted it, so the lookup
 // is scoped to the PSP the webhook plane pinned on ctx.
-func (s *RailCustomerService) GetUserIDByCustomerID(ctx context.Context, rail, customerID string) (string, error) {
-	if s == nil || s.DB == nil {
-		return "", fmt.Errorf("rail customer service not initialized")
+func GetUserIDByRailCustomerID(ctx context.Context, database *db.DB, rail, customerID string) (string, error) {
+	if database == nil {
+		return "", fmt.Errorf("rail customer database not initialized")
 	}
 	rail = strings.TrimSpace(rail)
 	customerID = strings.TrimSpace(customerID)
@@ -189,7 +185,7 @@ func (s *RailCustomerService) GetUserIDByCustomerID(ctx context.Context, rail, c
 	if err != nil {
 		return "", err
 	}
-	return s.DB.Gen(ctx).GetPSPCustomerByRef(ctx, gen.GetPSPCustomerByRefParams{
+	return database.Gen(ctx).GetPSPCustomerByRef(ctx, gen.GetPSPCustomerByRefParams{
 		MerchantID: tid.UUID(), PspID: pspID, RemoteCustomerRef: customerID,
 	})
 }

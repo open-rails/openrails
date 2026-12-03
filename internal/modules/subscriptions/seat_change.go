@@ -272,7 +272,7 @@ func QueueStaffChangeNotice(ctx context.Context, d *db.DB, sub *models.Subscript
 		data.Amount = &charged
 	}
 	notice := &models.NotificationEvent{ID: uuidutil.ChildV7(sub.ID, "staff_change:"+n.Key), CustomerID: sub.CustomerID, EventType: models.NotificationSubscriptionChanged, Data: data}
-	if err := NewNotificationService(d).CreateIfAbsent(ctx, notice); err != nil {
+	if err := CreateNotificationIfAbsent(ctx, d, notice); err != nil {
 		return nil, fmt.Errorf("queue staff change notice for %s: %w", sub.ID, err)
 	}
 	return notice, nil

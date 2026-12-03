@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/idguard"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -591,7 +590,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 	// Refuse zero identifiers: an unattributed subscription or instrument
 	// cannot be compared to a provider account, and a zero id must never
 	// become a "not found" lookup or a durable intent.
-	if err := idguard.RequireMerchant("merchant_id", tid); err != nil {
+	if err := requireMerchantID("merchant_id", tid); err != nil {
 		return EnqueueParams{}, err
 	}
 	for _, check := range []struct {
@@ -603,7 +602,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 		{"payment_method_id", target.ID},
 		{"payment_method.psp_id", target.HoldingPSP()},
 	} {
-		if err := idguard.Require(check.field, check.id); err != nil {
+		if err := requireUUID(check.field, check.id); err != nil {
 			return EnqueueParams{}, err
 		}
 	}

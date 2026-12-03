@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/pspreads"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -37,7 +37,7 @@ func (w *PSPCatchUpWorker) Work(ctx context.Context, job *river.Job[reconcile.Ca
 	if job.Args.MerchantID == uuid.Nil || job.Args.PSPID == uuid.Nil {
 		return river.JobCancel(errors.New("psp catch-up names no merchant and PSP"))
 	}
-	if readingPSP(ctx, job.JobRow, pspreads.Kind) {
+	if readingPSP(ctx, job.JobRow, jobargs.KindPSPReads) {
 		// The PSP's reads job is reading: the gap is read after it.
 		return river.JobSnooze(time.Second)
 	}

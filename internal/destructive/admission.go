@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -418,7 +418,7 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 		if err != nil {
 			return err
 		}
-		if err := disputejob.Wake(ctx, q); err != nil {
+		if err := jobargs.WakeDisputeResponses(ctx, q); err != nil {
 			return err
 		}
 		out = holdOf(row)

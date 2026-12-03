@@ -18,9 +18,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/findings"
-	"github.com/open-rails/openrails/internal/intents/wake"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/notice"
-	"github.com/open-rails/openrails/internal/pspreads"
 )
 
 // Release is the fix of cause, in the transaction q runs in: every
@@ -91,7 +90,7 @@ func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 	}
 	for _, row := range rows {
 		// Without a producer the overdue scan queues its wake.
-		if _, err := db.InsertRiverJobWith(ctx, q, wake.Args{MerchantID: row.MerchantID, IntentID: row.ID, Released: true}, wake.Opts(now)); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+		if _, err := db.InsertRiverJobWith(ctx, q, jobargs.ProviderOperationArgs{MerchantID: row.MerchantID, IntentID: row.ID, Released: true}, jobargs.ProviderOperationOpts(now)); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 			return 0, fmt.Errorf("release %s: wake %s: %w", cause, row.ID, err)
 		}
 		if !slices.Contains(merchants, row.MerchantID) {
@@ -103,7 +102,7 @@ func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 		return 0, fmt.Errorf("release %s: reads: %w", cause, err)
 	}
 	for _, r := range reads {
-		if err := pspreads.Wake(ctx, q, r.MerchantID, r.PspID); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+		if err := jobargs.WakePSPReads(ctx, q, r.MerchantID, r.PspID); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 			return 0, fmt.Errorf("release %s: wake the reads of %s: %w", cause, r.PspID, err)
 		}
 		if !slices.Contains(merchants, r.MerchantID) {
