@@ -166,7 +166,20 @@ func (p *cranker) SignMessage(ctx context.Context, message []byte) (solanago.Sig
 	if posture := p.postures.Posture(ctx, mid.UUID()); posture.ReadOnly() {
 		return solanago.Signature{}, fmt.Errorf("%w: %s", ErrWritesReadOnly, posture.Reason)
 	}
-	return p.signer.SignMessage(ctx, message)
+	key, err := p.PublicKey(ctx)
+	if err != nil {
+		return solanago.Signature{}, err
+	}
+	sig, err := p.signer.SignMessage(ctx, message)
+	if err != nil {
+		return solanago.Signature{}, err
+	}
+	// A key rotated since it was read signs as another key: that signature is
+	// never handed out.
+	if !sig.Verify(key, message) {
+		return solanago.Signature{}, fmt.Errorf("%w: solana cranker %s no longer signs as %s", ErrUnheldPlan, p.name, key)
+	}
+	return sig, nil
 }
 
 // Treasury is the address the merchant's Solana PSP is paid into: every

@@ -938,4 +938,163 @@ func TestSolanaContracts(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, subs.Items[0].Status)
 		require.Equal(t, sends, s.wire.sends())
 	})
+	t.Run("OR-J37-S80/a-transfer-the-poll-reads-twice-is-credited-once", func(t *testing.T) {
+		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+		invoice := s.invoice(t, false)
+		memo := solanaMemo(t, s.walletTransaction(t, invoice))
+		ref := invoice.Payment.NextAction.Payload["reference"]
+		sig := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
+		startFleet(t, s.world)
+		s.paidByPoll(t, invoice)
+		s.paid(t, invoice, sig)
+
+		// The watch forgets how far it read: the next read walks the
+		// reference's whole history again and meets the credited transfer.
+		reads := s.wire.readCount(sig)
+		s.rescan(t, ref)
+		require.Eventually(t, func() bool {
+			s.advance(t, time.Second)
+			return s.wire.readCount(sig) > reads && s.scannedThrough(t, ref) == sig
+		}, 20*time.Second, 100*time.Millisecond, "the transfer is read again and the walk completes")
+		s.paid(t, invoice, sig)
+		require.Empty(t, s.unbookedTransfers(t), "a transfer read again is settled already: it raises nothing")
+	})
+	t.Run("OR-J37-S81/money-a-transfer-brings-uncredited-is-kept-under-the-transfer-and-grants-nothing", func(t *testing.T) {
+		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+		invoice := s.invoice(t, false)
+		memo := solanaMemo(t, s.walletTransaction(t, invoice))
+		ref := invoice.Payment.NextAction.Payload["reference"]
+		short := s.payReference(t, invoice, memo, 9_000_000, s.clock.Now())
+		// Past the credit deadline: the quote's 15 minutes and the late window's 30.
+		s.clock.Advance(46 * time.Minute)
+		late := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
+		startFleet(t, s.world)
+		require.Eventually(t, func() bool {
+			s.advance(t, time.Second)
+			kept := s.unbookedTransfers(t)
+			return kept[short] == "underpaid" && kept[late] == "late"
+		}, 20*time.Second, 100*time.Millisecond, "each uncredited transfer is a record under it")
+		s.noAccess(t, invoice)
+		payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: invoice.CustomerID})
+		require.NoError(t, err)
+		require.Empty(t, payments.Items, "nothing is credited")
+
+		// The record keeps what a refund needs.
+		var evidence map[string]any
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT evidence -> 'metadata' FROM "+pgx.Identifier{s.schema, "operator_finding_records"}.Sanitize()+
+			" WHERE finding_type = 'consistency.ledger.unbooked' AND subject_key = $1", "solana-pay:"+short).Scan(&evidence))
+		require.Equal(t, "9000000", evidence["received_amount"])
+		require.Equal(t, "10000000", evidence["expected_amount"])
+		require.Equal(t, s.payer.PublicKey().String(), evidence["payer"])
+		require.Equal(t, s.treasury.PublicKey().String(), evidence["recipient"])
+		require.Equal(t, ref, evidence["reference"])
+
+		// A person refunds the short transfer and dismisses its record saying how.
+		findings := s.unbooked(t)
+		require.Len(t, findings, 1, "one finding holds every uncredited transfer")
+		_, err = s.alpha.ResolveFinding(t.Context(), findings[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "solana-pay:" + short, Notes: "refunded 9 USDC to the payer"})
+		require.NoError(t, err)
+
+		// Read again, neither transfer is raised again or credited.
+		reads := s.wire.readCount(short)
+		s.rescan(t, ref)
+		require.Eventually(t, func() bool {
+			s.advance(t, time.Second)
+			return s.wire.readCount(short) > reads && s.scannedThrough(t, ref) == late
+		}, 20*time.Second, 100*time.Millisecond, "the history is read again")
+		require.Equal(t, map[string]string{late: "late"}, s.unbookedTransfers(t), "the dismissed record stays settled")
+		s.noAccess(t, invoice)
+	})
+	t.Run("OR-J37-S82/a-second-transfer-to-a-paid-reference-is-kept-and-credits-nothing", func(t *testing.T) {
+		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+		invoice := s.invoice(t, false)
+		memo := solanaMemo(t, s.walletTransaction(t, invoice))
+		first := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
+		startFleet(t, s.world)
+		s.paidByPoll(t, invoice)
+		s.clock.Advance(time.Minute)
+		second := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
+		require.Eventually(t, func() bool {
+			s.advance(t, time.Second)
+			return s.unbookedTransfers(t)[second] == "already_paid"
+		}, 20*time.Second, 100*time.Millisecond, "the second transfer is a record under it")
+		s.paid(t, invoice, first)
+		require.NotContains(t, s.unbookedTransfers(t), first)
+	})
+	t.Run("OR-J37-S86/an-expired-quote-offers-its-transaction-again-until-it-can-no-longer-land", func(t *testing.T) {
+		s := newSolanaWorld(t, false)
+		invoice := s.invoice(t, false)
+		first := s.walletTransaction(t, invoice)
+		path := "/v1/invoices/" + invoice.ID.String() + "/solana-pay"
+		// The quote expires; the chain can still include the transaction offered.
+		s.clock.Advance(16 * time.Minute)
+		again := s.walletPayable(t, path)
+		require.Equal(t, first.Signatures[0], again.Signatures[0], "the wallet is offered the same transaction: two payable ones could both land")
+		require.Equal(t, solanaMemo(t, first), solanaMemo(t, again))
+		// Once the chain finalizes past its last valid block, a fresh quote replaces it.
+		s.node.AdvanceBlocks(200)
+		fresh := s.walletPayable(t, path)
+		require.NotEqual(t, solanaMemo(t, first), solanaMemo(t, fresh), "a fresh quote is a new collection")
+	})
+}
+
+// payReference lands a transfer of amount on the invoice's reference at
+// landedAt, stamped with its wallet transaction's memo, and returns its
+// signature.
+func (s *solanaWorld) payReference(t *testing.T, invoice billing.Invoice, memo string, amount uint64, landedAt time.Time) string {
+	t.Helper()
+	sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint,
+		Amount: amount, Reference: invoice.Payment.NextAction.Payload["reference"], BlockTime: landedAt, Memo: memo})
+	require.NoError(t, err)
+	return sig
+}
+
+// paidByPoll waits for the poller to settle the invoice.
+func (s *solanaWorld) paidByPoll(t *testing.T, invoice billing.Invoice) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		s.advance(t, time.Second)
+		current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
+		return err == nil && current.Status == billing.InvoicePaid
+	}, 20*time.Second, 100*time.Millisecond, "the poller credits the transfer")
+}
+
+// rescan makes the reference's watch forget how far it read, due now.
+func (s *solanaWorld) rescan(t *testing.T, reference string) {
+	t.Helper()
+	tag, err := s.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		" SET rail_state = rail_state - ARRAY['seen_until', 'scan_stack', 'scan_below']::text[], next_attempt_at = $2 WHERE reference = $1 AND rail_state ? 'watch_ends_at'", reference, s.clock.Now())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected(), "the collection is still watched")
+	s.wakePoller(t)
+}
+
+// scannedThrough is the newest signature the reference's watch has read
+// through.
+func (s *solanaWorld) scannedThrough(t *testing.T, reference string) string {
+	t.Helper()
+	var seen *string
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT rail_state ->> 'seen_until' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		" WHERE reference = $1", reference).Scan(&seen))
+	if seen == nil {
+		return ""
+	}
+	return *seen
+}
+
+// unbookedTransfers are the open records of uncredited Solana transfers, by
+// signature, with why each was not credited.
+func (s *solanaWorld) unbookedTransfers(t *testing.T) map[string]string {
+	t.Helper()
+	rows, err := s.pool.Query(t.Context(), "SELECT substr(subject_key, length('solana-pay:') + 1), evidence -> 'metadata' ->> 'review_reason' FROM "+
+		pgx.Identifier{s.schema, "operator_finding_records"}.Sanitize()+" WHERE finding_type = 'consistency.ledger.unbooked' AND subject_key LIKE 'solana-pay:%' AND cleared_at IS NULL")
+	require.NoError(t, err)
+	out := map[string]string{}
+	for rows.Next() {
+		var sig, reason string
+		require.NoError(t, rows.Scan(&sig, &reason))
+		out[sig] = reason
+	}
+	require.NoError(t, rows.Err())
+	return out
 }

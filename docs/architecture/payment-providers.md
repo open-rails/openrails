@@ -210,8 +210,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
   disarmed (`consistency.duplicate_gateway_account`). Objects OpenRails creates
   at NMI and Stripe carry the book id (`internal/booktag`).
 
-Other tables: `psp_sync_state`, `webhook_health_daily`,
-`solana_subscriptions`, `solana_pay_references`, `solana_pay_receipts`.
+Other tables: `psp_sync_state`, `webhook_health_daily`. Solana keeps no tables of its own: a Solana Pay collection's watch of its reference is on its collection (`provider_intents.rail_state`), a credited transfer is its payment, and money not credited a record of `consistency.ledger.unbooked` under the transfer; a Solana subscription is its `subscriptions` row (`rail_subscription_id`, `rail_state`) and its price's binding.
 
 ## Interfaces
 
@@ -222,8 +221,7 @@ Other tables: `psp_sync_state`, `webhook_health_daily`,
   `findings`, `pending-actions/proposals`) and
   `POST /v1/webhooks/{rail}/{account_id}`.
 - **CLI**: `openrails intents resolve`, `openrails provider-refresh`,
-  `openrails book arm`, `openrails merchant controls|writes|rebills|destructive`,
-  `openrails solana-pay resolve`.
+  `openrails book arm`, `openrails merchant controls|writes|rebills|destructive`.
 - **Configuration**: `solana.crankers`, each PSP's `environment`; test seam `Deps.ProviderEndpoints` (`CCBillWebhookSources`); probes `openrails_psp_posture`, `openrails_solana_crankers`. Docs: [rails](../client.md#merchant-configuration-and-psps), [PSP environments](../client.md#merchant-configuration-and-psps).
 
 ## Guarantees

@@ -50,6 +50,9 @@ func (s *CollectionService) SettleSolanaTransfer(ctx context.Context, collection
 		if err != nil {
 			return err
 		}
+		if unlocked.CustomerID == nil {
+			return fmt.Errorf("solana collection %s names no customer", collectionID)
+		}
 		// The customer first, as every spend of theirs locks it.
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: *unlocked.CustomerID}); err != nil {
 			return err

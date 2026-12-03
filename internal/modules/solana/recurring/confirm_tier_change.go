@@ -433,4 +433,3 @@ func (s *ConfirmTierChangeService) newMint(ctx context.Context, oldRow *models.S
 	}
 	return oldRow.Mint
 }
-
