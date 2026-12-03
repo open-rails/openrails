@@ -40,6 +40,10 @@ func Declared(id billing.MerchantID, m billing.MerchantDocument, loaded time.Tim
 		merchant.Notifications = &billing.NotificationsConfig{URL: strings.TrimSpace(n.URL), Producer: strings.TrimSpace(n.Producer),
 			Secrets: billing.NotificationsSecrets{SigningSecret: strings.TrimSpace(n.Secrets.SigningSecret)}}
 	}
+	if n := m.EventNotices; n != nil {
+		merchant.EventNotices = &billing.EventNoticesConfig{URL: strings.TrimSpace(n.URL),
+			Secrets: billing.NotificationsSecrets{SigningSecret: strings.TrimSpace(n.Secrets.SigningSecret)}}
+	}
 	set.Merchant, set.HasMerchant = Doc[Merchant]{Value: merchant, UpdatedAt: loaded}, true
 	if m.Messages != nil {
 		set.Messages, set.HasMessages = Doc[billing.MessageSettings]{Value: *m.Messages, UpdatedAt: loaded}, true

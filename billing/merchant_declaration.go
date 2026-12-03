@@ -32,6 +32,9 @@ type MerchantDocument struct {
 	// go: an inbox reached over HTTP. An embedded host's Deps.Notifications
 	// for the merchant takes precedence. Nil sends none.
 	Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
+	// EventNotices is where the merchant's host is told its event log has new
+	// facts. Nil tells no one; the host polls.
+	EventNotices *EventNoticesConfig `yaml:"event_notices,omitempty"`
 	// Secrets are the merchant's own credentials.
 	Secrets MerchantSecrets `yaml:"secrets,omitempty"`
 }
@@ -88,6 +91,17 @@ type NotificationsSecrets struct {
 	// SigningSecret is shared with the receiving inbox: whsec_ and the base64
 	// of 24-64 random bytes.
 	SigningSecret string `yaml:"signing_secret" json:"signing_secret"`
+}
+
+// EventNoticesConfig is where a merchant's host is told that its event log
+// has new facts: a POST signed per Standard Webhooks with SigningSecret,
+// carrying only the log's position (EventNotice). The host then reads on from
+// its cursor.
+type EventNoticesConfig struct {
+	// URL receives the notices: https, or http on a loopback host.
+	URL string `yaml:"url" json:"url"`
+	// Secrets are the destination's credentials.
+	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
 }
 
 // MerchantSecrets are a merchant's own credentials, kept out of version

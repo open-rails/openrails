@@ -31,6 +31,9 @@ func CheckManifestDeclaration(slug string, t billing.MerchantDocument) error {
 	if err := config.ValidateNotifications(t.Notifications); err != nil {
 		return fmt.Errorf("merchant %q %w", slug, err)
 	}
+	if err := config.ValidateEventNotices(t.EventNotices); err != nil {
+		return fmt.Errorf("merchant %q %w", slug, err)
+	}
 	return nil
 }
 

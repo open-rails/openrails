@@ -28,7 +28,10 @@ type Merchant struct {
 	// Notifications is where its customers' notices go; its signing secret
 	// is a credential.
 	Notifications *billing.NotificationsConfig `json:"notifications,omitempty"`
-	Secrets       MerchantSecrets              `json:"secrets,omitzero"`
+	// EventNotices is where its host is told its event log moved; its signing
+	// secret is a credential.
+	EventNotices *billing.EventNoticesConfig `json:"event_notices,omitempty"`
+	Secrets      MerchantSecrets             `json:"secrets,omitzero"`
 }
 
 // MerchantSecrets are the merchant's own credentials.

@@ -553,6 +553,17 @@ func (c *Cache) MerchantNotifications(ctx context.Context, id billing.MerchantID
 	return &n, nil
 }
 
+// MerchantEventNotices is where the merchant document tells its host of new
+// events; nil when it names nowhere.
+func (c *Cache) MerchantEventNotices(ctx context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error) {
+	set, err := c.Get(ctx, id)
+	if err != nil || set.Merchant.Value.EventNotices == nil {
+		return nil, err
+	}
+	n := *set.Merchant.Value.EventNotices
+	return &n, nil
+}
+
 func (c *Cache) MerchantSettings(ctx context.Context, id billing.MerchantID) (string, billing.MerchantSettings, error) {
 	set, err := c.Get(ctx, id)
 	if err != nil {

@@ -204,6 +204,9 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 	if err := ValidateNotifications(m.Notifications); err != nil {
 		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
+	if err := ValidateEventNotices(m.EventNotices); err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
 	m.Slug = billing.NormalizeMerchantSlug(m.Slug)
 	return m, ignored, nil
 }
@@ -233,6 +236,9 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 	}
 	if m.Notifications != nil {
 		out = append(out, "notifications")
+	}
+	if m.EventNotices != nil {
+		out = append(out, "event_notices")
 	}
 	if strings.TrimSpace(m.Secrets.SCIMToken) != "" {
 		out = append(out, "secrets")
@@ -320,9 +326,6 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 	return out, refused
 }
 
-// validateIssuer accepts an issuer identifier as tokens carry it (RFC 8414
-// §2): an absolute https URL without query or fragment, or http on a
-// loopback host.
 // ValidateNotifications checks a merchant's notice destination: an https
 // inbox URL (http on a loopback host), a producer name the inbox takes and a
 // signing secret Standard Webhooks takes. Nil is none.
@@ -342,6 +345,25 @@ func ValidateNotifications(n *billing.NotificationsConfig) error {
 	return nil
 }
 
+// ValidateEventNotices checks a merchant's event notice destination: an https
+// URL (http on a loopback host) and a signing secret Standard Webhooks takes.
+// Nil is none.
+func ValidateEventNotices(n *billing.EventNoticesConfig) error {
+	if n == nil {
+		return nil
+	}
+	if err := validateIssuer(n.URL); err != nil {
+		return fmt.Errorf("event_notices.url: %w", err)
+	}
+	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {
+		return fmt.Errorf("event_notices.secrets.signing_secret: %w", err)
+	}
+	return nil
+}
+
+// validateIssuer accepts an issuer identifier as tokens carry it (RFC 8414
+// §2): an absolute https URL without query or fragment, or http on a
+// loopback host.
 func validateIssuer(issuer string) error {
 	u, err := url.Parse(issuer)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(issuer, "#") {

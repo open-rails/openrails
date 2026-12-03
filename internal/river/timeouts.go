@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/disputejob"
+	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/pspreads"
 
@@ -55,6 +56,7 @@ var kinds = map[string]time.Duration{
 	alerting.DeliveryKind:                DefaultTimeout,
 	billingfact.SendKind:                 DefaultTimeout,
 	notice.JobKind:                       DefaultTimeout,
+	eventnotice.Kind:                     DefaultTimeout,
 	wake.Kind:                            DefaultTimeout,
 	paymentmethods.KindStoredCardRefresh: DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,

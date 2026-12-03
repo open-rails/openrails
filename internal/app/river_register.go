@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -219,6 +220,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	if err := addWorker(workers, &riverjobs.CustomerNoticeWorker{DB: r.DB, Channels: r.NoticeChannels}); err != nil {
 		return fmt.Errorf("add customer notice worker: %w", err)
+	}
+	// A merchant's host told that its event log moved, queued with the facts.
+	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient()}); err != nil {
+		return fmt.Errorf("add event notice worker: %w", err)
 	}
 	if err := addWorker(workers, &riverjobs.ContactErasureWorker{DB: r.DB, Admissions: r.DestructiveAdmissions}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)

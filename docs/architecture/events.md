@@ -15,6 +15,8 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 
 **Reading.** Both tables are keyed by `merchant_id`: a stream row per merchant, its facts by position and unique by id. `eventlog.List` reads the merchant's rows of `eventlog_events` and `eventlog_streams` in one read snapshot through the helpers module's `eventlog.Log`. OpenRails keeps no reader state. A cursor below the stream's floor is `410 event_cursor_expired`; a malformed one, or one from another merchant or filter, is `400 invalid_cursor`. `CleanupExpiredDataWorker` calls `eventlog.Prune` (bounded batches; `AdvanceEventLogFloor` records the floor, so expiry is told apart from an empty page).
 
+**Event notices.** A merchant whose document names `event_notices` is told that its log moved, Stripe's thin-event pattern: `eventlog.Append` looks the destination up when a fact is appended (`eventnotice.Wanted`: only a merchant known to name none is skipped), and the commit stage queues one `openrails.event_notice` job per told merchant while it holds the stream's lock (`eventnotice.Queue`, unique by merchant while waiting or running). The job (`eventnotice.Deliver`) reads the stream's position after commit and posts `{"type": "event_log.updated", "data": {"merchant_id", "position"}}`, signed per Standard Webhooks with the destination's secret (User Intelligence's `notify/webhook`), id `msg_<merchant>_<position>`, so a retry is the same message. It then completes itself under the stream's lock (`river.JobCompleteTx`): a fact committed while it posted is seen there and queues one follow-up `eventnotice.Pace` (a second) later, and a fact committed after it completes queues a new job. A failed post is retried, attempt⁴ seconds capped at an hour. No event data leaves: the host reads from its cursor, which keeps the log's order. The notice is sent while the merchant is readonly, since it carries no customer data and tells the host only that it may read. No table holds notice state; River's job is the only record.
+
 **Balance notices.** `MoneyService.ApplyBalanceAction` checks the live balance in the transaction that changed it. An alert is open while the balance is at or under its line. `tellBalanceAlerts` reads the account's alert state (`money_accounts.low_alerted_at`, `depleted_alerted_at`, locked with `GetBalanceAlerts`) and tells an open alert whose column is NULL, setting it, so a crossing is told once and the host event and customer notice commit together. A column is cleared, re-arming its alert, when the balance is back above that alert's line, by any movement (a funding, a give-back, a credit line), or when its own line changes (`RearmLowBalanceAlerts`); the depleted alert ignores the low line. While a lapsed lot awaits its expiry nothing re-arms: the expiry owns the crossing. Crossing both thresholds in one transaction produces the two host events and one depleted customer notice. A credit expiration that depletes a balance records reason `expired`. Running accrual schedules its own future check. Balance facts are sent through the configured customer email path.
 
 ## Interfaces
@@ -22,7 +24,8 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 - Go: `Client.ListEvents`, `Client.EventReader`, `Server.ListEvents`.
 - HTTP: `GET /v1/app/events` (`merchant:events:read`).
 - Configuration: `settings.balance_notices`; the event log keeps 90 days (`retention.EventLog`).
-- Jobs: `openrails.balance_deadline`, `openrails.credit_expiry`, `openrails.cleanup_expired_data`.
+- Jobs: `openrails.balance_deadline`, `openrails.credit_expiry`, `openrails.cleanup_expired_data`, `openrails.event_notice`.
+- Push: a merchant document's `event_notices` (`billing.EventNoticesConfig`); hosts verify with `openrails.VerifyEventNotice`.
 
 ## Guarantees
 
@@ -64,7 +67,7 @@ Checks:
 - `eventlog_immutable` refuses every update but an erasure's.
 
 ### 7. Work scales with activity
-Facts are pushed at commit; readers poll their own cursor. Deductions record threshold crossings in their transaction. Scheduled deadlines settle expired lots and check crossings from accrual. The hourly scan retries due credit expiries. Prune finds expired merchants through `eventlog_expired_merchants`.
+Facts are pushed at commit; readers poll their own cursor, or are told when it moved: one notice job per merchant at a time, queued by the facts themselves. Deductions record threshold crossings in their transaction. Scheduled deadlines settle expired lots and check crossings from accrual. The hourly scan retries due credit expiries. Prune finds expired merchants through `eventlog_expired_merchants`.
 
 Checks:
 - Balance checks run for changed balances, lot expiries and scheduled accrual deadlines.
