@@ -1,12 +1,10 @@
 module github.com/open-rails/openrails/adapters/authkit
 
-go 1.26.10
-
-toolchain go1.26.11
+go 1.27.4
 
 require (
 	github.com/jackc/pgx/v5 v5.11.0
-	github.com/open-rails/authkit v1.64.1-0.20261203073906-28f90363bfd2
+	github.com/open-rails/authkit v1.64.1-0.20261203091722-1b871004d565
 	github.com/open-rails/openrails v0.287.0
 )
 

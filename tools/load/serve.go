@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
@@ -84,7 +83,7 @@ func serveCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	signer, err := keys.SignerFromKey("load-server", key)
+	signer, err := keys.SignerFromKey("load-server", "", key)
 	if err != nil {
 		return err
 	}
@@ -100,7 +99,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		Port:         port,
 	}, server.Deps{
 		Engine: openrails.Deps{Postgres: pool, Redis: rdb, ClickHouse: ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)},
-		Auth:   authkit.Deps{Postgres: pool, KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}}},
+		Auth:   authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}}},
 	})
 	if err != nil {
 		return fmt.Errorf("server.New: %w", err)

@@ -351,15 +351,11 @@ mounted file or the environment, named like its key's variable.
 | AuthKit's signing key and TOTP key | `keys.json` and `totp.key` under `auth.keys.path` |
 | PSP and custodian credentials | Vault, or the merchant manifest mounted from a secret |
 
-`keys.json` is `{active_key_id, active_private_key_pem, public_keys}`; the file
-is watched, so rotate by adding the new key as active, moving the old one into
-`public_keys` and replacing the file. Never rotate `totp.key`: enrolled
-authenticators depend on it.
+`keys.json` lists `signing_keys` and `verify_keys`, each entry a `kid`, a PEM key and an optional `alg`; the first signing key signs. Make it ML-DSA-65, AuthKit's default, with AuthKit's `keygen`. The file is watched: rotate by putting a new key first and moving the old one's public half (`keygen -verify`) into `verify_keys` until its tokens expire. AuthKit's [keys](https://github.com/open-rails/authkit/blob/master/docs/keys.md) has the rules. Never rotate `totp.key`: enrolled authenticators depend on it.
 
 ```sh
-openssl genrsa -traditional -out signing.pem 2048
-jq -n --arg pem "$(cat signing.pem)" \
-  '{active_key_id: "2026-11", active_private_key_pem: $pem, public_keys: {}}' > keys.json
+go run github.com/open-rails/authkit/cmd/keygen@v1.65.0 -alg ML-DSA-65 -kid mldsa65-2026-12 \
+  | jq '{signing_keys: [.]}' > keys.json
 openssl rand -base64 32 > totp.key
 ```
 

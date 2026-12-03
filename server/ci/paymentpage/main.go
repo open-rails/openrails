@@ -12,7 +12,6 @@ package main
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -100,7 +99,7 @@ func run(addr, assets, dsn string, lifetime time.Duration) error {
 	if err != nil {
 		return err
 	}
-	signer, err := keys.SignerFromKey("paymentpage", private)
+	signer, err := keys.SignerFromKey("paymentpage", "", private)
 	if err != nil {
 		return err
 	}
@@ -130,7 +129,7 @@ func run(addr, assets, dsn string, lifetime time.Duration) error {
 		},
 	}, server.Deps{Engine: openrails.Deps{Postgres: pool, Clock: h.clock, CheckoutAssets: os.DirFS(assets),
 		ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: h.nmi.URL(), StripeAPIURL: h.stripe.URL()}},
-		Auth: authkit.Deps{KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totp}}})
+		Auth: authkit.Deps{KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totp}}})
 	if err != nil {
 		return err
 	}

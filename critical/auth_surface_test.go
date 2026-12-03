@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -440,20 +441,16 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// writeSigningKeys writes an AuthKit keys.json under dir: one Ed25519
-// signing key.
+// writeSigningKeys writes an AuthKit keys.json under dir: one ML-DSA-65
+// signing key, AuthKit's default.
 func writeSigningKeys(t *testing.T, dir string) {
 	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	require.NoError(t, err)
 	der, err := x509.MarshalPKCS8PrivateKey(private)
 	require.NoError(t, err)
-	pub, err := x509.MarshalPKIXPublicKey(public)
-	require.NoError(t, err)
 	data, err := json.Marshal(map[string]any{
-		"active_key_id":          "critical",
-		"active_private_key_pem": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
-		"public_keys":            map[string]string{"critical": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub}))},
+		"signing_keys": []map[string]string{{"kid": "critical", "private_key_pem": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}},
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "keys.json"), data, 0o600))

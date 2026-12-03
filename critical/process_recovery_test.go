@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -131,7 +130,7 @@ func TestWorkerProcess(t *testing.T) {
 				roles.Root.Declare(string(permission))
 			}
 		}
-		signer, err := keys.SignerFromKey("critical-issuer", ed25519.PrivateKey(config.HTTPAuthPrivate))
+		signer, err := keys.SignerFromKey("critical-issuer", "", ed25519.PrivateKey(config.HTTPAuthPrivate))
 		require.NoError(t, err)
 		realAuth, _ = authtest.New(t, authtest.WithConfig(func(c *authkit.Config) {
 			// The parent's directory: merchants bind one per tenant.
@@ -141,7 +140,7 @@ func TestWorkerProcess(t *testing.T) {
 			c.TwoFactor = iam.TwoFactorDisabled
 		}), authtest.WithDeps(func(d *authkit.Deps) {
 			d.Postgres = pool
-			d.KeySource = keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}}
+			d.KeySource = keys.Static{Signing: []keys.Signer{signer}}
 		}))
 		deps.UserInfo = realAuth.UserInfo()
 	}
