@@ -375,8 +375,10 @@ func TestProviderTime(t *testing.T) {
 		before, err := a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Len(t, before.Refunds, 1)
-		chargeback := before.Refunds[0]
-		require.Equal(t, billing.PaymentChargeback, chargeback.Kind)
+		require.Equal(t, billing.PaymentChargeback, before.Refunds[0].Kind)
+		// Compared as read alone: nested in its charge, a reversal's refunds are null.
+		chargeback, err := a.alpha.Payments().Get(t.Context(), before.Refunds[0].ID)
+		require.NoError(t, err)
 		pendingBefore, err := a.alpha.Payments().Get(t.Context(), pendingCharge)
 		require.NoError(t, err)
 		p.core.EditSale(absent.TransactionID, func(s *nmimock.Sale) { s.Hidden = true })
@@ -395,7 +397,7 @@ func TestProviderTime(t *testing.T) {
 		require.Equal(t, billing.PaymentPending, kept.Status)
 		kept, err = a.alpha.Payments().Get(t.Context(), chargeback.ID)
 		require.NoError(t, err)
-		require.Equal(t, chargeback, *kept)
+		require.Equal(t, *chargeback, *kept)
 		after, err := a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Equal(t, before.AmountRefunded, after.AmountRefunded)
