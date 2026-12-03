@@ -581,7 +581,7 @@ func TestNoticesFollowState(t *testing.T) {
 		// asked before this renewal declines.
 		args := paymentmethods.StoredCardRefreshArgs{MerchantID: v.alpha.MerchantID().UUID(), PaymentMethodID: method.ID.UUID(), Declined: true}
 		opts := args.InsertOpts()
-		opts.ScheduledAt = time.Now().Add(time.Hour)
+		opts.ScheduledAt = riverNow(fleet).Add(time.Hour)
 		running, err := fleet.Insert(t.Context(), args, &opts)
 		require.NoError(t, err)
 		_, err = v.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{v.schema + "_river", "river_job"}.Sanitize()+

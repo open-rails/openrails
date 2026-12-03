@@ -556,6 +556,7 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	v.vendor.setThrottle(true)
 	fleet := startVaultFleet(t, v)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	refreshesDue(t, v, fleet)
 	eventually(t, func() bool { return v.vendor.throttledCalls() == 1 && operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
 	var request uuid.UUID
 	require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+

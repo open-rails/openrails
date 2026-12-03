@@ -443,7 +443,7 @@ func TestBillingPass(t *testing.T) {
 		purchase := openPurchase(t, a, price.ID, 1)
 		a.clock.advanceTo(nextHour(purchase.ExpiresAt))
 		// A pass whose process was killed stays running in River.
-		dead, err := fleet.Insert(t.Context(), billingPass{}, &river.InsertOpts{ScheduledAt: time.Now().Add(time.Hour)})
+		dead, err := fleet.Insert(t.Context(), billingPass{}, &river.InsertOpts{ScheduledAt: riverNow(fleet).Add(time.Hour)})
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
 			" SET state = 'running', attempt = 1, attempted_at = now() - make_interval(secs => $2), attempted_by = ARRAY['killed'] WHERE id = $1",

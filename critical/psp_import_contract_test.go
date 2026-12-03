@@ -908,7 +908,7 @@ func TestPSPImport(t *testing.T) {
 				require.Equal(t, billing.PSPImportPulling, imp.Status, "%s attempt %d: an unreachable provider never fails the import", key, job.Attempt)
 				require.Nil(t, imp.Error)
 				if job.Attempt >= attempts {
-					require.WithinDuration(t, time.Now().Add(time.Hour), job.ScheduledAt, 5*time.Minute, "%d⁴ s waits at most an hour", job.Attempt)
+					require.WithinDuration(t, riverNow(iw.fleet).Add(time.Hour), job.ScheduledAt, 5*time.Minute, "%d⁴ s waits at most an hour", job.Attempt)
 					break
 				}
 				_, err = iw.fleet.JobRetry(t.Context(), job.ID)

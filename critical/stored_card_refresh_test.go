@@ -194,11 +194,27 @@ func refreshJobs(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivertype.
 	return n
 }
 
+// refreshesDue runs the refreshes the ahead-of-renewal passes queued. A pass
+// spreads them over the hour after it, so the clock moves to the last one's
+// turn, at most an hour on, and each is released.
+func refreshesDue(t *testing.T, v *vaultCards, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(storedCardRefresh).States(rivertype.JobStateScheduled).First(100))
+	require.NoError(t, err)
+	for _, job := range jobs.Jobs {
+		if job.ScheduledAt.After(v.clock.Now()) {
+			v.clock.advanceTo(job.ScheduledAt)
+		}
+	}
+	releaseDue(t, fleet)
+}
+
 // checkAhead runs the ahead-of-renewal pass and waits for the refreshes it
 // queued: the vault has then answered calls times in all.
 func checkAhead(t *testing.T, v *vaultCards, fleet *river.Client[pgx.Tx], calls int) {
 	t.Helper()
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	refreshesDue(t, v, fleet)
 	eventually(t, func() bool {
 		return len(v.vendor.updaterAsked()) == calls && refreshJobs(t, fleet, rivertype.JobStateCompleted) == refreshJobs(t, fleet)
 	}, 20*time.Second, 20*time.Millisecond)
@@ -412,6 +428,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		v.vendor.setThrottle(true)
 		fleet := startVaultFleet(t, v)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		refreshesDue(t, v, fleet)
 		eventually(t, func() bool {
 			return v.vendor.throttledCalls() == 1 && refreshJobs(t, fleet, rivertype.JobStateCompleted) == refreshJobs(t, fleet)
 		}, 20*time.Second, 20*time.Millisecond)
@@ -428,6 +445,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		v.vendor.setThrottle(false)
 		v.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		refreshesDue(t, v, fleet)
 		eventually(t, func() bool { return len(v.vendor.updaterAsked()) == 1 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, 5, v.vendor.throttledCalls())
 		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"))
