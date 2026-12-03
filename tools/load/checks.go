@@ -98,7 +98,8 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 	final := map[string]map[string]storedEvents{}
 	// Raw events keep their priced quantities: at a per-unit price, the
 	// amount a gate captured is the quantity times it.
-	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toString(customer_id), count(), toInt64(sum(arraySum(charges.quantity))) FROM `"+schema+"`.usage_events FINAL GROUP BY merchant_id, customer_id")
+	// Refused items are stored too, with their code; no capture is one.
+	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toString(customer_id), count(), toInt64(sum(arraySum(charges.quantity))) FROM `"+schema+"`.usage_events FINAL WHERE outcome != 'refused' GROUP BY merchant_id, customer_id")
 	if err != nil {
 		w.fail("final counts: %v", err)
 	} else {
@@ -119,7 +120,7 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 		_ = rows.Close()
 	}
 	raw := map[string]int64{}
-	if rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), count() FROM `"+schema+"`.usage_events GROUP BY merchant_id"); err == nil {
+	if rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), count() FROM `"+schema+"`.usage_events WHERE outcome != 'refused' GROUP BY merchant_id"); err == nil {
 		for rows.Next() {
 			var m string
 			var n uint64
@@ -176,17 +177,14 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 // charged quantity and its amount at the plan's unit price.
 type storedEvents struct{ n, quantity, amount int64 }
 
-// rollupLag is how long checkRollups waits for rollups derived from the raw
-// events after they land to catch up with them.
-const rollupLag = 3 * time.Minute
-
-// checkRollups compares each merchant's summing rollups, read as stored (no
-// FINAL: they sum and keep no event id), with its raw events under FINAL:
+// checkRollups compares each merchant's running totals in the rollups,
+// read as stored (no FINAL: they sum), with its raw events under FINAL, once
+// the rollup job has rolled up the window of the last raw event:
 // usage_periods and usage_history each count every event once (their
-// no-meter rows) and sum the charges' quantities. A batch a table took twice
-// stays in its sums whatever merges did to the raw copy. Rollups that lag
-// the raw events get rollupLag to catch up.
+// no-meter rows) and sum the charges' quantities.
 func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, bySlug map[string]string, final map[string]map[string]storedEvents) {
+	lag, err := e.awaitRollups(ctx, schema)
+	w.check("rollups-caught-up", err == nil, "%s after the checks began; %v", lag.Round(time.Second), err)
 	type sums struct{ requests, quantity int64 }
 	want := map[string]sums{}
 	for _, slug := range bySlug {
@@ -197,50 +195,27 @@ func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, b
 		}
 		want[slug] = s
 	}
-	tables := []string{"usage_periods", "usage_history"}
-	read := func(table string) (map[string]sums, error) {
-		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), toInt64(sumIf(quantity, meter != '')) FROM `"+schema+"`."+table+" GROUP BY merchant_id")
+	for _, table := range []string{"usage_periods", "usage_history"} {
+		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), toInt64(sumIf(quantity, meter != '')) FROM `"+schema+"`."+table+
+			" WHERE "+runningTotal+" GROUP BY merchant_id")
 		if err != nil {
-			return nil, err
+			w.fail("rollups: %s: %v", table, err)
+			continue
 		}
-		defer rows.Close()
 		got := map[string]sums{}
 		for rows.Next() {
 			var m string
 			var s sums
 			if err := rows.Scan(&m, &s.requests, &s.quantity); err != nil {
-				return nil, err
+				w.fail("rollups: %s: %v", table, err)
+				break
 			}
 			got[bySlug[m]] = s
 		}
-		return got, rows.Err()
-	}
-	start := time.Now()
-	got := map[string]map[string]sums{}
-	for {
-		equal := true
-		for _, table := range tables {
-			g, err := read(table)
-			if err != nil {
-				w.fail("rollups: %s: %v", table, err)
-				return
-			}
-			got[table] = g
-			for _, slug := range bySlug {
-				equal = equal && g[slug] == want[slug]
-			}
-		}
-		if equal || time.Since(start) >= rollupLag || ctx.Err() != nil {
-			break
-		}
-		sleepCtx(ctx, 5*time.Second)
-	}
-	waited := time.Since(start).Seconds()
-	for _, table := range tables {
+		_ = rows.Close()
 		for _, slug := range slices.Sorted(maps.Values(bySlug)) {
-			g := got[table][slug]
-			w.check("rollups-equal-raw/"+table+"/"+slug, g == want[slug], "%s %d events, quantity %d; raw %d events, quantity %d; read after %.0f s",
-				table, g.requests, g.quantity, want[slug].requests, want[slug].quantity, waited)
+			w.check("rollups-equal-raw/"+table+"/"+slug, got[slug] == want[slug], "%s %d events, quantity %d; raw %d events, quantity %d",
+				table, got[slug].requests, got[slug].quantity, want[slug].requests, want[slug].quantity)
 		}
 	}
 }
@@ -432,7 +407,8 @@ type QueryStats struct {
 }
 
 const queryKinds = `multiIf(
-  query_kind = 'Insert' AND query ILIKE '%usage_intake%', 'insert_usage',
+  query_kind = 'Insert' AND match(query, '(?i)^\\s*INSERT INTO \\S*usage_events'), 'insert_usage',
+  query_kind = 'Insert', 'insert_rollups',
   query ILIKE '%usage_events FINAL ARRAY JOIN%', 'forgiveness_shares',
   query ILIKE '%usage_events%', 'usage_events',
   query ILIKE '%limit_usage%', 'view_limit_usage',
