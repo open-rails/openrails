@@ -78,17 +78,17 @@ func TestBalanceActions(t *testing.T) {
 		return billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, item)}
 	}
 	t.Run("OR-J25-S40", func(t *testing.T) {
-		t.Run("usage-awaiting-delivery-counts-and-alerts-before-clickhouse", func(t *testing.T) {
+		t.Run("usage-awaiting-delivery-counts-at-once-and-alerts-once-delivered", func(t *testing.T) {
 			w := setup(t)
 			customer, _ := fundForBalance(t, w, 1000, nil)
 			request := usage(customer, "crossing-usage", 500)
 			failAfterCommit(t, request.StreamID)
 			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
 			require.Error(t, err)
-			// Its usage is not in the store yet: the balance and the check
-			// after the commit count it from its envelope.
+			// Its usage is not in the store yet: the balance counts it from
+			// its envelope, and the alert follows its delivery's check.
 			balance(t, w.alpha, customer, 500, 500, 1000)
-			checkLowActions(t, w, customer, 1)
+			checkLowActions(t, w, customer, 0)
 			pendingDelivery := func() bool {
 				var pending bool
 				require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+booksTable(w, "usage_deliveries")+

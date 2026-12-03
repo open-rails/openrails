@@ -25,11 +25,18 @@ import (
 // pending usage and postings read the store's totals, and the delivery that
 // has the store take usage checks the balances it moved.
 
-// statementCounter counts the statements a pool runs.
+// statementCounter counts the statements a pool runs for a context marked
+// counted: the engine's background work (the replica heartbeat, reloads of
+// merchant configuration) shares the pool and is no sync's.
 type statementCounter struct{ n atomic.Int64 }
 
+// counted marks the context whose statements a statementCounter counts.
+type counted struct{}
+
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	c.n.Add(1)
+	if ctx.Value(counted{}) != nil {
+		c.n.Add(1)
+	}
 	return ctx
 }
 
@@ -57,9 +64,17 @@ func TestUsageCounting(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), numbered(1, warm...)...)
 		count := func(items []billing.UsageItem) int64 {
 			t.Helper()
+			// The sync's statements, its delivery and the checks after their
+			// commits included: all run on its request's context.
 			before := counter.n.Load()
-			settleUsage(t, w.alpha, newStream(), numbered(1, items...)...)
-			return counter.n.Load() - before
+			out, err := invoke[*billing.SyncUsageResult](context.WithValue(t.Context(), counted{}, true), w.alpha, "SyncUsage",
+				billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, items...)})
+			require.NoError(t, err)
+			require.Empty(t, out.Usage.Refused)
+			require.EqualValues(t, len(items), out.Usage.ThroughN)
+			n := counter.n.Load() - before
+			require.NotZero(t, n, "the sync's statements are counted")
+			return n
 		}
 		one, many := make([]billing.UsageItem, len(customers)), make([]billing.UsageItem, len(customers))
 		for i, c := range customers {

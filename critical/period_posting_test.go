@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/modules/money"
 )
 
 // A customer's usage and running charges post at their pricing period's end,
@@ -280,6 +281,11 @@ func stopPostsNothing(t *testing.T) {
 	require.Len(t, lines, 1)
 	require.EqualValues(t, 900, lines[0].Amount)
 	require.True(t, lines[0].Usage.PeriodStartsAt.Equal(started) && lines[0].Usage.PeriodEndsAt.Equal(stoppedAt), "%+v", lines[0].Usage)
+	// The account stays queued, marked checked, until a check a read lag
+	// later finds nothing either.
+	require.EqualValues(t, 1, queuedCount(t, w, customer))
+	w.clock.Advance(money.UsageReadLag)
+	postDays(t, fleet)
 	require.Zero(t, queuedCount(t, w, customer), "nothing is left to post")
 }
 
