@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/authtest"
@@ -52,6 +53,9 @@ type workerProcessConfig struct {
 	BeforeStop                         bool
 	HTTPAuthTenant                     iam.TenantID
 	HTTPAuthPrivate                    []byte
+	// EventStore: the parent world has one, and this process connects to
+	// it as a replica of the same deployment does.
+	EventStore bool
 }
 
 // River calls this public hook after the real worker returns and before its
@@ -114,6 +118,13 @@ func TestWorkerProcess(t *testing.T) {
 	wire := http.DefaultTransport.(*http.Transport).Clone()
 	defer wire.CloseIdleConnections()
 	deps := openrails.Deps{Postgres: pool, Clock: clock, StripeTransport: loopbackWire{target: stripe, wire: wire}, FXTransport: loopbackWire{target: fx, wire: wire}}
+	if config.EventStore {
+		// The parent's store: this process never drops its database.
+		conn, err := clickhouse.Open(&clickhouse.Options{Addr: []string{os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR")}})
+		require.NoError(t, err)
+		defer conn.Close() //nolint:errcheck
+		deps.ClickHouse = conn
+	}
 	if config.NMIURL != "" {
 		nmi, err := url.Parse(config.NMIURL)
 		require.NoError(t, err)
@@ -211,7 +222,8 @@ type ownedWorkerProcess struct {
 func startWorkerProcess(t *testing.T, w *world, p *providerLedger, configure ...func(*workerProcessConfig)) *ownedWorkerProcess {
 	t.Helper()
 	dir := t.TempDir()
-	config := workerProcessConfig{Config: w.cfg, At: w.clock.Now(), FXURL: w.deps.FXTransport.(loopbackWire).target.String(), Ready: filepath.Join(dir, "ready"), ClockFile: filepath.Join(dir, "clock")}
+	config := workerProcessConfig{Config: w.cfg, At: w.clock.Now(), FXURL: w.deps.FXTransport.(loopbackWire).target.String(), Ready: filepath.Join(dir, "ready"), ClockFile: filepath.Join(dir, "clock"),
+		EventStore: w.deps.ClickHouse != nil}
 	if p != nil {
 		config.StripeURL = p.server.URL
 	}

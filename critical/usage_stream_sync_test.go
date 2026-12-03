@@ -385,7 +385,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), "gold-month").Used)
 	})
 
-	t.Run("OR-J24-S42/missing-fx-retries-capture-and-refuses-only-the-affected-view", func(t *testing.T) {
+	t.Run("OR-J24-S42/missing-fx-refuses-only-the-affected-view-and-capture-needs-none", func(t *testing.T) {
 		fx := &switchableFX{RoundTripper: fixedFX(t)}
 		fx.down.Store(true)
 		w := newWorld(t, goldTrust, func(w *world) { w.deps.FXTransport = fx })
@@ -396,11 +396,6 @@ func TestUsageStreamSyncs(t *testing.T) {
 		plain, _ := fundedCustomer(t, w)
 		gold, _ := fundedCustomer(t, w)
 		setCustomerTier(t, w, gold, "JPY", "gold")
-		stream := newStream()
-		items := numbered(1, usageInput(gold, "gold", 2))
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
-		require.Error(t, err, "the missing conversion leaves capture retryable")
-		balance(t, w.alpha, gold, 1000, 0, 1000)
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(plain, "plain", 1))...)
 
 		btc := computeView(plain)
@@ -423,10 +418,15 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.Contains(t, out.LimitSets[3].Limits, "hourly")
 		require.NotNil(t, out.LimitSets[4], "the other customer's USD view has no JPY limit")
 
+		// Intake prices nothing, so capture needs no conversion; the rated
+		// spend converts when it is read.
+		stream := newStream()
+		items := numbered(1, usageInput(gold, "gold", 2))
+		settleUsage(t, w.alpha, stream, items...)
+		balance(t, w.alpha, gold, 800, 200, 1000)
 		fx.down.Store(false)
 		// The successful production refresh clears the cached upstream failure.
 		require.NoError(t, engine.Graph(w.engine).Runtime.FXProvider.Refresh(t.Context()))
-		settleUsage(t, w.alpha, stream, items...)
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, gold, 800, 200, 1000)
 		require.EqualValues(t, 2, customerLimit(t, w.alpha, gold, "hourly").Used, "one capture of 200 USD native units at a 1:1 rate is 2 JPY native units")
@@ -442,8 +442,11 @@ func TestUsageStreamSyncs(t *testing.T) {
 		_, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
 		require.NoError(t, err)
 		w.clock.Advance(2 * time.Second)
+		// Rated spend is what usage that occurred in the window cost: each
+		// item occurred as it was admitted.
 		before, after := usageInput(customer, "before", 1), usageInput(customer, "after", 2)
 		before.AdmittedAt, after.AdmittedAt = ptr(boundary.Add(-time.Millisecond)), ptr(boundary)
+		before.OccurredAt, after.OccurredAt = boundary.Add(-time.Millisecond), boundary
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, before, after), Views: []billing.ViewParams{computeView(customer)}})
 		require.Empty(t, out.Usage.Refused)
 		line := lineOf(t, viewOf(t, out, customer), "weekly")

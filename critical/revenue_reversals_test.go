@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -568,6 +569,10 @@ func configuredDB(t *testing.T, w *world) *db.DB {
 	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	database.SetMerchantConfig(declaredConfig{w: w})
+	// As an engine's: pending usage is the event store's.
+	if w.engine != nil {
+		database.SetEventStore(engine.Graph(w.engine).Runtime.DB.EventStore())
+	}
 	return database
 }
 

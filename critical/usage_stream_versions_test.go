@@ -557,56 +557,35 @@ func TestUsageStreamVersions(t *testing.T) {
 			require.EqualValues(t, 20, customerLimit(t, w.alpha, c, "quota").Used, "every report settled once")
 		}
 	})
-	t.Run("OR-J24-S31/a-sync-with-a-held-customer-or-posting-lock-fails-fast-and-retries-once", func(t *testing.T) {
+	t.Run("OR-J24-S31/a-sync-settles-while-a-posting-holds-its-account-and-its-delivery-waits-for-the-posting", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
 		stream := newStream()
-		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream})
-
-		type streamProgress struct {
-			lastSync time.Time
-			through  int64
-		}
-		progress := func() streamProgress {
-			var p streamProgress
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT last_sync_at, settled_through_n FROM "+pgx.Identifier{w.schema, "usage_streams"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-				w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&p.lastSync, &p.through))
-			return p
-		}
-		failWhileHeld := func(query string, usage []billing.UsageItem) {
-			t.Helper()
-			before := progress()
-			w.clock.Advance(time.Second)
-			tx, err := w.pool.Begin(t.Context())
-			require.NoError(t, err)
-			defer func() { _ = tx.Rollback(context.Background()) }()
-			tag, err := tx.Exec(t.Context(), query, w.alpha.MerchantID().UUID(), customer.UUID())
-			require.NoError(t, err)
-			require.EqualValues(t, 1, tag.RowsAffected(), "the row is held")
-
-			started := time.Now()
-			_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: usage})
-			require.Less(t, time.Since(started), limits.SyncTimeout-time.Second, "the sync failed fast, before the commit guard")
-			var failure *billing.StatusError
-			require.ErrorAs(t, err, &failure)
-			require.Equal(t, http.StatusServiceUnavailable, failure.Status)
-			require.Equal(t, billing.CodeServiceUnavailable, failure.Code)
-			same(t, before, progress(), "the stream was not renewed or advanced")
-		}
-
-		first := numbered(1, usageInput(customer, "behind-a-spend-lock", 1))
-		failWhileHeld("SELECT id FROM "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE", first)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
-		out := settleUsage(t, w.alpha, stream, first...)
-		require.EqualValues(t, 1, out.Usage.ThroughN)
+		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "queued", 1))...)
 		balance(t, w.alpha, customer, 900, 100, 1000)
 
-		second := numbered(2, usageInput(customer, "behind-a-posting", 1))
-		failWhileHeld("SELECT customer_id FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE", second)
-		balance(t, w.alpha, customer, 900, 100, 1000)
-		out = settleUsage(t, w.alpha, stream, second...)
+		// A posting holds the customer's queued account.
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		tag, err := tx.Exec(t.Context(), "SELECT customer_id FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE",
+			w.alpha.MerchantID().UUID(), customer.UUID())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected(), "the account is held")
+		// Intake settles without the account; its delivery, which queues the
+		// account's posting, waits for the posting, and the balance counts
+		// its usage from its envelope meanwhile.
+		out := settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "behind-a-posting", 1))...)
 		require.EqualValues(t, 2, out.Usage.ThroughN)
+		require.Equal(t, 1, pendingDeliveries(t, w))
+		balance(t, w.alpha, customer, 800, 200, 1000)
+		require.NoError(t, tx.Rollback(t.Context()))
+
+		// The posting done, the delivery goes through, once.
+		args, _ := pendingDelivery(t, w, stream)
+		require.NoError(t, deliver(t.Context(), w, args))
+		require.Zero(t, pendingDeliveries(t, w))
 		balance(t, w.alpha, customer, 800, 200, 1000)
 	})
 
