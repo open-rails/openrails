@@ -46,9 +46,9 @@ ORDER BY due_at
 LIMIT 1;
 
 -- name: BlockPSPReads :execrows
--- The PSP's queued reads wait on cause: none is read, and nothing polls them,
--- until its release (ReleaseBlockedReads).
-UPDATE billing.psp_reads SET blocked_by = sqlc.arg(cause)::text, updated_at = now()
+-- The PSP's queued reads wait on a holding incident: none is read, and nothing
+-- polls them, until it closes (ReleaseHeldReads).
+UPDATE billing.psp_reads SET blocked_by = sqlc.arg(incident_id)::uuid, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND blocked_by IS NULL;
 
 -- name: DeletePSPReads :exec

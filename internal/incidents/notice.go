@@ -45,10 +45,18 @@ func told(f gen.BillingIncident) bool {
 }
 
 // changed tells of an incident's transition from before (zero when new) to
-// after, in the transaction that made it: it queues the notice job, and a
-// merchant's incident records its incident.* host event. Opening, or growing
-// graver, while it needs a person publishes; closing withdraws.
+// after, in the transaction that made it: a holding incident that closed
+// releases what it held; the notice job is queued, and a merchant's incident
+// records its incident.* host event. Opening, or growing graver, while it
+// needs a person publishes; closing withdraws.
 func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncident) error {
+	if before.State == StateOpen && after.State != StateOpen {
+		if t, _ := Lookup(after.Type); t.Hold != "" {
+			if err := release(ctx, q, after.ID); err != nil {
+				return err
+			}
+		}
+	}
 	was, is := told(before), told(after)
 	var event billing.HostEventType
 	switch {

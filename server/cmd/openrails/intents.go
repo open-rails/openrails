@@ -124,7 +124,7 @@ again.
 				return fmt.Errorf("invalid --format %q", format)
 			}
 			return withIntentsListDB(c, merchantSlug, func(ctx context.Context, database *db.DB) error {
-				ctx = destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, nil, intents.BreakerOperations()))
+				ctx = destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, intents.BreakerOperations()))
 				out, err := intents.NewStore(database).Cancel(ctx, intents.CancelRequest{Filter: filter, By: by, Reason: reason, DryRun: dryRun})
 				if err != nil {
 					return err

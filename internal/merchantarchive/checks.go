@@ -28,7 +28,6 @@ var excludedTables = map[string]string{
 	"eventlog_events":     "retained deployment facts; readers resynchronize at the destination",
 	"eventlog_streams":    "deployment cursor identity; never import source cursors",
 	"destructive_actions": "deployment command admissions; never imported, re-exported or reset by merchant restore",
-	"destructive_holds":   "deployment incident authority and clears; never imported or reset by merchant restore",
 	"maintenance_runs":    "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
 	"merchants":           "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
 	"replicas":            "the processes running OpenRails on this database; the destination's register their own",
@@ -56,7 +55,6 @@ var excludedColumns = map[string]string{
 	"eventlog_events":      "merchant_id position id source event_type version occurred_at recorded_at subject_type subject_id data erased_at",
 	"eventlog_streams":     "merchant_id epoch position head_id pruned_through pruned_id recorded_at",
 	"destructive_actions":  "merchant_id id admission_sequence kind target action_key request_digest origin actor_issuer actor_id actor_key credential units admitted_at state started_at finished_at completion_sequence result",
-	"destructive_holds":    "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",
 	"maintenance_runs":     "merchant_id id kind actor psp_id started_at finished_at status coverage expected_rows affected note summary inventory_manifest inventory_total_rows",
 	"book_identity":        "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
 	"replicas":             "id version redis redis_since event_store merchant_configs merchant_config_default public_url started_at seen_at",
@@ -74,7 +72,7 @@ var excludedColumns = map[string]string{
 	"psp_reads":            "merchant_id subscription_id psp_id reasons due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":              "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
 	"import_records":       "merchant_id id import_id kind source_id psp_id provider_ref customer_id object_id state reason customer_ref subscription_ref occurred_at facts data linked_via manual_customer_id manual_price_id pending_end applied_as_of created_at updated_at",
-	"incidents":            "id merchant_id type rail psp_id subject severity state needs_person episode action evidence items_dropped opened_at last_seen_at resolved_at resolved_by reason acknowledged_at acknowledged_by snoozed_until snoozed_by last_seen_run change source evidence_digest approval_run_id import_id created_at updated_at",
+	"incidents":            "id merchant_id type rail psp_id subject severity state needs_person episode action evidence items_dropped opened_at last_seen_at resolved_at resolved_by reason expires_at acknowledged_at acknowledged_by snoozed_until snoozed_by last_seen_run change source evidence_digest approval_run_id import_id created_at updated_at",
 	"incident_items":       "incident_id merchant_id type key body last_seen_at cleared_at dismissed_at dismissed_by created_at updated_at",
 }
 

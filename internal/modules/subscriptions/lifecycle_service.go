@@ -19,13 +19,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -1959,7 +1959,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		terminalRefusal := func(leg string) (TerminalHold, error) {
 			switch {
 			case params.TerminalBlocked != "":
-				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy, Cause: heldByArming(ctx, db, subscription.MerchantID)}, nil
+				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy, Control: heldByArming(ctx, db, subscription.MerchantID)}, nil
 			case leg == "":
 				return TerminalHold{Reason: "no certainty leg named (collection.Certainty*): terminal cancellation requires provider truth, a non-retryable decline, or exhausted dunning attempts",
 					Remedy: "Verify it at its provider, or end it by hand."}, nil
@@ -2119,8 +2119,8 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// A terminal outcome the operator's switch (or a missing certainty
 		// leg) refused is a standing finding: the member is neither charged
 		// nor canceled until someone decides.
-		if held.Cause != "" {
-			if err := blocks.Raise(ctx, db.Gen(ctx), subscription.MerchantID, held.Cause, heldSubject(subscription.ID),
+		if held.Control != "" {
+			if err := holds.RaiseItem(ctx, db.Gen(ctx), holds.Control(subscription.MerchantID, held.Control, held.Reason), heldSubject(subscription.ID),
 				map[string]any{"subscription_id": subscription.ID, "status": subscription.Status, "refusal": held.Reason, "failure_code": normalize.FromPtr(params.FailureCode)}); err != nil {
 				return err
 			}

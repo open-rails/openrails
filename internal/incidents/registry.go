@@ -58,14 +58,27 @@ const (
 	ByTimeout Resolver = "timeout"
 )
 
-// Hold is the class of writes an open incident of a type holds. Declared
-// only: the one gate that reads it is not built yet.
+// Hold is the class of work an open incident of a type holds (internal/holds
+// is the gate that reads it); work it parks waits on the incident, and closing
+// the incident releases it.
 type Hold string
 
 const (
-	HoldProviderWrites Hold = "provider_writes"
-	HoldDestructive    Hold = "destructive"
-	HoldPSPWrites      Hold = "psp_writes"
+	// HoldsControl: what the merchant's control its subject names holds;
+	// the gate reads the control itself.
+	HoldsControl Hold = "control"
+	// HoldsWrites: every provider write of the merchant.
+	HoldsWrites Hold = "writes"
+	// HoldsPSP: every provider write to its PSP.
+	HoldsPSP Hold = "psp"
+	// HoldsDestructive: new destructive actions and irreversible provider
+	// writes of the breaker class its subject names.
+	HoldsDestructive Hold = "destructive"
+	// HoldsErasures: the merchant's contact erasures.
+	HoldsErasures Hold = "erasures"
+	// HoldsSolanaPlan: renewal pulls of the Solana plans its subject's key
+	// owns.
+	HoldsSolanaPlan Hold = "solana_plan"
 )
 
 // Action is a change a person may approve on an incident. Declared only:
@@ -95,7 +108,12 @@ type Type struct {
 	// Deployment: it may be the deployment's (no merchant) as well as a
 	// merchant's.
 	Deployment bool
-	Hold       Hold
+	// Hold is what an open incident of it holds; empty for one that holds
+	// nothing.
+	Hold Hold
+	// Everywhere: the deployment's incident of it holds every merchant's
+	// work, not only the merchant's own.
+	Everywhere bool
 	Actions    []Action
 	// Proposal: a pull.* change approved or dismissed through
 	// internal/proposals, never resolved directly.
@@ -134,6 +152,21 @@ func Lookup(name string) (Type, bool) {
 
 // Types lists every registered type.
 func Types() []Type { return slices.Clone(registry) }
+
+// Holding lists the types that hold work: those a merchant's open incident
+// holds its work for, and those a deployment's holds every merchant's for.
+func Holding() (merchant, everywhere []string) {
+	for _, t := range registry {
+		if t.Hold == "" {
+			continue
+		}
+		merchant = append(merchant, t.Name)
+		if t.Everywhere {
+			everywhere = append(everywhere, t.Name)
+		}
+	}
+	return merchant, everywhere
+}
 
 // Proposals lists the proposal types.
 func Proposals() []string {

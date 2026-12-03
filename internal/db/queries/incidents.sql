@@ -38,12 +38,12 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id IS NOT DISTINCT FROM sqlc.narg(mer
 -- name: InsertIncident :one
 -- A new incident's first episode; nothing when a racing raise inserted it.
 INSERT INTO billing.incidents (merchant_id, type, rail, psp_id, subject, severity, state, needs_person,
-    action, evidence, last_seen_run, change, source, evidence_digest, import_id)
+    action, evidence, expires_at, last_seen_run, change, source, evidence_digest, import_id)
 VALUES (sqlc.narg(merchant_id)::uuid, sqlc.arg(type)::text,
     -- An incident on a PSP carries its rail (the psps FK checks they agree).
     (SELECT p.rail FROM billing.psps p WHERE p.merchant_id = sqlc.narg(merchant_id)::uuid AND p.id = sqlc.narg(psp_id)::uuid),
     sqlc.narg(psp_id)::uuid, sqlc.arg(subject)::text, sqlc.arg(severity)::text, 'open', sqlc.arg(needs_person)::boolean,
-    sqlc.narg(action)::text, sqlc.narg(evidence)::jsonb, sqlc.narg(last_seen_run)::uuid, sqlc.narg(change)::jsonb,
+    sqlc.narg(action)::text, sqlc.narg(evidence)::jsonb, sqlc.narg(expires_at)::timestamptz, sqlc.narg(last_seen_run)::uuid, sqlc.narg(change)::jsonb,
     sqlc.narg(source)::text, sqlc.narg(evidence_digest)::text, sqlc.narg(import_id)::uuid)
 ON CONFLICT ON CONSTRAINT incidents_identity_key DO NOTHING
 RETURNING *;
@@ -60,6 +60,7 @@ UPDATE billing.incidents SET
     resolved_at = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE resolved_at END,
     resolved_by = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE resolved_by END,
     reason = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE reason END,
+    expires_at = CASE WHEN sqlc.arg(reopen)::boolean THEN sqlc.narg(expires_at)::timestamptz ELSE expires_at END,
     items_dropped = CASE WHEN sqlc.arg(reopen)::boolean THEN 0 ELSE items_dropped END,
     approval_run_id = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE approval_run_id END,
     acknowledged_at = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE acknowledged_at END,
@@ -180,11 +181,11 @@ RETURNING sqlc.embed(n), o.state AS previous_state;
 
 -- name: CloseIncident :one
 -- Resolves or dismisses one incident as a person's, or as OpenRails' when no
--- one is named. Resolving takes an open or dismissed one; dismissing an open
--- one.
+-- one is named, at at (now when null). Resolving takes an open or dismissed
+-- one; dismissing an open one.
 UPDATE billing.incidents
 SET state = sqlc.arg(state)::text,
-    resolved_at = CASE WHEN state = 'open' THEN now() ELSE resolved_at END,
+    resolved_at = CASE WHEN state = 'open' THEN coalesce(sqlc.narg(at)::timestamptz, now()) ELSE resolved_at END,
     resolved_by = sqlc.narg(resolved_by)::text, reason = sqlc.narg(reason)::text,
     updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid

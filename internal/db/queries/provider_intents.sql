@@ -273,9 +273,9 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.a
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
 
--- Block: a cause someone else fixes holds the operation (blocks.Cause). It
--- waits pending with the cause named and no next attempt of its own until the
--- cause's release. From in_flight with no attempt made it is a park (the
+-- Block: a holding incident holds the operation (internal/holds). It waits
+-- pending with the incident named and no next attempt of its own until the
+-- incident closes. From in_flight with no attempt made it is a park (the
 -- claim's attempt undone, the sent mark cleared); attempted, a failure whose
 -- cause outlasts a retry (its attempt counts); from unknown_needs_verify, a
 -- readback that proved nothing was sent. A submitted payment never blocks:
@@ -283,7 +283,7 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.a
 -- name: BlockProviderIntent :execrows
 UPDATE billing.provider_intents
 SET status = 'pending',
-    blocked_by = sqlc.arg(cause)::text,
+    blocked_by = sqlc.arg(incident_id)::uuid,
     sent_attempt = NULL,
     result_evidence = CASE WHEN sqlc.narg(recovery_evidence)::jsonb IS NULL THEN result_evidence
       ELSE COALESCE(result_evidence, '{}'::jsonb) || sqlc.narg(recovery_evidence)::jsonb END,
@@ -402,7 +402,7 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(
   AND (sqlc.narg(intent_type)::text IS NULL OR intent_type = sqlc.narg(intent_type)::text)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR subscription_id = sqlc.narg(subscription_id)::uuid)
 ORDER BY created_at DESC, id
-LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
+LIMIT sqlc.arg(page_limit)::bigint OFFSET sqlc.arg(page_offset)::bigint;
 
 -- name: MarkProviderIntentSent :execrows
 -- The breaker admits the in-flight intent's current attempt to the provider
@@ -709,14 +709,7 @@ WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uui
   AND NOT (pi.intent_type = 'nmi_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND pi.expires_at IS NOT NULL
-  AND pi.expires_at <= sqlc.arg(now)::timestamptz
-  AND NOT (
-        pi.intent_type = ANY (sqlc.arg(breaker_held_types)::text[])
-        AND EXISTS (
-            SELECT 1 FROM billing.destructive_holds h
-            WHERE h.cleared_at IS NULL AND h.scope_key = ANY (sqlc.arg(trip_keys)::text[])
-        )
-      );
+  AND pi.expires_at <= sqlc.arg(now)::timestamptz;
 
 -- A lapsed claim's token retires with it: its executor writes nothing more.
 -- name: RecoverAbandonedProviderIntentByID :execrows

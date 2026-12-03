@@ -10,9 +10,9 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/eventnotice"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -250,13 +250,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.MerchantDueWorker{Dunning: dunning}); err != nil {
 		return fmt.Errorf("add merchant due worker: %w", err)
 	}
-	// The causes work waits on, rechecked where their truth lives.
-	truth := blocks.Truth{PSPHeld: r.pspHeld, PlanOwnerUnheld: r.solanaPlanOwnerUnheld}
-	if r.DestructiveAdmissions != nil {
-		truth.EndLapsedTrips = r.DestructiveAdmissions.EndLapsed
-	}
-	if err := addWorker(workers, &riverjobs.BlockRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
-		return fmt.Errorf("add block recheck worker: %w", err)
+	// The open holds, rechecked where their truth lives.
+	truth := holds.Truth{PSPHeld: r.pspHeld, PlanOwnerUnheld: r.solanaPlanOwnerUnheld}
+	if err := addWorker(workers, &riverjobs.HoldRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add hold recheck worker: %w", err)
 	}
 	// The provider facts a fixed cause held, placed again.
 	if err := addWorker(workers, &riverjobs.OrphanPlaceWorker{DB: r.DB, Replay: r.WebhookDispatcher.Replay, PlaceTransactions: r.Verifier.PlaceTransactions, Clock: clock, Log: r.Log}); err != nil {

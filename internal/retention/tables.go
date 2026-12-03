@@ -29,7 +29,6 @@ var Tables = map[string]Table{
 	"eventlog_events":     {Rows, "events expire after the configured event retention, independently of reader progress."},
 	"eventlog_streams":    {Class: State},
 	"destructive_actions": {Permanent, permanent},
-	"destructive_holds":   {Permanent, permanent},
 	// Money, credit lots, owed usage and receipts.
 	"balance_transactions":    {Permanent, permanent},
 	"money_accounts":          {Class: State},

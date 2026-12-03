@@ -12,8 +12,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -92,21 +92,10 @@ func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uu
 	return row, mid, true
 }
 
-// views are rows as the API answers them, an open cause's impact counted now.
+// views are rows as the API answers them, what an open hold holds counted
+// now.
 func views(ctx context.Context, q *gen.Queries, rows []gen.BillingIncident, now time.Time) ([]billing.Incident, error) {
-	out, err := incidents.Views(ctx, q, rows, now)
-	if err != nil {
-		return nil, err
-	}
-	for i, row := range rows {
-		if row.State != incidents.StateOpen || row.MerchantID == nil {
-			continue
-		}
-		if out[i].Evidence, err = blocks.Current(ctx, q, *row.MerchantID, row.Type, row.Subject, out[i].Evidence); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return incidents.Views(ctx, q, rows, now)
 }
 
 // incidentPosition is the list's keyset: severity rank, then age.
@@ -359,32 +348,51 @@ func DismissIncident(root RootCan) func(r *httprequest.Request) {
 }
 
 // personResolvable refuses what a person does not close here: a proposal (its
-// own routes) and a breaker trip (its hold's clear).
+// own routes) and a hold (its cause clearing, or a reset: resolveHold).
 func personResolvable(r *httprequest.Request, row gen.BillingIncident) bool {
 	t, _ := incidents.Lookup(row.Type)
 	switch {
 	case t.Proposal:
 		r.ErrorCode(billing.CodeIncidentIsProposal, "a pull.* incident is a proposal: approve or dismiss it as one")
 		return false
-	case row.Type == incidents.HoldBreaker:
-		r.ErrorCode(billing.CodePermissionRequired, "a destructive-action breaker trip is cleared through its hold")
+	case t.Hold != "":
+		r.ErrorCode(billing.CodeIncidentNotActionable, "it holds work until its cause clears: "+t.Fix)
 		return false
 	}
 	return true
 }
 
+// HoldCan answers whether the request may resolve a breaker trip or an
+// erasure hold, answering the refusal when it may not.
+type HoldCan func(r *httprequest.Request, row gen.BillingIncident) bool
+
+// resetHold reports a hold a person resolves: a breaker trip, an erasure hold.
+func resetHold(row gen.BillingIncident) bool {
+	return row.Type == incidents.HoldBreaker || row.Type == incidents.HoldErasures
+}
+
 // ResolveIncident handles POST /v1/merchant/incidents/{id}/resolve: a person
 // handled the cause of the open (or dismissed) incident, or of one item. With
 // approve, the recommendation of the incident or item runs first; it also
-// needs what that action's own routes need, asked of can.
-func ResolveIncident(root RootCan, can StaffCan) func(r *httprequest.Request) {
+// needs what that action's own routes need, asked of can. A breaker trip or
+// an erasure hold resolves only as its reset, for one hold allows.
+func ResolveIncident(root RootCan, can StaffCan, hold HoldCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
 		var req billing.ResolveIncidentParams
 		if !r.BindJSON(&req) {
 			return
 		}
 		row, mid, ok := loadIncident(r, root)
-		if !ok || !personResolvable(r, row) {
+		if !ok {
+			return
+		}
+		if resetHold(row) {
+			if hold(r, row) {
+				resolveHold(r, row, req)
+			}
+			return
+		}
+		if !personResolvable(r, row) {
 			return
 		}
 		if t, _ := incidents.Lookup(row.Type); t.Kept {
@@ -577,4 +585,51 @@ func resolveActorIdentity(r *httprequest.Request) string {
 		return staff.Subject
 	}
 	return "unknown"
+}
+
+// resolveHold resets an open breaker trip or erasure hold for the person
+// the route admitted, saying why: what it held runs, and its windows or
+// budget restart. The person whose action opened it cannot.
+func resolveHold(r *httprequest.Request, row gen.BillingIncident, req billing.ResolveIncidentParams) {
+	reason := strings.TrimSpace(req.Reason)
+	switch {
+	case req.Approve || strings.TrimSpace(req.Item) != "":
+		r.APIError(api.Coded(billing.CodeInvalidParam, "a hold resolves whole, approving nothing").WithParam("item"))
+		return
+	case reason == "" || len(reason) > 2000:
+		r.APIError(api.Coded(billing.CodeInvalidParam, "resolving a hold says why (at most 2000 bytes)").WithParam("reason"))
+		return
+	case r.State.DestructiveAdmissions == nil:
+		r.ErrorCode(billing.CodeServiceUnavailable, "destructive admissions unavailable")
+		return
+	}
+	ctx := r.Request.Context()
+	actor, err := destructive.ActorFromContext(ctx)
+	if err != nil {
+		r.ErrorCode(billing.CodePermissionRequired, "")
+		return
+	}
+	bound, err := merchant.Require(ctx)
+	if err != nil {
+		r.ErrorCode(billing.CodePermissionRequired, "")
+		return
+	}
+	reset, err := r.State.DestructiveAdmissions.Reset(ctx, bound.UUID(), row, actor, resolveActorIdentity(r), reason)
+	switch {
+	case errors.Is(err, destructive.ErrSelfClear):
+		r.ErrorCode(billing.CodePermissionRequired, "the person whose action opened a hold cannot resolve it")
+		return
+	case errors.Is(err, destructive.ErrHoldEnded):
+		r.ErrorCode(billing.CodeResourceConflict, "the hold already ended")
+		return
+	case err != nil:
+		writeRefusal(r, err, "resolve hold failed")
+		return
+	}
+	out, err := views(ctx, r.State.DB.Gen(ctx), []gen.BillingIncident{reset}, incidentNow(r))
+	if err != nil {
+		r.InternalError("hold resolved but failed to reload", err)
+		return
+	}
+	r.SuccessJSON(billing.IncidentResolution{Incident: out[0], Execution: map[string]any{}})
 }

@@ -90,6 +90,9 @@ type Incident struct {
 	// Reason is why a person resolved or dismissed it, or why an approval
 	// failed.
 	Reason *string `json:"reason"`
+	// ExpiresAt is when an episode its type resolves by timeout ends by
+	// itself (a breaker trip, a day after it tripped).
+	ExpiresAt *time.Time `json:"expires_at"`
 	// Source, Change and ApprovalRunID are a pull.* proposal's: what raised
 	// it, the change approving it applies (nil when only dismissing resolves
 	// it), and the approval run that applied it. Import is the import that

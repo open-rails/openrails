@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -96,13 +96,13 @@ func (e DueEnd) heldAction(sub *models.Subscription, blocked string) string {
 }
 
 // EndDue applies the end e to sub. One blocked keeps waiting, access intact:
-// under the finding of its cause (heldBy, the merchant's writes or destructive
-// arming), whose release runs the due pass again, else under a standing
-// finding of its own.
-func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub *models.Subscription, e DueEnd, heldBy blocks.Cause, blocked string) (bool, error) {
+// as an item of the hold of its control (heldBy, the merchant's writes or
+// destructive arming, incidents.Control*), whose lifting runs the due pass
+// again, else under a standing incident of its own.
+func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub *models.Subscription, e DueEnd, heldBy, blocked string) (bool, error) {
 	now := s.now()
 	if heldBy != "" {
-		return false, blocks.Raise(ctx, d.Gen(ctx), sub.MerchantID, heldBy, heldSubject(sub.ID),
+		return false, holds.RaiseItem(ctx, d.Gen(ctx), holds.Control(sub.MerchantID, heldBy, blocked), heldSubject(sub.ID),
 			map[string]any{"subscription_id": sub.ID, "status": sub.Status, "refusal": blocked})
 	}
 	if blocked != "" {
@@ -120,14 +120,14 @@ func (s *SubscriptionLifecycleService) PreviewDueEnd(ctx context.Context, d *db.
 	return s.PreviewDecide(ctx, d, sub, ev, opts, premise, now)
 }
 
-// heldSubject is a held outcome's record under the finding of its cause.
+// heldSubject is a held outcome's item on the hold of its control.
 func heldSubject(id uuid.UUID) string { return "subscription:" + id.String() }
 
 // heldByArming is the merchant's destructive arming when it is disarmed: the
-// cause a terminal outcome its gate refused waits on.
-func heldByArming(ctx context.Context, d *db.DB, merchantID uuid.UUID) blocks.Cause {
+// control a terminal outcome its gate refused waits on.
+func heldByArming(ctx context.Context, d *db.DB, merchantID uuid.UUID) string {
 	if c, err := controls.Load(ctx, d.Gen(ctx), merchantID); err == nil && !c.DestructiveArmed {
-		return blocks.MerchantDestructive
+		return incidents.ControlDisarmed
 	}
 	return ""
 }

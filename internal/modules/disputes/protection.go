@@ -278,7 +278,7 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 	action, err := s.Admissions.AdmitAutonomous(ctx, command, destructive.PaymentProtectionSource)
 	var held *destructive.HeldError
 	if errors.As(err, &held) {
-		return &waitError{Reason: "held by destructive hold " + held.Hold.ID.String()}
+		return &waitError{Reason: "held by incident " + billing.IncidentID(held.Trip.Incident).String()}
 	}
 	if err != nil {
 		return fmt.Errorf("admit payment protection: %w", err)
@@ -286,7 +286,7 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 	if action.State != destructive.StateSucceeded {
 		if action, err = s.Admissions.Start(ctx, command.MerchantID, action.ID); err != nil {
 			if errors.As(err, &held) {
-				return &waitError{Reason: "held by destructive hold " + held.Hold.ID.String()}
+				return &waitError{Reason: "held by incident " + billing.IncidentID(held.Trip.Incident).String()}
 			}
 			return fmt.Errorf("start payment protection: %w", err)
 		}

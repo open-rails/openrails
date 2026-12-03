@@ -17,12 +17,12 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/holds"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -213,7 +213,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 	// whose owner no listed cranker holds waits, signing nothing, until one
 	// does.
 	if err := h.Cranker.Owns(ctx, row.MerchantAddress); errors.Is(err, recurring.ErrUnheldPlan) {
-		return intents.Blocked(blocks.SolanaPlanOwner(row.MerchantAddress), err.Error())
+		return intents.Blocked(holds.SolanaPlanOwner(intent.MerchantID, row.MerchantAddress, err.Error()))
 	} else if err != nil {
 		return intents.Retryable("read the crankers' keys: " + err.Error())
 	}

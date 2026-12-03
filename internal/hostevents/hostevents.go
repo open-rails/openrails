@@ -88,8 +88,6 @@ func check(f Fact) error {
 		want = shape{subject: "product"}
 	case billing.HostEventMandateRevoked:
 		want = shape{subject: "mandate"}
-	case billing.HostEventDestructiveHoldOpened, billing.HostEventDestructiveHoldCleared:
-		want = shape{subject: "destructive_hold"}
 	case billing.HostEventPSPStale, billing.HostEventPSPRecovered:
 		want = shape{subject: "psp"}
 	case billing.HostEventIncidentOpened, billing.HostEventIncidentUpdated, billing.HostEventIncidentResolved:

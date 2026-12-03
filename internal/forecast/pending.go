@@ -12,10 +12,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -31,27 +31,32 @@ import (
 var chargeTypes = append([]string{payments.TypeNMISale, subscriptions.TypeInitialMembership, subscriptions.TypeNMIUpgrade}, intents.RebillTypes()...)
 
 // Blockers are the merchant's controls c that hold in (intents.MerchantHolds),
-// each its cause's blocker.
+// each its blocker; disagreeing replicas hold it as readonly writes do.
 func Blockers(ctx context.Context, in gen.BillingProviderIntent, c controls.Controls) []billing.PendingActionBlocker {
-	var causes []blocks.Cause
+	var held []string
 	for _, h := range intents.MerchantHolds(ctx, in, c) {
-		causes = append(causes, h.Cause)
+		if h.Type == incidents.ReplicasDisagree {
+			held = append(held, incidents.ControlReadonly)
+			continue
+		}
+		held = append(held, h.Subject)
 	}
-	return blockersOf(causes)
+	return blockersOf(held)
 }
 
-// blockersOf are the merchant's causes on the wire.
-func blockersOf(causes []blocks.Cause) []billing.PendingActionBlocker {
+// blockersOf are the merchant's held controls (incidents.Control*) on the
+// wire.
+func blockersOf(held []string) []billing.PendingActionBlocker {
 	out := []billing.PendingActionBlocker{}
-	for _, cause := range causes {
-		switch cause {
-		case blocks.MerchantReadonly:
+	for _, control := range held {
+		switch control {
+		case incidents.ControlReadonly:
 			out = append(out, billing.BlockerReadonly)
-		case blocks.MerchantLimited:
+		case incidents.ControlLimited:
 			out = append(out, billing.BlockerLimited)
-		case blocks.MerchantRebills:
+		case incidents.ControlRebills:
 			out = append(out, billing.BlockerRebillsHeld)
-		case blocks.MerchantDestructive:
+		case incidents.ControlDisarmed:
 			out = append(out, billing.BlockerDestructiveDisarmed)
 		}
 	}

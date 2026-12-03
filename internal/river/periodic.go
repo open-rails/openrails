@@ -27,7 +27,7 @@ var Periodics = []Periodic{
 	// Health incidents and timed access lapses, for merchants with activity.
 	{Args: MerchantHealthArgs{}, Every: MerchantHealthInterval},
 	// The causes work waits on: one that cleared by itself releases it.
-	{Args: BlockRecheckArgs{}, Every: BlockRecheckInterval},
+	{Args: HoldRecheckArgs{}, Every: HoldRecheckInterval},
 	// The replica set's incidents, as its members' disagreement stands.
 	{Args: ReplicaSetArgs{}, Every: ReplicaSetInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},

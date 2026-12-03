@@ -26,11 +26,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -570,20 +570,20 @@ func (r *run) method(ctx context.Context, d *db.DB, id uuid.UUID) *billing.Forec
 // category now: readonly observes only; limited queues charges parked and
 // holds ends; held rebills select no charge; disarmed actions hold ends.
 func (r *run) passBlockers(category billing.ForecastCategory) []billing.PendingActionBlocker {
-	var causes []blocks.Cause
+	var held []string
 	switch p := r.current.Posture(); {
 	case p.ReadOnly():
-		causes = append(causes, blocks.MerchantReadonly)
+		held = append(held, incidents.ControlReadonly)
 	case p.Limited() && category != billing.ForecastChange:
-		causes = append(causes, blocks.MerchantLimited)
+		held = append(held, incidents.ControlLimited)
 	}
 	if category == billing.ForecastCharge && r.current.RebillsHeld {
-		causes = append(causes, blocks.MerchantRebills)
+		held = append(held, incidents.ControlRebills)
 	}
 	if category == billing.ForecastEnd && !r.current.DestructiveArmed {
-		causes = append(causes, blocks.MerchantDestructive)
+		held = append(held, incidents.ControlDisarmed)
 	}
-	return blockersOf(causes)
+	return blockersOf(held)
 }
 
 // systemWriteBlockers are the controls that hold a system operation of

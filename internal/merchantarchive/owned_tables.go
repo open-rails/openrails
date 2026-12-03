@@ -20,7 +20,6 @@ var ownedTables = []string{
 	"customers",
 	"dashboard_configs",
 	"destructive_actions",
-	"destructive_holds",
 	"disputes",
 	"idempotency_keys",
 	"usage_streams",

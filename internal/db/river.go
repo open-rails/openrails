@@ -23,6 +23,7 @@ import (
 // JobListTx and JobRetryTx wake jobs already queued in a caller's transaction.
 type RiverJobInserter interface {
 	InsertTx(context.Context, pgx.Tx, river.JobArgs, *river.InsertOpts) (*rivertype.JobInsertResult, error)
+	InsertManyTx(context.Context, pgx.Tx, []river.InsertManyParams) ([]*rivertype.JobInsertResult, error)
 	JobRetryTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
 	JobListTx(context.Context, pgx.Tx, *river.JobListParams) (*river.JobListResult, error)
 	JobDeleteTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
@@ -315,6 +316,19 @@ func DeleteRiverJobWith(ctx context.Context, q *gen.Queries, id int64) error {
 	}
 	_, err = inserter.JobDeleteTx(ctx, tx, id)
 	return err
+}
+
+// InsertManyRiverJobsWith enqueues params in one batch in the transaction q
+// runs in; it is ErrNoRiverProducer as InsertRiverJobWith is.
+func InsertManyRiverJobsWith(ctx context.Context, q *gen.Queries, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {
+	if len(params) == 0 {
+		return nil, nil
+	}
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	return inserter.InsertManyTx(ctx, tx, params)
 }
 
 // ListRiverJobsWith lists River's jobs in the transaction q runs in; it is

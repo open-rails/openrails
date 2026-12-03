@@ -14,11 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -867,31 +867,31 @@ func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now t
 		return nil, fmt.Errorf("life: summarize held renewals: %w", err)
 	}
 	mid := scope.Merchant.UUID()
-	var cause blocks.Cause
+	control := ""
 	if c, err := controls.Load(ctx, q, mid); err == nil && h.Held > 0 {
 		switch p := c.Posture(); {
 		case p.ReadOnly():
-			cause = blocks.MerchantReadonly
+			control = incidents.ControlReadonly
 		case c.RebillsHeld:
-			cause = blocks.MerchantRebills
+			control = incidents.ControlRebills
 		case p.Limited():
-			cause = blocks.MerchantLimited
+			control = incidents.ControlLimited
 		}
 	}
-	// Renewals a control no longer holds leave its incident.
-	for _, c := range []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantRebills} {
-		if c == cause {
+	// Renewals a control no longer holds leave its hold.
+	for _, c := range []string{incidents.ControlReadonly, incidents.ControlRebills} {
+		if c == control {
 			continue
 		}
-		if _, err := incidents.ClearSubject(ctx, q, mid, c.IncidentType(), string(c), heldRenewals); err != nil {
+		if err := holds.ClearItem(ctx, q, holds.Control(mid, c, ""), heldRenewals); err != nil {
 			return nil, fmt.Errorf("life: clear held renewals: %w", err)
 		}
 	}
 	if h.Held == 0 {
 		return nil, nil
 	}
-	if cause != "" {
-		return nil, blocks.Raise(ctx, q, mid, cause, heldRenewals,
+	if control != "" {
+		return nil, holds.RaiseItem(ctx, q, holds.Control(mid, control, ""), heldRenewals,
 			map[string]any{"renewals": h.Held, "oldest_paid_through": h.OldestDueAt.UTC()})
 	}
 	age := max(now.Sub(h.OldestDueAt), 0)

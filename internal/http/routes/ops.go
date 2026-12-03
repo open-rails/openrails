@@ -12,23 +12,6 @@ var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/app/events", Group: App, Auth: AuthApplication, Permission: needEvents, Name: "ListEvents", Query: billing.EventListParams{}, Responses: []Reply{{200, billing.EventPage{}}}, Errors: codes("invalid_cursor", "invalid_query", "invalid_param", "event_cursor_expired"), Handler: h(handlers.ListEvents),
 		Doc: "ListEvents reads retained facts of the handle's merchant. Reading starts no worker and changes no " +
 			"delivery state. Persist NextCursor after processing."},
-	{Method: GET, Path: "/v1/merchant/destructive-holds", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListDestructiveHolds", Level: LevelRead, Query: billing.DestructiveHoldListParams{}, Responses: []Reply{{200, billing.ListPage[billing.DestructiveHold]{}}}, Errors: codes("invalid_cursor", "service_unavailable"), Handler: h(handlers.ListDestructiveHolds),
-		Doc: "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, " +
-			"and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip " +
-			"says when it releases, a day after it tripped (EndsAt)."},
-	{Method: POST, Path: "/v1/merchant/destructive-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearDestructiveHold", Level: LevelUpdate, Person: true, Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: incidentClear,
-		Doc: "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; " +
-			"a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the " +
-			"merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage too, " +
-			"for any root:admin-rate-limits:unlock, which alone resets a deployment trip, from any merchant while it is open. Over HTTP a self-acting human's own " +
-			"credential; in process the handle ActingFor names them, once the host has authenticated them."},
-	{Method: POST, Path: "/v1/merchant/erasure-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearErasureHold", Level: LevelUpdate, Person: true,
-		Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: erasureClear,
-		Doc: "ClearErasureHold clears the merchant's contact-erasure hold after review, recording who and why; " +
-			"its waiting erasures then run. It needs a person other than the one whose erasure opened it, holding " +
-			"merchant:config:manage and merchant:customer:manage: over HTTP a " +
-			"self-acting human's own credential; in process the handle ActingFor names them."},
-
 	{Method: GET, Path: "/v1/admin/access", Group: Access, Auth: AuthSignedIn, Name: "GetAdminAccess",
 		Doc: "GetAdminAccess reports what the caller may use of each staff route group at the merchant and its " +
 			"effective programmatic permissions. An engine's handle is the merchant's owner and holds every " +
@@ -96,9 +79,14 @@ var opsRoutes = []Route{
 		Doc: "ResolveIncident resolves an open or dismissed incident, or one of its items (params.Item): a person handled its cause. " +
 			"params.Approve first runs its recommendation (or the item's); approving a refund, cancellation or product-access " +
 			"recommendation also needs what that action's own route needs: merchant:customer:manage. An incident of kept provider " +
-			"facts is never resolved whole: fixing its cause places them.",
+			"facts is never resolved whole: fixing its cause places them. A hold whose cause clears it is not resolved here; " +
+			"resolving a breaker trip or an erasure hold (params.Reason required) releases what it held, restarts its windows or " +
+			"budget, and needs a person other than the one whose action opened it: for the merchant's trip one holding " +
+			"merchant:config:manage, for its erasure hold merchant:customer:manage too, for any root:admin-rate-limits:unlock, " +
+			"which alone resolves the deployment's trip. Over HTTP a self-acting human's own credential; in process the handle " +
+			"ActingFor names them.",
 		Request: billing.ResolveIncidentParams{}, Responses: []Reply{{200, billing.IncidentResolution{}}}, Errors: codes("idempotency_key_reused", "incident_action_failed", "incident_is_proposal", "incident_not_actionable", "invalid_param", "payment_not_found", "payment_not_refundable", "permission_required", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
-		Bind: func(e *Env) router.Handler { return h(handlers.ResolveIncident(e.rootCan, e.staffCan)) }},
+		Bind: func(e *Env) router.Handler { return h(handlers.ResolveIncident(e.rootCan, e.staffCan, e.holdCan)) }},
 	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +
 			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +
