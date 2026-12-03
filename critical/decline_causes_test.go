@@ -95,8 +95,8 @@ func TestDeclineCauses(t *testing.T) {
 					require.NoError(t, err)
 					subscription = ptr(uuid.New())
 					_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-						` (id, merchant_id, customer_id, product_id, psp_id, rail, collection_policy, status, started_at)
-						VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', 'active', $6)`,
+						` (id, merchant_id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, status, started_at)
+						VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, 'active', $6)`,
 						subscription, merchant, customer, product.ID.UUID(), psps.Items[0].ID.UUID(), a.clock.Now().Add(-24*time.Hour))
 					require.NoError(t, err)
 					due = ptr(a.clock.Now().Add(-10 * time.Minute))

@@ -21,9 +21,8 @@ import (
 )
 
 // DestructiveRunKindMerchantPurge is the merchant purge's kind in the general
-// billing.maintenance_runs ledger (or#859 §5.1 — the same ledger --prune
-// writes, so one query answers "what did this deployment destroy, and who
-// asked for it").
+// billing.maintenance_runs ledger (the same ledger --prune writes, so one
+// query answers "what did this deployment destroy, and who asked for it").
 const DestructiveRunKindMerchantPurge = "merchant_purge"
 
 // merchantOwnedTables lists the merchant-owned data in purge order.
@@ -36,8 +35,8 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // single entitlement row.
 //
 // Kept in sync with queries/merchant_lifecycle.sql + the dispatch switches
-// below (#334: each table has a STATIC generated count/purge query — no runtime
-// SQL assembly). existingMerchantTables preserves this order.
+// below (each table has a STATIC generated count/purge query — no runtime SQL
+// assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
 	delivery.Table, "usage_deliveries",
 	"payment_attempts", "mandates",

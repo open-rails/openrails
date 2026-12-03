@@ -683,9 +683,10 @@ func (q *Queries) ListDisputes(ctx context.Context, arg ListDisputesParams) ([]B
 
 const listLiveSubscriptionsOnCard = `-- name: ListLiveSubscriptionsOnCard :many
 SELECT s.id, s.collection_policy FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = $3::uuid
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = $3::uuid
 ORDER BY s.id
 `
 

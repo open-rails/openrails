@@ -5,7 +5,7 @@ import (
 	"github.com/open-rails/openrails/internal/http/handlers"
 )
 
-// invoicesRoutes are purchases (#1168). The customer previews, buys in one
+// invoicesRoutes are purchases. The customer previews, buys in one
 // call (create with a payment), or creates it with its embedded pay URL on
 // the checkout origin (create with a pay URL), pays, confirms after
 // next_action, cancels and reads; paying needs the customer in person and an Idempotency-Key, and

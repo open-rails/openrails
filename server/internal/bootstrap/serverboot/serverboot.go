@@ -1,5 +1,5 @@
 // Package serverboot converges the standalone server's boot merchant manifest
-// (#723) onto an engine built by openrails.New.
+// onto an engine built by openrails.New.
 package serverboot
 
 import (
@@ -17,8 +17,8 @@ import (
 	"github.com/open-rails/openrails/server/internal/controlplane"
 )
 
-// ReconcileBootMerchantManifest implements the standalone rows of the #723
-// boot matrix, shared by cmd/openrails run-server and run-worker (#847): every
+// ReconcileBootMerchantManifest implements the standalone rows of the boot
+// matrix, shared by cmd/openrails run-server and run-worker: every
 // boot ensures missing identities and reloads host-owned snapshot credentials.
 // Existing metadata and archive decisions survive restart. The conventional
 // path is optional; an explicitly supplied path must exist.

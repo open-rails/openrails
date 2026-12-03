@@ -190,7 +190,7 @@ const lockUsageMeterKey = `-- name: LockUsageMeterKey :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 `
 
-// Merchant-admin usage-meter catalog reads and lifecycle guards (#805).
+// Merchant-admin usage-meter catalog reads and lifecycle guards.
 func (q *Queries) LockUsageMeterKey(ctx context.Context, lockKey string) error {
 	_, err := q.db.Exec(ctx, lockUsageMeterKey, lockKey)
 	return err

@@ -486,12 +486,14 @@ type landRow struct {
 	CanceledAt                    *time.Time `json:"canceled_at"`
 	PspID                         uuid.UUID  `json:"psp_id"`
 	CollectionPolicy              string     `json:"collection_policy"`
+	CardSubscription              bool       `json:"card_subscription"`
 }
 
 func newLandRow(ord int, f subFact) landRow {
 	rail := strings.ToLower(string(f.d.Rail))
 	r := landRow{Ord: ord, ID: uuidutil.NewV7(), CustomerID: f.d.Customer.UUID(), ProductID: f.product, Status: string(models.StatusUnverified),
-		Rail: rail, RailSubscriptionID: nilIfEmpty(f.d.RailSubscriptionID), PspID: f.psp, CollectionPolicy: string(models.ProviderCollectionPolicy(rail))}
+		Rail: rail, RailSubscriptionID: nilIfEmpty(f.d.RailSubscriptionID), PspID: f.psp, CollectionPolicy: string(models.ProviderCollectionPolicy(rail)),
+		CardSubscription: models.CardSubscription(models.Rail(rail), models.ProviderCollectionPolicy(rail))}
 	if f.price != nil {
 		r.PriceID, r.AccessDurationHoursSnapshot, r.ProviderAccessDefaultSnapshot = &f.price.ID, f.price.AccessDurationHours, f.price.ProviderAccessDefault
 	} else {

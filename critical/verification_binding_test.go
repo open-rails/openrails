@@ -408,9 +408,9 @@ func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 			return err
 		}
 		var id, product uuid.UUID
-		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, rail_subscription_id, psp_id,"+
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
 			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
-			" SELECT merchant_id, $3, product_id, price_id, 'canceled', rail, collection_policy, 'chargeback-drift', psp_id, $4, $4, $5, $4, $4, 'chargeback', $4, $4"+
+			" SELECT merchant_id, $3, product_id, price_id, 'canceled', rail, collection_policy, card_subscription, 'chargeback-drift', psp_id, $4, $4, $5, $4, $4, 'chargeback', $4, $4"+
 			" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id, product_id",
 			a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&id, &product); err != nil {
 			return err

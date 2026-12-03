@@ -7,7 +7,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 )
 
-// Custody declaration (or#880 phase 3).
+// Custody declaration.
 //
 // A custodian is declared ONCE, as an account the merchant holds with a
 // third-party vault:
@@ -34,7 +34,7 @@ type CustodianEntry struct {
 	// Kind is the vendor (custodians registry): basis_theory today.
 	Kind string
 	// AccountID is the custodian-native tenant identity. Operator-declared —
-	// there is no runtime whoami (#592).
+	// there is no runtime whoami.
 	AccountID string
 	// Settings are the declared non-secret knobs, validated against Kind.
 	Settings map[string]any

@@ -133,7 +133,7 @@ func (s *Service) ListCustodians(ctx context.Context, id billing.MerchantID) ([]
 // environment, account_id) identity already belongs to a different merchant.
 // The unique index would reject the write anyway — but the conflicting row
 // belongs to another merchant, so without this preflight the operator sees an
-// opaque constraint violation instead of "that tenant is not yours" (#650).
+// opaque constraint violation instead of "that tenant is not yours".
 var ErrCustodianOwnedByAnotherMerchant = errors.New("merchants: custodian tenant is declared by another merchant")
 
 // AssertCustodianUnowned is the custody sibling of AssertPSPUnowned: it reads

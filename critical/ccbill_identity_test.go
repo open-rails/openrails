@@ -503,10 +503,13 @@ func TestCCBillIdentity(t *testing.T) {
 			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(168)})
 		require.NoError(t, err)
 		alice := customerOf(a.alice)
+		// Charges are never in the future: the first rebill was eight days
+		// ago, the second is now.
 		now := a.clock.Now().UTC().Truncate(time.Second)
-		member, sale := legacyCCBillMember(alice, price.ID, ccbillStored, "0812233445566778801", now.Add(-2*time.Hour))
-		member.End = &billing.DeclaredEnd{At: now.Add(-2 * time.Hour)}
-		importLegacyCCBill(t, a, now)(member, sale)
+		first := now.AddDate(0, 0, -8)
+		member, sale := legacyCCBillMember(alice, price.ID, ccbillStored, "0812233445566778801", first.Add(-2*time.Hour))
+		member.End = &billing.DeclaredEnd{At: first.Add(-2 * time.Hour)}
+		importLegacyCCBill(t, a, first.Add(-time.Hour))(member, sale)
 		offCadence := func() []billing.Finding {
 			t.Helper()
 			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.schedule.off_cadence"})
@@ -526,18 +529,16 @@ func TestCCBillIdentity(t *testing.T) {
 		}
 		// Without its renewal date, 8 days from the charge's UTC day may be 7
 		// in CCBill's: the first rebill binds the 7-day price.
-		rebill("0912233445566778801", now, false)
+		rebill("0912233445566778801", first, false)
 		require.Empty(t, offCadence(), "a next date a day off the cadence may be CCBill's own calendar")
 
-		later := now.AddDate(0, 0, 8)
-		a.clock.Advance(later.Sub(now))
-		rebill("0912233445566778802", later, true)
+		rebill("0912233445566778802", now, true)
 		found := offCadence()
 		require.Len(t, found, 1, "dated by CCBill, the second charge's cycle is 8 days")
 		require.Equal(t, "subscription:"+onlySubscription(t, a.alpha, alice).ID.UUID().String(), found[0].CauseKey)
 		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, alice)["912233445566778802"], "the charge is booked")
 		require.Len(t, cycleInvoices(t, a, onlySubscription(t, a.alpha, alice).ID), 2, "on a cycle of its price, as any charge is")
-		next := later.AddDate(0, 0, 8)
+		next := now.AddDate(0, 0, 8)
 		require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(time.Date(next.Year(), next.Month(), next.Day(), 23, 59, 59, 0, time.UTC)),
 			"paid through CCBill's next date, no gap")
 	})

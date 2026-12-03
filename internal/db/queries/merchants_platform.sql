@@ -1,7 +1,7 @@
--- Platform merchant directory (#721): cross-merchant operator reads over the
+-- Platform merchant directory: cross-merchant operator reads over the
 -- GLOBAL billing.merchants table, plus the directory-only
 -- soft-delete/restore tombstone. Soft delete here is DIRECTORY state (list
--- exclusion + merchant-auth resolution failure); it is NOT the #225 gated purge
+-- exclusion + merchant-auth resolution failure); it is NOT the gated purge
 -- (internal/merchants/delete.go), which stays the only row-destroying path.
 
 -- name: ListPlatformMerchants :many

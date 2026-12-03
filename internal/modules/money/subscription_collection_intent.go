@@ -744,7 +744,7 @@ var _ intents.Handler = (*SubscriptionCollectionHandler)(nil)
 var _ intents.OperatorResolver = (*SubscriptionCollectionHandler)(nil)
 
 // recordEngineAttempt records an engine charge's answer for its rebill cycle
-// (#1111) in the completion transaction.
+// in the completion transaction.
 func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, a attempts.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, in.Rail
 	a.Kind, a.Owner, a.At, a.Step = attempts.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), attempts.OwnerEngine, at, "charge"

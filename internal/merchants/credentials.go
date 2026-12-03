@@ -57,7 +57,7 @@ type StripeCredentials struct {
 	WebhookSigningSecret string
 	WebhookSigningThin   string
 	// WebhookSigningPrevious is the outgoing secret during an api_version
-	// rollover (#856). Both endpoints deliver through the overlap, so inbound
+	// rollover. Both endpoints deliver through the overlap, so inbound
 	// verification must accept both secrets.
 	WebhookSigningPrevious string
 }
@@ -238,7 +238,7 @@ func (s *Service) PSPScopeByKey(ctx context.Context, id billing.MerchantID, key 
 }
 
 // ActivePSPScopesForRail lists every live PSP on rail, newest first. Purchase
-// accepts a bare rail-kind selector only when it is unambiguous (#848).
+// accepts a bare rail-kind selector only when it is unambiguous.
 func (s *Service) ActivePSPScopesForRail(ctx context.Context, id billing.MerchantID, rail string) ([]PSPScope, error) {
 	if s == nil || s.pool == nil || id.IsZero() {
 		return nil, nil
@@ -319,9 +319,9 @@ func (s *Service) LivePSPScopes(ctx context.Context, id billing.MerchantID) ([]P
 }
 
 // PullPSPScope resolves the PSP the pull plane (provider refresh,
-// unknown-cohort resolution, probes — #699) reads with: the active PSP for new
+// unknown-cohort resolution, probes) reads with: the active PSP for new
 // work when one exists, else the newest archived one, which stays
-// pull-addressable so its obligations drain (#655). ok=false when the merchant
+// pull-addressable so its obligations drain. ok=false when the merchant
 // has no PSP on the rail at all.
 func (s *Service) PullPSPScope(ctx context.Context, id billing.MerchantID, rail string) (PSPScope, bool, error) {
 	scope, ok, err := s.ActivePSPScope(ctx, id, rail)
@@ -341,7 +341,7 @@ func (s *Service) PullPSPScope(ctx context.Context, id billing.MerchantID, rail 
 	return PSPScope{}, false, nil
 }
 
-// PSPScopeByAccountID resolves a PSP by its rail-native account_id (#641):
+// PSPScopeByAccountID resolves a PSP by its rail-native account_id:
 // the live one, else the newest archived one. Archived PSPs remain
 // addressable for inbound webhooks and existing obligations.
 func (s *Service) PSPScopeByAccountID(ctx context.Context, id billing.MerchantID, rail, accountID string) (PSPScope, bool, error) {
@@ -422,7 +422,7 @@ func (s *Service) LoadStripeCredentialsForPSP(ctx context.Context, id billing.Me
 
 // ResolveActivePSPIDForRail returns the PSP whose credentials the account-less
 // webhook routes verify with: the account whose secret validated the
-// signature is the attribution (or#893). ok=false when nothing is armed on the
+// signature is the attribution. ok=false when nothing is armed on the
 // rail.
 func (s *Service) ResolveActivePSPIDForRail(ctx context.Context, id billing.MerchantID, rail string) (uuid.UUID, bool, error) {
 	scope, ok, err := s.ActivePSPScope(ctx, id, rail)
@@ -446,13 +446,13 @@ type PSPIdentity struct {
 
 // ErrPSPOwnedByAnotherMerchant signals that a (rail, environment,
 // account_id) is already registered to a DIFFERENT merchant. PSPs
-// are globally unique to one merchant (#650) and are never shared or moved; the
+// are globally unique to one merchant and are never shared or moved; the
 // upsert rejects a cross-merchant claim, but with an opaque no-rows /
 // unique-violation error — this names the conflict instead.
 var ErrPSPOwnedByAnotherMerchant = apperr.New(http.StatusConflict, billing.CodePSPExists, "PSP is already owned by another merchant")
 
 // PSPNaturalKey canonicalizes a PSP's GLOBAL natural key (rail, money class,
-// account_id) and derives its deterministic id from it (#662). It is the
+// account_id) and derives its deterministic id from it. It is the
 // SINGLE place this canonicalization lives — the same normalization the
 // ownership guard and secret layer use (lower(rail); the declared environment;
 // account_id trimmed). Every non-live environment is one money class: the id
@@ -467,7 +467,7 @@ func PSPNaturalKey(rail, environment, accountID string) (id uuid.UUID, nRail, nE
 	return id, nRail, nEnv, nAccount
 }
 
-// PspID returns just the deterministic id for a PSP's natural key (#662) — for callers that already hold the row and only
+// PspID returns just the deterministic id for a PSP's natural key — for callers that already hold the row and only
 // need to compute or match its id.
 func PspID(rail, environment, accountID string) uuid.UUID {
 	id, _, _, _ := PSPNaturalKey(rail, environment, accountID)
@@ -486,7 +486,7 @@ func PspID(rail, environment, accountID string) uuid.UUID {
 // deleted, and a squatted or retired account must not block its owner for
 // good. A merchant's own live and non-live PSPs may share an account.
 //
-// #824: the ownership question is global by definition, so it goes through the
+// The ownership question is global by definition, so it goes through the
 // cross-merchant directory lookup (resolvePSPOwner). Reading psps directly on
 // q could only ever see the caller's OWN merchant, which made this assertion
 // pass unconditionally — the only thing still catching a hijack was UpsertPSP's
@@ -688,7 +688,7 @@ func (s *Service) ProbeLiveCardPSP(ctx context.Context, id billing.MerchantID) (
 // CountActivePSPsForRail is how many PSPs the merchant has live for new work
 // on a rail. More than one only warns at credential resolution (the newest
 // wins), but a pull arms from exactly ONE PSP, so a rail with N>1 live PSPs is
-// only partially covered (#841).
+// only partially covered.
 func (s *Service) CountActivePSPsForRail(ctx context.Context, id billing.MerchantID, rail string) (int, error) {
 	if s == nil || s.pool == nil || id.IsZero() {
 		return 0, nil

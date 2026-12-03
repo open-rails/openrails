@@ -87,7 +87,7 @@ type Runtime struct {
 	// postureWait is what StartProviderPosture's last pass left unknown; Ready
 	// counts a waiting PSP only while the registry holds no verdict for it.
 	postureWait atomic.Pointer[postureWait]
-	// NMIClients is the single PSP-scoped NMI client factory (#1055).
+	// NMIClients is the single PSP-scoped NMI client factory.
 	NMIClients *railresolve.NMIFactory
 
 	StripeClients *stripeapi.Factory
@@ -107,8 +107,8 @@ type Runtime struct {
 	// declared are the merchants Config declares (DeclareMerchants).
 	declared atomic.Pointer[declaredMerchants]
 
-	// TrustedProxies is the boot-configured proxy-aware client-IP resolver
-	// (#746), built once from billing.Config.TrustedProxies. A nil/empty
+	// TrustedProxies is the boot-configured proxy-aware client-IP resolver,
+	// built once from billing.Config.TrustedProxies. A nil/empty
 	// resolver trusts nothing (raw socket peer only). Every consumer that
 	// needs "the request's real client IP" — rate-limit subject keys, abuse
 	// tracking, webhook IPAddress recording, the CCBill IP allowlist —
@@ -138,7 +138,7 @@ type Runtime struct {
 	// renewal.
 	PriceMigrationService *subscriptions.PriceMigrationService
 	// PaymentSourceUpdateIntents routes NMI payment-method swaps through the
-	// durable nmi_payment_source_update intent (#674 write-through). Set by the
+	// durable nmi_payment_source_update intent (write-through). Set by the
 	// composition root alongside the other write-through producers.
 	PaymentSourceUpdateIntents *intents.PaymentSourceUpdateThrough
 
@@ -154,7 +154,7 @@ type Runtime struct {
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service
 	MoneyService         *money.MoneyService
-	// MetricsService is the #733 merchant analytics query engine.
+	// MetricsService is the merchant analytics query engine.
 	MetricsService *metrics.Service
 	// Disputes records disputes and fraud warnings and evaluates the card
 	// networks' monitoring programs.
@@ -169,7 +169,7 @@ type Runtime struct {
 	// AlertService delivers immediate merchant notifications and manages webhooks.
 	AlertService *alerting.Service
 	// WebhookHealth records inbound-webhook liveness per (merchant, rail) at the
-	// ingest verify seam (#786). Nil-safe: recording never fails a webhook.
+	// ingest verify seam. Nil-safe: recording never fails a webhook.
 	WebhookHealth *webhookhealth.Recorder
 	// BasisTheoryWebhooks verifies Basis Theory deliveries against each money
 	// class's published key, fetched over the Basis Theory wire.
@@ -192,11 +192,11 @@ type Runtime struct {
 	configMu      sync.Mutex
 	configReady   bool
 	configServing bool
-	// CollectionResolver is the ONE #725/#788 store-armed per-merchant
+	// CollectionResolver is the ONE store-armed per-merchant
 	// credential resolver (invoice collection adapters + NMI clients for rebills,
 	// cancels, refunds and admin actions).
 	CollectionResolver *money.MerchantCollectionAdapterBuilder
-	// RailConfigs is the ONE Layer-C rail resolution seam (#788): every
+	// RailConfigs is the ONE rail resolution seam: every
 	// decision-time rail credential/armed-state read resolves the ctx
 	// merchant's psps row + scoped secrets through it.
 	RailConfigs railresolve.Source
@@ -204,13 +204,13 @@ type Runtime struct {
 	SolanaPayService         *solanamodule.SolanaPayService
 	SolanaPayPoller          *solanamodule.SolanaPayPoller
 	SolanaTransactionService *solanamodule.SolanaTransactionService
-	// SolanaRPCResolver is the #728/#788 store-armed per-merchant RPC builder
+	// SolanaRPCResolver is the store-armed per-merchant RPC builder
 	// for the process-wide Solana services (poller, crank, intent verify legs,
 	// request-plane chain reads): merchant rail-account settings are the ONLY
 	// credential plane.
 	SolanaRPCResolver *solanamodule.MerchantRPCBuilder
-	// SolanaMintDecimals reads SPL mint decimals from the chain and caches them
-	// (#817). The chain is the source of truth for decimals — merchants do not
+	// SolanaMintDecimals reads SPL mint decimals from the chain and caches them.
+	// The chain is the source of truth for decimals — merchants do not
 	// declare them — so every micros->base-units conversion sources its shift
 	// here. Armed over SolanaRPCResolver's merchant-scoped chain reader.
 	SolanaMintDecimals  *solanamodule.MintDecimals
@@ -221,22 +221,22 @@ type Runtime struct {
 	FXRates *fx.Rates
 	// SolanaCrankers are the deployment's listed crankers; nil with none.
 	SolanaCrankers *recurring.Crankers
-	// SolanaCranker drives recurring Solana pulls (#256). Injected by the
+	// SolanaCranker drives recurring Solana pulls. Injected by the
 	// composition root once the merchant secret store is available; nil -> the
 	// cranker worker log-and-skips.
 	SolanaCranker *recurring.CrankService
-	// SolanaPlanService publishes on-chain recurring plans (#254). Injected by
+	// SolanaPlanService publishes on-chain recurring plans. Injected by
 	// the composition root alongside the cranker; nil -> recurring is not
 	// configured.
 	SolanaPlanService *recurring.PlanService
 	// SolanaPrepareCancelService builds the unsigned on-chain cancel transaction a
-	// subscriber signs to trustlessly revoke a recurring Solana subscription
-	// (#266). Injected alongside the other recurring services; nil -> the handler
+	// subscriber signs to trustlessly revoke a recurring Solana subscription.
+	// Injected alongside the other recurring services; nil -> the handler
 	// returns 503 (recurring not configured).
 	SolanaPrepareCancelService *recurring.PrepareCancelService
 	// SolanaPrepareTierChangeService builds the SINGLE ATOMIC co-signed tier-change
 	// transaction (cancel-old + subscribe-new [+ prorated transfer for an upgrade])
-	// a subscriber signs to change tier on an existing Solana subscription (#272).
+	// a subscriber signs to change tier on an existing Solana subscription.
 	// Injected alongside the other recurring services; nil -> the prepare handler
 	// returns 503 (recurring not configured).
 	SolanaPrepareTierChangeService *recurring.PrepareTierChangeService
@@ -247,14 +247,14 @@ type Runtime struct {
 
 	PurchaseService   *payment.PurchaseService
 	CollectionService *payment.CollectionService
-	// Invoices are purchases (#1168).
+	// Invoices are purchases.
 	Invoices  *invoices.Service
 	Checkouts *checkout.Service
-	// Idempotency claims request keys (#1099).
+	// Idempotency claims request keys.
 	Idempotency *idempotency.Store
 
 	// CardAbuseGuard escalates repeated card-charge failures to a captcha, and
-	// to a captcha for everyone while the ledger reports an attack (#371). Nil
+	// to a captcha for everyone while the ledger reports an attack. Nil
 	// without a captcha (safe no-op).
 	CardAbuseGuard *abuse.CardAbuseGuard
 	// AbuseState is the process's one store of rate-limit windows, admin
@@ -289,7 +289,7 @@ type Runtime struct {
 	// Verifier reads unverified subscriptions from their provider as soon as
 	// they become unverified; started with the billing workers.
 	Verifier *reconcile.Verifier
-	// changes are the watchers of committed merchant changes (#1232).
+	// changes are the watchers of committed merchant changes.
 	changes merchantChanges
 }
 
@@ -610,20 +610,20 @@ func (r *Runtime) SetSolanaCranker(cranker *recurring.CrankService) {
 	r.SolanaCranker = cranker
 }
 
-// SetSolanaPlanService injects the plan-publish service (#254) built once the
+// SetSolanaPlanService injects the plan-publish service built once the
 // merchant secret store is available (composition root).
 func (r *Runtime) SetSolanaPlanService(plan *recurring.PlanService) {
 	r.SolanaPlanService = plan
 }
 
-// SetSolanaPrepareCancelService injects the on-chain cancel-tx builder (#266),
+// SetSolanaPrepareCancelService injects the on-chain cancel-tx builder,
 // built once the merchant secret store + RPC are available (composition root).
 func (r *Runtime) SetSolanaPrepareCancelService(svc *recurring.PrepareCancelService) {
 	r.SolanaPrepareCancelService = svc
 }
 
 // SetSolanaPrepareTierChangeService injects the atomic co-signed tier-change tx
-// builder (#272), built once the merchant secret store + RPC are available
+// builder, built once the merchant secret store + RPC are available
 // (composition root). It uses the SAME per-merchant signer + RPC + network as the
 // cranker so the cranker slot it co-signs is the merchant's own key.
 func (r *Runtime) SetSolanaPrepareTierChangeService(svc *recurring.PrepareTierChangeService) {

@@ -1441,7 +1441,8 @@ func (q *Queries) ListRecoveredStuckIntentFindings(ctx context.Context, arg List
 const listSubscriptionVaultRefs = `-- name: ListSubscriptionVaultRefs :many
 SELECT s.id, pm.rail_customer_ref
 FROM billing.subscriptions s
-JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
+JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
 WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[]) AND s.deleted_at IS NULL
 `
 
@@ -2242,8 +2243,9 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
                  AND ri.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS tier_change_pending
 FROM billing.subscriptions subscriptions
 LEFT JOIN billing.prices price ON price.merchant_id = subscriptions.merchant_id AND price.id = subscriptions.price_id
+LEFT JOIN billing.customers cu ON cu.merchant_id = subscriptions.merchant_id AND cu.id = subscriptions.customer_id AND subscriptions.payment_method_id IS NULL AND subscriptions.price_id IS NOT NULL AND subscriptions.card_subscription
 LEFT JOIN billing.payment_methods charged ON charged.merchant_id = subscriptions.merchant_id
-  AND charged.id = billing.subscription_payment_method_id(subscriptions.merchant_id, subscriptions.customer_id, subscriptions.payment_method_id, subscriptions.price_id, subscriptions.rail, subscriptions.collection_policy)
+  AND charged.id = COALESCE(subscriptions.payment_method_id, cu.default_payment_method_id)
 WHERE subscriptions.merchant_id = $1::uuid AND subscriptions.rail = ANY ($2::text[])
   AND subscriptions.deleted_at IS NULL
   AND subscriptions.psp_id = $3::uuid
@@ -2413,7 +2415,7 @@ const reconcileMaterializeSubscription = `-- name: ReconcileMaterializeSubscript
 INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
-    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy,
+    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
     unverified_reason, tier_group
 )
 SELECT $1::uuid, pr.id, pr.product_id, $2::text,
@@ -2421,23 +2423,23 @@ SELECT $1::uuid, pr.id, pr.product_id, $2::text,
        $5::timestamptz,
        $6::timestamptz,
        $7::timestamptz,
-       pr.access_duration_hours, pr.provider_access_default, $8, $9::uuid, COALESCE(NULLIF($10::text,''),'provider'),
+       pr.access_duration_hours, pr.provider_access_default, $8, $9::uuid, COALESCE(NULLIF($10::text,''),'provider'), $11::boolean,
        CASE WHEN $2::text = 'unverified' THEN 'awaiting_provider' END,
        (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = $1::uuid AND tp.id = pr.product_id FOR SHARE)
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
-WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $11
+WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $12
   AND NOT EXISTS (
       SELECT 1 FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid
         AND s.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
         AND s.deleted_at IS NULL
-        AND s.rail = ANY ($12::text[])
+        AND s.rail = ANY ($13::text[])
         -- A provider subscription id is unique only within a gateway account,
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = $9::uuid
   )
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
@@ -2451,6 +2453,7 @@ type ReconcileMaterializeSubscriptionParams struct {
 	CustomerID         uuid.UUID
 	PspID              uuid.UUID
 	CollectionPolicy   string
+	CardSubscription   bool
 	PriceID            uuid.UUID
 	Rails              []string
 }
@@ -2473,6 +2476,7 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 		arg.CustomerID,
 		arg.PspID,
 		arg.CollectionPolicy,
+		arg.CardSubscription,
 		arg.PriceID,
 		arg.Rails,
 	)
@@ -2490,6 +2494,7 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.Status,
 			&i.Rail,
 			&i.CollectionPolicy,
+			&i.CardSubscription,
 			&i.RailSubscriptionID,
 			&i.PaymentMethodID,
 			&i.CurrentPeriodStartsAt,

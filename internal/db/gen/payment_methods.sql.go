@@ -778,8 +778,8 @@ type ListLatestChargeByPaymentMethodIDsRow struct {
 	Outcome         string
 }
 
-// #589 derived health: each payment method's most recent charge attempt
-// (#1111), approved or not.
+// Derived health: each payment method's most recent charge attempt,
+// approved or not.
 func (q *Queries) ListLatestChargeByPaymentMethodIDs(ctx context.Context, arg ListLatestChargeByPaymentMethodIDsParams) ([]ListLatestChargeByPaymentMethodIDsRow, error) {
 	rows, err := q.db.Query(ctx, listLatestChargeByPaymentMethodIDs, arg.MerchantID, arg.Ids)
 	if err != nil {

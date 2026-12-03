@@ -10,7 +10,7 @@ INSERT INTO billing.subscriptions (
     ended_at, current_period_starts_at, current_period_ends_at, rail,
     rail_subscription_id, payment_method_id,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
-    created_at, updated_at, psp_id, collection_policy, quantity,
+    created_at, updated_at, psp_id, collection_policy, card_subscription, quantity,
     unverified_reason, tier_group
 ) SELECT
     $1, sqlc.arg(merchant_id)::uuid, $2, $3, $4,
@@ -25,7 +25,7 @@ INSERT INTO billing.subscriptions (
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     sqlc.arg(psp_id)::uuid,
-    COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'),
+    COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'), sqlc.arg(card_subscription)::boolean,
     sqlc.narg(quantity)::int,
     CASE WHEN sqlc.arg(status)::text = 'unverified' THEN 'awaiting_provider' END,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = $3 FOR SHARE)
@@ -173,7 +173,7 @@ FOR NO KEY UPDATE;
 -- GetSubscriptionByPSPSubID for many provider ids, each row with the id it
 -- was asked by.
 SELECT r.psp_id::uuid AS asked_psp_id, r.rail::text AS asked_rail, r.ref::text AS asked_ref, sqlc.embed(sub)
-FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(rails)::text[], sqlc.arg(refs)::text[]) AS r(psp_id, rail, ref)
+FROM ROWS FROM (unnest(sqlc.arg(psp_ids)::uuid[]), unnest(sqlc.arg(rails)::text[]), unnest(sqlc.arg(refs)::text[])) AS r(psp_id, rail, ref)
 JOIN billing.subscriptions sub ON sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = r.psp_id AND sub.rail = r.rail
     AND sub.rail_subscription_key = billing.rail_subscription_key(r.rail, r.ref) AND sub.deleted_at IS NULL;
 
@@ -367,18 +367,19 @@ LIMIT 1;
 SELECT sqlc.embed(sub), pm.id AS paid_by
 FROM billing.payment_methods pm
 JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id
+LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = ANY(sqlc.arg(payment_method_ids)::uuid[])
   AND sub.deleted_at IS NULL
-  AND billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy) = pm.id;
+  AND COALESCE(sub.payment_method_id, cu.default_payment_method_id) = pm.id;
 
 -- name: ResolveSubscriptionPaymentMethodID :one
 -- The card a subscription with these facts charges: its own, else the default
--- it follows.
+-- a priced card subscription follows.
 SELECT pm.id AS payment_method_id
 FROM (SELECT 1) one
-LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND pm.id = billing.subscription_payment_method_id(sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid,
-      sqlc.narg(own_payment_method_id)::uuid, sqlc.narg(price_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(collection_policy)::text);
+LEFT JOIN billing.customers cu ON cu.merchant_id = sqlc.arg(merchant_id)::uuid AND cu.id = sqlc.arg(customer_id)::uuid
+  AND sqlc.narg(own_payment_method_id)::uuid IS NULL AND sqlc.narg(price_id)::uuid IS NOT NULL AND sqlc.arg(card_subscription)::boolean
+LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = COALESCE(sqlc.narg(own_payment_method_id)::uuid, cu.default_payment_method_id);
 
 -- name: ListSubscriptionsFollowingDefault :many
 -- A customer's card subscriptions that follow their default card and still
@@ -386,8 +387,7 @@ LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sqlc.arg(merchant_id)::
 -- would charge under. Locked for the move, in id order.
 SELECT s.* FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
-  AND s.price_id IS NOT NULL
-  AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe') AND s.collection_policy IN ('engine', 'nmi_schedule')
+  AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
   AND s.deleted_at IS NULL
   AND (s.status IN ('active', 'past_due', 'awaiting_method')
        OR EXISTS (SELECT 1 FROM billing.mandates m
@@ -567,8 +567,9 @@ LEFT JOIN LATERAL (
        AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
      ORDER BY i.created_at, i.id
      LIMIT 1) c ON true
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = pm.id
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
   AND s.collection_policy IN ('engine', 'nmi_schedule')
   AND (s.status = 'awaiting_method' OR (s.status = 'past_due'
        AND (c.next_collection_attempt_at IS NULL OR c.next_collection_attempt_at > sqlc.arg(now)::timestamptz OR c.dunning_advised_at IS NOT NULL)))
@@ -580,8 +581,9 @@ ORDER BY s.id;
 -- they follow.
 SELECT s.id FROM billing.payment_methods pm
 JOIN billing.subscriptions s ON s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = pm.id
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
   AND s.deleted_at IS NULL
 ORDER BY s.id;

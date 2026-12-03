@@ -48,12 +48,12 @@ type RailPaymentMethodService struct {
 	Config          *billing.Config
 	DB              *db.DB
 	// DeleteIntents routes DeletePaymentMethod through the durable nmi_vault_delete
-	// provider intent (#674 tail); wired at runtime assembly.
+	// provider intent; wired at runtime assembly.
 	DeleteIntents PaymentMethodDeleteExecutor
 	clock         clockwork.Clock
 
 	// CardVaults routes a card the server received through the durable
-	// nmi_card_vault provider intent (#1129); wired at runtime assembly.
+	// nmi_card_vault provider intent; wired at runtime assembly.
 	CardVaults CardVaultExecutor
 	Log        *slog.Logger
 }
@@ -118,14 +118,14 @@ type CreatePaymentMethodRequest struct {
 	// BillingDetails are kept with the card and shown back.
 	BillingDetails *billing.BillingDetails
 	// AttemptTarget and AttemptOwner place the card's verification in its
-	// purchase (#1110): the price being bought, or attempts.CardSave.
+	// purchase: the price being bought, or attempts.CardSave.
 	AttemptTarget string
 	AttemptOwner  attempts.Owner
 	// ClientNetwork is the keyed hash of the network the customer entered
 	// the card from, which its verification records.
 	ClientNetwork string
 
-	// Card is the card itself, for a PSP whose card_entry is server (#1129);
+	// Card is the card itself, for a PSP whose card_entry is server;
 	// never beside PaymentToken. It is wiped before CreatePaymentMethod returns.
 	Card *cardguard.Card
 }
@@ -320,7 +320,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		ID:         methodID,
 		CustomerID: identity.CustomerIDFromString(userID).UUID(),
 		Rail:       models.Rail(rail),
-		// #682 minting policy (deliberate): ONE NMI vault customer PER CARD —
+		// Minting policy (deliberate): ONE NMI vault customer PER CARD —
 		// the vault id is an instrument-scoped handle, never a person. NMI has
 		// no person-level identity in our model (see rails registry
 		// HasRemoteCustomer=false); the person is the local customer_id UUID.
@@ -340,8 +340,8 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	if err := s.PaymentMethodService.CreateStored(ctx, pm, charge.Mandate{Kind: charge.AgreementCardOnFile, InitialTransactionID: agreementRef}, s.now()); err != nil {
 		databaseDuration = time.Since(databaseStartedAt)
 		s.Log.ErrorContext(ctx, "Failed to store payment method locally", logx.Err(err), "user_id", userID, "vault_id", nmiResponse.CustomerVaultID)
-		// Best-effort direct remote cleanup — deliberately NOT intent-routed
-		// (#674 tail): the vault was created milliseconds ago and is referenced
+		// Best-effort direct remote cleanup — deliberately NOT intent-routed:
+		// the vault was created milliseconds ago and is referenced
 		// nowhere; losing this delete leaves only an inert orphan entry at NMI.
 		_ = client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: nmiResponse.CustomerVaultID})
 		return nil, fmt.Errorf("failed to store payment method locally: %w", err)
@@ -776,7 +776,7 @@ func (s *RailPaymentMethodService) GetUserPaymentMethods(ctx context.Context, us
 	return s.PaymentMethodService.GetByUserID(ctx, userID)
 }
 
-// recordVerification records the new card's verification answer (#1110). The
+// recordVerification records the new card's verification answer. The
 // answer already reached the buyer; a failed write is logged, never returned.
 func (s *RailPaymentMethodService) recordVerification(ctx context.Context, userID string, pspID *uuid.UUID, req *CreatePaymentMethodRequest, a attempts.Attempt) {
 	merchantID, ok := merchant.FromContext(ctx)

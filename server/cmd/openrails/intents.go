@@ -294,7 +294,7 @@ func runIntentsResolve(ctx context.Context, cfg *billing.Config, merchantSlug st
 
 // activeStatuses is the live working set — the statuses the executor/verifier
 // can still act on (mirrors the provider_intents_next_attempt_at_idx partial index). This
-// is the default `openrails intents` view (#607): succeeded tombstones,
+// is the default `openrails intents` view: succeeded tombstones,
 // terminal/superseded/expired rows are queryable via --status but stay out of
 // the everyday "what's queued" picture.
 var activeStatuses = []string{
@@ -455,7 +455,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 			if row.LastFailureReason != nil {
 				reason = *row.LastFailureReason
 			}
-			// or#893/or#795: an intent is addressed to a PSP or to a custodian.
+			// An intent is addressed to a PSP or to a custodian.
 			account := intentAddress(row.PspID, row.CustodianID)
 			if row.Status == intents.StatusPending {
 				byMode[executesUnder(row)]++

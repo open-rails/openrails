@@ -28,7 +28,7 @@ type MerchantForSubject struct {
 // Core §5.7).
 // An empty subject yields no rows rather than an error.
 //
-// #824: this is a deliberately cross-merchant read — the hosted portal asks it
+// This is a deliberately cross-merchant read — the hosted portal asks it
 // BEFORE a merchant is chosen: a cross-merchant read of the subject's customer
 // rows, joined to the global merchant directory.
 func (c *ControlPlane) ListMerchantsForSubject(ctx context.Context, subject string) ([]MerchantForSubject, error) {

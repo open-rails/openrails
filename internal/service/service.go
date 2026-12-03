@@ -66,8 +66,8 @@ func (s *Service) now() time.Time {
 var ErrInsufficientCredits = money.ErrInsufficientCredits
 
 // ErrIdempotencyKeyReused is the money-write refusal a caller can act on: the
-// key already committed, and THIS retry carries different charging terms
-// (or#891). It is re-exported here because the rule lives in internal/ — a host
+// key already committed, and THIS retry carries different charging terms.
+// It is re-exported here because the rule lives in internal/ — a host
 // could see the failure but not name it, so it could not tell a caller bug
 // apart from an engine fault. Wrapped errors carry the detail
 // (money.IdempotencyConflict: which field, committed vs retried).

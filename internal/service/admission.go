@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 )
 
-// BillingPolicy declares one named billing policy (or#897). Window entries
+// BillingPolicy declares one named billing policy. Window entries
 // carry the same {key, window_seconds, limit, currency} shape everywhere in this
 // package — billing.BudgetWindow.
 type BillingPolicy = billing.BillingPolicy
@@ -57,7 +57,7 @@ func (s *Service) invokerWastedSpendPolicy(ctx context.Context) ([]abuse.WastedW
 }
 
 // customerWastedWindows resolves the customer's wasted-spend budget windows from the
-// bound billing policy's bad_spend windows (#488) at the customer's current tier;
+// bound billing policy's bad_spend windows at the customer's current tier;
 // a window that names no currency is in the policy's policy_currency.
 func (s *Service) customerWastedWindows(ctx context.Context, customer identity.CustomerID, currency string) ([]abuse.WastedWindow, error) {
 	level, err := s.moneyService().TrustLevel(ctx, customer, currency)

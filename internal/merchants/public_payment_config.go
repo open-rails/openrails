@@ -34,7 +34,7 @@ const (
 	// in the page. No card data reaches the host.
 	FlowElements = "elements"
 	// FlowCard: the page posts the card to OpenRails, which vaults it at the
-	// gateway (the PSP's card_entry is server, #1129). The browser loads no
+	// gateway (the PSP's card_entry is server). The browser loads no
 	// gateway script and needs no public key.
 	FlowCard = "card"
 )
@@ -47,8 +47,8 @@ type publicSetting struct {
 	// Field is the wire name in the response's config object.
 	Field string
 	// Required: a PSP missing this value cannot be driven from a browser, so
-	// the whole PSP is omitted rather than advertised half-configured (#651 —
-	// never invent a value, never advertise a broken one).
+	// the whole PSP is omitted rather than advertised half-configured: never
+	// invent a value, never advertise a broken one.
 	Required bool
 	// Default is a DECLARED constant used when the merchant did not override
 	// it. Only legitimate where the value is a property of the rail, not of the
@@ -103,7 +103,7 @@ var publicRailProfiles = map[string]railPublicProfile{
 	string(models.RailSolana): {Flow: FlowWallet},
 }
 
-// A third-party custodian OVERRIDES the rail profile (or#879/or#880). Custody
+// A third-party custodian OVERRIDES the rail profile. Custody
 // changes the browser contract, not the gateway: the PAN goes browser ->
 // custodian, so the page needs the CUSTODIAN's public key and never the rail's
 // tokenizer key. Which values those are is registry data on the custodian kind
@@ -156,7 +156,7 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 			return PublicPSPConfig{}, "psp references a custodian that could not be resolved", false
 		}
 		if custodian.Archived {
-			// Drain-only (or#655/or#870): the cards it already holds stay
+			// Drain-only: the cards it already holds stay
 			// chargeable, but a browser must not vault a NEW one into a
 			// custodian the operator is draining.
 			return PublicPSPConfig{}, "custodian " + custodian.Key + " is archived (drain-only)", false
@@ -230,8 +230,8 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 		return nil, err
 	}
 	// One extra round trip for the whole catalog, not one per custodial PSP:
-	// several PSPs may reference the SAME custodian (that is the point of
-	// or#880's registry).
+	// several PSPs may reference the SAME custodian (that is the point of the
+	// custodian registry).
 	declared, err := s.ListCustodians(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("list custodians: %w", err)

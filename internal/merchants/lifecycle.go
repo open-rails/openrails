@@ -38,7 +38,7 @@ type Merchant struct {
 	ID                billing.MerchantID
 	Slug              string
 	Status            MerchantStatus
-	PermissionGroupID string // The merchant's own AuthKit permission-group id (#567).
+	PermissionGroupID string // The merchant's own AuthKit permission-group id.
 }
 
 // ProvisionRequest parameterizes merchant provisioning.
@@ -47,7 +47,7 @@ type ProvisionRequest struct {
 	ID billing.MerchantID
 	// Slug is the name the new merchant claims.
 	Slug string
-	// PermissionGroupID is the merchant's own AuthKit permission-group id (#567).
+	// PermissionGroupID is the merchant's own AuthKit permission-group id.
 	// Required for control-plane provisioning; embedded/no-AuthKit registration
 	// uses internal/db.RegisterUnboundMerchant.
 	PermissionGroupID string
@@ -61,7 +61,7 @@ type ProvisionRequest struct {
 var ErrPermissionGroupRequired = errors.New("merchants: permission group required")
 var ErrMerchantDeleted = errors.New("merchants: billing identity deleted")
 
-// Service is the merchant provisioning + lifecycle service (issue #225). It owns
+// Service is the merchant provisioning + lifecycle service. It owns
 // the billing.merchants directory rows (billing buckets) and per-merchant
 // secrets. Control-plane callers create/resolve the AuthKit permission-group and
 // pass its id explicitly; this service never creates AuthKit authority itself.
@@ -142,7 +142,7 @@ func NewService(logger *slog.Logger, pool *db.Pool, configuration *merchantdocs.
 // NewDirectoryService builds a directory-only Service: merchant provisioning +
 // lookup over billing.merchants, with no secret store (scoped credential
 // lookups are unavailable). It is the lifecycle
-// slice the control-plane provisioning seam needs (#738).
+// slice the control-plane provisioning seam needs.
 func NewDirectoryService(logger *slog.Logger, pool *db.Pool) (*Service, error) {
 	if pool == nil {
 		return nil, errors.New("merchants: pgx pool is required")

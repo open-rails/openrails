@@ -1464,9 +1464,11 @@ type BillingSubscription struct {
 	// Denormalized product ID for efficient user+product lookups without joining prices
 	ProductID uuid.UUID
 	// Local lifecycle, answering one question: will we attempt to rebill? pending = not started; active/past_due/awaiting_method = yes; unverified = the provider must tell us; canceled = never again, with cancel_type saying why. Provider vocabulary is mapped onto this set at the boundary.
-	Status             string
-	Rail               string
-	CollectionPolicy   string
+	Status           string
+	Rail             string
+	CollectionPolicy string
+	// Whether a saved card OpenRails chooses pays it: an NMI subscription, or a Stripe one OpenRails collects. Written once, at insert, from its rail and collection policy; with a price and no card of its own, it charges its customer's default card.
+	CardSubscription   bool
 	RailSubscriptionID *string
 	// The subscription's own card. NULL on a priced card subscription (NMI, or Stripe collected by OpenRails) follows its customer's default card.
 	PaymentMethodID *uuid.UUID

@@ -36,8 +36,9 @@ WHERE merchant_id = sqlc.arg(merchant_id) AND payment_method_id = sqlc.arg(payme
 SELECT s.current_period_ends_at::timestamptz AS renews_at
 FROM billing.payment_methods pm
 JOIN billing.subscriptions s ON s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = pm.id
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
   AND s.current_period_ends_at IS NOT NULL
 ORDER BY s.current_period_ends_at
@@ -73,8 +74,9 @@ RETURNING id;
 -- whose card's month ends at or before the renewal: a page after the cursor.
 -- name: ListExpiringCardMerchants :many
 SELECT DISTINCT s.merchant_id FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
- AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+ AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
 WHERE s.status = 'active' AND s.deleted_at IS NULL
   AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.current_period_ends_at <= sqlc.arg(horizon)::timestamptz
   AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
@@ -87,8 +89,9 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- month ends at or before the renewal, a page after the cursor.
 -- name: ListExpiringCardRenewals :many
 SELECT s.id FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
- AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+ AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status = 'active' AND s.deleted_at IS NULL
   AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.current_period_ends_at <= sqlc.arg(horizon)::timestamptz
   AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL

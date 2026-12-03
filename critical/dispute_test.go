@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -148,8 +149,9 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	require.Equal(t, "nmi_schedule", other.CollectionPolicy)
 	require.Equal(t, billing.SubscriptionActive, other.Status, "NMI's read settles the schedule")
 	var bills *uuid.UUID
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT "+pgx.Identifier{a.schema, "subscription_payment_method_id"}.Sanitize()+"(merchant_id, customer_id, payment_method_id, price_id, rail, collection_policy) FROM "+
-		pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), other.ID.UUID()).Scan(&bills))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(s.payment_method_id, cu.default_payment_method_id) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" s LEFT JOIN "+
+		pgx.Identifier{a.schema, "customers"}.Sanitize()+" cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription"+
+		" WHERE s.merchant_id = $1 AND s.id = $2", a.alpha.MerchantID().UUID(), other.ID.UUID()).Scan(&bills))
 	require.NotNil(t, bills, "the schedule bills a card OpenRails holds")
 	require.Equal(t, card, *bills, "the schedule bills the charged card its NMI vault holds")
 	require.True(t, entitled(t, a.alpha, customer, "nmi:other"), "NMI's read grants the schedule's paid period")
@@ -2024,9 +2026,9 @@ func disputeNMINotByNearness(t *testing.T) {
 
 // nmiTwoCharges is a membership's NMI charge and, two days later, the same
 // customer's one-off charge of the same amount on the same card.
-func nmiTwoCharges(t *testing.T) (*authorityWorld, billing.Payment, billing.PaymentID) {
+func nmiTwoCharges(t *testing.T, configure ...func(*world)) (*authorityWorld, billing.Payment, billing.PaymentID) {
 	t.Helper()
-	a, p, sub := nmiEngineMembership(t)
+	a, p, sub := nmiEngineMembership(t, configure...)
 	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
@@ -2137,19 +2139,23 @@ func disputeNMIReprocessed(t *testing.T) {
 // A match that fails answers retryable and records nothing, never success with
 // the entry dropped; NMI's next delivery books it once.
 func disputeNMIMatchFails(t *testing.T) {
-	a, payment, otherPayment := nmiTwoCharges(t)
+	logs := &capturedLogs{}
+	a, payment, otherPayment := nmiTwoCharges(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
 
-	// The match reads a subscription charge's card through this function; it
-	// fails for this customer until restored. Nothing else runs meanwhile.
-	signature := pgx.Identifier{a.schema, "subscription_payment_method_id"}.Sanitize() + "(p_merchant uuid, p_customer uuid, p_own uuid, p_price uuid, p_rail text, p_policy text)"
-	var original string
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT pg_get_functiondef(to_regprocedure($1))",
-		pgx.Identifier{a.schema}.Sanitize()+".subscription_payment_method_id(uuid, uuid, uuid, uuid, text, text)").Scan(&original))
-	_, err := a.pool.Exec(t.Context(), "CREATE OR REPLACE FUNCTION "+signature+" RETURNS uuid LANGUAGE plpgsql STABLE AS $$ BEGIN "+
-		"IF p_customer = '"+payment.CustomerID.UUID().String()+"' THEN RAISE EXCEPTION 'critical match fault'; END IF; RETURN p_own; END $$")
+	// The match reads a subscription charge's card, its customer's default
+	// among them, and no SQL function a fault could replace: with the column
+	// renamed every statement naming it fails until restored. Nothing else
+	// runs meanwhile, and the logged failure is the match's.
+	customers := pgx.Identifier{a.schema, "customers"}.Sanitize()
+	_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+customers+" RENAME COLUMN default_payment_method_id TO critical_match_fault")
 	require.NoError(t, err)
+	restored := false
 	restore := func(ctx context.Context) error {
-		_, err := a.pool.Exec(ctx, original)
+		if restored {
+			return nil
+		}
+		restored = true
+		_, err := a.pool.Exec(ctx, "ALTER TABLE "+customers+" RENAME COLUMN critical_match_fault TO default_payment_method_id")
 		return err
 	}
 	t.Cleanup(func() { require.NoError(t, restore(context.Background())) })
@@ -2157,6 +2163,11 @@ func disputeNMIMatchFails(t *testing.T) {
 	status, body := nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
 	require.Equal(t, http.StatusInternalServerError, status, "a failed match is retried, not answered: %s", body)
 	require.Empty(t, nmiEntryCases(t, a), "nothing is recorded from a failed match")
+	failed := logged(t, logs, "merchant nmi webhook processing failed")
+	require.NotEmpty(t, failed, logs.text())
+	for _, record := range failed {
+		require.Contains(t, record["error"], "match NMI chargeback", "the chargeback match is what failed")
+	}
 
 	require.NoError(t, restore(t.Context()))
 	startFleet(t, a.world)

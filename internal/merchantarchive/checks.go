@@ -95,8 +95,9 @@ var omittedColumns = map[string]string{
 	// live is generated from environment.
 	"psps": "credentials_validated_at webhook_endpoint_id webhook_digest credential_fingerprint credential_duplicate_at live",
 	// unverified_reason is our read evidence: the restored row awaits its
-	// provider until the destination reads it.
-	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason",
+	// provider until the destination reads it. card_subscription follows from
+	// rail and collection_policy.
+	"subscriptions": "lifecycle_rev row_version rail_subscription_key unverified_reason card_subscription",
 	// The breaker's sent attempt and admission: the destination's breaker
 	// counts its own. An approval or cancel is the source operator's (a
 	// canceled row's reason still names it): the destination's decides anew.
@@ -115,8 +116,8 @@ var omittedColumns = map[string]string{
 
 // derivedColumns are omitted columns a restored row still states, set as
 // their writers set them (derive).
-var derivedColumns = map[string]string{
-	"subscriptions": "unverified_reason",
+var derivedColumns = map[string][]contract.Column{
+	"subscriptions": {{Name: "unverified_reason", Type: "text"}, {Name: "card_subscription", Type: "boolean"}},
 }
 
 func checkSchema(ctx context.Context, tx pgx.Tx) error {
@@ -196,20 +197,24 @@ func CheckColumns(table string, columns []SchemaColumn) error {
 	for _, name := range strings.Fields(excludedColumns[table]) {
 		wanted[name] = ""
 	}
-	omitted, derived := strings.Fields(omittedColumns[table]), strings.Fields(derivedColumns[table])
+	omitted, derived := strings.Fields(omittedColumns[table]), map[string]string{}
+	for _, d := range derivedColumns[table] {
+		derived[d.Name] = d.Type
+	}
 	refuse := func(format string, name string) error {
 		return &Error{Code: "unsupported_state", Table: table, Err: fmt.Errorf(format, name)}
 	}
 	for _, c := range columns {
 		typ, decided := wanted[c.Name]
+		dtyp, derives := derived[c.Name]
 		switch {
-		case decided && typ != "" && typ != c.Type:
+		case decided && typ != "" && typ != c.Type, derives && dtyp != c.Type:
 			return refuse("column type changed: %s", c.Name)
 		case decided:
 			delete(wanted, c.Name)
 		case !slices.Contains(omitted, c.Name):
 			return refuse("unclassified column: %s", c.Name)
-		case c.Required && !slices.Contains(derived, c.Name):
+		case c.Required && !derives:
 			return refuse("required column neither archived nor derived: %s", c.Name)
 		}
 	}
@@ -267,7 +272,7 @@ type rowCheck struct{ table, predicate string }
 // preflightChecks are states the archive cannot carry.
 var preflightChecks = []rowCheck{
 	// A request still running under a live claim has an outcome the archive
-	// would miss; settled, failed and lapsed claims are not moved (#1099).
+	// would miss; settled, failed and lapsed claims are not moved.
 	{"idempotency_keys", "status='processing' AND lease_expires_at > now()"},
 	// Solana Pay money received and not credited, until a person settles it,
 	// stays with the deployment that watches the chain; money awaited is a

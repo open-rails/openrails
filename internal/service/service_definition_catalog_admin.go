@@ -287,9 +287,9 @@ func (s *Service) ListPrices(ctx context.Context, params billing.PriceListParams
 	return pagination.Map(page, func(p *models.Price) billing.Price { return *priceToCatalogPrice(p) }), nil
 }
 
-// ActivatePrice un-archives a price. #774: for a price that was ARCHIVED, this
+// ActivatePrice un-archives a price. For a price that was ARCHIVED, this
 // is exactly the flip-flop REACTIVATION path — re-declaring a previously-seen
-// substance (matched by matchPrice against the #662 deterministic id) finds
+// substance (matched by matchPrice against the deterministic id) finds
 // this archived row rather than minting a new one. Its key is already set
 // from creation, so activation repoints that key here: whatever OTHER row
 // currently holds it is archived first (the partial unique index on

@@ -447,7 +447,7 @@ const (
 	AccountingCash    AccountingBasis = "cash"
 )
 
-// BillingPolicy declares one named billing policy (or#897): the caps it sets,
+// BillingPolicy declares one named billing policy: the caps it sets,
 // any of them; the binding says who it applies to.
 type BillingPolicy struct {
 	// Name is the policy's, which bindings name.
@@ -468,7 +468,7 @@ type BillingPolicy struct {
 	// tile a customer's lifetime, and rebinding is a live lever, so the boundary
 	// stays merchant-wide. Declaring it here fails with that reason.
 	CollectionCycleBoundary string `json:"collection_cycle_boundary,omitempty"`
-	// BadSpendWindows are the #497 per-CUSTOMER direct-credential wasted-spend grace
+	// BadSpendWindows are the per-CUSTOMER direct-credential wasted-spend grace
 	// windows: at most Limit of host-reported wasted spend is forgiven per window;
 	// direct-customer overage is charged.
 	BadSpendWindows []BudgetWindow `json:"bad_spend_windows,omitempty"`
