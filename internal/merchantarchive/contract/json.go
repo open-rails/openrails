@@ -483,11 +483,7 @@ var jsonRules = map[string]jsonRule{
 	// An invoice line's credit benefit per unit, frozen when the invoice was made.
 	"invoice_lines.credit_grant": nullable(object(map[string]jsonRule{"amount": moneyStringValue, "currency": textValue, "expires_after_days": integerValue})),
 	"customers.invoice_tax":      nullable(emptyObject), "customers.invoice_billing_contacts": nullable(contactsJSON),
-	"customers.low_balance_amounts": lowBalanceAmountsJSON,
-	"usage_receipts.lines": array(object(map[string]jsonRule{"period_starts_at": textValue, "period_ends_at": textValue, "meter_key": textValue, "cell": textValue, "print": textValue,
-		"requests": integerValue, "quantity": integerValue, "stated": integerValue, "amount": integerValue, "forgiven": integerValue})),
-	"usage_receipts.charges":         array(object(map[string]jsonRule{"running_charge_id": uuidValue, "starts_at": textValue, "ends_at": textValue, "amount": integerValue})),
-	"usage_card_prints.card":         metadataJSON,
+	"customers.low_balance_amounts":  lowBalanceAmountsJSON,
 	"event_store.usage_events.event": metadataJSON,
 	// A page or wallet collection's state: its hosted page (Stripe Checkout,
 	// or a CCBill FlexForm with what it sold), Solana quote or subscribe.

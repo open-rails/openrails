@@ -34,8 +34,8 @@ const (
 // chargebacks and won disputes of a usage invoice payment, in the caller's
 // transaction. A chargeback reopens the owed the payment paid, less
 // what its refunds already gave back: the usage was delivered and the network
-// took the cash back, so the debt stands again (owed_reopened), billed at once
-// on a usage invoice whatever its minimum. Its won dispute settles the
+// took the cash back, so the debt stands again (owed_reopened), a chargeback
+// line on the customer's usage invoice, issued at once whatever its minimum. Its won dispute settles the
 // reopened owed again as funding would, the invoices that claim the
 // customer's debt first; what it brings beyond that and the chargeback's
 // loss is the customer's, credited as a lot at face with a
@@ -121,17 +121,21 @@ type reversalSync struct {
 	now      time.Time
 }
 
+// BillReopened owes amount again at coord on the customer's usage invoice
+// in currency, as its chargeback line, and issues that invoice at once: the
+// customer is never held to debt no invoice lets them pay. The money module
+// installs it.
+var BillReopened func(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, amount int64, coord balance.Coord, now time.Time) error
+
 // chargeback owes owed again and bills it at once.
 func (s reversalSync) chargeback(ctx context.Context, r gen.BillingPayment, owed int64) error {
 	if owed <= 0 {
 		return nil
 	}
-	if _, err := s.book.Reopen(ctx, s.p.CustomerID, s.p.Currency, owed, balance.Coord{Operation: opChargeback, Source: s.source, SourceID: r.ID.String()}, s.p.InvoiceID); err != nil {
-		return err
+	if BillReopened == nil {
+		return errors.New("owed: no usage biller is installed to bill a chargeback's reopened owed")
 	}
-	// Bill it at once: the customer is never held to debt no invoice lets
-	// them pay.
-	return s.q.PullUsageDue(ctx, gen.PullUsageDueParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, Currency: s.p.Currency, Now: s.now})
+	return BillReopened(ctx, s.d, s.merchant, s.p.CustomerID, s.p.Currency, owed, balance.Coord{Operation: opChargeback, Source: s.source, SourceID: r.ID.String()}, s.now)
 }
 
 // recovery settles up to reopened of the owed again and returns what it

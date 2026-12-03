@@ -83,6 +83,10 @@ func balanceTransactionFrom(r gen.BillingBalanceTransaction) billing.BalanceTran
 		grant := billing.CreditGrantID(*r.LotID)
 		out.CreditGrantID = &grant
 	}
+	if r.InvoiceID != nil {
+		invoice := billing.InvoiceID(*r.InvoiceID)
+		out.InvoiceID = &invoice
+	}
 	return out
 }
 

@@ -192,7 +192,7 @@ func noStorePurchases(t *testing.T) {
 	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
 	require.EqualValues(t, 900, stopped.ChargedAmount)
-	require.Zero(t, stopped.PostedAmount, "a stop posts nothing; the daily posting takes it")
+	require.Zero(t, stopped.PostedAmount, "a stop posts nothing; its period's end posting takes it")
 }
 
 // A running charge leaves owed what the balance does not cover, and a usage

@@ -1,82 +1,144 @@
--- Usage invoices (invoices.origin = 'usage'): owed charges billed in arrears for
--- a period. An invoice bills the customer's owed transactions in its currency
--- stored after the previous one's cutoff (owed_through_at), through its own.
+-- Usage invoices (invoices.origin = 'usage'): a period's usage and running
+-- charges, one invoice per customer, currency and period. A draft fills as
+-- postings take usage and is issued at its period's end (or early: a
+-- threshold, a chargeback, an agreement's end, a close); the balance
+-- movements of each posting name it.
 
 -- name: GetUsageInvoiceOfWindow :one
 -- The usage invoice a close of the window [window_starts_at, period_ends_at)
--- made: it ends with the window and starts no later, where its charges began.
+-- issued: it ends with the window and starts no later.
 SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND origin = 'usage'
-  AND currency = sqlc.arg(currency)::text
+  AND currency = sqlc.arg(currency)::text AND status <> 'draft'
   AND period_ends_at = sqlc.arg(period_ends_at)::timestamptz AND period_starts_at <= sqlc.arg(window_starts_at)::timestamptz
 ORDER BY period_starts_at DESC
 LIMIT 1;
 
--- name: ListPendingOwed :many
--- What the customer owes in the currency that no usage invoice bills yet, by
--- the line that bills it: owed accrued or reopened and stored after the last
--- usage invoice's cutoff. starts_at is where its charges began, first_at
--- when the first occurred, through_at when the last was stored.
-SELECT COALESCE(x.resource, x.source)::text AS line, sum(x.owed)::bigint AS amount,
-       min(LEAST(x.occurred_at, x.period_starts_at))::timestamptz AS starts_at,
-       min(x.occurred_at)::timestamptz AS first_at, max(x.created_at)::timestamptz AS through_at,
-       bool_or(x.type = 'owed_reopened')::boolean AS reopened
-FROM billing.balance_transactions x
-WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid AND x.currency = sqlc.arg(currency)::text
-  AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
-  AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-      WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.customer_id = sqlc.arg(customer_id)::uuid AND i.currency = sqlc.arg(currency)::text
-        AND i.origin = 'usage')
-GROUP BY 1
-ORDER BY 1;
+-- name: LockUsageDraft :one
+-- The customer's draft usage invoice in the currency, locked.
+SELECT * FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND origin = 'usage' AND status = 'draft'
+FOR UPDATE;
 
--- name: EarliestPendingOwed :one
--- When the customer's owed in the currency that no usage invoice bills yet
--- first occurred; none for none.
-SELECT x.occurred_at FROM billing.balance_transactions x
-WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid AND x.currency = sqlc.arg(currency)::text
-  AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
-  AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-      WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.customer_id = sqlc.arg(customer_id)::uuid AND i.currency = sqlc.arg(currency)::text
-        AND i.origin = 'usage')
-ORDER BY x.occurred_at
-LIMIT 1;
+-- name: LatestIssuedUsageInvoiceEnd :one
+-- Where the customer's issued usage invoices in the currency end: the next
+-- draft starts no earlier, and owed is never dated before it.
+SELECT COALESCE(max(period_ends_at), '-infinity'::timestamptz)::timestamptz AS period_end FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND origin = 'usage' AND status <> 'draft';
 
--- name: HasPendingReopenedOwed :one
--- Whether owed a chargeback reopened waits for a usage invoice.
-SELECT EXISTS (
-    SELECT 1 FROM billing.balance_transactions x
-    WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid AND x.currency = sqlc.arg(currency)::text
-      AND x.type = 'owed_reopened' AND x.owed > 0
-      AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-          WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.customer_id = sqlc.arg(customer_id)::uuid AND i.currency = sqlc.arg(currency)::text
-            AND i.origin = 'usage')
-)::boolean AS reopened;
-
--- name: CreateUsageInvoice :exec
--- An open usage invoice, first charged at its due date when it is collected
--- automatically; one a funded balance already paid in full is created
--- complete, numbered. owed_through_at is its cutoff.
+-- name: CreateUsageDraft :exec
+-- A period's usage invoice, a draft until it is issued: nothing due, nothing
+-- collected. due_at is its period's end until then.
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid, number,
-    period_starts_at, period_ends_at, due_at, completed_at, collection_method, po_number, memo, tax, billing_contacts,
-    dunning_declines, dunning_transient_declines, next_collection_attempt_at, owed_through_at, created_at, updated_at
+    merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid,
+    period_starts_at, period_ends_at, due_at, collection_method, tax, billing_contacts,
+    dunning_declines, dunning_transient_declines, created_at, updated_at
 ) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'usage',
-    CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'open' ELSE 'paid' END,
-    CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END,
-    sqlc.arg(currency)::text, sqlc.arg(total)::bigint, sqlc.arg(amount_paid)::bigint, sqlc.narg(number)::bigint,
-    sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz, sqlc.arg(due_at)::timestamptz,
-    CASE WHEN sqlc.narg(number)::bigint IS NULL THEN NULL ELSE sqlc.arg(now)::timestamptz END,
-    sqlc.arg(collection_method)::text, sqlc.narg(po_number)::text, sqlc.narg(memo)::text, sqlc.arg(tax)::jsonb, sqlc.arg(billing_contacts)::jsonb,
-    0, 0, CASE WHEN sqlc.narg(number)::bigint IS NULL AND sqlc.arg(collection_method)::text = 'charge_automatically' THEN sqlc.arg(due_at)::timestamptz END,
-    sqlc.arg(owed_through_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'usage', 'draft', 'requires_payment_method',
+    sqlc.arg(currency)::text, 0, 0, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
+    sqlc.arg(period_ends_at)::timestamptz, sqlc.arg(collection_method)::text, '{}'::jsonb, '[]'::jsonb,
+    0, 0, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 );
 
--- name: CreateUsageInvoiceLine :exec
-INSERT INTO billing.invoice_lines (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(position)::int,
-        sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text, sqlc.arg(now)::timestamptz);
+-- name: AddUsageMeteredLine :exec
+-- What a posting took of one meter cell under one price version in a pricing
+-- period, added to the draft's line for it.
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
+    price_id, cell, period_starts_at, period_ends_at, metered_quantity, forgiven, created_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
+    sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text,
+    sqlc.arg(price_id)::uuid, sqlc.narg(cell)::text, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
+    sqlc.arg(quantity)::bigint, sqlc.arg(forgiven)::bigint, sqlc.arg(now)::timestamptz)
+ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
+    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
+    metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, forgiven = l.forgiven + EXCLUDED.forgiven;
+
+-- name: AddUsageChargeLine :exec
+-- What a posting took of one running charge, added to the draft's line for it
+-- (described by the charge's reference), which then runs through ends_at.
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
+    running_charge_id, period_starts_at, period_ends_at, created_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
+    sqlc.arg(description)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, 'running_charge',
+    sqlc.arg(running_charge_id)::uuid, sqlc.arg(starts_at)::timestamptz, sqlc.arg(ends_at)::timestamptz, sqlc.arg(now)::timestamptz)
+ON CONFLICT (merchant_id, invoice_id, running_charge_id) WHERE running_charge_id IS NOT NULL DO UPDATE SET
+    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
+    period_ends_at = GREATEST(l.period_ends_at, EXCLUDED.period_ends_at);
+
+-- name: AddUsageChargebackLine :exec
+-- Owed a chargeback reopened, added to the draft's chargeback line.
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
+    'chargeback', sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, 'chargeback', sqlc.arg(now)::timestamptz)
+ON CONFLICT (merchant_id, invoice_id) WHERE source = 'chargeback' DO UPDATE SET
+    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount;
+
+-- name: AddUsageDraftAmounts :one
+-- A posting's change to the draft: its total moves by what the posting took
+-- net, and what it still has due by the owed the posting accrued less what
+-- a fall took back.
+UPDATE billing.invoices
+SET total = total + sqlc.arg(total)::bigint,
+    amount_paid = amount_paid + sqlc.arg(total)::bigint - sqlc.arg(due)::bigint,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft'
+RETURNING *;
+
+-- name: ExtendUsageDraft :exec
+-- A draft whose due is below the minimum invoice carries into the next
+-- period.
+UPDATE billing.invoices
+SET period_ends_at = sqlc.arg(period_ends_at)::timestamptz, due_at = sqlc.arg(period_ends_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft';
+
+-- name: IssueUsageInvoice :one
+-- Issues a draft at the end of its period (period_ends_at): open with what it
+-- has due, first charged at its due date when collected automatically; or
+-- paid, numbered, when the balance paid it all.
+UPDATE billing.invoices
+SET status = CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'open' ELSE 'paid' END,
+    payment_status = CASE WHEN sqlc.narg(number)::bigint IS NULL THEN 'requires_payment_method' ELSE 'succeeded' END,
+    number = sqlc.narg(number)::bigint,
+    completed_at = CASE WHEN sqlc.narg(number)::bigint IS NULL THEN NULL ELSE sqlc.arg(now)::timestamptz END,
+    period_ends_at = sqlc.arg(period_ends_at)::timestamptz, due_at = sqlc.arg(due_at)::timestamptz,
+    collection_method = sqlc.arg(collection_method)::text, po_number = sqlc.narg(po_number)::text, memo = sqlc.narg(memo)::text,
+    tax = sqlc.arg(tax)::jsonb, billing_contacts = sqlc.arg(billing_contacts)::jsonb,
+    next_collection_attempt_at = CASE WHEN sqlc.narg(number)::bigint IS NULL AND sqlc.arg(collection_method)::text = 'charge_automatically'
+        THEN sqlc.arg(due_at)::timestamptz END,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft'
+RETURNING *;
+
+-- name: SumUsagePeriodForgiveness :many
+-- What a customer's usage invoices in a currency forgave, net, of each of
+-- some pricing periods.
+SELECT l.period_starts_at::timestamptz AS period_starts_at, sum(l.forgiven)::bigint AS forgiven
+FROM billing.invoice_lines l
+JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
+WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.customer_id = sqlc.arg(customer_id)::uuid
+  AND l.forgiven <> 0 AND l.period_starts_at = ANY(sqlc.arg(periods)::timestamptz[])
+  AND i.origin = 'usage' AND i.currency = sqlc.arg(currency)::text
+GROUP BY 1;
+
+-- name: ListForgivenUsageLines :many
+-- The lines of the merchant's issued usage invoices ending after one instant
+-- and through another that forgave usage or took forgiveness back, with the
+-- event type their meter counts.
+SELECT l.customer_id, i.currency, i.period_ends_at::timestamptz AS period_ends_at,
+       p.meter_key::text AS meter_key, COALESCE(NULLIF(m.event_type, ''), m.key)::text AS event_type, l.cell, l.forgiven::bigint AS forgiven
+FROM billing.invoices i
+JOIN billing.invoice_lines l ON l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+JOIN billing.prices p ON p.merchant_id = l.merchant_id AND p.id = l.price_id
+JOIN billing.catalog_meters m ON m.merchant_id = p.merchant_id AND m.key = p.meter_key
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.origin = 'usage' AND i.status <> 'draft'
+  AND i.period_ends_at > sqlc.arg(after)::timestamptz AND i.period_ends_at <= sqlc.arg(through)::timestamptz
+  AND l.forgiven <> 0
+ORDER BY i.period_ends_at, i.id, l."position";
 
 -- name: ListDueUsageCollections :many
 -- CROSS-MERCHANT: open usage and merchant invoices collected automatically
@@ -183,7 +245,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- issued. Charged automatically, one is due at its due date, now or what
 -- network advice allows, whichever is latest; sent, nothing is charged and its
 -- schedule stops, the counts kept as evidence. Uncollectible ones need the
--- merchant, and live collections belong to their verifier.
+-- merchant, and live collections belong to their verifier; one in a currency
+-- the merchant's usage terms do not cover is never charged, so stays sent.
 UPDATE billing.invoices
 SET collection_method = sqlc.arg(collection_method)::text,
     next_collection_attempt_at = CASE WHEN sqlc.arg(collection_method)::text = 'charge_automatically'
@@ -192,7 +255,8 @@ SET collection_method = sqlc.arg(collection_method)::text,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND origin = 'usage' AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
-  AND amount_paid < total AND collection_method <> sqlc.arg(collection_method)::text;
+  AND amount_paid < total AND collection_method <> sqlc.arg(collection_method)::text
+  AND currency = ANY(sqlc.arg(currencies)::text[]);
 
 -- name: ListOpenUsageInvoices :many
 -- The customer's open usage invoices in every currency, oldest first in
@@ -204,8 +268,9 @@ ORDER BY currency, created_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: PayUsageInvoice :one
--- Applies a payment, remittance or balance repayment to a usage invoice. A live
--- collection keeps its claim: only its own settlement pays the invoice then.
+-- Applies a payment, remittance or balance repayment to a usage invoice (a
+-- draft's owed only by repayment). A live collection keeps its claim: only
+-- its own settlement pays the invoice then.
 UPDATE billing.invoices
 SET amount_paid = amount_paid + sqlc.arg(amount)::bigint,
     next_collection_attempt_at = CASE WHEN amount_paid + sqlc.arg(amount)::bigint = total THEN NULL ELSE next_collection_attempt_at END,
@@ -213,7 +278,7 @@ SET amount_paid = amount_paid + sqlc.arg(amount)::bigint,
     last_payment_error = CASE WHEN amount_paid + sqlc.arg(amount)::bigint = total THEN NULL ELSE last_payment_error END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
-  AND status IN ('open', 'uncollectible')
+  AND status IN ('draft', 'open', 'uncollectible')
   AND (payment_status <> 'processing' OR operation_id = sqlc.narg(operation_id)::uuid)
   AND amount_paid + sqlc.arg(amount)::bigint <= total
 RETURNING *;
@@ -243,21 +308,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
   AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total;
 
 -- name: ListOwedInvoiceClaims :many
--- Usage invoices that still claim a customer's owed money, oldest first, locked
--- so a collection cannot start on one while funding repays it. A processing
--- one has a collection in flight.
+-- Usage invoices that still claim a customer's owed money, oldest first (the
+-- draft last), locked so a collection cannot start on one while funding
+-- repays it. A processing one has a collection in flight.
 SELECT id, total - amount_paid AS amount_due, payment_status
 FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND origin = 'usage' AND status IN ('open', 'uncollectible') AND amount_paid < total
+  AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible') AND amount_paid < total
 ORDER BY due_at, created_at, id
 FOR UPDATE;
-
--- name: SumOwedInvoiceClaims :one
-SELECT COALESCE(SUM(total - amount_paid), 0)::bigint AS amount
-FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND origin = 'usage' AND status IN ('open', 'uncollectible') AND amount_paid < total;
 
 -- name: CountInvoiceCollections :one
 -- An invoice's collections so far: a scheduled collection's ordinal.

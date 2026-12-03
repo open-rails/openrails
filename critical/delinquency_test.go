@@ -33,16 +33,15 @@ func eventsOf(t *testing.T, client *openrails.Client, kind string) []billing.Eve
 	return page.Events
 }
 
-// usageInvoicesOf are the customer's usage invoices, by due date.
+// usageInvoicesOf are the customer's issued usage invoices, by due date.
 func usageInvoicesOf(t *testing.T, a *authorityWorld, customer billing.CustomerID) []billing.Invoice {
 	t.Helper()
-	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
-	require.NoError(t, err)
-	for _, o := range rows.Items {
+	rows := usageInvoices(t, a.alpha, customer)
+	for _, o := range rows {
 		require.NotNil(t, o.Usage)
 	}
-	slices.SortFunc(rows.Items, func(x, y billing.Invoice) int { return x.Usage.DueAt.Compare(y.Usage.DueAt) })
-	return rows.Items
+	slices.SortFunc(rows, func(x, y billing.Invoice) int { return x.Usage.DueAt.Compare(y.Usage.DueAt) })
+	return rows
 }
 
 // delinquencyRefusal is the delinquency refusal of a request the customer

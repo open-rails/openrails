@@ -217,8 +217,8 @@ WHERE (s.merchant_id, s.id) IN (
 -- rows, unless a row of it is still unposted (its posting waits).
 -- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.print, t.lapse_at, t.stream_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.print, e.lapse_at, e.stream_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.lapse_at, t.stream_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.lapse_at, e.stream_id
     FROM billing.usage_totals e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
       AND e.period_ends_at < sqlc.arg(cutoff)::timestamptz

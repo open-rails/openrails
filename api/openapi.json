@@ -216,6 +216,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "draft",
                 "open",
                 "paid",
                 "uncollectible",
@@ -1019,6 +1020,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "draft",
                 "open",
                 "paid",
                 "uncollectible",
@@ -17457,10 +17459,10 @@
           "source_id": {
             "type": "string"
           },
-          "usage": {
+          "invoice_id": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/UsageReceipt"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -17483,7 +17485,7 @@
           "resource",
           "source",
           "source_id",
-          "usage",
+          "invoice_id",
           "created_at"
         ]
       },
@@ -22951,6 +22953,7 @@
           "status": {
             "type": "string",
             "enum": [
+              "draft",
               "open",
               "paid",
               "uncollectible",
@@ -23295,6 +23298,16 @@
                 "type": "null"
               }
             ]
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InvoiceLineUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -23311,7 +23324,74 @@
           "billing_interval_months",
           "access_duration_hours",
           "subscription_id",
-          "product_access_id"
+          "product_access_id",
+          "usage"
+        ]
+      },
+      "InvoiceLineUsage": {
+        "type": "object",
+        "properties": {
+          "meter_key": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cell": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "forgiven": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "running_charge_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "period_starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "period_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "meter_key",
+          "cell",
+          "quantity",
+          "forgiven",
+          "running_charge_id",
+          "period_starts_at",
+          "period_ends_at"
         ]
       },
       "InvoicePayURLParams": {
@@ -32760,123 +32840,6 @@
         "required": [
           "through_n",
           "refused"
-        ]
-      },
-      "UsageReceipt": {
-        "type": "object",
-        "properties": {
-          "through": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "lines": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UsageReceiptLine"
-            }
-          },
-          "charges": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UsageReceiptCharge"
-            }
-          }
-        },
-        "required": [
-          "through",
-          "amount",
-          "lines",
-          "charges"
-        ]
-      },
-      "UsageReceiptCharge": {
-        "type": "object",
-        "properties": {
-          "running_charge_id": {
-            "type": "string"
-          },
-          "reference": {
-            "type": "string"
-          },
-          "resource": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "starts_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "ends_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        },
-        "required": [
-          "running_charge_id",
-          "reference",
-          "resource",
-          "starts_at",
-          "ends_at",
-          "amount"
-        ]
-      },
-      "UsageReceiptLine": {
-        "type": "object",
-        "properties": {
-          "period_starts_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "period_ends_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "meter_key": {
-            "type": "string"
-          },
-          "cell": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "requests": {
-            "type": "integer"
-          },
-          "quantity": {
-            "type": "integer"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        },
-        "required": [
-          "period_starts_at",
-          "period_ends_at",
-          "meter_key",
-          "cell",
-          "requests",
-          "quantity",
-          "amount"
         ]
       },
       "UsageRow": {

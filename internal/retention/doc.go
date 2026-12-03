@@ -3,8 +3,8 @@
 // Each table's comment in the
 // baseline states its class (tables.go lists them):
 //   - permanent: balance transactions (owed usage included), credit lots,
-//     payments, usage receipts
-//     and card prints, receipts, operation authorizations, refusals, running charges,
+//     payments, invoices (usage invoices included), receipts, operation
+//     authorizations, refusals, running charges,
 //     maintenance runs; also a collection that reached a provider, and a cost
 //     observation while its operation is open;
 //   - rows: deleted by the hourly cleanup;

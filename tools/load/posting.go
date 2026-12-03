@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/engine"
 )
 
-// PostingResult is the daily posting at a month's end and the postings
+// PostingResult is the posting at a month's end (the period's usage invoices) and the postings
 // before balance movements, on a clock the run moves.
 type PostingResult struct {
 	Customers      int                   `json:"customers"`
@@ -34,8 +34,8 @@ type PostingResult struct {
 	TopUpLight     *Hist                 `json:"top_up_light"`
 	TopUpHeavyMS   float64               `json:"top_up_heavy_ms"`
 	LotExpiry      *PassResult           `json:"lot_expiry_pass"`
-	DailyPosting   *PassResult           `json:"daily_posting"`
-	DailyPostings  int64                 `json:"daily_postings"`
+	PeriodPosting  *PassResult           `json:"period_posting"`
+	PeriodInvoices int64                 `json:"period_invoices"`
 	Rows           *RowStats             `json:"rows"`
 	Storage        []TableStorage        `json:"clickhouse_storage"`
 	Queries        map[string]QueryStats `json:"clickhouse_queries"`
@@ -56,7 +56,7 @@ func (p *PostingResult) check(name string, ok bool, format string, args ...any) 
 
 // runPosting reports usage as a batch reporter would (usage syncs), makes
 // one customer heavy by copying its event in ClickHouse, times postings
-// before top-ups, lets a lot lapse, and runs the daily posting at the
+// before top-ups, lets a lot lapse, and runs the period-end posting at the
 // month's end.
 func (e *env) runPosting(ctx context.Context) *PostingResult {
 	plan := e.plan
@@ -204,15 +204,16 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	now := clock.Now().UTC()
 	clock.Advance(time.Date(now.Year(), now.Month()+1, 1, 0, 1, 0, 0, time.UTC).Sub(now))
 	var before int64
-	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".usage_receipts").Scan(&before)
-	logf("[posting] daily posting for %d customers", plan.PostingCustomers+2)
-	r.DailyPosting = runPass(ctx, fleet)
-	logf("[posting] daily posting: %s in %.1fs %s", r.DailyPosting.State, r.DailyPosting.Seconds, r.DailyPosting.Error)
+	issued := "SELECT count(*) FROM " + pgx.Identifier{schema}.Sanitize() + ".invoices WHERE origin = 'usage' AND status <> 'draft'"
+	_ = e.pool.QueryRow(ctx, issued).Scan(&before)
+	logf("[posting] period-end posting for %d customers", plan.PostingCustomers+2)
+	r.PeriodPosting = runPass(ctx, fleet)
+	logf("[posting] period-end posting: %s in %.1fs %s", r.PeriodPosting.State, r.PeriodPosting.Seconds, r.PeriodPosting.Error)
 	var after2, pending int64
-	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".usage_receipts").Scan(&after2)
+	_ = e.pool.QueryRow(ctx, issued).Scan(&after2)
 	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".money_accounts WHERE usage_post_due_at <= $1", clock.Now()).Scan(&pending)
-	r.DailyPostings = after2 - before
-	r.check("daily-posting-posts-everyone", r.DailyPosting.State == "completed" && pending == 0, "%d postings by the daily posting, %d customers still due", r.DailyPostings, pending)
+	r.PeriodInvoices = after2 - before
+	r.check("period-posting-bills-everyone", r.PeriodPosting.State == "completed" && pending == 0, "%d usage invoices issued at the period's end, %d customers still due", r.PeriodInvoices, pending)
 	e.checkPostedOnce(ctx, r, schema, id)
 
 	w := &WorldResult{Name: "posting"}
@@ -363,7 +364,7 @@ func runPass(ctx context.Context, fleet *river.Client[pgx.Tx]) *PassResult {
 // with ClickHouse's deduplicated total: every event posted once.
 func (e *env) checkPostedOnce(ctx context.Context, r *PostingResult, schema string, merchant billing.MerchantID) {
 	posted := map[string]int64{}
-	rows, err := e.pool.Query(ctx, "SELECT customer_id::text, sum(amount)::bigint FROM "+pgx.Identifier{schema}.Sanitize()+".usage_receipts WHERE merchant_id = $1 GROUP BY 1", merchant.UUID())
+	rows, err := e.pool.Query(ctx, "SELECT customer_id::text, sum(amount)::bigint FROM "+pgx.Identifier{schema}.Sanitize()+".invoice_lines WHERE merchant_id = $1 AND metered_quantity IS NOT NULL GROUP BY 1", merchant.UUID())
 	if err != nil {
 		r.fail("postings: %v", err)
 		return

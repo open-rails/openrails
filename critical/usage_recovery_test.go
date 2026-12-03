@@ -85,7 +85,7 @@ func TestUsageRecovery(t *testing.T) {
 			return *grant
 		}
 		t.Run("usage-after-the-lapse-holds-back-nothing", func(t *testing.T) {
-			w := newWorld(t, earlyInMonth)
+			w := newWorld(t, earlyInMonth, calendarMonths)
 			usageMeter(t, w.alpha, 1)
 			customer := billing.CustomerID(uuid.New())
 			lot, lapse := lapsing(t, w, customer, 100)
@@ -98,9 +98,13 @@ func TestUsageRecovery(t *testing.T) {
 			grant := expired(t, w, lot)
 			require.EqualValues(t, 70, grant.SpentAmount, "the lot funds all the usage before its lapse")
 			require.EqualValues(t, 30, grant.ExpiredAmount)
+			require.Zero(t, owed(t, w.alpha, customer), "the usage after the lapse waits for the period's end")
 			nextMonth(w)
 			require.False(t, runPass(t, fleet))
 			require.EqualValues(t, 50, owed(t, w.alpha, customer), "only the usage after the lapse is owed")
+			invoices := periodUsageInvoices(t, w.alpha, customer)
+			require.Len(t, invoices, 1, "the lapse and the period's end bill one invoice")
+			require.Equal(t, [3]any{int64(120), billing.InvoiceOpen, int64(50)}, [3]any{invoices[0].Total, invoices[0].Status, invoices[0].Usage.AmountDue})
 		})
 		t.Run("a-running-charge-posted-at-the-lapse-draws-it-too", func(t *testing.T) {
 			w := newWorld(t, earlyInMonth)
@@ -122,7 +126,7 @@ func TestUsageRecovery(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S85/usage-reported-after-a-lapse-is-split-at-it-and-only-what-came-before-draws-the-lot", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+		w := newWorld(t, earlyInMonth, calendarMonths)
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
@@ -191,7 +195,7 @@ func TestUsageRecovery(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S62/usage-the-store-lost-is-not-a-price-that-fell", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
@@ -206,12 +210,13 @@ func TestUsageRecovery(t *testing.T) {
 			require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE `"+w.schema+"`."+table+" DELETE WHERE merchant_id = toUUID(?) SETTINGS mutations_sync = 2",
 				w.alpha.MerchantID().String()))
 		}
-		// Usage of the same day, reported after the restore.
+		// Usage of the same day, reported after the restore, posts at the
+		// next period's end.
 		after := usageInput(customer, "after-the-restore", 2)
 		after.OccurredAt = day.Add(time.Minute)
 		settleUsage(t, w.alpha, stream, numbered(2, after)...)
 		balance(t, w.alpha, customer, 500, 200, 700)
-		nextDay(w)
+		nextMonth(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 500, 0, 500)
 		deductions := usageDeductions(t, w.alpha, customer)
@@ -278,7 +283,7 @@ func TestUsageRecovery(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S73/a-sync-that-failed-before-its-commit-inserted-nothing-and-the-resend-adds-it-once", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		// The first 100 units at 2, the rest at 1.
 		pricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 2, 1, 100))
 		customer, _ := fundedCustomer(t, w)
@@ -307,7 +312,7 @@ func TestUsageRecovery(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S74/a-posting-before-the-resend-leaves-unsettled-usage-to-it", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		usageMeter(t, w.alpha, 1)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
@@ -319,15 +324,15 @@ func TestUsageRecovery(t *testing.T) {
 		balance(t, w.alpha, customer, 990, 10, 1000)
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the failed sync inserted nothing")
 
-		// The day's posting takes what settled and leaves what the failed
-		// sync did not settle.
+		// The period's end posting takes what settled and leaves what the
+		// failed sync did not settle.
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 990, 0, 990)
 
-		// The resend settles it: pending once, then posted once, and each table
-		// of the store counts it once.
+		// The resend settles it: pending once, then posted once, at its own
+		// period's end, and each table of the store counts it once.
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 739, 251, 990)
 		for _, q := range []string{"SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}",
@@ -335,7 +340,7 @@ func TestUsageRecovery(t *testing.T) {
 			"SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = ''"} {
 			require.EqualValues(t, usagestreams.UsageChunkItems+2, storeCount(t, w, q), q)
 		}
-		nextDay(w)
+		nextMonth(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 739, 0, 739)
 	})

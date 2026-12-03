@@ -339,24 +339,24 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.EqualValues(t, 700, lineOf(t, viewOf(t, out, customer), "balance").Remaining, "the view shows what the sync's own usage settled")
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
-	t.Run("OR-J24-S21/what-a-days-usage-leaves-owed-is-dated-on-its-day", func(t *testing.T) {
+	t.Run("OR-J24-S21/what-usage-leaves-owed-is-dated-before-its-periods-end", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
 		oneUsage(t, a.alpha, usageInput(customer, "late-in-the-day", 3))
 		fleet := startFleet(t, a.world)
-		// The month's close posts it, before the usage-billing check: what it
-		// leaves owed is dated before its pricing period ended, so the bill
+		// Its period's end posts it, before the usage-billing check: what it
+		// leaves owed is dated at the period's last instant, so the invoice
 		// of that period bills it.
 		postUsageMonth(t, a.world, fleet)
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		require.EqualValues(t, 30_000_000, invoice.Total)
-		dayEnd := time.Date(2026, 9, 24, 23, 59, 59, 999_999_000, time.UTC)
-		require.True(t, dayEnd.Equal(owedAccruedAt(t, a.world, invoice.ID)), "dated at its day's end, not at its posting")
-		require.True(t, invoice.Usage.PeriodStartsAt.Before(dayEnd), "the invoice's period starts with the usage's: %s", invoice.Usage.PeriodStartsAt)
+		periodEnd := time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)
+		require.True(t, periodEnd.Add(-time.Microsecond).Equal(owedAccruedAt(t, a.world, invoice.ID)), "dated at its period's last instant, not at its posting")
+		require.True(t, invoice.Usage.PeriodEndsAt.Equal(periodEnd), "the invoice of that period: %s", invoice.Usage.PeriodEndsAt)
 	})
 
 	t.Run("OR-J24-S22/usage-after-a-credit-lot-lapses-never-draws-it", func(t *testing.T) {
-		w := newWorld(t, func(w *world) {
+		w := newWorld(t, calendarMonths, func(w *world) {
 			now := w.clock.Now().UTC()
 			w.clock.Advance(now.Truncate(24 * time.Hour).Add(36 * time.Hour).Sub(now))
 		})

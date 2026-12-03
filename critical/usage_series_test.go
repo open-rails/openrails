@@ -238,7 +238,7 @@ func TestUsageSeries(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S81/a-volume-tiers-fall-is-its-own-discount-and-totals-equal-what-posted", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		pricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
@@ -252,15 +252,17 @@ func TestUsageSeries(t *testing.T) {
 		second := usageInput(customer, "second", 4)
 		second.OccurredAt = day.Add(time.Hour)
 		settleUsage(t, w.alpha, stream, numbered(2, second)...)
-		nextDay(w)
+		nextMonth(w)
 		postDays(t, fleet)
 		w.clock.Advance(70 * 24 * time.Hour)
 		postDays(t, fleet)
-		var posted int64
+		posted := invoicedByMeter(t, w.alpha, customer)["compute"]
+		require.EqualValues(t, 60, posted, "the period's invoices bill the price of its total")
+		var moved int64
 		for _, d := range usageDeductions(t, w.alpha, customer) {
-			posted += d.Usage.Amount
+			moved += d.Amount
 		}
-		require.EqualValues(t, 60, posted, "the period posts the price of its total")
+		require.Equal(t, -posted, moved, "and the balance paid it")
 
 		from, to := calendarDayStart(day, time.UTC), calendarDayStart(day, time.UTC).AddDate(0, 0, 1)
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: from, To: to})

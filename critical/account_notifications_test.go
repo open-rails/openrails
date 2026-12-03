@@ -380,8 +380,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 			a, p, customer := usageBillingWorld(t, false, accountInbox(t, &inbox))
 			p.core.SetDecline("4242", "202")
 			oneUsage(t, a.alpha, usageInput(customer, "declined-usage", 3))
-			// The day's usage posts as its threshold invoice is billed: the
-			// invoice covers one instant and still duns on the shortest cycle.
+			// The usage posts as its threshold bills the period so far, early.
 			a.clock.Advance(time.Hour)
 			fleet := startFleet(t, a.world)
 			runUsageDue(t, fleet)

@@ -187,7 +187,7 @@ func requireUnavailable(t *testing.T, err error) {
 
 func TestUsageStore(t *testing.T) {
 	t.Run("OR-J24-S47/committed-usage-survives-a-crash-and-recovers-without-a-resend", func(t *testing.T) {
-		w := newWorld(t, meteredPolicy)
+		w := newWorld(t, meteredPolicy, calendarMonthsAtMonthEnd)
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
@@ -310,7 +310,7 @@ func TestUsageStore(t *testing.T) {
 
 	t.Run("OR-J24-S49/a-period-posts-the-price-of-its-total", func(t *testing.T) {
 		t.Run("graduated-across-two-postings", func(t *testing.T) {
-			w := newWorld(t, earlyInMonth)
+			w := newWorld(t, calendarMonthsAtMonthEnd)
 			pricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 10, 5, 10))
 			customer, _ := fundedCustomer(t, w)
 			stream := newStream()
@@ -327,16 +327,21 @@ func TestUsageStore(t *testing.T) {
 			second.OccurredAt = day.Add(time.Hour)
 			settleUsage(t, w.alpha, stream, numbered(2, second)...)
 			balance(t, w.alpha, customer, 890, 50, 940)
-			nextDay(w)
+			// The next period's end bills them on its invoice, on a line
+			// naming their period.
+			nextMonth(w)
 			postDays(t, fleet)
 			balance(t, w.alpha, customer, 890, 0, 890)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 2)
 			require.EqualValues(t, -50, deductions[0].Amount, "12 units cost 110; the first posting took 60")
 			require.EqualValues(t, -60, deductions[1].Amount)
+			late := postedOn(t, w.alpha, deductions[0])
+			require.NotEqual(t, *deductions[1].InvoiceID, late.ID, "the next period's invoice")
+			require.Equal(t, []meteredLine{{meter: "compute", quantity: 6, amount: 50}}, periodless(t, day, late))
 		})
 		t.Run("a-volume-crossing-is-credited-at-the-posting-that-takes-it", func(t *testing.T) {
-			w := newWorld(t, earlyInMonth)
+			w := newWorld(t, calendarMonthsAtMonthEnd)
 			pricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
 			customer, _ := fundedCustomer(t, w)
 			stream := newStream()
@@ -353,13 +358,15 @@ func TestUsageStore(t *testing.T) {
 			second.OccurredAt = day.Add(time.Hour)
 			settleUsage(t, w.alpha, stream, numbered(2, second)...)
 			balance(t, w.alpha, customer, 920, 0, 920)
-			nextDay(w)
+			nextMonth(w)
 			postDays(t, fleet)
 			balance(t, w.alpha, customer, 940, 0, 940)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 2)
 			require.EqualValues(t, 20, deductions[0].Amount, "the posting that takes the crossing credits it")
-			require.EqualValues(t, -20, deductions[0].Usage.Amount)
+			fall := postedOn(t, w.alpha, deductions[0])
+			require.Equal(t, [2]any{int64(-20), billing.InvoicePaid}, [2]any{fall.Total, fall.Status})
+			require.Equal(t, []meteredLine{{meter: "compute", quantity: 4, amount: -20}}, periodless(t, day, fall))
 			// Its late window closing changes nothing.
 			w.clock.Advance(70 * 24 * time.Hour)
 			postDays(t, fleet)
@@ -367,7 +374,7 @@ func TestUsageStore(t *testing.T) {
 			require.Len(t, usageDeductions(t, w.alpha, customer), 2)
 		})
 		t.Run("a-card-revision-mid-period-is-priced-card-by-card", func(t *testing.T) {
-			w := newWorld(t, earlyInMonth)
+			w := newWorld(t, earlyInMonth, calendarMonths)
 			_, params := usageMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
 			stream := newStream()
@@ -383,12 +390,13 @@ func TestUsageStore(t *testing.T) {
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 1)
 			require.EqualValues(t, -500, deductions[0].Amount)
-			require.Equal(t, []billing.UsageReceiptLine{{MeterKey: "compute", Requests: 2, Quantity: 3, Amount: 500}}, periodless(t, used, deductions[0].Usage.Lines))
+			require.Equal(t, []meteredLine{{meter: "compute", quantity: 2, amount: 200}, {meter: "compute", quantity: 1, amount: 300}},
+				sortedLines(periodless(t, used, postedOn(t, w.alpha, deductions[0]))), "a line per price version")
 		})
 	})
 
 	t.Run("OR-J24-S84/a-posting-takes-exactly-what-is-pending-priced-on-the-periods-total", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		pricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 10, 5, 10))
 		customer, _ := fundedCustomer(t, w)
 		// Two gates, one after the other: the second prices from where the
@@ -415,7 +423,7 @@ func TestUsageStore(t *testing.T) {
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -110, deductions[0].Amount, "the posting took what was pending")
-		require.Equal(t, []billing.UsageReceiptLine{{MeterKey: "compute", Requests: 2, Quantity: 12, Amount: 110}}, periodless(t, used, deductions[0].Usage.Lines))
+		require.Equal(t, []meteredLine{{meter: "compute", quantity: 12, amount: 110}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		unposted, posted, quantity := rows()
 		require.Equal(t, [3]int64{0, 1, 12}, [3]int64{unposted, posted, quantity}, "it folded the gates' totals into the period's posted row")
 		var queued int
@@ -424,10 +432,10 @@ func TestUsageStore(t *testing.T) {
 		require.Zero(t, queued, "nothing is left to post")
 	})
 
-	t.Run("OR-J24-S56/a-day-posts-once-it-ends-in-the-merchants-accounting-zone", func(t *testing.T) {
+	t.Run("OR-J24-S56/usage-is-billed-in-the-utc-period-it-falls-in-whatever-the-accounting-zone", func(t *testing.T) {
 		ny, err := time.LoadLocation("America/New_York")
 		require.NoError(t, err)
-		w := newWorld(t, func(w *world) {
+		w := newWorld(t, calendarMonths, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.Accounting = &billing.AccountingSettings{Timezone: "America/New_York"}
 			setCfgMerchant(&w.cfg, "alpha", m)
@@ -437,22 +445,34 @@ func TestUsageStore(t *testing.T) {
 		})
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
+		month, end := monthOf(w.clock.Now())
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "last-evening", 2))...)
 		fleet := startFleet(t, w)
 		postDays(t, fleet)
-		require.Empty(t, usageDeductions(t, w.alpha, customer), "New York's day has not ended")
+		require.Empty(t, usageDeductions(t, w.alpha, customer), "its period has just begun")
+		// New York's month ends: its day and month are not the period.
 		local := w.clock.Now().In(ny)
-		end := time.Date(local.Year(), local.Month()+1, 1, 0, 0, 0, 0, ny)
-		w.clock.Advance(end.Add(time.Minute).Sub(w.clock.Now()))
+		midnight := time.Date(local.Year(), local.Month()+1, 1, 0, 0, 0, 0, ny)
+		advanceTo(w, midnight.Add(time.Minute))
+		postDays(t, fleet)
+		require.Empty(t, usageDeductions(t, w.alpha, customer), "New York's midnight posts nothing")
+		nextMonth(w)
 		postDays(t, fleet)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -200, deductions[0].Amount)
-		require.True(t, deductions[0].Usage.Through.After(end), "posted once New York's day ended: %s", deductions[0].Usage.Through)
+		invoice := postedOn(t, w.alpha, deductions[0])
+		require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "the UTC month that holds it: %s to %s",
+			invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
 	})
 
 	t.Run("OR-J24-S57/usage-history-folds-into-the-merchants-days-and-regroups-when-its-zone-changes", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
+		// Usage is priced by calendar month: the next month's start ends its
+		// period.
+		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{
+			MerchantSettings: &billing.MerchantSettings{BillingPeriodBoundary: "calendar_month"}})
+		require.NoError(t, err)
 		zone := func(name string) {
 			t.Helper()
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{
@@ -499,8 +519,8 @@ func TestUsageStore(t *testing.T) {
 		require.EqualValues(t, first.Amount+second.Amount, owed(t, a.alphaRemote, alice), "the days sum to what posts")
 	})
 
-	t.Run("OR-J24-S50/late-usage-after-its-day-posted-posts-the-difference", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
+	t.Run("OR-J24-S50/late-usage-after-its-period-posted-posts-the-difference-on-the-next-invoice", func(t *testing.T) {
+		w := newWorld(t, earlyInMonth, calendarMonths)
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fleet := startFleet(t, w)
@@ -516,8 +536,17 @@ func TestUsageStore(t *testing.T) {
 		late.OccurredAt = occurred
 		settleUsage(t, w.alpha, stream, numbered(2, late)...)
 		postDays(t, fleet)
-		require.EqualValues(t, 300, owed(t, w.alpha, customer), "the late item posts at once: its day ended")
-		require.Len(t, usageDeductions(t, w.alpha, customer), 2)
+		require.EqualValues(t, 200, owed(t, w.alpha, customer), "the late item waits for the next period's end")
+		nextMonth(w)
+		postDays(t, fleet)
+		require.EqualValues(t, 300, owed(t, w.alpha, customer))
+		deductions := usageDeductions(t, w.alpha, customer)
+		require.Len(t, deductions, 2)
+		invoices := periodUsageInvoices(t, w.alpha, customer)
+		require.Len(t, invoices, 2)
+		require.Equal(t, [2]int64{200, 100}, [2]int64{invoices[0].Total, invoices[1].Total})
+		require.Equal(t, invoices[1].ID, *deductions[0].InvoiceID)
+		require.Equal(t, []meteredLine{{meter: "compute", quantity: 1, amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
 	})
 
 	t.Run("OR-J24-S51/every-limit-kind-reads-its-use-from-the-event-store", func(t *testing.T) {
@@ -583,7 +612,7 @@ products:
 	})
 
 	t.Run("OR-J24-S52/a-database-with-pending-usage-starts-without-its-store-and-posts-it", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, calendarMonthsAtMonthEnd)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "pending", 2))...)
@@ -614,7 +643,7 @@ products:
 		requireNoStore(t, err)
 		balance(t, client, customer, 800, 200, 1000)
 		balance(t, client, other, 500, 0, 500)
-		// The ordinary daily posting needs only PostgreSQL.
+		// The period's end posting needs only PostgreSQL.
 		w.engine = degraded
 		fleet := quietFleet(t, w)
 		nextDay(w)

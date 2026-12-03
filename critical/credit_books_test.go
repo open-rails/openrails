@@ -17,6 +17,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchant"
 	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -46,8 +48,8 @@ func newCreditShop(t *testing.T, configure ...func(*world)) *creditShop {
 	return &creditShop{a: a, p: p, customer: billing.CustomerID(uuid.MustParse(a.alice.ID))}
 }
 
-// newPostingShop is a credit shop whose usage posts as its day ends, its
-// clock a week back.
+// newPostingShop is a credit shop whose usage is billed as it settles,
+// its clock a week back.
 func newPostingShop(t *testing.T) *creditShop {
 	t.Helper()
 	return newCreditShop(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
@@ -103,16 +105,17 @@ func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 	}))
 }
 
-// usage settles usage on the customer's credit line and posts it: its day
-// ends and a billing pass takes it.
+// usage settles usage on the customer's credit line and bills it at once,
+// as an agreement's end does: what the balance cannot pay is owed on its
+// usage invoice.
 func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	t.Helper()
 	spend(t, s.a.alpha, s.customer, request, amount)
-	if s.fleet == nil {
-		s.fleet = quietFleet(t, s.a.world)
-	}
-	nextDay(s.a.world)
-	require.False(t, runPass(t, s.fleet))
+	w := s.a.world
+	invoice, err := embedded.Graph(w.engine).Runtime.MoneyService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
+	require.NoError(t, err)
+	require.NotNil(t, invoice)
+	require.Equal(t, amount, invoice.Total)
 }
 
 // lotTransactions is the amounts of a lot's balance transactions of one type,
@@ -211,7 +214,7 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	_, err := a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
 	require.NoError(t, err)
 
-	// $3 owed, then a $5 gift: the usage posted owed, and the gift repays
+	// $3 owed, then a $5 gift: the usage billed owed, and the gift repays
 	// it.
 	s.usage(t, 3_000_000, "owed-before-the-gift")
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})

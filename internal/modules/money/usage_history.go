@@ -2,8 +2,6 @@ package money
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"math/big"
 	"slices"
 	"time"
@@ -56,48 +54,28 @@ func (s *MoneyService) history(ctx context.Context, events bool, f eventstore.Hi
 	return store.UsageHistory(ctx, f)
 }
 
-// UsageForgiveness is what usage receipts cut in (from, to] forgave of usage
-// in a merchant's unit, as rows of the cut's bucket, from each receipt line's
-// forgiven: by event type and meter cell, with no invoker. Forgiven, and the
-// same taken out of Amount, what was charged. A period whose price fell
-// takes forgiveness back: negative.
+// UsageForgiveness is what the usage invoices issued ending in (from, to]
+// forgave of usage in a merchant's unit, as rows of the bucket each ended in,
+// from each line's forgiven: by event type (the meter's) and meter cell, with
+// no invoker. Forgiven, and the same taken out of Amount, what was charged. A
+// period whose price fell takes forgiveness back: negative.
 func (s *MoneyService) UsageForgiveness(ctx context.Context, from, to time.Time) ([]eventstore.UsageBucket, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	q := s.db.Gen(ctx)
-	receipts, err := q.ListForgivenUsageReceipts(ctx, gen.ListForgivenUsageReceiptsParams{MerchantID: mid.UUID(), CutAfter: from, CutThrough: to})
-	if err != nil || len(receipts) == 0 {
+	rows, err := s.db.Gen(ctx).ListForgivenUsageLines(ctx, gen.ListForgivenUsageLinesParams{MerchantID: mid.UUID(), After: from, Through: to})
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	decoded := make([][]receiptLine, len(receipts))
-	var prints []string
-	for i, r := range receipts {
-		if err := json.Unmarshal(r.Lines, &decoded[i]); err != nil {
-			return nil, fmt.Errorf("usage receipt %s: decode lines: %w", r.ID, err)
+	out := make([]eventstore.UsageBucket, 0, len(rows))
+	for _, r := range rows {
+		cell := ""
+		if r.Cell != nil {
+			cell = *r.Cell
 		}
-		for _, l := range decoded[i] {
-			if l.Forgiven != 0 {
-				prints = append(prints, l.Print)
-			}
-		}
-	}
-	// A line's event type is its card's.
-	cards, err := loadPrints(ctx, q, mid.UUID(), prints)
-	if err != nil {
-		return nil, err
-	}
-	var out []eventstore.UsageBucket
-	for i, r := range receipts {
-		bucket := r.CutAt.Add(-time.Microsecond).UTC().Truncate(eventstore.HistoryBucket)
-		for _, l := range decoded[i] {
-			if l.Forgiven == 0 {
-				continue
-			}
-			out = append(out, eventstore.UsageBucket{CustomerID: billing.CustomerID(r.CustomerID), BucketAt: bucket, Currency: r.Currency,
-				EventType: cards[l.Print].card.EventType, Meter: l.MeterKey, Cell: l.Cell, Amount: -l.Forgiven, Forgiven: l.Forgiven})
-		}
+		out = append(out, eventstore.UsageBucket{CustomerID: billing.CustomerID(r.CustomerID), BucketAt: r.PeriodEndsAt.Add(-time.Microsecond).UTC().Truncate(eventstore.HistoryBucket),
+			Currency: r.Currency, EventType: r.EventType, Meter: r.MeterKey, Cell: cell, Amount: -r.Forgiven, Forgiven: r.Forgiven})
 	}
 	return out, nil
 }

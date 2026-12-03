@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -187,8 +186,9 @@ func (s *MoneyService) ensureUsageBillingAccount(ctx context.Context, q *gen.Que
 	}
 	anchor := usageAnchor(existing, cfg)
 	from := s.now()
-	if first, err := q.EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
-		from = first
+	// An account with a draft bills from its period's start.
+	if draft, err := q.LockUsageDraft(ctx, gen.LockUsageDraftParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
+		from = *draft.PeriodStartsAt
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return existing, err
 	}
@@ -347,10 +347,10 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings mercha
 }
 
 // BillDueUsageAccount checks one due usage account and bills what is due:
-// everything pending at its bill date, the period so far once what it owes
-// reaches its threshold or a chargeback reopened debt. The account is then
-// due at its next bill date, or not at all with nothing pending. The check
-// serializes with spending on the customer.
+// the periods that ended at its bill date, and the period so far once what
+// it owes reaches its threshold. The account is then due at its next bill
+// date, or not at all with no draft. The check serializes with spending on
+// the customer.
 func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, currency string, now time.Time) (bool, error) {
 	cfg, cur, err := s.usageBillingConfig(ctx, currency)
 	if err != nil {
@@ -363,59 +363,66 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 	billed := false
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil {
+		svc := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now)
+		if _, err := svc.creditLots(q, mid.UUID()).ExpireLapsedBy(ctx, customer, currency, now); err != nil {
 			return err
 		}
-		// What the usage and running charges accrued is owed before it is
-		// billed, so the day before a bill date is in that bill whichever job
-		// runs first.
-		if _, err := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now).postEverything(ctx, q, mid.UUID(), customer, currency, now, usagePostingBilling); err != nil {
+		// The periods that ended are billed whichever job runs first.
+		a, err := svc.lockUsage(ctx, q, mid.UUID(), customer, currency)
+		if err != nil {
 			return err
+		}
+		if a.queued {
+			if billed, err = svc.closeEndedPeriods(ctx, q, a, a.now); err != nil {
+				return err
+			}
 		}
 		if cur == nil {
 			// A currency without usage billing is not checked again until its
-			// terms are; previously accepted payment operations still recover.
-			// Owed a chargeback reopened needs no terms: it is billed.
-			if reopened, err := q.HasPendingReopenedOwed(ctx, gen.HasPendingReopenedOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err != nil {
-				return err
-			} else if reopened {
-				owed, err := s.balances(q, mid.UUID()).Owed(ctx, customer, currency)
-				if err != nil {
-					return err
-				}
-				if billed, err = s.billPendingUsage(ctx, s.db.NewWithPgxTx(tx), customer, currency, owed, usageTerms{}, now); err != nil {
+			// terms are.
+			if a.queued {
+				if err := svc.reschedule(ctx, q, a); err != nil {
 					return err
 				}
 			}
 			return q.CompleteUsageBillingCheck(ctx, gen.CompleteUsageBillingCheckParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, Now: now})
 		}
-		row, err := s.ensureUsageBillingAccount(ctx, q, customer, currency, cfg)
+		row, err := svc.ensureUsageBillingAccount(ctx, q, customer, currency, cfg)
 		if err != nil {
 			return err
 		}
 		due := row.UsageNextBillAt != nil && !row.UsageNextBillAt.After(now)
-		terms, err := s.resolveUsageTerms(ctx, q, row, cur)
+		terms, err := svc.resolveUsageTerms(ctx, q, row, cur)
 		if err != nil {
 			return err
 		}
-		owed, err := s.balances(q, mid.UUID()).Owed(ctx, customer, currency)
+		// The check posts the period so far first: a threshold is judged on
+		// what is owed now, and past it the period so far is billed, unless
+		// below the minimum invoice.
+		if a.queued {
+			if _, err := svc.take(ctx, q, a, time.Time{}, a.now); err != nil {
+				return err
+			}
+		}
+		owed, err := svc.balances(q, mid.UUID()).Owed(ctx, customer, currency)
 		if err != nil {
 			return err
 		}
-		// The check posted first: a threshold is judged on what is owed now.
-		bill := due || owed >= terms.threshold
-		if !bill {
-			if bill, err = q.HasPendingReopenedOwed(ctx, gen.HasPendingReopenedOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err != nil {
+		if owed > 0 && owed >= terms.threshold && a.draft != nil {
+			end := later(a.now, a.draft.PeriodStartsAt.Add(time.Microsecond))
+			issued, err := svc.issueDraft(ctx, q, a, earlier(end, a.draft.PeriodEndsAt.UTC()), billEarly)
+			if err != nil {
+				return err
+			}
+			billed = billed || issued
+		}
+		if a.queued {
+			if err := svc.reschedule(ctx, q, a); err != nil {
 				return err
 			}
 		}
-		if bill {
-			if billed, err = s.billPendingUsage(ctx, s.db.NewWithPgxTx(tx), customer, currency, owed, terms, now); err != nil {
-				return err
-			}
-		}
-		// Due next at the bill date while something is pending. The check
-		// completes with the invoice: a failed one leaves the account due.
+		// Due next at the bill date while a draft is open. The check completes
+		// with the invoice: a failed one leaves the account due.
 		var next, started *time.Time
 		if due {
 			start, _, err := scheduleOf(row, cfg).period(now)
@@ -424,7 +431,7 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 			}
 			started = &start
 		}
-		if _, err := q.EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
+		if _, err := q.LockUsageDraft(ctx, gen.LockUsageDraftParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
 			at := *row.UsageNextBillAt
 			if due {
 				at = NextUsageBillingDate(now, usageAnchor(row, cfg))
@@ -436,51 +443,6 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 		return q.CompleteUsageBillingCheck(ctx, gen.CompleteUsageBillingCheckParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, NextBillAt: next, PeriodStartsAt: started, Now: now})
 	})
 	return billed, err
-}
-
-// billPendingUsage bills the account's pending charges through now as one
-// usage invoice, at most what no other invoice claims and not below the minimum.
-func (s *MoneyService) billPendingUsage(ctx context.Context, d *db.DB, customer uuid.UUID, currency string, owed int64, terms usageTerms, now time.Time) (bool, error) {
-	q := d.Gen(ctx)
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	lines, err := q.ListPendingOwed(ctx, gen.ListPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
-	if err != nil || len(lines) == 0 {
-		return false, err
-	}
-	var pending int64
-	reopened := false
-	from := lines[0].FirstAt
-	for _, line := range lines {
-		pending += line.Amount
-		from = earlier(from, line.FirstAt)
-		// Owed a chargeback reopened is billed at once, whatever the minimum.
-		reopened = reopened || line.Reopened
-	}
-	// Each usage invoice ends after the last: a close never ends where one did.
-	cutoff := now.Add(time.Microsecond)
-	last, err := q.LatestUsageInvoiceEndInCurrency(ctx, gen.LatestUsageInvoiceEndInCurrencyParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
-	if err != nil {
-		return false, err
-	}
-	if !last.Before(cutoff) {
-		cutoff = last.Add(time.Microsecond)
-	}
-	claimed, err := q.SumOwedInvoiceClaims(ctx, gen.SumOwedInvoiceClaimsParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
-	if err != nil {
-		return false, err
-	}
-	amount := min(pending, max(owed-claimed, 0))
-	if amount <= 0 || amount < terms.minimum && !reopened {
-		return false, nil
-	}
-	invoice, err := s.finalizeUsageTx(ctx, d, billing.CustomerID(customer), currency, from, cutoff, now)
-	if err != nil {
-		return false, fmt.Errorf("invoice usage: %w", err)
-	}
-	return invoice != nil, nil
 }
 
 // canCollectUsage reports whether row's usage can be collected from its

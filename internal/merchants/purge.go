@@ -560,8 +560,8 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 }
 
 // postUsage posts the merchant's usage and running charges the balances have
-// not taken, whose money the purge keeps, and answers the event store its
-// usage is deleted from.
+// not taken, whose money the purge keeps, issues each customer's draft usage
+// invoice, and answers the event store its usage is deleted from.
 func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*eventstore.Store, error) {
 	var store *eventstore.Store
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
@@ -577,7 +577,7 @@ func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*events
 		}
 		now := time.Now().UTC()
 		for _, r := range rows {
-			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, "purge"); err != nil {
+			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, true); err != nil {
 				return fmt.Errorf("post usage of customer %s: %w", r.CustomerID, err)
 			}
 		}

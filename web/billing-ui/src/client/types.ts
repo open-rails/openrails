@@ -405,8 +405,9 @@ export type InvoiceLine = z.infer<typeof invoiceLineSchema>
  * A bill: a completed checkout's (`origin: checkout`), the merchant's
  * (`origin: merchant`), a subscription's renewal (`origin: subscription`) or
  * usage billed in arrears (`origin: usage`), with frozen lines and total, read
- * and paid by its own customer. `status` is the invoice's (`open | paid | void
- * | uncollectible`); `payment.status`
+ * and paid by its own customer. `status` is the invoice's (`draft | open |
+ * paid | void | uncollectible`; a usage invoice is a draft while its period
+ * runs); `payment.status`
  * its payment's (`requires_payment_method | requires_action | processing |
  * succeeded`).
  */

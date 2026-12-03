@@ -29,7 +29,7 @@ import (
 // is stopped. Nothing is written while it runs, and a stop only records its
 // instant: a balance read deducts what it has accrued, and it reaches the
 // balance in the usage postings (running_charge_posting.go). Its start queues
-// its customer for the daily posting. The customer row is the money lock:
+// its customer for the posting at its period's end. The customer row is the money lock:
 // start, stop and every posting hold it.
 
 const (
@@ -119,7 +119,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 		return nil, false, err
 	}
 	// Read before the balance moves (postUsageTx).
-	zone, err := txSvc.AccountingZone(ctx)
+	_, periodEnd, err := txSvc.PricingPeriod(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), startedAt)
 	if err != nil {
 		return nil, false, err
 	}
@@ -174,7 +174,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	if err != nil {
 		return nil, false, err
 	}
-	if err := queueRunningCharge(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), dayAfter(zone, startedAt), now); err != nil {
+	if err := queueRunningCharge(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), periodEnd, now); err != nil {
 		return nil, false, err
 	}
 	if err := txSvc.enrollUsageBilling(ctx, q, customer.UUID(), string(in.Currency)); err != nil {
@@ -187,9 +187,9 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	return charge, true, err
 }
 
-// queueRunningCharge queues the customer for the daily posting at due, once
-// the accounting-zone day the charge started in ends. An account queued no
-// later is left unwritten, so intakes holding it never wait on the start.
+// queueRunningCharge queues the customer for the posting at due, the end of
+// the pricing period the charge started in. An account queued no later is
+// left unwritten, so intakes holding it never wait on the start.
 func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, due, now time.Time) error {
 	queued, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
 	switch {

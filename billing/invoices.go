@@ -6,17 +6,21 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// InvoiceStatus is where a bill stands, as Stripe's Invoice: open (it is owed;
-// its payment may be in progress), paid (paid and fulfilled), void (withdrawn
-// by the merchant, or a renewal its subscription's end left unowed) or
+// InvoiceStatus is where a bill stands, as Stripe's Invoice: draft (a usage
+// invoice still taking its period's usage), open (it is owed; its payment may
+// be in progress), paid (paid and fulfilled), void (withdrawn by the
+// merchant, or a renewal its subscription's end left unowed) or
 // uncollectible (a usage invoice the merchant wrote off; collecting it
 // reopens it). An invoice never expires.
 type InvoiceStatus string
 
 const (
-	InvoiceOpen InvoiceStatus = "open"
-	InvoicePaid InvoiceStatus = "paid"
-	InvoiceVoid InvoiceStatus = "void"
+	// InvoiceDraft is a usage invoice whose period runs: its lines grow as
+	// usage posts, and it is issued, open or paid, at the period's end.
+	InvoiceDraft InvoiceStatus = "draft"
+	InvoiceOpen  InvoiceStatus = "open"
+	InvoicePaid  InvoiceStatus = "paid"
+	InvoiceVoid  InvoiceStatus = "void"
 	// InvoiceUncollectible is a usage invoice written off.
 	InvoiceUncollectible InvoiceStatus = "uncollectible"
 )
@@ -34,10 +38,12 @@ const (
 	// retries are its attempts; a failed one leaves it open for the customer
 	// to pay.
 	InvoiceOriginSubscription InvoiceOrigin = "subscription"
-	// InvoiceOriginUsage is owed usage billed in arrears: one per customer,
-	// currency and period (or, past the customer's threshold, the period so
-	// far), one line per accrual source, due after the customer's net terms.
-	// A funded balance and remittances may pay part of it.
+	// InvoiceOriginUsage is usage and running charges billed in arrears: one
+	// per customer, currency and period (or, past the customer's threshold,
+	// the period so far), a draft until the period ends, with a line per
+	// meter cell and price version and per running charge, due after the
+	// customer's net terms. The balance its postings drew pays it first;
+	// what they left owed is collected or remitted.
 	InvoiceOriginUsage InvoiceOrigin = "usage"
 )
 
@@ -169,10 +175,11 @@ type InvoiceRenewal struct {
 	DueAt          time.Time      `json:"due_at"`
 }
 
-// InvoiceUsage is what a usage invoice bills and how it is collected: the
-// period of its charges, when it is due, how much of its total is paid
-// (a funded balance and remittances pay part of it), and the document fields
-// of the customer's invoice profile when it was billed.
+// InvoiceUsage is what a usage invoice bills and how it is collected: its
+// period, when it is due (a draft's: its period's end), how much of its total
+// is paid (the balance its postings drew, funding, payments and remittances)
+// and the document fields of the customer's invoice profile when it was
+// issued.
 type InvoiceUsage struct {
 	PeriodStartsAt time.Time `json:"period_starts_at"`
 	PeriodEndsAt   time.Time `json:"period_ends_at"`
@@ -196,8 +203,10 @@ type InvoiceUsage struct {
 // InvoiceLine is one line of an invoice, and what paying it produced.
 type InvoiceLine struct {
 	ID InvoiceLineID `json:"id"`
-	// PriceID, ProductID and Ownership are what a purchased line sold; null
-	// on a usage line, whose Source names its accrual source instead.
+	// PriceID, ProductID and Ownership are what a purchased line sold. A
+	// usage line has no product and names its kind in Source (metered:<meter>,
+	// running_charge, chargeback); a metered one's PriceID is the price
+	// version that priced it.
 	PriceID     *PriceID   `json:"price_id"`
 	ProductID   *ProductID `json:"product_id"`
 	Source      *string    `json:"source"`
@@ -214,6 +223,25 @@ type InvoiceLine struct {
 	AccessDurationHours   *int             `json:"access_duration_hours"`
 	SubscriptionID        *SubscriptionID  `json:"subscription_id"`
 	ProductAccessID       *ProductAccessID `json:"product_access_id"`
+	// Usage is what a usage line bills; null on any other line.
+	Usage *InvoiceLineUsage `json:"usage"`
+}
+
+// InvoiceLineUsage is what a usage invoice's line bills over
+// [PeriodStartsAt, PeriodEndsAt): a meter cell's quantity in that pricing
+// period under the line's price version (MeterKey, Cell, Quantity), of which
+// a merchant's unit could not take Forgiven (the invoice's total excludes it;
+// negative where a fall took forgiveness back), or a running charge over
+// that span (RunningChargeID). A metered line is negative where a volume
+// tier's price fell below what earlier invoices billed of the period.
+type InvoiceLineUsage struct {
+	MeterKey        *string          `json:"meter_key"`
+	Cell            *string          `json:"cell"`
+	Quantity        *int64           `json:"quantity"`
+	Forgiven        int64            `json:"forgiven,string"`
+	RunningChargeID *RunningChargeID `json:"running_charge_id"`
+	PeriodStartsAt  time.Time        `json:"period_starts_at"`
+	PeriodEndsAt    time.Time        `json:"period_ends_at"`
 }
 
 // InvoiceListParams selects invoices, newest first; every filter is optional.

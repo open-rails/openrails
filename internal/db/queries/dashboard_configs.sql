@@ -25,7 +25,7 @@ RETURNING merchant_id, layout, updated_at, updated_by;
 SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid)::boolean AS has_subscriptions,
     EXISTS (SELECT 1 FROM billing.payments WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND payments.rail IN ('nmi', 'ccbill', 'stripe'))::boolean AS has_card_payments,
     (EXISTS (SELECT 1 FROM billing.money_accounts WHERE money_accounts.merchant_id = sqlc.arg(merchant_id)::uuid AND money_accounts.usage_post_due_at IS NOT NULL)
-     OR EXISTS (SELECT 1 FROM billing.usage_receipts WHERE usage_receipts.merchant_id = sqlc.arg(merchant_id)::uuid))::boolean AS has_usage,
+     OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = sqlc.arg(merchant_id)::uuid AND invoices.origin = 'usage'))::boolean AS has_usage,
     EXISTS (SELECT 1 FROM billing.credit_lots WHERE credit_lots.merchant_id = sqlc.arg(merchant_id)::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
     EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE checkout_sessions.merchant_id = sqlc.arg(merchant_id)::uuid)::boolean AS has_checkouts,
     ((SELECT count(DISTINCT (p.product_id, r.key)) FROM billing.prices p

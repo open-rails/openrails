@@ -64,6 +64,13 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 			return nil, ErrBillingPolicyNotFound.WithParam("billing_policy")
 		}
 	}
+	if change.setProfile {
+		// Read before the transaction: only these currencies' usage invoices
+		// are ever charged automatically.
+		if change.termed, err = s.moneyService().UsageTermCurrencies(ctx); err != nil {
+			return nil, err
+		}
+	}
 	out := billing.CustomerSettingsResult{ID: billing.CustomerID(customer)}
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -169,6 +176,8 @@ type customerSettingsChange struct {
 	setProfile      bool
 	invoiceProfile  *money.CustomerInvoiceProfile
 	usageBilling    []billing.UsageBillingAccountUpdate
+	// termed are the currencies the merchant's usage terms cover.
+	termed []string
 }
 
 func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerParams) (customerSettingsChange, error) {
@@ -368,12 +377,13 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 		// How an open usage invoice is collected follows the profile from its
 		// next step; what it bills stays as issued. No profile is charged
-		// automatically.
+		// automatically, under the merchant's usage terms only.
 		method := money.CollectionChargeAutomatically
 		if c.invoiceProfile != nil {
 			method = c.invoiceProfile.CollectionMethod
 		}
-		if _, err := q.FollowUsageCollectionMethod(ctx, gen.FollowUsageCollectionMethodParams{MerchantID: mid, CustomerID: c.customer, CollectionMethod: method, Now: now}); err != nil {
+		if _, err := q.FollowUsageCollectionMethod(ctx, gen.FollowUsageCollectionMethodParams{MerchantID: mid, CustomerID: c.customer, CollectionMethod: method,
+			Currencies: c.termed, Now: now}); err != nil {
 			return err
 		}
 	}

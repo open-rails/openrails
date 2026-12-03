@@ -58,14 +58,14 @@ func revenueReport(t *testing.T) {
 	buy(t, a, s.p, "s15-annual", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-annual", 120_000_000, 12)}}, 120_000_000)
 	lifetime := buy(t, a, s.p, "s15-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-lifetime", 30_000_000, nil)}}, 30_000_000)
 
-	// Owed beyond the balance, posted once New York's day ends (04:00 UTC),
-	// then repaid at face by a gift.
+	// Owed beyond the balance, billed at once, then repaid at face by a
+	// gift after New York's day ends (04:00 UTC).
 	_, err = a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
 	require.NoError(t, err)
-	spend(t, a.alpha, s.customer, "s15-owed", 3_000_000)
-	s.fleet = quietFleet(t, w)
+	s.usage(t, 3_000_000, "s15-owed")
+	fleet := quietFleet(t, w)
 	a.clock.Advance(time.Date(2026, time.June, 11, 4, 1, 0, 0, time.UTC).Sub(a.clock.Now()))
-	require.False(t, runPass(t, s.fleet))
+	require.False(t, runPass(t, fleet))
 	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s15-gift"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
@@ -81,7 +81,6 @@ func revenueReport(t *testing.T) {
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 
 	// New York's 1 July: June's share of the annual plan posts.
-	fleet := s.fleet
 	passAt(t, a, fleet, time.Date(2026, time.July, 1, 5, 0, 0, 0, time.UTC))
 	s.buy(t, s.pack(t, "s15-pack-b", 10_000_000, 10_000_000, 365), 10_000_000, "s15-pack-b")
 	a.clock.Advance(time.Date(2026, time.July, 5, 14, 0, 0, 0, time.UTC).Sub(a.clock.Now()))

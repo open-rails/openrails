@@ -309,7 +309,7 @@ type RowStats struct {
 	Customers            int64            `json:"customers_with_transactions"`
 	Transactions         int64            `json:"balance_transactions"`
 	ByType               map[string]int64 `json:"balance_transactions_by_type"`
-	UsageReceipts        int64            `json:"usage_receipts"`
+	UsageInvoices        int64            `json:"usage_invoices"`
 	UsageTotals          int64            `json:"usage_totals"`
 	Pending              int64            `json:"usage_posts_queued"`
 	UsageEvents          int64            `json:"usage_events"`
@@ -328,7 +328,7 @@ func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowS
 	t := pgx.Identifier{schema}.Sanitize()
 	q("SELECT count(*), count(DISTINCT customer_id) FROM "+t+".balance_transactions", &r.Transactions, &r.Customers)
 	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".balance_transactions GROUP BY customer_id) x", &r.PerCustomerMax)
-	q("SELECT count(*) FROM "+t+".usage_receipts", &r.UsageReceipts)
+	q("SELECT count(*) FROM "+t+".invoices WHERE origin = 'usage'", &r.UsageInvoices)
 	q("SELECT count(*) FROM "+t+".usage_totals", &r.UsageTotals)
 	q("SELECT count(*) FROM "+t+".money_accounts WHERE usage_post_due_at IS NOT NULL", &r.Pending)
 	if rows, err := e.pool.Query(ctx, "SELECT type, count(*) FROM "+t+".balance_transactions GROUP BY 1"); err == nil {

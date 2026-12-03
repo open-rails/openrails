@@ -180,14 +180,8 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer bil
 		if err != nil {
 			return page, err
 		}
-		receipts, err := usageReceipts(ctx, s.db.Gen(ctx), tid.UUID(), customer.UUID(), rows)
-		if err != nil {
-			return page, err
-		}
 		for _, r := range rows {
-			item := balanceTransactionFrom(r)
-			item.Usage = receipts[r.ID]
-			page.Items = append(page.Items, item)
+			page.Items = append(page.Items, balanceTransactionFrom(r))
 		}
 		return page, nil
 	}
@@ -214,15 +208,9 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer bil
 	if err != nil {
 		return page, err
 	}
-	receipts, err := usageReceipts(ctx, s.db.Gen(ctx), tid.UUID(), customer.UUID(), rows)
-	if err != nil {
-		return page, err
-	}
 	items := make([]billing.BalanceTransaction, 0, len(rows))
 	for _, r := range rows {
-		item := balanceTransactionFrom(r)
-		item.Usage = receipts[r.ID]
-		items = append(items, item)
+		items = append(items, balanceTransactionFrom(r))
 	}
 	return pagination.Cut(items, limit, func(t billing.BalanceTransaction) any {
 		return pagination.TimeID{At: t.CreatedAt, ID: t.ID.UUID()}
@@ -556,7 +544,11 @@ func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Quer
 	if bal.Balance < amount {
 		return 0, false, ErrInsufficientCredits
 	}
-	applied, err = s.creditLots(q, tenantID).Spend(ctx, customerID, cur, amount, invokerID, "", key.Coord())
+	var into *balance.Line
+	if s.posting != nil && s.posting.invoice != uuid.Nil {
+		into = &balance.Line{Invoice: s.posting.invoice}
+	}
+	applied, err = s.creditLots(q, tenantID).SpendInto(ctx, customerID, cur, amount, invokerID, "", key.Coord(), into)
 	if err != nil {
 		if errors.Is(err, balance.ErrInsufficientCredits) {
 			return 0, false, ErrInsufficientCredits

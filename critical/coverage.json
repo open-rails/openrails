@@ -785,7 +785,7 @@
     {
       "id": "OR-J22-S01",
       "journey": "J22",
-      "name": "Settled usage is pending in the balance at once and posts at the end of its accounting day; a gate's hold on the balance names its currency, moves no money and gives way to the usage that settles"
+      "name": "Settled usage is pending in the balance at once and posts at the end of its pricing period, on the period's invoice; a gate's hold on the balance names its currency, moves no money and gives way to the usage that settles"
     },
     {
       "id": "OR-J22-S62",
@@ -885,7 +885,7 @@
     {
       "id": "OR-J24-S11",
       "journey": "J24",
-      "name": "A day's usage posts once after the day ends, and a top-up posts nothing"
+      "name": "A period's usage posts once, at its end, on the period's invoice, and a top-up posts nothing"
     },
     {
       "id": "OR-J24-S14",
@@ -915,7 +915,7 @@
     {
       "id": "OR-J24-S21",
       "journey": "J24",
-      "name": "What a day's usage leaves owed is dated on its day, so the bill of the period that holds it bills it whenever it posted"
+      "name": "What usage leaves owed is dated at its pricing period's last instant, not when the period's end posting ran, so the invoice of that period bills it"
     },
     {
       "id": "OR-J24-S22",
@@ -1035,7 +1035,7 @@
     {
       "id": "OR-J24-S50",
       "journey": "J24",
-      "name": "Late usage of a day that posted posts the difference at the next posting"
+      "name": "Late usage of a period that posted posts the difference at the next period's end, on that period's invoice, its line naming its own period"
     },
     {
       "id": "OR-J24-S51",
@@ -1065,7 +1065,7 @@
     {
       "id": "OR-J24-S56",
       "journey": "J24",
-      "name": "A day's usage posts once the day ends in the merchant's accounting zone, not UTC's"
+      "name": "Usage is billed on the invoice of the UTC pricing period it falls in: the accounting zone's midnight posts nothing"
     },
     {
       "id": "OR-J24-S57",
@@ -1120,7 +1120,7 @@
     {
       "id": "OR-J26-S02",
       "journey": "J26",
-      "name": "A merchant without usage_billing terms bills no usage: its debt is owed and no usage invoice is made"
+      "name": "A merchant without usage_billing terms bills a period's usage on its invoice from the balance; what the balance could not take is due, send_invoice, and never charged"
     },
     {
       "id": "OR-J26-S03",
@@ -2675,7 +2675,7 @@
     {
       "id": "OR-J26-S54",
       "journey": "J26",
-      "name": "A running charge is billed through the bill date before any daily posting runs"
+      "name": "A running charge is billed through its period's end at the bill date, with no billing pass; what it accrued since is the next period's draft"
     },
     {
       "id": "OR-J26-S55",
@@ -2720,7 +2720,7 @@
     {
       "id": "OR-J26-S63",
       "journey": "J26",
-      "name": "A usage invoice's period covers the usage it bills, from its pricing period's start to the bill"
+      "name": "A usage invoice's period covers the usage it bills: its pricing period, from its start to its end"
     },
     {
       "id": "OR-J37-S60",
@@ -3670,7 +3670,7 @@
     {
       "id": "OR-J48-S08",
       "journey": "J48",
-      "name": "A gate decides on the unit balance and an overrun is forgiven usage, recorded on the receipt's line and shown with no invoker"
+      "name": "A gate decides on the unit balance and an overrun is forgiven usage, recorded on its invoice's line and shown with no invoker"
     },
     {
       "id": "OR-J48-S09",
@@ -3680,7 +3680,7 @@
     {
       "id": "OR-J48-S10",
       "journey": "J48",
-      "name": "A period in a unit whose volume price falls below what its receipts took is credited at the posting that takes the usage, taking back on its falling line what the period forgave before crediting what the lots paid beyond its price"
+      "name": "A period in a unit whose volume price falls below what its invoice billed is credited on the next invoice, which takes back on its falling line what the period forgave before crediting what the lots paid beyond its price"
     },
     {
       "id": "OR-J48-S11",
@@ -4665,12 +4665,12 @@
     {
       "id": "OR-J26-S74",
       "journey": "J26",
-      "name": "A usage bill under the minimum invoice bills nothing, keeps the debt, moves the bill date a month and is not checked again before it"
+      "name": "A usage bill under the minimum invoice issues nothing: its draft keeps the debt and carries into the next period, the bill date moves a month and is not checked again before it"
     },
     {
       "id": "OR-J26-S75",
       "journey": "J26",
-      "name": "A threshold crossed after the bill date but before the pass is billed at once, in one invoice with what the bill date bills"
+      "name": "A threshold crossed after the bill date but before the pass is billed at once by the same check: the ended period on its invoice, the period so far on the next"
     },
     {
       "id": "OR-J26-S76",
@@ -4760,7 +4760,7 @@
     {
       "id": "OR-J40-S68",
       "journey": "J40",
-      "name": "Owed from a transaction that began before a usage invoice and committed after it, dated in that invoice's period, is stored after its cutoff and billed by the next invoice, once; the first invoice stays as it was"
+      "name": "Usage settled after its period's invoice issued is billed once, by the next period's invoice, its owed dated after the first invoice's period; each invoice bills the owed legs that name it, and the first stays as it was"
     },
     {
       "id": "OR-J40-S66",
@@ -5265,32 +5265,32 @@
     {
       "id": "OR-J25-S45",
       "journey": "J25",
-      "name": "A running charge in a merchant whose accounting zone is not UTC posts nothing at 00:00 UTC and posts at that zone's midnight, through it, on the same receipt as the day's usage"
+      "name": "Usage and a running charge post at their pricing period's end, through it, on the period's invoice: nothing posts at a day's end, in UTC or the merchant's accounting zone, and the charge runs on, due at the next period's end"
     },
     {
       "id": "OR-J25-S46",
       "journey": "J25",
-      "name": "A stop records its instant and posts nothing: what the charge accrued stays pending in the balance, frozen at the stop, until the daily posting takes it once"
+      "name": "A stop records its instant and posts nothing: what the charge accrued stays pending in the balance, frozen at the stop, through a day's end until its period's end posts it once on the period's invoice"
     },
     {
       "id": "OR-J24-S88",
       "journey": "J24",
-      "name": "One receipt holds a period whose volume price fell beside a new period's usage: the rise is spent, the fall credited as a lot, both at the receipt's coordinate, and each period's receipts sum to the price of its quantity"
+      "name": "A period's late volume fall and a new period's usage are lines of the new period's invoice, each naming its period: the posting moves the balance by their net, and each period's lines sum to the price of its quantity"
     },
     {
       "id": "OR-J48-S20",
       "journey": "J48",
-      "name": "A posting in a merchant's unit forgives what the lots cannot take with the event store out of reach, recording it on its receipt's lines; the metric shows it by rate card with no invoker"
+      "name": "A posting in a merchant's unit forgives what the lots cannot take with the event store out of reach, recording it on its invoice's line; the metric shows it by rate card with no invoker"
     },
     {
       "id": "OR-J24-S89",
       "journey": "J24",
-      "name": "A posting just past a period's end dates each period's owed in its own period: the old period's before its end, the new period's when it posted, one owed accrual each, and usage revenue by month reads them there"
+      "name": "A period's end posting takes only that period's usage, its owed dated before the period's end on its invoice; usage of the next period, already reported, posts at that period's end, and usage revenue by month reads each in its own month"
     },
     {
       "id": "OR-J24-S90",
       "journey": "J24",
-      "name": "A posting credits an earlier period's volume fall before it spends a later period's rise, which draws the fall's lot: nothing owed in USD, nothing forgiven in a merchant's unit"
+      "name": "A posting nets an earlier period's volume fall against a later period's rise: the fall pays the rise and the rest is credited, nothing owed in USD, nothing forgiven in a merchant's unit"
     },
     {
       "id": "OR-J24-S91",
@@ -5336,6 +5336,31 @@
       "id": "OR-J24-S99",
       "journey": "J24",
       "name": "Raw usage events are kept the deployment's days from ingestion (7 by default): another setting moves the TTL, and reads by invoker reach back as far"
+    },
+    {
+      "id": "OR-J24-S100",
+      "journey": "J24",
+      "name": "Usage in one period is billed once, on one usage invoice issued at the period's end: nothing posts or bills while the period runs, the balance pays it by a spend naming the invoice, one metered line per meter cell and price version"
+    },
+    {
+      "id": "OR-J24-S101",
+      "journey": "J24",
+      "name": "A metered price's new version mid-period bills two lines on the period's invoice: the usage before at the old version's price, the usage after at the new one's"
+    },
+    {
+      "id": "OR-J24-S102",
+      "journey": "J24",
+      "name": "A credit lot lapsing mid-period posts the usage before its lapse into the period's draft invoice, drawing that lot; the period's end bills the rest on the same invoice from the lot that lasts"
+    },
+    {
+      "id": "OR-J24-S103",
+      "journey": "J24",
+      "name": "A running charge is a line of the period's usage invoice, from its start through the period's end, and what a merchant's unit forgives is on the metered line it forgave, out of the total"
+    },
+    {
+      "id": "OR-J24-S104",
+      "journey": "J24",
+      "name": "A volume tier crossed by late usage of an issued period is a negative line naming that period on the next period's invoice; a net fall issues it paid and credits the balance"
     },
     {
       "id": "OR-J25-S47",
@@ -7276,6 +7301,11 @@
       "id": "OR-J26-S80",
       "journey": "J26",
       "name": "A usage invoice and an engine renewal are dunned by one engine: under one policy both take the same try-again step and the same spaced retry, and one billing pass collects both"
+    },
+    {
+      "id": "OR-J26-S82",
+      "journey": "J26",
+      "name": "A postpaid customer's usage invoice is issued at the period's end with what its usage left owed due, and collected as its collection method says: charged on the collection card, or never charged and remitted"
     },
     {
       "id": "OR-J16-S204",

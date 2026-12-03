@@ -186,38 +186,3 @@ type UsageBucket struct {
 	Rows     []UsageRow `json:"rows"`
 	Discount int64      `json:"discount,string"`
 }
-
-// UsageReceipt is what one posting of a customer's metered spend in a
-// currency took: the usage that occurred before Through, per pricing period
-// and meter cell the period's price less what earlier postings took, and
-// what each running charge accrued since its last posting. Amount sums them;
-// a period whose volume price fell has negative lines.
-type UsageReceipt struct {
-	Through time.Time            `json:"through"`
-	Amount  int64                `json:"amount,string"`
-	Lines   []UsageReceiptLine   `json:"lines"`
-	Charges []UsageReceiptCharge `json:"charges"`
-}
-
-// UsageReceiptLine is what a receipt added for one meter cell in a pricing
-// period: requests, quantity and amount. Cell is null without a matrix.
-type UsageReceiptLine struct {
-	PeriodStartsAt time.Time `json:"period_starts_at"`
-	PeriodEndsAt   time.Time `json:"period_ends_at"`
-	MeterKey       string    `json:"meter_key"`
-	Cell           *string   `json:"cell"`
-	Requests       int64     `json:"requests"`
-	Quantity       int64     `json:"quantity"`
-	Amount         int64     `json:"amount,string"`
-}
-
-// UsageReceiptCharge is what a running charge accrued from StartsAt, its last
-// posting, to EndsAt.
-type UsageReceiptCharge struct {
-	RunningChargeID RunningChargeID `json:"running_charge_id"`
-	Reference       string          `json:"reference"`
-	Resource        *string         `json:"resource"`
-	StartsAt        time.Time       `json:"starts_at"`
-	EndsAt          time.Time       `json:"ends_at"`
-	Amount          int64           `json:"amount,string"`
-}

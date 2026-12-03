@@ -139,8 +139,8 @@ func (s *Service) usageAction(ctx context.Context, id billing.InvoiceID, act fun
 	return s.usageInvoiceView(ctx, id)
 }
 
-// FinalizeUsage bills one customer's owed usage of [from, to) in currency
-// as a usage invoice. Idempotent per period.
+// FinalizeUsage issues one customer's usage invoice in currency with its
+// period ending at to, nil when nothing was billed. Idempotent per window.
 func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID, currency string, from, to time.Time) (*billing.Invoice, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -155,7 +155,7 @@ func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID
 		return nil, err
 	}
 	invoice, err := s.moneyService().FinalizeUsage(ctx, customer, cur, from, to, s.now())
-	if err != nil {
+	if err != nil || invoice == nil {
 		return nil, err
 	}
 	return s.usageInvoiceView(ctx, billing.InvoiceID(invoice.ID))

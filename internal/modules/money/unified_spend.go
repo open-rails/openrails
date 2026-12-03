@@ -160,8 +160,8 @@ type owedPart struct {
 
 // owedParts split what a spend left owed into its accruals: one at the
 // spend's key, billed as its source, or one per share of a posting (a
-// period's meter, its running charges), each dated, starting and billed on
-// its own line as its share says.
+// period's meter, its running charges), each dated and named on the
+// posting's usage invoice as its share says.
 func (s *MoneyService) owedParts(key IdempotencyKey, owed int64) []owedPart {
 	if s.posting == nil || len(s.posting.owed) == 0 {
 		return []owedPart{{coord: key.Coord(), amount: owed}}
@@ -178,7 +178,8 @@ func (s *MoneyService) owedParts(key IdempotencyKey, owed int64) []owedPart {
 		o := s.posting.owed[i]
 		coord := key.Coord()
 		coord.SourceID += "/" + o.source + "@" + o.from.UTC().Format(time.RFC3339Nano)
-		out = append(out, owedPart{coord: coord, amount: amount, billed: balance.Billed{Line: o.source, StartsAt: o.from, At: o.at}})
+		invoice := s.posting.invoice
+		out = append(out, owedPart{coord: coord, amount: amount, billed: balance.Billed{Invoice: &invoice, Line: o.source, At: o.at}})
 	}
 	return out
 }
