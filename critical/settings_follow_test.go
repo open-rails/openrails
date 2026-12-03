@@ -48,7 +48,7 @@ func followed(t *testing.T, fleet *river.Client[pgx.Tx]) {
 // setVault rewrites the merchant's vault with settings, as an operator does.
 func setVault(t *testing.T, v *vaultCards, settings map[string]any) {
 	t.Helper()
-	vaults, err := v.alphaRemote.ListCustodians(t.Context())
+	vaults, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), v.alphaRemote, "ListCustodians")
 	require.NoError(t, err)
 	var revision int64
 	for _, item := range vaults.Items {
@@ -60,7 +60,7 @@ func setVault(t *testing.T, v *vaultCards, settings map[string]any) {
 	for key, value := range settings {
 		all[key] = value
 	}
-	_, err = v.alphaRemote.SetCustodian(t.Context(), "owned", billing.SetCustodianParams{ExpectedRevision: revision, Kind: "basis_theory", Environment: "test",
+	_, err = invoke[*billing.Custodian](t.Context(), v.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: revision, Kind: "basis_theory", Environment: "test",
 		AccountID: merchantBTTenant, Settings: all, Credentials: map[string]string{"api_key": "private-merchant"}})
 	require.NoError(t, err)
 }
@@ -69,7 +69,7 @@ func setVault(t *testing.T, v *vaultCards, settings map[string]any) {
 // period at $10, each later one at $1.
 func graduatedMeter(t *testing.T, client *openrails.Client) {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
 	one := int64(1)
 	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
@@ -105,14 +105,14 @@ func TestSettingsFollow(t *testing.T) {
 		meterForCapture(t, a.world)
 		setLines := func(amount int64) {
 			t.Helper()
-			_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
 				BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: amount}}}}})
 			require.NoError(t, err)
 		}
 		setLines(600)
 		inherits, _ := fundForBalance(t, a.world, 1000, nil)
 		own, _ := fundForBalance(t, a.world, 1000, nil)
-		_, err := a.alpha.UpdateCustomer(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(500))}}})
+		_, err := a.alpha.Customers().Update(t.Context(), own, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(500))}}})
 		require.NoError(t, err)
 		spend(t, a.alpha, inherits, "above-600", 300)
 		spend(t, a.alpha, own, "above-500", 300)
@@ -212,7 +212,7 @@ func TestSettingsFollow(t *testing.T) {
 		oneUsage(t, a.alpha, usageInput(customer, "before-the-change", 1))
 		september := time.Date(2026, time.September, 25, 0, 0, 0, 0, time.UTC)
 		require.Equal(t, september, nextUsageBill(t, a.alpha, customer).UTC())
-		c, err := a.alpha.GetCustomer(t.Context(), customer)
+		c, err := a.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err)
 		require.Nil(t, c.Settings.UsageBilling[0].BillingAnchor, "the customer bills on the merchant's day, no anchor of its own")
 
@@ -238,7 +238,7 @@ func TestSettingsFollow(t *testing.T) {
 		// period it belongs to: its third unit.
 		available := func() int64 {
 			t.Helper()
-			b, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+			b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 			require.NoError(t, err)
 			return b.AvailableAmount
 		}
@@ -260,15 +260,15 @@ func TestSettingsFollow(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		use := func(key string) {
 			t.Helper()
-			out, err := a.alpha.Consume(t.Context(), key, billing.ConsumeParams{CustomerID: customer, Meter: "session-uses"})
+			out, err := invoke[*billing.Consumption](t.Context(), a.alpha, "Consume", key, strict(customer, key, "session-use"))
 			require.NoError(t, err)
 			require.Nil(t, out.Refusal)
 		}
 		resize := func(seconds int) error {
 			t.Helper()
-			current, err := a.alpha.GetLimit(t.Context(), "sessions")
+			current, err := invoke[*billing.Limit](t.Context(), a.alpha, "GetLimit", "sessions")
 			require.NoError(t, err)
-			_, err = a.alpha.SetLimit(t.Context(), "sessions", billing.SetLimitParams{Meter: current.Meter, Unit: current.Unit, Capacity: current.Capacity,
+			_, err = invoke[*billing.Limit](t.Context(), a.alpha, "SetLimit", "sessions", billing.SetLimitParams{Meter: current.Meter, Unit: current.Unit, Capacity: current.Capacity,
 				Reset: catalog.LimitReset{Kind: catalog.ResetSession, WindowSeconds: seconds}, Overrun: current.Overrun, ExpectedRevision: &current.Revision})
 			return err
 		}

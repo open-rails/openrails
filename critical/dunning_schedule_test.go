@@ -450,9 +450,9 @@ func TestDunningSchedule(t *testing.T) {
 		require.NoError(t, fleet.QueuePause(t.Context(), queueBilling, nil))
 		time.Sleep(time.Second) // the pause reaches the fleet within milliseconds
 		policy := weekly(12, 24, 30, 40, 50)
-		_, err := a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
+		_, err := a.alpha.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
 		require.NoError(t, err)
-		_, err = a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha renamed")})
+		_, err = a.alpha.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha renamed")})
 		require.NoError(t, err)
 		require.NoError(t, fleet.QueueResume(t.Context(), queueBilling, nil))
 		followed(t, fleet)
