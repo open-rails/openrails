@@ -47,7 +47,7 @@ func storeCount(t *testing.T, w *world, query string) uint64 {
 // pricedMeter is the compute meter priced by price.
 func pricedMeter(t *testing.T, client *openrails.Client, pricing catalog.RatePrice) {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum},
 		billing.CreatePriceParams{ProductID: product.ID, Kind: catalog.PriceMetered, Currency: "USD",
@@ -63,7 +63,7 @@ func tiers(mode catalog.TierMode, first, rest, upTo int64) catalog.RatePrice {
 // owed is the customer's owed USD.
 func owed(t *testing.T, client *openrails.Client, customer billing.CustomerID) int64 {
 	t.Helper()
-	b, err := client.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Balance](t.Context(), client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	return b.OwedAmount
 }
@@ -193,7 +193,7 @@ func TestUsageStore(t *testing.T) {
 		stream := newStream()
 		items := unitItems(customer, 1, 3)
 		failAfterCommit(t, stream)
-		_, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [3]uint64{}, storeCounts(t, w))
@@ -208,7 +208,7 @@ func TestUsageStore(t *testing.T) {
 		require.Equal(t, other, pending.Views[0].CustomerID)
 		failed := usageInput(customer, "wait-for-grace", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(25))
-		_, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, failed)})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, failed)})
 		requireUnavailable(t, err)
 
 		// Deliver part of the committed payload in a different batch before
@@ -290,7 +290,7 @@ func TestUsageStore(t *testing.T) {
 		settleUsage(t, w.alpha, stream, numbered(1, usageInput(user, "before", 1))...)
 
 		conn.down.Store(true)
-		_, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, usageInput(user, "during", 2))})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, usageInput(user, "during", 2))})
 		requireUnavailable(t, err)
 		// A balance is PostgreSQL's alone: it reads and moves, its pending
 		// usage included.
@@ -372,7 +372,7 @@ func TestUsageStore(t *testing.T) {
 			stream := newStream()
 			settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "old-card", 2))...)
 			params.Metered.Pricing.PerUnit.UnitAmount = 300
-			_, err := w.alpha.CreatePrice(t.Context(), params)
+			_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 			require.NoError(t, err)
 			settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "new-card", 1))...)
 			fleet := startFleet(t, w)
@@ -454,7 +454,7 @@ func TestUsageStore(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		zone := func(name string) {
 			t.Helper()
-			_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{
 				MerchantSettings: &billing.MerchantSettings{Accounting: &billing.AccountingSettings{Timezone: name}}})
 			require.NoError(t, err)
 		}
@@ -602,14 +602,14 @@ products:
 		require.NoError(t, err)
 		// Applying an unrelated document without ClickHouse must preserve the
 		// dormant meter and its terms for the next store attachment.
-		applied, err := client.ApplyCatalog(ctx, &catalog.Application{
+		applied, err := client.Catalog().Apply(ctx, &catalog.Application{
 			SchemaVersion: catalog.ApplicationSchemaVersion,
 			Products:      map[string]catalog.ApplyProduct{"standalone": {DisplayName: catalog.Value("Standalone product")}},
 		})
 		require.NoError(t, err)
 		require.Empty(t, applied.Conflicts)
 		require.Equal(t, 1, applied.ProductsChanged)
-		_, err = client.SyncUsage(ctx, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(other, "metered", 1))})
+		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(other, "metered", 1))})
 		requireNoStore(t, err)
 		balance(t, client, customer, 800, 200, 1000)
 		balance(t, client, other, 500, 0, 500)
@@ -622,7 +622,7 @@ products:
 		deductions := usageDeductions(t, client, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -200, deductions[0].Amount)
-		_, err = client.StartRunningCharge(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})
+		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})
 		require.NoError(t, err, "running charges need only PostgreSQL")
 		require.NoError(t, degraded.Close(context.Background()))
 		w.engine = nil
@@ -665,7 +665,7 @@ products:
 		queued := numbered(1, usageInput(customer, "queued-personal", 1))
 		conn.refuse.Store(1 << 20)
 		failAfterCommit(t, stream)
-		_, err := a.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: queued})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: queued})
 		require.Error(t, err)
 		balance(t, a.alpha, customer, 700, 300, 1000)
 		var payload []byte
@@ -677,7 +677,7 @@ products:
 
 		// The store's part is a job River retries until the store answers.
 		events := erasureEvents(t, w)
-		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), customer))
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
 		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events))
 		conn.refuse.Store(0)
 		settleUsage(t, a.alpha, stream, queued...)
@@ -694,22 +694,22 @@ products:
 		source := newWorld(t, meteredPolicy)
 		setTierSpendLimit(t, source.alpha, "hourly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		product, _ := usageMeter(t, source.alpha, 100)
-		fixed, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",
+		fixed, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",
 			Kind: catalog.PriceFixed, Currency: "USD", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 123}})
 		require.NoError(t, err)
-		meter, err := source.alpha.GetMeter(t.Context(), "compute")
+		meter, err := invoke[*billing.Meter](t.Context(), source.alpha, "GetMeter", "compute")
 		require.NoError(t, err)
 		require.NotNil(t, meter.PriceID)
-		initial, err := source.alpha.GetPrice(t.Context(), *meter.PriceID)
+		initial, err := invoke[*billing.Price](t.Context(), source.alpha, "GetPrice", *meter.PriceID)
 		require.NoError(t, err)
 		customer, _ := fundedCustomer(t, source)
 		stream := newStream()
 		usage := numbered(1, usageInput(customer, "archived", 3))
 		failAfterCommit(t, stream)
-		_, err = source.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Close: true, Usage: usage})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), source.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Close: true, Usage: usage})
 		require.Error(t, err)
 		var partial bytes.Buffer
-		err = source.alpha.ExportBillingArchive(t.Context(), &partial)
+		err = exportArchive(t.Context(), source.alpha, &partial)
 		var pending *billing.StatusError
 		require.ErrorAs(t, err, &pending)
 		require.Equal(t, "usage_deliveries", pending.Metadata["table"])
@@ -721,26 +721,26 @@ products:
 		require.Len(t, committed, 1)
 		settleUsage(t, source.alpha, stream, usage...)
 		balance(t, source.alpha, customer, 700, 300, 1000)
-		archived, err := source.alpha.UpdatePrice(t.Context(), initial.ID, billing.UpdatePriceParams{
+		archived, err := invoke[*billing.Price](t.Context(), source.alpha, "UpdatePrice", initial.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(true), ExpectedRevision: &initial.Revision})
 		require.NoError(t, err)
 		require.Greater(t, archived.Revision, initial.Revision)
 		archive := archiveBytes(t, source.alpha)
 
 		_, refused := archiveTarget(t, source, withoutEventStore)
-		_, err = refused.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), refused, bytes.NewReader(archive))
 		require.Error(t, err, "usage needs an event store")
 
 		occupied, client := archiveTarget(t, source)
 		require.NoError(t, occupied.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+occupied.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
 			source.alpha.MerchantID().String(), customer.String()))
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.Error(t, err, "a merchant with usage in the store is not empty")
 
 		limitsOnly, client := archiveTarget(t, source)
 		require.NoError(t, limitsOnly.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+limitsOnly.schema+"`.limit_usage (merchant_id, customer_id, limit_key, window_starts_at, units) VALUES (toUUID(?), toUUID(?), 'compute', now64(6), 7)",
 			source.alpha.MerchantID().String(), customer.String()))
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		var refusedArchive *billing.StatusError
 		require.ErrorAs(t, err, &refusedArchive)
 		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refusedArchive.Code, "a usage rollup alone occupies the destination")
@@ -771,14 +771,14 @@ products:
 		require.Zero(t, storeCount(t, target, events), "a canceled restore leaves no imported usage")
 		require.EqualValues(t, 1, storeCount(t, target, otherMerchantUsage), "cleanup preserves another merchant's usage")
 
-		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		restored, err := client.GetPrice(t.Context(), archived.ID)
+		restored, err := invoke[*billing.Price](t.Context(), client, "GetPrice", archived.ID)
 		require.NoError(t, err)
 		require.Equal(t, archived.Revision, restored.Revision)
 		require.True(t, restored.Archived)
 		require.Equal(t, archived.Metered, restored.Metered)
-		restoredFixed, err := client.GetPrice(t.Context(), fixed.ID)
+		restoredFixed, err := invoke[*billing.Price](t.Context(), client, "GetPrice", fixed.ID)
 		require.NoError(t, err)
 		require.Equal(t, fixed.FixedPriceTerms, restoredFixed.FixedPriceTerms)
 		stale := &catalog.Application{
@@ -790,20 +790,20 @@ products:
 				}},
 			}},
 		}
-		refusedReceipt, err := client.ApplyCatalog(t.Context(), stale)
+		refusedReceipt, err := client.Catalog().Apply(t.Context(), stale)
 		require.NoError(t, err)
 		require.Empty(t, refusedReceipt.Changes)
 		require.Equal(t, []billing.CatalogConflict{{
 			Object: billing.CatalogObjectPrice, ProductKey: &product.Key, Key: restored.Key,
 			ExpectedRevision: &initial.Revision, CurrentRevision: &restored.Revision,
 		}}, refusedReceipt.Conflicts)
-		stillArchived, err := client.GetPrice(t.Context(), restored.ID)
+		stillArchived, err := invoke[*billing.Price](t.Context(), client, "GetPrice", restored.ID)
 		require.NoError(t, err)
 		require.Equal(t, restored, stillArchived)
-		_, err = client.UpdatePrice(t.Context(), archived.ID, billing.UpdatePriceParams{
+		_, err = invoke[*billing.Price](t.Context(), client, "UpdatePrice", archived.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(false), ExpectedRevision: &initial.Revision})
 		require.ErrorIs(t, err, billing.ErrConflict)
-		_, err = client.UpdatePrice(t.Context(), archived.ID, billing.UpdatePriceParams{
+		_, err = invoke[*billing.Price](t.Context(), client, "UpdatePrice", archived.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(false), ExpectedRevision: &restored.Revision})
 		require.NoError(t, err)
 		balance(t, client, customer, 700, 300, 1000)
@@ -832,7 +832,7 @@ products:
 		usageMeter(t, w.beta, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "alpha", 1000)
-		_, err := w.beta.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "beta"}})
+		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "beta"}})
 		require.NoError(t, err)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "same", 2))...)
@@ -855,7 +855,7 @@ products:
 		a, _ := newPSPWorld(t)
 		zone := func(name string) {
 			t.Helper()
-			_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{
 				MerchantSettings: &billing.MerchantSettings{Accounting: &billing.AccountingSettings{Timezone: name}}})
 			require.NoError(t, err)
 		}

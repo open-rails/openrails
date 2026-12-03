@@ -20,19 +20,19 @@ import (
 // stream and numbering.
 
 func setMeterAndPrice(ctx context.Context, client *openrails.Client, key string, meter billing.SetMeterParams, req billing.CreatePriceParams) (*billing.Meter, error) {
-	if _, err := client.SetMeter(ctx, key, meter); err != nil {
+	if _, err := invoke[*billing.Meter](ctx, client, "SetMeter", key, meter); err != nil {
 		return nil, err
 	}
 	req.Key, req.Metered.Meter = key, key
-	if _, err := client.CreatePrice(ctx, req); err != nil {
+	if _, err := invoke[*billing.Price](ctx, client, "CreatePrice", req); err != nil {
 		return nil, err
 	}
-	return client.GetMeter(ctx, key)
+	return invoke[*billing.Meter](ctx, client, "GetMeter", key)
 }
 
 func usageMeter(t *testing.T, client *openrails.Client, amount int64) (*billing.Product, billing.CreatePriceParams) {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
 	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
 		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}}}}
@@ -76,7 +76,7 @@ func numbered(first int64, items ...billing.UsageItem) []billing.UsageItem {
 // syncUsage is one usage sync that must succeed as a call.
 func syncUsage(t *testing.T, client *openrails.Client, params billing.SyncUsageParams) *billing.SyncUsageResult {
 	t.Helper()
-	out, err := client.SyncUsage(t.Context(), params)
+	out, err := invoke[*billing.SyncUsageResult](t.Context(), client, "SyncUsage", params)
 	require.NoError(t, err)
 	require.Len(t, out.LimitSets, len(params.Views))
 	return out
@@ -160,7 +160,7 @@ func periodless(t *testing.T, at time.Time, lines []billing.UsageReceiptLine) []
 // newest first.
 func usageDeductions(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.BalanceTransaction {
 	t.Helper()
-	page, err := client.ListBalanceTransactions(t.Context(), customer, billing.BalanceTransactionListParams{Currency: "USD"})
+	page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
 	require.NoError(t, err)
 	var out []billing.BalanceTransaction
 	for _, tx := range page.Items {

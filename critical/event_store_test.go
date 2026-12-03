@@ -90,26 +90,26 @@ func noStoreRefusals(t *testing.T) {
 	document, err := catalog.ParseApplicationYAML([]byte(usageCatalog))
 	require.NoError(t, err)
 	for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
-		_, err := client.ApplyCatalog(ctx, document)
+		_, err := client.Catalog().Apply(ctx, document)
 		failure := requireNoStore(t, err)
 		require.NotNil(t, failure.Param)
 		require.Equal(t, "products.basic.prices.tokens", *failure.Param)
 		require.Equal(t, []any{"products.basic.prices.tokens"}, failure.Metadata["paths"], "only the metered price needs the store")
 	}
-	meters, err := a.alpha.ListMeters(ctx, billing.PageRequest{})
+	meters, err := invoke[*billing.ListPage[billing.Meter]](ctx, a.alpha, "ListMeters", billing.PageRequest{})
 	require.NoError(t, err)
 	require.Empty(t, meters.Items, "a refused document applies nothing")
 	plain, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  basic:\n    display_name: Basic\n    prices:\n      monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}\n"))
 	require.NoError(t, err)
-	_, err = a.alpha.ApplyCatalog(ctx, plain)
+	_, err = a.alpha.Catalog().Apply(ctx, plain)
 	require.NoError(t, err, "products and prices need no event store")
 
 	// Every event-store route answers 409 once its caller is authenticated,
 	// in process and over HTTP alike. Meters and limits need no store
 	// (OR-J23-S67).
-	_, err = a.alpha.SyncUsage(ctx, billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
-	_, err = a.alphaRemote.SyncUsage(ctx, billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 	for _, path := range []string{"/v1/me/usage?currency=USD"} {
 		status, raw := a.request(t, http.MethodGet, path, "", nil)
@@ -121,9 +121,9 @@ func noStoreRefusals(t *testing.T) {
 
 	// A metrics query naming usage is refused; one that does not answers.
 	week := &billing.MetricsRange{From: a.clock.Now().Add(-7 * 24 * time.Hour).Format(time.RFC3339), To: a.clock.Now().Add(time.Second).Format(time.RFC3339)}
-	_, err = a.alpha.QueryMetrics(ctx, billing.QueryMetricsParams{Measures: []string{"usage_charged"}, Range: week})
+	_, err = invoke[*billing.MetricsResult](ctx, a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"usage_charged"}, Range: week})
 	requireNoStore(t, err)
-	_, err = a.alpha.QueryMetrics(ctx, billing.QueryMetricsParams{Measures: []string{"rebills"}, Range: week})
+	_, err = invoke[*billing.MetricsResult](ctx, a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"rebills"}, Range: week})
 	require.NoError(t, err)
 
 	// An embedded engine's gate refuses at construction; a remote gate's first
@@ -155,10 +155,10 @@ func noStoreSettings(t *testing.T) {
 		{DelegatedInvokerWastedSpendLimits: window},
 		{BillingPolicies: []billing.BillingPolicy{{Name: "grace", BadSpendWindows: window}}},
 	} {
-		_, err := a.alphaRemote.UpdateMerchantConfiguration(ctx, billing.UpdateMerchantConfigurationParams{MerchantSettings: &settings})
+		_, err := a.alphaRemote.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{MerchantSettings: &settings})
 		requireNoStore(t, err)
 	}
-	updated, err := a.alphaRemote.UpdateMerchantConfiguration(ctx, billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha without usage")})
+	updated, err := a.alphaRemote.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha without usage")})
 	require.NoError(t, err)
 	require.Equal(t, "Alpha without usage", updated.DisplayName)
 }
@@ -168,10 +168,10 @@ func noStorePurchases(t *testing.T) {
 	require.Equal(t, "active", string(sub.Status))
 	ctx := t.Context()
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	pack, err := a.alpha.CreateProduct(ctx, billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
+	pack, err := invoke[*billing.Product](ctx, a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(ctx, billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -179,15 +179,15 @@ func noStorePurchases(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	b, err := a.alpha.GetBalance(ctx, customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Balance](ctx, a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.EqualValues(t, 25_000_000, b.AvailableAmount)
 
 	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
-	_, err = a.alpha.StartRunningCharge(ctx, charge)
+	_, err = a.alpha.Charges().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(900 * time.Second)
-	stopped, err := a.alpha.StopRunningCharge(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
+	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
 	require.EqualValues(t, 900, stopped.ChargedAmount)
 	require.Zero(t, stopped.PostedAmount, "a stop posts nothing; the daily posting takes it")
@@ -199,10 +199,10 @@ func noStoreUsageInvoices(t *testing.T) {
 	a, p, customer := usageBillingAccount(t, false, withoutEventStore)
 	ctx := t.Context()
 	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: 10_000_000}
-	_, err := a.alpha.StartRunningCharge(ctx, charge)
+	_, err := a.alpha.Charges().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(2 * time.Hour)
-	stopped, err := a.alpha.StopRunningCharge(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
+	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
 	require.EqualValues(t, 20_000_000, stopped.ChargedAmount)
 	require.Zero(t, stopped.PostedAmount, "the bill's posting takes it")
@@ -210,7 +210,7 @@ func noStoreUsageInvoices(t *testing.T) {
 	a.clock.Advance(12 * time.Hour)
 	runUsageDue(t, fleet)
 	require.Eventually(t, func() bool {
-		rows, err := a.alpha.ListInvoices(ctx, billing.InvoiceListParams{CustomerID: customer})
+		rows, err := invoke[*billing.ListPage[billing.Invoice]](ctx, a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
@@ -273,7 +273,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 	w.engine = engine
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
-	_, err = client.SyncUsage(ctx, billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 }
 

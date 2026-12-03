@@ -33,13 +33,19 @@ products:
   premium: {display_name: Premium, entitlements: [votes-premium, requests-premium]}
 `
 
+// strict is a strict admission of one event of eventType for customer,
+// requested as key.
+func strict(customer billing.CustomerID, key, eventType string) billing.AdmitParams {
+	return billing.AdmitParams{RequestID: key, CustomerID: customer, Strict: true, Usage: &billing.UsageEstimate{EventType: eventType}}
+}
+
 // vote consumes one vote of customer's under key.
 func vote(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) *billing.Consumption {
 	t.Helper()
-	out, err := client.Consume(t.Context(), key, billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"})
+	out, err := invoke[*billing.Consumption](t.Context(), client, "Consume", key, strict(customer, key, "translation-vote"))
 	require.NoError(t, err)
 	require.Equal(t, customer, out.CustomerID)
-	require.EqualValues(t, 1, out.Quantity, "a consumption takes one unit unless it names more")
+	require.Equal(t, map[string]int64{"translation-votes": 1}, out.Units, "a vote takes one unit of the meter reading it")
 	return out
 }
 
@@ -93,7 +99,7 @@ func TestAllowances(t *testing.T) {
 		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used, "a refusal takes nothing")
 
 		// Premium alone grants translation requests.
-		requests, err := a.alphaRemote.Consume(t.Context(), "request-1", billing.ConsumeParams{CustomerID: customer, Meter: "translation-requests"})
+		requests, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "request-1", strict(customer, "request-1", "translation-request"))
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyAllowanceNotGranted, requests.Refusal.DenyCode)
 		require.Empty(t, requests.Limits)
@@ -126,7 +132,7 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, ptr("votes-premium"), vote(t, w.alpha, customer, "eleventh").Refusal.Limit)
 
 		// Losing premium reads the same week's count against the default.
-		require.NoError(t, w.alpha.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
+		require.NoError(t, w.alpha.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
 		free := voteLine(t, w.alpha, customer)
 		require.Equal(t, "votes-free", free.Limit)
 		require.EqualValues(t, 10, free.Used)
@@ -135,7 +141,7 @@ func TestAllowances(t *testing.T) {
 
 		// A limit declared mid-week on the meter and window reads what its
 		// group used: the larger grant gives its difference, not its whole.
-		_, err := w.alpha.SetLimit(t.Context(), "votes-gift", billing.SetLimitParams{Meter: "translation-votes", Capacity: 12, Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
+		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "votes-gift", billing.SetLimitParams{Meter: "translation-votes", Capacity: 12, Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
 		require.NoError(t, err)
 		grantDefaultKeys(t, w.alpha, "votes-gift")
 		gift := voteLine(t, w.alpha, customer)
@@ -180,7 +186,7 @@ func TestAllowances(t *testing.T) {
 				client = a.alphaRemote
 			}
 			wg.Go(func() {
-				out, err := client.Consume(t.Context(), fmt.Sprintf("race-%d", i), billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"})
+				out, err := invoke[*billing.Consumption](t.Context(), client, "Consume", fmt.Sprintf("race-%d", i), strict(customer, fmt.Sprintf("race-%d", i), "translation-vote"))
 				if err != nil {
 					t.Errorf("consume %d: %v", i, err)
 					return
@@ -210,7 +216,7 @@ func TestAllowances(t *testing.T) {
 		})
 		applyLimits(t, a.alphaRemote, votesCatalog)
 		customer := billing.CustomerID(uuid.New())
-		body := billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes"}
+		body := strict(customer, "", "translation-vote")
 		consume := func(key string) (int, billing.Consumption) {
 			status, raw := a.request(t, http.MethodPost, "/v1/app/consumptions", a.alphaKey.Secret, body, map[string]string{"Idempotency-Key": key})
 			var out billing.Consumption
@@ -228,22 +234,22 @@ func TestAllowances(t *testing.T) {
 		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used, "once")
 		status, _ = a.request(t, http.MethodPost, "/v1/app/consumptions", a.alphaKey.Secret, body)
 		require.Equal(t, http.StatusBadRequest, status, "the Idempotency-Key is required")
-		_, err := a.alphaRemote.Consume(t.Context(), "vote", billing.ConsumeParams{CustomerID: customer, Meter: "translation-votes", Quantity: 2})
+		_, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "vote", strict(customer, "vote", "translation-request"))
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)
-		refused, err := a.alphaRemote.Consume(t.Context(), "second", body)
+		refused, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "second", body)
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyLimitReached, refused.Refusal.DenyCode)
 
 		// The action failed: the vote comes back, and the next takes it.
-		reversed, err := a.alphaRemote.ReverseConsumption(t.Context(), first.ID)
+		reversed, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
 		require.Equal(t, first.ID, reversed.ID)
 		require.NotNil(t, reversed.ReversedAt)
 		require.Zero(t, reversed.Limits[0].Used)
-		again2, err := a.alphaRemote.ReverseConsumption(t.Context(), first.ID)
+		again2, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
 		require.Equal(t, reversed.ReversedAt, again2.ReversedAt, "reversing again answers it reversed")
-		retried, err := a.alphaRemote.Consume(t.Context(), "vote", body)
+		retried, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "vote", body)
 		require.NoError(t, err)
 		require.Equal(t, first.ID, retried.ID, "a reversed consumption still replays")
 		require.NotNil(t, retried.ReversedAt)
@@ -254,20 +260,20 @@ func TestAllowances(t *testing.T) {
 		// The event store out of reach, perhaps why the action failed: a
 		// consumption cannot be decided, and a reversal still stands.
 		conn.down.Store(true)
-		_, err = a.alphaRemote.Consume(t.Context(), "down", body)
+		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "down", body)
 		require.Error(t, err)
-		down, err := a.alphaRemote.ReverseConsumption(t.Context(), third.ID)
+		down, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", third.ID)
 		require.NoError(t, err)
 		require.NotNil(t, down.ReversedAt)
 		require.Empty(t, down.Limits, "the lines could not be read")
 		conn.down.Store(false)
 		require.Zero(t, voteLine(t, a.alphaRemote, customer).Used, "the reversal committed")
 
-		_, err = a.alphaRemote.ReverseConsumption(t.Context(), billing.ConsumptionID(uuid.Must(uuid.NewV7())))
+		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", billing.ConsumptionID(uuid.Must(uuid.NewV7())))
 		requireCode(t, err, billing.CodeConsumptionNotFound)
-		_, err = a.betaRemote.ReverseConsumption(t.Context(), first.ID)
+		_, err = invoke[*billing.Consumption](t.Context(), a.betaRemote, "ReverseConsumption", first.ID)
 		requireCode(t, err, billing.CodeConsumptionNotFound)
-		_, err = a.alphaRemote.Consume(t.Context(), "unknown", billing.ConsumeParams{CustomerID: customer, Meter: "undeclared"})
+		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "unknown", strict(customer, "unknown", "undeclared"))
 		requireCode(t, err, billing.CodeInvalidParam)
 	})
 
@@ -285,7 +291,7 @@ func TestAllowances(t *testing.T) {
 		voteRequest := billing.AdmitParams{RequestID: "gate-vote", CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
 			Currency: "USD", Usage: &billing.UsageEstimate{EventType: "translation-vote"}}
 		ticket := gateAdmit(t, g, voteRequest)
-		require.NoError(t, ticket.Capture(t.Context(), billing.CaptureUsage{}))
+		require.NoError(t, ticket.Capture(t.Context(), new(billing.CaptureUsage{})))
 		gateFlush(t, g)
 		require.EqualValues(t, 1, voteLine(t, a.alpha, customer).Used, "the gate's vote counts in the allowance")
 		voteRequest.RequestID = "gate-vote-2"
@@ -301,12 +307,12 @@ func TestAllowances(t *testing.T) {
 		_, err = g.Admit(t.Context(), voteRequest)
 		requireCode(t, err, billing.CodeUsageNotPriced)
 		balance(t, a.alpha, customer, 0, 0, 0)
-		report, err := a.alpha.GetUsage(t.Context(), customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType,
+		report, err := invoke[*billing.Usage](t.Context(), a.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType,
 			From: a.clock.Now().Add(-time.Hour), To: a.clock.Now().Add(time.Hour)})
 		require.NoError(t, err)
 		require.Equal(t, []billing.UsageRow{{Key: "translation-vote", EventCount: 1}}, report.Rows, "shown at amount 0")
 
-		_, err = a.alpha.Consume(t.Context(), "compute", billing.ConsumeParams{CustomerID: customer, Meter: "compute"})
+		_, err = invoke[*billing.Consumption](t.Context(), a.alpha, "Consume", "compute", strict(customer, "compute", "compute"))
 		requireCode(t, err, billing.CodeMeterPriced)
 	})
 
@@ -366,20 +372,20 @@ tier_entitlements: {gold: [spend-gold]}
 		require.Contains(t, string(raw), `"used":"1"`)
 
 		// Staff restart the week; meters and limits are edited without one.
-		reset, err := a.alphaRemote.ResetCustomerLimit(t.Context(), alice, billing.ResetCustomerLimitParams{Limit: "votes-free", SourceID: "no-store", Reason: "support ticket"})
+		reset, err := invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", alice, billing.ResetCustomerLimitParams{Limit: "votes-free", SourceID: "no-store", Reason: "support ticket"})
 		require.NoError(t, err)
 		require.Zero(t, reset.Used)
 		require.Nil(t, vote(t, a.alphaRemote, alice, "after-reset").Refusal)
-		_, err = a.alphaRemote.SetMeter(t.Context(), "translation-votes", billing.SetMeterParams{EventType: "translation-vote", Aggregation: catalog.AggregationCount})
+		_, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "translation-votes", billing.SetMeterParams{EventType: "translation-vote", Aggregation: catalog.AggregationCount})
 		require.NoError(t, err)
-		weekly, err := a.alphaRemote.GetLimit(t.Context(), "votes-premium")
+		weekly, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "votes-premium")
 		require.NoError(t, err)
-		_, err = a.alphaRemote.SetLimit(t.Context(), "votes-premium", billing.SetLimitParams{Meter: weekly.Meter, Unit: weekly.Unit, Capacity: 12,
+		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "votes-premium", billing.SetLimitParams{Meter: weekly.Meter, Unit: weekly.Unit, Capacity: 12,
 			Reset: weekly.Reset, ExpectedRevision: &weekly.Revision})
 		require.NoError(t, err)
 
 		// Usage reporting and metered prices still need one.
-		_, err = a.alphaRemote.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: newStream()})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: newStream()})
 		requireNoStore(t, err)
 	})
 }

@@ -207,7 +207,7 @@ func setGoldSpendLimits(t *testing.T, w *world) {
 
 func setCustomerTier(t *testing.T, w *world, customer billing.CustomerID, currency catalog.Currency, tier string) {
 	t.Helper()
-	_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: currency, TrustLevel: tier}}})
+	_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: currency, TrustLevel: tier}}})
 	require.NoError(t, err)
 }
 
@@ -258,7 +258,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		fund(t, a.alphaRemote, alice, "funded", 1000)
 
 		random := billing.UsageStreamID(uuid.New())
-		_, err := a.alphaRemote.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: random})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: random})
 		require.ErrorIs(t, err, billing.ErrInvalid)
 		status, raw := a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret, map[string]any{"stream_id": random.String()})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
@@ -267,7 +267,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// An id minted before the replay horizon names a stream that may be
 		// forgotten: its usage never posts again.
 		old := streamMintedAt(a.clock.Now().Add(-retention.UsageStreams))
-		_, err = a.alphaRemote.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: old, Usage: numbered(1, usageInput(alice, "forgotten", 1))})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: old, Usage: numbered(1, usageInput(alice, "forgotten", 1))})
 		requireCode(t, err, billing.CodeUsageStreamNotFound)
 		balance(t, a.alphaRemote, alice, 1000, 0, 1000)
 
@@ -329,7 +329,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// A price change reaches the gate with its next view; usage admitted
 		// before it and settled after is priced by the cards in force.
 		params.Metered.Pricing.PerUnit.UnitAmount = 300
-		_, err := w.alpha.CreatePrice(t.Context(), params)
+		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
 		admitted := usageInput(customer, "before-the-edit", 1)
 		admitted.AdmittedAt = ptr(w.clock.Now().Add(-time.Second))
@@ -363,7 +363,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		expires := w.clock.Now().Add(time.Hour)
-		_, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
 		require.NoError(t, err)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "while-live", 2))...)
@@ -372,7 +372,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		b, err := w.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Zero(t, b.BalanceAmount, "the lot paid for the usage before it lapsed and expired with the rest")
 		require.EqualValues(t, 300, b.OwedAmount, "usage after the lapse is owed, never drawn from the lapsed lot")
@@ -514,7 +514,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.False(t, after.Allowed())
 		require.Equal(t, billing.DenyLimitReached, after.Refusal().DenyCode)
 		// The capture reports the admitted event type.
-		require.NoError(t, crossing.Capture(t.Context(), billing.CaptureUsage{Dimensions: map[string]int64{"units": 5}}))
+		require.NoError(t, crossing.Capture(t.Context(), &billing.CaptureUsage{Dimensions: map[string]int64{"units": 5}}))
 		gateFlush(t, g)
 		require.EqualValues(t, -3, customerLimit(t, w.alpha, customer, "quota").Remaining, "the crossing request settles in full")
 	})
@@ -544,7 +544,7 @@ func TestUsageStreamVersions(t *testing.T) {
 						params.Usage = append(params.Usage, workReport(c, fmt.Sprintf("use-%d-%d-%d", g, round, i), 1))
 					}
 					params.Usage = numbered(int64(round*len(customers))+1, params.Usage...)
-					if _, err := w.alpha.SyncUsage(t.Context(), params); err != nil {
+					if _, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", params); err != nil {
 						errs <- err
 						return
 					}
@@ -589,7 +589,7 @@ func TestUsageStreamVersions(t *testing.T) {
 			require.EqualValues(t, 1, tag.RowsAffected(), "the row is held")
 
 			started := time.Now()
-			_, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: usage})
+			_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: usage})
 			require.Less(t, time.Since(started), limits.SyncTimeout-time.Second, "the sync failed fast, before the commit guard")
 			var failure *billing.StatusError
 			require.ErrorAs(t, err, &failure)
@@ -654,7 +654,7 @@ func TestUsageStreamVersions(t *testing.T) {
 			require.EqualValues(t, 10, customerLimit(t, w.alpha, customer, key).Used, "granted usage opens and counts in %s", key)
 		}
 		w.clock.Advance(2 * time.Hour)
-		page, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
+		page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), w.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.NotContains(t, limitKeys(page.Items), "quota", "a customer reads only the limits it is granted")
 		require.NotContains(t, limitKeys(page.Items), "ever")
@@ -715,7 +715,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// A staff reset stores its start, and the next admission counts from it.
 		w.clock.Advance(time.Second)
 		resetAt := w.clock.Now().UTC().Truncate(time.Microsecond)
-		reset, err := w.alpha.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "week", SourceID: "restart-week", Reason: "support ticket"})
+		reset, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "week", SourceID: "restart-week", Reason: "support ticket"})
 		require.NoError(t, err)
 		require.Equal(t, ptr(resetAt), reset.WindowStartsAt)
 		require.Equal(t, ptr(monday.Add(week)), reset.ResetsAt)
@@ -893,7 +893,7 @@ products:
 		require.Zero(t, customerLimit(t, source.alpha, customer, "monthly").Remaining)
 		source.clock.Advance(time.Second)
 		params := billing.ResetCustomerLimitParams{Limit: "monthly", SourceID: "monthly-reset", Reason: "support ticket"}
-		reset, err := source.alpha.ResetCustomerLimit(t.Context(), customer, params)
+		reset, err := invoke[*billing.CustomerLimit](t.Context(), source.alpha, "ResetCustomerLimit", customer, params)
 		require.NoError(t, err)
 		require.EqualValues(t, 100, reset.Remaining)
 		use("after-reset", 20)
@@ -905,12 +905,12 @@ products:
 		archive := archiveBytes(t, source.alpha)
 		restored, target := archiveTarget(t, source)
 		advanceTo(restored, source.clock.Now())
-		_, err = target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err = importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.Equal(t, ever, customerLimit(t, target, customer, "ever"))
 		require.Equal(t, monthly, customerLimit(t, target, customer, "monthly"))
 		restored.clock.Advance(time.Second)
-		retried, err := target.ResetCustomerLimit(t.Context(), customer, params)
+		retried, err := invoke[*billing.CustomerLimit](t.Context(), target, "ResetCustomerLimit", customer, params)
 		require.NoError(t, err)
 		require.Equal(t, monthly, *retried, "a restored reset key replays without resetting again")
 	})

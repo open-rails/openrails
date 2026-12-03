@@ -56,7 +56,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("waived", func(t *testing.T) {
 			a, customer, invoice := openUsageInvoice(t)
 			w := a.world
-			_, err := a.alpha.WaiveInvoiceBalance(t.Context(), invoice)
+			_, err := invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, []int64{-30_000_000}, owedTransactions(t, w, "owed_writeoff"), "the waiver writes the owed off")
@@ -67,7 +67,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("uncollectible-then-collected", func(t *testing.T) {
 			a, customer, invoice := openUsageInvoice(t)
 			w := a.world
-			_, err := a.alpha.MarkInvoiceUncollectible(t.Context(), invoice)
+			_, err := invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 30_000_000)
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "uncollectible is no revenue change")
@@ -81,9 +81,9 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("uncollectible-then-waived", func(t *testing.T) {
 			a, customer, invoice := openUsageInvoice(t)
 			w := a.world
-			_, err := a.alpha.MarkInvoiceUncollectible(t.Context(), invoice)
+			_, err := invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice)
 			require.NoError(t, err)
-			_, err = a.alpha.WaiveInvoiceBalance(t.Context(), invoice)
+			_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "revenue_adjustments": -30_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
@@ -99,11 +99,11 @@ func TestUsageReceivable(t *testing.T) {
 			w := a.world
 			oneUsage(t, a.alpha, usageInput(customer, "every-path", 1))
 			a.clock.Advance(time.Second)
-			_, err := a.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "every-path", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+			_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "every-path", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 			require.NoError(t, err)
 			fleet := quietFleet(t, w)
 			a.clock.Advance(12*time.Hour + 10*time.Second)
-			_, err = a.alpha.StopRunningCharge(t.Context(), "every-path", billing.StopRunningChargeParams{})
+			_, err = a.alpha.Charges().Stop(t.Context(), "every-path", billing.StopRunningChargeParams{})
 			require.NoError(t, err)
 			// $10.00 of usage and the running charge's 12 h 10 s at $0.36 an
 			// hour post as the invoice bills them.
@@ -113,15 +113,15 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 14_321_000)
 			remit(t, a, invoice.ID, 4_321_000, "every-path-part")
 			owedIsReceivable(t, a, customer, 10_000_000)
-			_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
+			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 5_000_000)
-			_, err = a.alpha.MarkInvoiceUncollectible(t.Context(), invoice.ID)
+			_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 5_000_000)
 			remit(t, a, invoice.ID, 2_000_000, "every-path-late")
 			owedIsReceivable(t, a, customer, 3_000_000)
-			_, err = a.alpha.WaiveInvoiceBalance(t.Context(), invoice.ID)
+			_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 0)
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "revenue_adjustments": -8_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
@@ -142,7 +142,7 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 500_000)
 			runUsageDue(t, fleet)
 			require.Eventually(t, func() bool {
-				rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+				rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 				return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 			}, 15*time.Second, 20*time.Millisecond, "the reopened debt is billed and collected")
 			reopened := usageInvoiceTotalling(t, a, customer, 500_000)
@@ -168,7 +168,7 @@ func TestUsageReceivable(t *testing.T) {
 			billed, err := usage.BillDueUsageAccount(ctx, customer.UUID(), "USD", w.clock.Now())
 			require.NoError(t, err)
 			require.True(t, billed, "the reopened debt is billed without usage terms")
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			require.NoError(t, err)
 			require.Len(t, rows.Items, 2)
 			require.Contains(t, []int64{rows.Items[0].Total, rows.Items[1].Total}, int64(500_000))
@@ -195,7 +195,7 @@ func TestUsageReceivable(t *testing.T) {
 		// The reopened debt is billed at once and the card pays it again.
 		runUsageDue(t, fleet)
 		require.Eventually(t, func() bool {
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		owedIsReceivable(t, a, customer, 0)
@@ -212,7 +212,7 @@ func TestUsageReceivable(t *testing.T) {
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(units), 0) FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND source='dispute_won_credit' AND source_id=$2",
 			w.alpha.MerchantID().UUID(), recovery.String()).Scan(&credited))
 		require.EqualValues(t, 14_321_000, credited)
-		findings, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: "credits.dispute_credit"})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: "credits.dispute_credit"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the change's loss given back; paying twice is credit, not revenue")
@@ -225,7 +225,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("refunds", func(t *testing.T) {
 			a, customer, payment, _ := cardCollectedUsage(t)
 			w := a.world
-			refund, err := a.alpha.RefundPayment(t.Context(), "usage-goodwill", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Goodwill"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), "usage-goodwill", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Goodwill"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			ctx, service := paymentService(t, w)
@@ -243,7 +243,7 @@ func TestUsageReceivable(t *testing.T) {
 			// again; the change is a loss.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
-			refund, err := a.alpha.RefundPayment(t.Context(), "surplus-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), "surplus-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			ctx, service := paymentService(t, w)
@@ -261,7 +261,7 @@ func TestUsageReceivable(t *testing.T) {
 			// credit.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
-			_, err := a.alpha.RefundPayment(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
+			_, err := a.alpha.Payments().Refund(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Goodwill"})
 			require.NoError(t, err)
 			ctx, service := paymentService(t, w)
 			chargeback, err := service.Refund(ctx, payment.UUID(), "won-chargeback", 9_330_000, payments.ReversalChargeback)
@@ -270,7 +270,7 @@ func TestUsageReceivable(t *testing.T) {
 			win(t, w, service, payment, chargeback.ID, 9_330_000, "won-recovery")
 			owedIsReceivable(t, a, customer, 0)
 			balance(t, a.alpha, customer, 9_000, 0, 9_000)
-			findings, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: "credits.dispute_credit"})
+			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: "credits.dispute_credit"})
 			require.NoError(t, err)
 			require.Empty(t, findings.Items, "the customer is owed no credit")
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
@@ -309,15 +309,15 @@ func usageLinesAreTheOwedLog(t *testing.T) {
 	storage := billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
 		Dimensions: map[string]int64{"gb": 2}, Source: "critical", SourceID: "lines-storage"}
 	settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "lines-compute", 1), storage)...)
-	_, err := a.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "lines", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lines", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 	require.NoError(t, err)
 	fleet := quietFleet(t, w)
 	a.clock.Advance(12*time.Hour + 10*time.Second)
-	_, err = a.alpha.StopRunningCharge(t.Context(), "lines", billing.StopRunningChargeParams{})
+	_, err = a.alpha.Charges().Stop(t.Context(), "lines", billing.StopRunningChargeParams{})
 	require.NoError(t, err)
 	// The bill date posts all of it and bills it.
 	runUsageDue(t, fleet)
-	invoice, err := a.alpha.GetInvoice(t.Context(), oneUsageInvoice(t, a, customer).ID)
+	invoice, err := a.alpha.Invoices().Get(t.Context(), oneUsageInvoice(t, a, customer).ID)
 	require.NoError(t, err)
 	want := map[string]int64{"metered:compute": 10_000_000, "metered:storage": 6_000_000, "running_charge": 4_321_000}
 	require.Equal(t, want, usageLines(invoice))
@@ -362,12 +362,12 @@ func lateOwedBilledNextOnce(t *testing.T) {
 
 	runUsageDue(t, fleet)
 	runUsageDue(t, fleet)
-	rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, rows.Items, 2, "billed by the next invoice, and by no other")
 	billed := map[billing.InvoiceID]map[string]int64{}
 	for _, row := range rows.Items {
-		invoice, err := a.alpha.GetInvoice(t.Context(), row.ID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
 		require.NoError(t, err)
 		logged, _ := billedOwed(t, w, invoice.ID)
 		require.Equal(t, logged, usageLines(invoice), "an invoice bills the owed stored since the last one's cutoff")
@@ -384,11 +384,11 @@ func lateOwedBilledNextOnce(t *testing.T) {
 // usageInvoiceTotalling is the customer's usage invoice of total, with its lines.
 func usageInvoiceTotalling(t *testing.T, a *authorityWorld, customer billing.CustomerID, total int64) *billing.Invoice {
 	t.Helper()
-	rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	for _, row := range rows.Items {
 		if row.Usage != nil && row.Total == total {
-			invoice, err := a.alpha.GetInvoice(t.Context(), row.ID)
+			invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
 			require.NoError(t, err)
 			return invoice
 		}
@@ -407,7 +407,7 @@ func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, bill
 	fleet := quietFleet(t, a.world)
 	runUsageDue(t, fleet)
 	require.Eventually(t, func() bool {
-		rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
@@ -423,11 +423,11 @@ func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, b
 	a, p, customer := usageBillingWorld(t, false)
 	oneUsage(t, a.alpha, usageInput(customer, "surplus", 1))
 	a.clock.Advance(time.Second)
-	_, err := a.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "surplus", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "surplus", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 	require.NoError(t, err)
 	fleet := quietFleet(t, a.world)
 	a.clock.Advance(12*time.Hour + 10*time.Second)
-	_, err = a.alpha.StopRunningCharge(t.Context(), "surplus", billing.StopRunningChargeParams{})
+	_, err = a.alpha.Charges().Stop(t.Context(), "surplus", billing.StopRunningChargeParams{})
 	require.NoError(t, err)
 	runUsageDue(t, fleet)
 	require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
@@ -456,7 +456,7 @@ func openUsageInvoice(t *testing.T) (*authorityWorld, billing.CustomerID, billin
 // remit records money the merchant received for a usage invoice.
 func remit(t *testing.T, a *authorityWorld, invoice billing.InvoiceID, amount int64, key string) {
 	t.Helper()
-	_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice, Amount: amount, TransactionID: key})
+	_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice, Amount: amount, TransactionID: key})
 	require.NoError(t, err)
 }
 
@@ -464,7 +464,7 @@ func remit(t *testing.T, a *authorityWorld, invoice billing.InvoiceID, amount in
 // usage_receivable balance reads as much.
 func owedIsReceivable(t *testing.T, a *authorityWorld, customer billing.CustomerID, amount int64) {
 	t.Helper()
-	funds, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+	funds, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Equal(t, amount, funds.OwedAmount, "owed")
 	require.Equal(t, amount, held(t, a.alpha, "usage_receivable", "USD", window(a.world)), "usage receivable")

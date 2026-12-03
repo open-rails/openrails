@@ -158,7 +158,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1_000_000)
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
 		require.NoError(t, err)
 		_, err = setMeterAndPrice(t.Context(), w.alpha, "tokens", billing.SetMeterParams{EventType: "chat", ValueProperty: "input_tokens", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
 			PerUnit: &catalog.PerUnitPrice{UnitAmount: 150_000, DivideBy: 1_000_000}}}}, Currency: "USD"},
@@ -176,7 +176,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 
 	t.Run("OR-J24-S10/periods-and-rate-card-revisions-are-priced-apart", func(t *testing.T) {
 		w := newWorld(t)
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "graduated", DisplayName: "Graduated"})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "graduated", DisplayName: "Graduated"})
 		require.NoError(t, err)
 		ten := int64(10)
 		_, err = setMeterAndPrice(t.Context(), w.alpha, "graduated", billing.SetMeterParams{EventType: "graduated", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
@@ -324,20 +324,20 @@ func TestUsageStreamSyncs(t *testing.T) {
 		// nothing else.
 		stream := newStream()
 		items := numbered(1, usageInput(customer, "fee-1", 1), usageInput(customer, "fee-2", 2))
-		out, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
+		out, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		require.Empty(t, out.Usage.Refused)
 		require.Empty(t, out.Views)
 		require.Empty(t, out.LimitSets)
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		again, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
+		again, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, again.Usage.ThroughN)
 		require.Empty(t, again.Usage.Refused, "a resend answers its receipt")
 		changed := items[1]
 		changed.Dimensions = map[string]int64{"units": 3}
-		out, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{items[0], changed}})
+		out, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{items[0], changed}})
 		require.NoError(t, err)
 		require.Len(t, out.Usage.Refused, 1)
 		require.Equal(t, billing.CodeIdempotencyKeyReused, refusedItem(t, out, 2).Error.Code)
@@ -391,7 +391,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		setCustomerTier(t, w, gold, "JPY", "gold")
 		stream := newStream()
 		items := numbered(1, usageInput(gold, "gold", 2))
-		_, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err, "the missing conversion leaves capture retryable")
 		balance(t, w.alpha, gold, 1000, 0, 1000)
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(plain, "plain", 1))...)
@@ -432,7 +432,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		boundary := w.clock.Now().Truncate(time.Second).Add(time.Second + 500*time.Millisecond)
 		w.clock.Advance(boundary.Sub(w.clock.Now()))
-		_, err := w.alpha.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
+		_, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
 		require.NoError(t, err)
 		w.clock.Advance(2 * time.Second)
 		before, after := usageInput(customer, "before", 1), usageInput(customer, "after", 2)
@@ -454,12 +454,12 @@ func TestUsageStreamSyncs(t *testing.T) {
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer tx.Rollback(context.Background()) //nolint:errcheck
-		_, err = w.local.StartRunningChargeTx(t.Context(), tx, billing.StartRunningChargeParams{Reference: "host", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		_, err = withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
 		require.NoError(t, err)
 		// A sync holding the customer's usage for the first time takes no
 		// lock of the customer and so commits at once.
 		started := time.Now()
-		_, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
 		require.NoError(t, err)
 		require.Less(t, time.Since(started), time.Second)
 		require.NoError(t, tx.Commit(t.Context()))

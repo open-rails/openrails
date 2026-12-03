@@ -500,7 +500,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		t.Cleanup(release)
 		staff := make(chan error, 1)
 		go func() {
-			_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
+			_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
 			staff <- err
 		}()
 		select {
@@ -514,14 +514,14 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		resumed, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		resumed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, resumed.Status)
 		require.Equal(t, *sub.CurrentPeriodEndsAt, *resumed.CurrentPeriodEndsAt)
 		require.Nil(t, resumed.CanceledAt)
 		release()
 		require.NoError(t, <-staff, "the cancel acts on the lifecycle staff saw, not on a count of decisions")
-		canceled, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		canceled, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
 		require.NotNil(t, canceled.CancelType)
