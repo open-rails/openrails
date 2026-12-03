@@ -280,8 +280,8 @@ func renewalRead(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], l
 }
 
 // workSettled waits until the fleet's billing queue has nothing to run within
-// the next half minute: no job waiting, running, or snoozed or retrying for
-// sooner.
+// the next half minute of its River clock: no job waiting, running, or
+// snoozed or retrying for sooner.
 func workSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	var due []string
@@ -290,7 +290,7 @@ func workSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 			rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled).First(100))
 		require.NoError(t, err)
 		due = due[:0]
-		soon := time.Now().Add(30 * time.Second)
+		soon := riverNow(fleet).Add(30 * time.Second)
 		for _, j := range jobs.Jobs {
 			if j.ScheduledAt.Before(soon) {
 				due = append(due, fmt.Sprintf("%s %s", j.Kind, j.State))

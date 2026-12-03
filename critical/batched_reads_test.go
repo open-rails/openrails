@@ -636,11 +636,21 @@ func TestReadShutdown(t *testing.T) {
 		eventually(t, func() bool {
 			return slices.ContainsFunc(c.p.core.Arrivals()[mark:], func(a nmimock.Arrival) bool { return a.Fault })
 		}, time.Minute, 20*time.Millisecond, "the reads job asks NMI for the schedule's record")
-		// The 429 reaches the read, which backs the account off and waits.
+		// The 429 reaches the read, which backs the account off and waits. The
+		// landing's unverified notice may wake the job once it runs: that
+		// follow-up run (Again) only checks, each second, that this one reads.
 		time.Sleep(time.Second)
 		running, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").States(rivertype.JobStateRunning))
 		require.NoError(t, err)
-		require.Len(t, running.Jobs, 1, "the reads job is held in the backoff")
+		held := 0
+		for _, job := range running.Jobs {
+			var args pspreads.Args
+			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+			if !args.Again {
+				held++
+			}
+		}
+		require.Equal(t, 1, held, "the reads job is held in the backoff")
 
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
