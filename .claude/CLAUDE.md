@@ -244,8 +244,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - User-facing records soft-delete: `deleted_at`, and reads filter `deleted_at IS NULL`.
   Hard deletes only for privacy erasure and derived or short-lived rows.
 - Abuse state (rate limits, lockouts, captcha, card-testing counts, replay ids) and
-  caches (FX rates) live in Redis, or in process memory without Redis; never in Postgres.
-  Several instances need Redis. Destructive-command admissions and holds are the
+  caches (FX rates) live in Redis, or in process memory without Redis; never in Postgres. Destructive-command admissions and holds are the
   deliberate exception (`DestructiveActionLimitsConfig`'s doc).
 - The Redis-protocol store is called Redis everywhere (service names, docs, messages),
   whichever compatible server runs it; only the image reference names the server.
@@ -263,6 +262,8 @@ through `host-four`; these are placeholders, not customer or repository names.
   a subscription it cannot confirm is `unverified`, and `unverified` keeps access.
 - Libraries never read the environment; only binaries and config loaders do. Environment
   variables are configuration and secrets, never logic gates.
+- Every process on one billing database is one replica set, embedded in any host or standalone: it shares that database, its Redis, its event store and each merchant's declared configuration, checked through `billing.replicas` (a disagreement holds the merchant's writes; differing versions only raise a finding). OpenRails owns its River queue, `<billing schema>_river`; hosts keep their own jobs in their own River and never register OpenRails'.
+- Every lease, claim and expiry compares against the database's `now()`, never a process clock.
 
 ## Trackers (issues)
 - The tracker is the separate `open-rails/tracker` repository. OpenRails issues are one
