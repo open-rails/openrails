@@ -44,9 +44,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// archiveTarget is a deployment the source's archive is restored into: its
+// clock is the source's, or the wall's if that has passed it, never earlier.
 func archiveTarget(t *testing.T, source *world, configure ...func(*world)) (*world, *openrails.Client) {
 	t.Helper()
 	configure = append([]func(*world){func(w *world) {
+		if at := source.clock.Now(); at.After(w.clock.Now()) {
+			w.clock.advanceTo(at)
+		}
 		w.posture = "full"
 		w.deps.StripeTransport = source.deps.StripeTransport
 	}}, configure...)
@@ -71,10 +76,6 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *openrails.Client) {
 	t.Helper()
 	target, client := archiveTarget(t, s.world, func(w *world) {
-		// The source's clock, unless the wall has passed it since.
-		if at := s.clock.Now(); at.After(w.clock.Now()) {
-			w.clock.advanceTo(at)
-		}
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 		w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 	})
