@@ -106,6 +106,10 @@ type RemoteSubscription struct {
 	// PlanID is the rail-side plan/price identifier (NMI plan_id, Stripe
 	// price id, Solana plan PDA). Maps to local prices via provider_links.
 	PlanID string `json:"plan_id,omitempty"`
+	// Items is how many prices the provider bills it as (Stripe's items), 0
+	// when it states none. A subscription is held on one price: one billed
+	// as several is placed on none.
+	Items int `json:"items,omitempty"`
 	// NextBillingAt / LastBilledAt are the rail's declared billing
 	// timestamps, nil when unknown.
 	NextBillingAt *time.Time `json:"next_billing_at,omitempty"`

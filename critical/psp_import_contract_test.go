@@ -1168,6 +1168,54 @@ func TestPSPImport(t *testing.T) {
 		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:extra"))
 	})
 
+	t.Run("OR-J38-S141/a-stripe-subscription-billing-several-prices-lands-on-none-and-seats-land-on-their-price", func(t *testing.T) {
+		iw := newImportWorld(t, "stripe")
+		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(time.Second)
+		prices := map[string]*billing.Price{}
+		for _, p := range []stripemock.Price{{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"}, {ID: "price_addon", Product: "prod_addon", Amount: 300, Interval: "month"}} {
+			iw.stripe.AddProduct(p.Product, p.Product)
+			iw.stripe.AddPrice(p)
+			key := strings.TrimPrefix(p.ID, "price_")
+			product, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{"member:" + key}})
+			require.NoError(t, err)
+			prices[key], err = invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-" + key, PSP: "stripe", PriceID: p.ID})
+			require.NoError(t, err)
+		}
+		// Alice's subscription bills the base and an add-on; Bob's bills
+		// three seats of the base.
+		alice := iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil)
+		bundle := iw.stripe.AddSubscription(alice, "pm_alice", "price_basic", 1299, start, start.AddDate(0, 1, 0))
+		iw.stripe.AddSubscriptionItem(bundle, "price_addon", 300)
+		bob := iw.stripe.AddCustomer(iw.bob.Email, "Bob", nil)
+		seats := iw.stripe.AddSubscription(bob, "pm_bob", "price_basic", 2997, start, start.AddDate(0, 1, 0))
+		iw.stripe.SetQuantity(seats, 3)
+
+		since := start.Add(-24 * time.Hour)
+		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since})
+		recs := iw.apply(t, imp.ID)
+		require.Equal(t, billing.PSPImportBlocked, recs[bundle].State, "a subscription billing two prices lands on neither")
+		require.Contains(t, deref(recs[bundle].Reason), "2 prices")
+		requireLanded(t, recs[seats])
+		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)))
+
+		// The refresh's read of the roster and Stripe's own event of it place
+		// it on no price either.
+		refreshMerchant(t, iw.fleet, iw.alpha.MerchantID().UUID())
+		body := stripeNotice(t, "evt_bundle", "customer.subscription.updated", stripemock.Object{"id": bundle, "object": "subscription"})
+		status, raw := callback(t, iw.authorityWorld, "acct_import", body, stripeSignature(body, "whsec_import"))
+		require.Equal(t, http.StatusOK, status, raw)
+		settle(t, iw.fleet, "openrails.subscription_converge")
+		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)), "nothing lands it on its first item's price")
+		unattributed := onlyFinding(t, iw.world, "life.subscription.unattributed")
+		require.Equal(t, "several_prices", unattributed.CauseKey)
+
+		// Stripe's seats are its own: the subscription is its price's.
+		iw.converge(t, customerOf(iw.bob), seats)
+		held := iw.subscriptions(t, customerOf(iw.bob))
+		require.Len(t, held, 1)
+		require.Equal(t, prices["basic"].ID, *held[0].PriceID)
+	})
+
 	t.Run("OR-J38-S12/psp-added-and-rotated-at-runtime-pulls-only-when-asked", func(t *testing.T) {
 		a, p := newPSPWorld(t)
 		iw := &importWorld{authorityWorld: a, api: a.alphaRemote, fleet: startFleet(t, a.world)}

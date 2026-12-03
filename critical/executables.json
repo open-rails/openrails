@@ -4719,6 +4719,9 @@
       "TestWebhookAccountClasses/OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded/superseded",
       "TestWebhookAccountClasses/OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded/undeclared",
       "TestWebhookAccountClasses/OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded"
+    ],
+    "OR-J38-S141": [
+      "TestPSPImport/OR-J38-S141/a-stripe-subscription-billing-several-prices-lands-on-none-and-seats-land-on-their-price"
     ]
   }
 }

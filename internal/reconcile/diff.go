@@ -819,6 +819,9 @@ func resolvePS1Plan(r *RemoteSubscription, planIdx map[string][]planLink) (planL
 	if planID == "" {
 		return planLink{}, "plan unresolved: remote record carries no plan id"
 	}
+	if r.Items > 1 {
+		return planLink{}, fmt.Sprintf("plan unresolved: the provider bills it as %d prices, and a subscription is held on one", r.Items)
+	}
 	links := planIdx[planID]
 	switch len(links) {
 	case 0:

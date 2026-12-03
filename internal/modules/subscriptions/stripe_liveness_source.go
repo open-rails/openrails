@@ -47,6 +47,8 @@ type StripeLivenessRecord struct {
 	PriceID    string
 	// Price is that price as the item states it.
 	Price json.RawMessage
+	// Items is how many prices it bills: one held on a price bills one.
+	Items int
 	// Latest invoice evidence (zero values when no invoice is attached).
 	// LatestInvoiceTransactionID is the charge, else the PaymentIntent; an
 	// invoice id names the bill, never a money movement. LatestBill is the
@@ -178,6 +180,7 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 	if env.CurrentPeriodEnd > 0 {
 		rec.CurrentPeriodEnd = time.Unix(env.CurrentPeriodEnd, 0).UTC()
 	}
+	rec.Items = len(env.Items.Data)
 	if len(env.Items.Data) > 0 {
 		item := env.Items.Data[0]
 		var price struct {

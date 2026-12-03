@@ -7381,6 +7381,11 @@
       "id": "OR-J28-S26",
       "journey": "J28",
       "name": "A CCBill account another merchant's PSP holds in the other money class is refused whether that PSP is current, archived, superseded or undeclared: a CCBill postback is signed by nothing and names no class, so the draining owner keeps taking its tokenless postbacks and no other merchant takes them"
+    },
+    {
+      "id": "OR-J38-S141",
+      "journey": "J38",
+      "name": "A Stripe subscription billing two prices lands on neither: the import blocks it saying so, the provider refresh does not materialize it and Stripe's event leaves it life.subscription.unattributed (several_prices); one billing three seats of one price lands on that price"
     }
   ]
 }

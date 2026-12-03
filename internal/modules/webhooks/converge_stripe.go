@@ -131,9 +131,10 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 // from the FETCHED record (metadata stamped by purchase, latest invoice). A
 // live subscription it cannot land is kept as an orphan of its cause: price
 // first (one mapping places many), then the customer, never guessed and never
-// by email. One canceled after its first invoice was paid lands too when it
-// can, its bills recorded, then ends as Stripe says; one that cannot is
-// forgotten, as an ended subscription raises nothing.
+// by email. One billing several prices is unattributed: no mapping places it.
+// One canceled after its first invoice was paid lands too when it can, its
+// bills recorded, then ends as Stripe says; one that cannot is forgotten, as
+// an ended subscription raises nothing.
 func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, railSubID string, rec subscriptions.StripeLivenessRecord, reader *subscriptions.HTTPStripeLivenessProber, now time.Time) (uuid.UUID, error) {
 	status := strings.ToLower(strings.TrimSpace(rec.Status))
 	if !rec.LatestInvoicePaid || (status != "active" && status != "trialing" && status != "canceled") {
@@ -151,6 +152,14 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	}
 	u := unplaced{psp: pspID, rail: string(models.RailStripe), ref: railSubID, price: rec.PriceID, customer: rec.CustomerID, unheld: true,
 		facts: map[string]any{"status": rec.Status, "latest_invoice": rec.LatestInvoiceID}}
+	// A subscription is held on one price: one billing several lands on none.
+	if rec.Items > 1 {
+		if status == "canceled" {
+			return uuid.Nil, forget(ctx, s.DB, string(models.RailStripe), railSubID)
+		}
+		u.facts["prices"] = rec.Items
+		return uuid.Nil, u.unattributed(ctx, s.DB, "several_prices")
+	}
 
 	priceID, _, unmapped, err := s.resolveFetchedPrice(ctx, rec)
 	if err != nil {
