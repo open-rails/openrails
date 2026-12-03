@@ -466,7 +466,7 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 		// The durable origin survives retries and delayed finalization. Staff
 		// can select the future instrument, never advance its dunning clock.
 		if intent.Origin != string(OriginAdmin) {
-			if err := subscriptions.ReplaceMethod(sub, now); err != nil {
+			if err := subscriptions.ReplaceMethod(ctx, h.DB.NewWithPgxTx(tx), sub, now); err != nil {
 				return err
 			}
 		} else if err := subscriptions.ForgetAdvice(ctx, h.DB.NewWithPgxTx(tx), sub); err != nil {

@@ -147,19 +147,6 @@ type Subscription struct {
 	// subscription follows the customer's default (subscriptions.PaymentMethodOf).
 	PaymentMethodID *uuid.UUID `json:"payment_method_id"`
 
-	// Manual rebill attempt fields for NMI
-	LastRetryAt   *time.Time `json:"last_retry_at"`  // Date of last rebill attempt
-	RetryAttempts *int       `json:"retry_attempts"` // Number of retry attempts (nullable for new subscriptions)
-	// TransientRetries counts quick retries after processor try-again answers
-	// in the current dunning case; they are not dunning failures.
-	TransientRetries int        `json:"transient_retries"`
-	NextRetryAt      *time.Time `json:"next_retry_at"` // When to try next rebill
-	GraceEndsAt      *time.Time `json:"grace_ends_at"` // Optional grace window end during dunning (rail-specific)
-	// RetryAdvisedAt is the earliest retry the network's advice allowed, when
-	// that advice set the scheduled retry. At or past the next renewal it
-	// deferred every retry: none is scheduled and the case ends at GraceEndsAt.
-	RetryAdvisedAt *time.Time `json:"retry_advised_at"`
-
 	// Cancellation information
 	CancelType *CancelType `json:"cancel_type"` // Who/what caused cancellation
 	CanceledAt *time.Time  `json:"canceled_at"`
@@ -185,13 +172,6 @@ type Subscription struct {
 	// RowVersion is the row version the image was read at; every update
 	// advances it, and a write from an older image is refused.
 	RowVersion int64 `json:"-"`
-	// DunningPolicy is the merchant's policy recorded when the current
-	// dunning case opened; nil outside a case.
-	DunningPolicy []byte `json:"-"`
-	// ResumedAt marks a resumed dunning case (a renewal missed while
-	// OpenRails was not collecting): its window runs from here, the case's
-	// first own attempt once it is admitted. nil for a case opened on time.
-	ResumedAt *time.Time `json:"-"`
 	// loaded is the lifecycle state as read; decision names what changed it.
 	loaded          lifecycleFields
 	decision        string
@@ -244,27 +224,6 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	return nil
 }
 
-func (s *Subscription) ClearRetrySchedule() {
-	s.LastRetryAt = nil
-	s.RetryAttempts = nil
-	s.TransientRetries = 0
-	s.NextRetryAt = nil
-	s.GraceEndsAt = nil
-	s.RetryAdvisedAt = nil
-	s.ResumedAt = nil
-}
-
-// AdviceDeferred reports a dunning case the network's advice deferred to the
-// next renewal: no retry runs, and the case ends at GraceEndsAt.
-func (s *Subscription) AdviceDeferred() bool {
-	return s.Status == StatusPastDue && s.NextRetryAt == nil && s.RetryAdvisedAt != nil && s.GraceEndsAt != nil
-}
-
-// TerminalHeld reports an engine case whose grace ended when its terminal outcome was held.
-func (s *Subscription) TerminalHeld() bool {
-	return s.CollectionPolicy == CollectionPolicyEngine && s.Status == StatusPastDue && s.NextRetryAt == nil && s.RetryAdvisedAt == nil && s.GraceEndsAt != nil
-}
-
 // Validate checks activation preconditions. amountCents is integer minor
 // units; money is never a float.
 func (s *Subscription) Validate(amountCents int64, now time.Time) error {
@@ -276,12 +235,6 @@ func (s *Subscription) Validate(amountCents int64, now time.Time) error {
 
 	if s.Status == StatusActive && amountCents <= 0 {
 		return fmt.Errorf("cannot activate subscription with invalid amount: %d cents", amountCents)
-	}
-
-	if s.Status == StatusPastDue {
-		if s.RetryAttempts != nil && *s.RetryAttempts >= 5 {
-			return fmt.Errorf("subscription has exceeded maximum dunning attempts, should be canceled")
-		}
 	}
 
 	return nil
@@ -331,6 +284,9 @@ func (s *Subscription) StoppedBilling() bool {
 
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
+
+// LoadedPeriodEnd is the paid-through the row was read at.
+func (s *Subscription) LoadedPeriodEnd() time.Time { return s.loaded.periodEnd }
 
 // LifecycleChanged reports whether status, paid period or cancellation
 // differ from what was read.

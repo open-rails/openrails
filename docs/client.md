@@ -613,7 +613,9 @@ return nil
 - **Cancels.** A staff cancel of an NMI or CCBill schedule cancels it at once; while the merchant's destructive actions are disarmed its provider stop waits for their arming (`blocked_by` `merchant.destructive`), and the provider keeps billing until then. A customer's own cancel is never held or refused by the customer card-removal budget. A card renewal in flight no longer blocks a cancel: the cancel is recorded at once. If its pending charge succeeds, the customer keeps that paid period; a `revoke_access` cancel refunds it instead. A submitted Solana renewal still refuses a cancel (`409 payment_in_progress`); a Solana cancel needs no signature.
 - **Dunning.** OpenRails retries the renewals it collects on a schedule sized to
   the cycle (a monthly one on days 3, 5, 7 and 10; the fifth failure cancels);
-  `dunning_policy` replaces it. Stripe- and CCBill-billed subscriptions use the
+  `dunning_policy` replaces it, and an edit applies to open cases from their next
+  step. The case is on the renewal invoice (`Subscription.dunning.invoice_id`).
+  Stripe- and CCBill-billed subscriptions use the
   provider's own retries. A declined renewal is an open invoice the customer pays
   with a saved card (`POST /v1/me/subscriptions/{id}/retry-now` for a
   provider-scheduled one); a retry of a card past its limit is refused

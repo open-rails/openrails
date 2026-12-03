@@ -279,10 +279,11 @@ func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.Billin
 		if err := recordRebillAttempt(ctx, d, in, p, sub, attempts.Attempt{Answer: answer, TransactionID: refusal.ProviderReference}, h.now()); err != nil {
 			return err
 		}
-		failures := 0
-		if sub.RetryAttempts != nil {
-			failures = *sub.RetryAttempts
+		c, _, err := subscriptions.LockCase(ctx, d, sub)
+		if err != nil {
+			return err
 		}
+		failures := c.Declines
 		// A stale refusal is still forensic evidence, but cannot dunn a later
 		// period or overwrite a recovery observed while this attempt ran.
 		if (sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) && failures == p.FailureCount {
@@ -335,5 +336,11 @@ func recordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIn
 	a.Renewal = &attempts.Renewal{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart}
 	a.TokenType = payments.DefaultTokenType(p.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
+	// Each try names the renewal invoice its case runs on.
+	if c, ok, err := subscriptions.LockCase(ctx, d, sub); err != nil {
+		return err
+	} else if ok {
+		a.InvoiceID = &c.InvoiceID
+	}
 	return attempts.Record(ctx, d.Gen(ctx), a)
 }

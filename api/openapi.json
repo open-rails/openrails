@@ -31167,6 +31167,16 @@
           "pause_reason": {
             "type": "string"
           },
+          "invoice_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "attempts": {
             "type": "integer"
           },
@@ -31285,6 +31295,7 @@
         },
         "required": [
           "paused",
+          "invoice_id",
           "attempts",
           "retries_left",
           "next_retry_at",
@@ -31432,20 +31443,6 @@
           },
           "payment_method_id": {
             "type": "string"
-          },
-          "next_retry_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "last_retry_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "retry_attempts": {
-            "type": "integer"
-          },
-          "transient_retries": {
-            "type": "integer"
           },
           "grace_ends_at": {
             "type": "string",

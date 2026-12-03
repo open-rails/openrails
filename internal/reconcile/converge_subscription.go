@@ -50,21 +50,32 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 		RailSubscriptionID: sub.RailSubscriptionID,
 		PeriodStart:        sub.CurrentPeriodStartsAt,
 		PeriodEnd:          sub.CurrentPeriodEndsAt,
-		GraceEndsAt:        sub.GraceEndsAt,
-		NextRetryScheduled: sub.NextRetryAt != nil,
-		AdviceDeferred:     sub.AdviceDeferred(),
-		LastRetryAt:        sub.LastRetryAt,
-		ResumedAt:          sub.ResumedAt,
-		NextRetryAt:        sub.NextRetryAt,
 	}
+}
+
+// withCase is state with sub's dunning case, on its renewal invoice: a
+// provider-run row has none (OpenRails runs no schedule for it).
+func withCase(state SubscriptionState, c collection.Case, ok bool) SubscriptionState {
+	if !ok {
+		return state
+	}
+	state.GraceEndsAt, state.NextRetryScheduled, state.AdviceDeferred = c.EndsAt, c.NextAttemptAt != nil, c.Wait == collection.WaitAdvice
+	state.LastRetryAt, state.ResumedAt, state.NextRetryAt = c.DeclinedAt, c.ResumedAt, c.NextAttemptAt
+	return state
+}
+
+// stateOf is SubscriptionStateOf with sub's dunning case.
+func stateOf(ctx context.Context, database *db.DB, sub *models.Subscription) (SubscriptionState, error) {
+	c, ok, err := subscriptions.CaseFor(ctx, database, sub)
+	return withCase(SubscriptionStateOf(sub), c, ok), err
 }
 
 // subscriptionStateFor is SubscriptionStateOf with what an updater said of
 // an NMI schedule's card this period.
 func subscriptionStateFor(ctx context.Context, database *db.DB, sub *models.Subscription) (SubscriptionState, error) {
-	state := SubscriptionStateOf(sub)
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.CurrentPeriodStartsAt == nil {
-		return state, nil
+	state, err := stateOf(ctx, database, sub)
+	if err != nil || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.CurrentPeriodStartsAt == nil {
+		return state, err
 	}
 	q := database.Gen(ctx)
 	id, err := subscriptions.PaymentMethodOf(ctx, q, sub)
@@ -94,7 +105,7 @@ func dunningWindowOf(ctx context.Context, database *db.DB, sub *models.Subscript
 	policy := collection.DefaultPolicy
 	if sub.CollectionPolicy != models.CollectionPolicyProvider {
 		var err error
-		if policy, err = subscriptions.CasePolicy(ctx, database, sub); err != nil {
+		if policy, err = subscriptions.DunningPolicy(ctx, database); err != nil {
 			return 0, err
 		}
 	}
@@ -239,7 +250,11 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	out.Applied = applied
 	if applied && d.Reason == reasonRenewedBeforeDecline {
 		// The renewed row now ends where the later decline's period begins.
-		next := Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
+		state, err := stateOf(ctx, database, sub)
+		if err != nil {
+			return out, fmt.Errorf("converge subscription %s: %w", sub.ID, err)
+		}
+		next := Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
 		if next.Kind == TransitionPastDue {
 			if _, err := ApplyDecision(ctx, database, lc, sub, next, now); err != nil {
 				return out, err

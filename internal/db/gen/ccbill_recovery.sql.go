@@ -270,7 +270,7 @@ SET cancel_type = $1::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN $2::timestamptz IS NOT NULL THEN LEAST($2::timestamptz, ended_at) END),
     lifecycle_rev = lifecycle_rev + 1, row_version = row_version + 1, updated_at = now()
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'canceled' AND cancel_type = 'unknown'
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state
 `
 
 type RecoverCCBillEndReasonParams struct {
@@ -309,10 +309,6 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 			&i.CurrentPeriodEndsAt,
 			&i.StartedAt,
 			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
 			&i.CanceledAt,
 			&i.CancelType,
 			&i.GatewayResponse,
@@ -324,19 +320,15 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 			&i.CustomerID,
 			&i.PspID,
 			&i.DeletedAt,
-			&i.TransientRetries,
 			&i.LifecycleRev,
 			&i.RowVersion,
-			&i.DunningPolicy,
 			&i.AccessDurationHoursSnapshot,
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
 			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ResumedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
 			&i.TermsPriceID,

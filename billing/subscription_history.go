@@ -98,7 +98,7 @@ type SubscriptionHistoryAttribution struct {
 	OperationID *ProviderIntentID `json:"operation_id,omitempty"`
 }
 
-// SubscriptionHistoryChange records actual card or retry changes, and kind
+// SubscriptionHistoryChange records actual card changes, and kind
 // access: a provider read ending access a book supplied at the paid-through
 // it dated (GraceEndsAt from the book's end, absent when open-ended, to the
 // read's). Kind price_migration_blocked is a price migration's move that
@@ -116,15 +116,11 @@ type SubscriptionHistoryChange struct {
 	PriceMigrationID *PriceMigrationID `json:"price_migration_id,omitempty"`
 }
 
-// SubscriptionHistoryBillingState is an observed price, selection or retry
-// schedule. Retry dates are historical stored values, never promises to
-// attempt a charge.
+// SubscriptionHistoryBillingState is an observed price, card selection or
+// access end. Each retry of a renewal is its attempt entry; the current
+// schedule is the subscription's dunning, on its renewal invoice.
 type SubscriptionHistoryBillingState struct {
-	PriceID          *PriceID         `json:"price_id,omitempty"`
-	PaymentMethodID  *PaymentMethodID `json:"payment_method_id,omitempty"`
-	NextRetryAt      *time.Time       `json:"next_retry_at,omitempty"`
-	LastRetryAt      *time.Time       `json:"last_retry_at,omitempty"`
-	RetryAttempts    *int             `json:"retry_attempts,omitempty"`
-	TransientRetries *int             `json:"transient_retries,omitempty"`
-	GraceEndsAt      *time.Time       `json:"grace_ends_at,omitempty"`
+	PriceID         *PriceID         `json:"price_id,omitempty"`
+	PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
+	GraceEndsAt     *time.Time       `json:"grace_ends_at,omitempty"`
 }

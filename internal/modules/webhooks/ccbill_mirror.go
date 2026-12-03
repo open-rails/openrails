@@ -88,8 +88,8 @@ func (n ccbillNotice) build(sub *models.Subscription, kind lifecycle.NoticeKind)
 	case lifecycle.NoticePaymentFailed:
 		event = models.NotificationPaymentMethodFailed
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryContactSupport
-		if sub.NextRetryAt != nil {
-			next := sub.NextRetryAt.UTC()
+		if data.NextAttemptAt != nil {
+			next := data.NextAttemptAt.UTC()
 			data.NextAttemptAt = &next
 			data.RetryStatus, data.RecoveryAction = billing.NotificationRetryScheduled, billing.NotificationRecoveryUpdatePaymentMethod
 		}

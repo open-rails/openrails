@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -259,11 +260,11 @@ type FailMembershipParams struct {
 	// reached and TerminalBlocked is empty: a hold with a reason holds it as
 	// TerminalBlocked would.
 	HoldTerminal func() TerminalHold
-	// Expect, when set, must accept the locked row, or the failure is not
-	// recorded: the row moved since the caller decided.
-	Expect func(*models.Subscription) bool
-	// GraceEndsAt dates the grace of a provider-seen decline: a past_due row
-	// without one takes it.
+	// Expect, when set, must accept the locked row and its dunning case, or
+	// the failure is not recorded: the row moved since the caller decided.
+	Expect func(*models.Subscription, collection.Case) bool
+	// GraceEndsAt dates the grace of a provider-seen decline: when NMI's own
+	// next charge is the retry, the case waits for it until then.
 	GraceEndsAt time.Time
 }
 

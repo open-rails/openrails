@@ -30,7 +30,7 @@ func AdmitCustomerRetry(ctx context.Context, d *db.DB, sub *models.Subscription,
 	if sub.CurrentPeriodEndsAt == nil {
 		return ErrRebillNotRetryable
 	}
-	policy, err := subscriptions.CasePolicy(ctx, d, sub)
+	policy, err := subscriptions.DunningPolicy(ctx, d)
 	if err != nil {
 		return err
 	}

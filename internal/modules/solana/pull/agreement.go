@@ -114,9 +114,12 @@ func pullEpisodeState(ctx context.Context, d *db.DB, sub *models.Subscription, n
 	if sub.Status == models.StatusCanceled || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.RailSubscriptionID != agreement.Row.SubscriptionPDA {
 		return errPullEpisodeOver
 	}
+	// The episode's due: its renewal invoice's next retry, else the period end.
 	due := sub.CurrentPeriodEndsAt
-	if sub.NextRetryAt != nil {
-		due = sub.NextRetryAt
+	if c, ok, err := subscriptions.LockCase(ctx, d, sub); err != nil {
+		return err
+	} else if ok && c.NextAttemptAt != nil {
+		due = c.NextAttemptAt
 	}
 	if due == nil || due.UTC().Unix() != nextPullAt.UTC().Unix() {
 		return errPullEpisodeOver

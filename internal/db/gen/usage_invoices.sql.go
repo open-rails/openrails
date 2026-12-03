@@ -67,7 +67,7 @@ const createUsageInvoice = `-- name: CreateUsageInvoice :exec
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid, number,
     period_starts_at, period_ends_at, due_at, completed_at, collection_method, po_number, memo, tax, billing_contacts,
-    collection_failure_count, next_collection_attempt_at, owed_through_at, created_at, updated_at
+    dunning_declines, dunning_transient_declines, next_collection_attempt_at, owed_through_at, created_at, updated_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, 'usage',
     CASE WHEN $4::bigint IS NULL THEN 'open' ELSE 'paid' END,
@@ -76,7 +76,7 @@ INSERT INTO billing.invoices (
     $8::timestamptz, $9::timestamptz, $10::timestamptz,
     CASE WHEN $4::bigint IS NULL THEN NULL ELSE $11::timestamptz END,
     $12::text, $13::text, $14::text, $15::jsonb, $16::jsonb,
-    0, CASE WHEN $4::bigint IS NULL AND $12::text = 'charge_automatically' THEN $10::timestamptz END,
+    0, 0, CASE WHEN $4::bigint IS NULL AND $12::text = 'charge_automatically' THEN $10::timestamptz END,
     $17::timestamptz, $11::timestamptz, $11::timestamptz
 )
 `
@@ -308,7 +308,7 @@ func (q *Queries) GetPaymentOwedPayment(ctx context.Context, arg GetPaymentOwedP
 
 const getUsageInvoiceOfWindow = `-- name: GetUsageInvoiceOfWindow :one
 
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND origin = 'usage'
   AND currency = $3::text
   AND period_ends_at = $4::timestamptz AND period_starts_at <= $5::timestamptz
@@ -375,9 +375,14 @@ func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoi
 		&i.Memo,
 		&i.Tax,
 		&i.BillingContacts,
-		&i.CollectionFailureCount,
-		&i.CollectionFailedAt,
 		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
 		&i.CollectionOwner,
 		&i.SubscriptionBillKind,
 		&i.Embedded,
@@ -703,7 +708,7 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 }
 
 const listOpenUsageInvoices = `-- name: ListOpenUsageInvoices :many
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
 ORDER BY currency, created_at, id
@@ -764,9 +769,14 @@ func (q *Queries) ListOpenUsageInvoices(ctx context.Context, arg ListOpenUsageIn
 			&i.Memo,
 			&i.Tax,
 			&i.BillingContacts,
-			&i.CollectionFailureCount,
-			&i.CollectionFailedAt,
 			&i.NextCollectionAttemptAt,
+			&i.DunningDeclines,
+			&i.DunningTransientDeclines,
+			&i.DunningDeclinedAt,
+			&i.DunningAdvisedAt,
+			&i.DunningWait,
+			&i.DunningEndsAt,
+			&i.DunningResumedAt,
 			&i.CollectionOwner,
 			&i.SubscriptionBillKind,
 			&i.Embedded,
@@ -951,7 +961,7 @@ func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePa
 }
 
 const lockUsageInvoice = `-- name: LockUsageInvoice :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key FROM billing.invoices
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND id = $3::uuid AND origin = 'usage'
 FOR UPDATE
 `
@@ -1002,9 +1012,14 @@ func (q *Queries) LockUsageInvoice(ctx context.Context, arg LockUsageInvoicePara
 		&i.Memo,
 		&i.Tax,
 		&i.BillingContacts,
-		&i.CollectionFailureCount,
-		&i.CollectionFailedAt,
 		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
 		&i.CollectionOwner,
 		&i.SubscriptionBillKind,
 		&i.Embedded,
@@ -1018,7 +1033,7 @@ func (q *Queries) LockUsageInvoice(ctx context.Context, arg LockUsageInvoicePara
 
 const markUsageInvoiceUncollectible = `-- name: MarkUsageInvoiceUncollectible :execrows
 UPDATE billing.invoices
-SET status = 'uncollectible', uncollectible_at = $1::timestamptz, next_collection_attempt_at = NULL,
+SET status = 'uncollectible', uncollectible_at = $1::timestamptz, next_collection_attempt_at = NULL, dunning_wait = NULL,
     updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND origin = 'usage'
   AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
@@ -1039,7 +1054,7 @@ func (q *Queries) MarkUsageInvoiceUncollectible(ctx context.Context, arg MarkUsa
 }
 
 const parkUsageCollection = `-- name: ParkUsageCollection :execrows
-UPDATE billing.invoices SET next_collection_attempt_at = NULL, updated_at = $1::timestamptz
+UPDATE billing.invoices SET next_collection_attempt_at = NULL, dunning_wait = 'payment_method', updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing'
 `
 
@@ -1063,13 +1078,14 @@ const payUsageInvoice = `-- name: PayUsageInvoice :one
 UPDATE billing.invoices
 SET amount_paid = amount_paid + $1::bigint,
     next_collection_attempt_at = CASE WHEN amount_paid + $1::bigint = total THEN NULL ELSE next_collection_attempt_at END,
+    dunning_wait = CASE WHEN amount_paid + $1::bigint = total THEN NULL ELSE dunning_wait END,
     last_payment_error = CASE WHEN amount_paid + $1::bigint = total THEN NULL ELSE last_payment_error END,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage'
   AND status IN ('open', 'uncollectible')
   AND (payment_status <> 'processing' OR operation_id = $5::uuid)
   AND amount_paid + $1::bigint <= total
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, collection_failure_count, collection_failed_at, next_collection_attempt_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, owed_through_at, source_kind, source_key
 `
 
 type PayUsageInvoiceParams struct {
@@ -1128,9 +1144,14 @@ func (q *Queries) PayUsageInvoice(ctx context.Context, arg PayUsageInvoiceParams
 		&i.Memo,
 		&i.Tax,
 		&i.BillingContacts,
-		&i.CollectionFailureCount,
-		&i.CollectionFailedAt,
 		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
 		&i.CollectionOwner,
 		&i.SubscriptionBillKind,
 		&i.Embedded,
@@ -1146,37 +1167,49 @@ const recordUsageCollectionFailure = `-- name: RecordUsageCollectionFailure :exe
 UPDATE billing.invoices
 SET status = CASE WHEN $1::boolean THEN 'uncollectible' ELSE 'open' END,
     payment_status = 'requires_payment_method',
-    collection_failure_count = collection_failure_count + 1,
-    collection_failed_at = COALESCE(collection_failed_at, $2::timestamptz),
-    next_collection_attempt_at = $3::timestamptz,
-    last_payment_error = $4::jsonb,
-    uncollectible_at = CASE WHEN $1::boolean THEN $2::timestamptz END,
-    updated_at = $2::timestamptz
-WHERE merchant_id = $5::uuid AND id = $6::uuid AND origin = 'usage'
-  AND status = 'open' AND payment_status = 'processing' AND operation_id = $7::uuid
+    dunning_declines = $2::int,
+    dunning_transient_declines = $3::int,
+    dunning_declined_at = $4::timestamptz,
+    dunning_advised_at = $5::timestamptz,
+    dunning_wait = $6::text,
+    next_collection_attempt_at = $7::timestamptz,
+    last_payment_error = $8::jsonb,
+    uncollectible_at = CASE WHEN $1::boolean THEN $9::timestamptz END,
+    updated_at = $9::timestamptz
+WHERE merchant_id = $10::uuid AND id = $11::uuid AND origin = 'usage'
+  AND status = 'open' AND payment_status = 'processing' AND operation_id = $12::uuid
 `
 
 type RecordUsageCollectionFailureParams struct {
-	Terminal         bool
-	Now              time.Time
-	NextAttemptAt    *time.Time
-	LastPaymentError []byte
-	MerchantID       uuid.UUID
-	ID               uuid.UUID
-	OperationID      uuid.UUID
+	Terminal          bool
+	Declines          int32
+	TransientDeclines int32
+	DeclinedAt        *time.Time
+	AdvisedAt         *time.Time
+	Wait              *string
+	NextAttemptAt     *time.Time
+	LastPaymentError  []byte
+	Now               time.Time
+	MerchantID        uuid.UUID
+	ID                uuid.UUID
+	OperationID       uuid.UUID
 }
 
-// A declined collection, in three dispositions encoded by the arguments:
-// terminal (uncollectible), no next attempt (charging stops until the
-// customer fixes their card), or a next attempt (still dunning). Being
-// overdue is a reading of the clock, the delinquency axis; only a terminal
-// outcome closes collection.
+// A declined collection with the dunning case it leaves (collection.Decline):
+// terminal (uncollectible), a wait for a card (no next attempt), or a next
+// attempt. Being overdue is a reading of the clock, the delinquency axis; only
+// a terminal outcome closes collection.
 func (q *Queries) RecordUsageCollectionFailure(ctx context.Context, arg RecordUsageCollectionFailureParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordUsageCollectionFailure,
 		arg.Terminal,
-		arg.Now,
+		arg.Declines,
+		arg.TransientDeclines,
+		arg.DeclinedAt,
+		arg.AdvisedAt,
+		arg.Wait,
 		arg.NextAttemptAt,
 		arg.LastPaymentError,
+		arg.Now,
 		arg.MerchantID,
 		arg.ID,
 		arg.OperationID,
@@ -1190,6 +1223,7 @@ func (q *Queries) RecordUsageCollectionFailure(ctx context.Context, arg RecordUs
 const resumeStoppedUsageCollection = `-- name: ResumeStoppedUsageCollection :execrows
 UPDATE billing.invoices
 SET next_collection_attempt_at = GREATEST($1::timestamptz, due_at),
+    dunning_wait = NULL,
     updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND customer_id = $3::uuid
   AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total
@@ -1219,7 +1253,7 @@ const startUsageCollection = `-- name: StartUsageCollection :execrows
 UPDATE billing.invoices
 SET status = 'open', payment_status = 'processing', operation_id = $1::uuid,
     payment_method_id = $2::uuid, psp_id = $3::uuid,
-    next_collection_attempt_at = NULL, uncollectible_at = NULL, updated_at = $4::timestamptz
+    next_collection_attempt_at = NULL, dunning_wait = NULL, uncollectible_at = NULL, updated_at = $4::timestamptz
 WHERE merchant_id = $5::uuid AND id = $6::uuid AND origin = 'usage'
   AND status IN ('open', 'uncollectible') AND payment_status <> 'processing' AND amount_paid < total
 `
@@ -1252,28 +1286,27 @@ func (q *Queries) StartUsageCollection(ctx context.Context, arg StartUsageCollec
 
 const stopUsageCollection = `-- name: StopUsageCollection :execrows
 UPDATE billing.invoices
-SET collection_failure_count = collection_failure_count + 1,
-    collection_failed_at = COALESCE(collection_failed_at, $1::timestamptz),
+SET dunning_wait = 'payment_method',
     next_collection_attempt_at = NULL,
-    last_payment_error = $2::jsonb,
-    updated_at = $1::timestamptz
+    last_payment_error = $1::jsonb,
+    updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage' AND status = 'open' AND payment_status <> 'processing'
 `
 
 type StopUsageCollectionParams struct {
-	Now              time.Time
 	LastPaymentError []byte
+	Now              time.Time
 	MerchantID       uuid.UUID
 	ID               uuid.UUID
 }
 
 // The collection card carries no customer agreement for a merchant-initiated
-// charge: charging stops until the customer acts, as a fix-your-card decline
-// stops it.
+// charge: charging waits for a card the customer agrees to, as a fix-your-card
+// decline waits. No decline is charged.
 func (q *Queries) StopUsageCollection(ctx context.Context, arg StopUsageCollectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, stopUsageCollection,
-		arg.Now,
 		arg.LastPaymentError,
+		arg.Now,
 		arg.MerchantID,
 		arg.ID,
 	)
@@ -1431,7 +1464,7 @@ func (q *Queries) UsageRecoveryVaultCustomers(ctx context.Context, arg UsageReco
 const voidUsageInvoice = `-- name: VoidUsageInvoice :execrows
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = $1::timestamptz,
-    next_collection_attempt_at = NULL, uncollectible_at = NULL, updated_at = $1::timestamptz
+    next_collection_attempt_at = NULL, dunning_wait = NULL, uncollectible_at = NULL, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND origin = 'usage'
   AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
 `

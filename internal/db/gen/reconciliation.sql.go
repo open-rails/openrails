@@ -915,16 +915,17 @@ func (q *Queries) ListOverdueRenewalMerchants(ctx context.Context, arg ListOverd
 }
 
 const listOverdueRenewals = `-- name: ListOverdueRenewals :many
-SELECT s.id, s.psp_id, s.rail, s.current_period_ends_at
+SELECT s.id, s.psp_id, s.rail, s.status, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND s.deleted_at IS NULL
-  AND s.status = 'active'
-  AND s.collection_policy <> 'engine'
+  AND ((s.status = 'active' AND s.collection_policy <> 'engine')
+       OR (s.status = 'past_due' AND s.collection_policy = 'provider'
+           AND (s.provider_read_at IS NULL OR s.provider_read_at < $2::timestamptz)))
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
                   WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
-  AND ((s.rail = 'nmi' AND s.current_period_ends_at < $2::timestamptz)
-       OR (s.rail <> 'nmi' AND s.current_period_ends_at < $3::timestamptz))
+  AND ((s.rail = 'nmi' AND s.current_period_ends_at < $3::timestamptz)
+       OR (s.rail <> 'nmi' AND s.current_period_ends_at < $2::timestamptz))
   AND (s.current_period_ends_at, s.id) > ($4::timestamptz, $5::uuid)
 ORDER BY s.current_period_ends_at, s.id
 LIMIT $6::int
@@ -932,8 +933,8 @@ LIMIT $6::int
 
 type ListOverdueRenewalsParams struct {
 	MerchantID       uuid.UUID
-	NmiOverdueBefore time.Time
 	OverdueBefore    time.Time
+	NmiOverdueBefore time.Time
 	AfterDueAt       time.Time
 	AfterID          uuid.UUID
 	RowLimit         int32
@@ -943,6 +944,7 @@ type ListOverdueRenewalsRow struct {
 	ID                  uuid.UUID
 	PspID               uuid.UUID
 	Rail                string
+	Status              string
 	CurrentPeriodEndsAt *time.Time
 }
 
@@ -953,11 +955,17 @@ type ListOverdueRenewalsRow struct {
 // (RenewalOverdue -> unverified). A stale PSP's renewals are not overdue:
 // its record ends before them. Oldest lapse first, a page after the (period
 // end, id) cursor.
+// Provider-billed renewals to ask about: an active row past its rail's
+// deadline, and a provider-run past_due row (its provider retries) with no
+// read since the provider grace before overdue_before. OpenRails keeps no
+// schedule for a provider-run row: each read that finds it past_due stamps
+// provider_read_at, so it is asked once a grace after its period's end or its
+// last read, whichever is later.
 func (q *Queries) ListOverdueRenewals(ctx context.Context, arg ListOverdueRenewalsParams) ([]ListOverdueRenewalsRow, error) {
 	rows, err := q.db.Query(ctx, listOverdueRenewals,
 		arg.MerchantID,
-		arg.NmiOverdueBefore,
 		arg.OverdueBefore,
+		arg.NmiOverdueBefore,
 		arg.AfterDueAt,
 		arg.AfterID,
 		arg.RowLimit,
@@ -973,6 +981,7 @@ func (q *Queries) ListOverdueRenewals(ctx context.Context, arg ListOverdueRenewa
 			&i.ID,
 			&i.PspID,
 			&i.Rail,
+			&i.Status,
 			&i.CurrentPeriodEndsAt,
 		); err != nil {
 			return nil, err
@@ -2214,8 +2223,12 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.cancel_type,
-       subscriptions.deletion_scheduled_at, subscriptions.tier_group, subscriptions.last_retry_at,
-       subscriptions.retry_attempts, subscriptions.next_retry_at,
+       subscriptions.deletion_scheduled_at, subscriptions.tier_group,
+       (SELECT i.next_collection_attempt_at FROM billing.invoices i
+         WHERE i.merchant_id = subscriptions.merchant_id AND i.subscription_id = subscriptions.id AND i.origin = 'subscription'
+           AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = subscriptions.collection_policy
+           AND i.period_starts_at = subscriptions.current_period_ends_at AND i.status = 'open'
+         ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at,
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
        scheduled.price_id AS scheduled_price_id,
        price.currency AS price_currency,
@@ -2262,8 +2275,6 @@ type ReconcileListSubscriptionsByRailsRow struct {
 	CancelType                    *string
 	DeletionScheduledAt           *time.Time
 	TierGroup                     *string
-	LastRetryAt                   *time.Time
-	RetryAttempts                 *int32
 	NextRetryAt                   *time.Time
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool
@@ -2306,8 +2317,6 @@ func (q *Queries) ReconcileListSubscriptionsByRails(ctx context.Context, arg Rec
 			&i.CancelType,
 			&i.DeletionScheduledAt,
 			&i.TierGroup,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
 			&i.NextRetryAt,
 			&i.AccessDurationHoursSnapshot,
 			&i.ProviderAccessDefaultSnapshot,
@@ -2427,7 +2436,7 @@ WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $11
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = $9::uuid
   )
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_session_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, lifecycle_rev, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
@@ -2486,10 +2495,6 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.CurrentPeriodEndsAt,
 			&i.StartedAt,
 			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
 			&i.CanceledAt,
 			&i.CancelType,
 			&i.GatewayResponse,
@@ -2501,19 +2506,15 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.CustomerID,
 			&i.PspID,
 			&i.DeletedAt,
-			&i.TransientRetries,
 			&i.LifecycleRev,
 			&i.RowVersion,
-			&i.DunningPolicy,
 			&i.AccessDurationHoursSnapshot,
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
 			&i.CheckoutSessionID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ResumedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
 			&i.TermsPriceID,

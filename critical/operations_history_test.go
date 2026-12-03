@@ -210,7 +210,7 @@ func TestOperationsHistory(t *testing.T) {
 		require.Positive(t, succeeded, "the renewal's charge, with when Stripe took it")
 	})
 
-	t.Run("OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log", func(t *testing.T) {
+	t.Run("OR-J43-S16/a-decline-is-one-transition-and-one-attempt-naming-its-renewal-invoice", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
@@ -220,7 +220,10 @@ func TestOperationsHistory(t *testing.T) {
 		declined := subscriptionState(t, a, sub.ID, "past_due")
 		require.NotNil(t, declined.Dunning)
 
-		var transition, retry *billing.SubscriptionHistoryEntry
+		// A decline is one transition and one attempt naming the renewal
+		// invoice its case runs on; the schedule is the invoice's, not a
+		// change of the subscription.
+		var transition, attempt *billing.SubscriptionHistoryEntry
 		for page := (billing.PageRequest{Limit: 1}); ; {
 			history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub.ID, page)
 			require.NoError(t, err)
@@ -229,9 +232,11 @@ func TestOperationsHistory(t *testing.T) {
 				case e.Transition != nil && e.Transition.ToStatus == billing.SubscriptionPastDue:
 					require.Nil(t, transition, "one transition to past_due")
 					transition = &e
-				case e.Change != nil && e.Change.Kind == "retry_schedule":
-					require.Nil(t, retry, "one retry schedule change")
-					retry = &e
+				case e.Attempt != nil && e.Attempt.Outcome == billing.AttemptOutcome("declined"):
+					require.Nil(t, attempt, "one declined attempt")
+					attempt = &e
+				case e.Change != nil:
+					require.NotEqual(t, "retry_schedule", e.Change.Kind, "no retry schedule change")
 				}
 			}
 			if history.Events.Next == "" {
@@ -240,13 +245,10 @@ func TestOperationsHistory(t *testing.T) {
 			page.Cursor = history.Events.Next
 		}
 		require.NotNil(t, transition, "the decline's status change")
-		require.NotNil(t, retry, "and the retry schedule it set")
-		require.Equal(t, "subscription_transition", transition.Kind)
-		require.Equal(t, "subscription_billing_change", retry.Kind)
-		require.NotNil(t, retry.Change.To.NextRetryAt)
-		require.True(t, retry.Change.To.NextRetryAt.Equal(*declined.Dunning.NextRetryAt), "the schedule the subscription reads")
-		require.Nil(t, retry.Change.From.NextRetryAt, "set by the decline")
-		require.True(t, retry.At.Equal(transition.At), "one write, dated once by its writer")
+		require.NotNil(t, attempt, "and the attempt it answered")
+		require.NotNil(t, declined.Dunning.InvoiceID)
+		require.NotNil(t, attempt.Attempt.InvoiceID)
+		require.Equal(t, *declined.Dunning.InvoiceID, *attempt.Attempt.InvoiceID, "the attempt names the case's invoice")
 	})
 
 	t.Run("OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions", func(t *testing.T) {

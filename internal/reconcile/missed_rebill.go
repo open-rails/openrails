@@ -245,7 +245,11 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 			return err
 		}
 		if now.Sub(due) > window {
-			d, ok := ResumeDecision(SubscriptionStateOf(sub), snap, now)
+			state, err := stateOf(ctx, database, sub)
+			if err != nil {
+				return err
+			}
+			d, ok := ResumeDecision(state, snap, now)
 			if ok {
 				d = gateCancelCertainty(d, EvidenceBundle{Snapshot: snap, EvidenceFloor: EvidenceFloorFor(ctx, database, sub.MerchantID)})
 				d.DecidedPeriodEnd = sub.CurrentPeriodEndsAt

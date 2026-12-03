@@ -317,7 +317,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 			}
 			d.due += usage.Due(o)
 			d.latest = o.ID
-			if o.CollectionMethod == nil || *o.CollectionMethod != "charge_automatically" || o.NextCollectionAttemptAt == nil && o.CollectionFailureCount != nil && *o.CollectionFailureCount > 0 {
+			if o.CollectionMethod == nil || *o.CollectionMethod != "charge_automatically" || o.NextCollectionAttemptAt == nil && o.DunningWait != nil {
 				continue
 			}
 			if err := usage.StopCollection(ctx, q, mid.UUID(), o.ID, failure, now); err != nil {

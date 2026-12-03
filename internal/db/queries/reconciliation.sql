@@ -237,8 +237,12 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.cancel_type,
-       subscriptions.deletion_scheduled_at, subscriptions.tier_group, subscriptions.last_retry_at,
-       subscriptions.retry_attempts, subscriptions.next_retry_at,
+       subscriptions.deletion_scheduled_at, subscriptions.tier_group,
+       (SELECT i.next_collection_attempt_at FROM billing.invoices i
+         WHERE i.merchant_id = subscriptions.merchant_id AND i.subscription_id = subscriptions.id AND i.origin = 'subscription'
+           AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = subscriptions.collection_policy
+           AND i.period_starts_at = subscriptions.current_period_ends_at AND i.status = 'open'
+         ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at,
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
        scheduled.price_id AS scheduled_price_id,
        price.currency AS price_currency,
@@ -417,12 +421,19 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- its record ends before them. Oldest lapse first, a page after the (period
 -- end, id) cursor.
 -- name: ListOverdueRenewals :many
-SELECT s.id, s.psp_id, s.rail, s.current_period_ends_at
+-- Provider-billed renewals to ask about: an active row past its rail's
+-- deadline, and a provider-run past_due row (its provider retries) with no
+-- read since the provider grace before overdue_before. OpenRails keeps no
+-- schedule for a provider-run row: each read that finds it past_due stamps
+-- provider_read_at, so it is asked once a grace after its period's end or its
+-- last read, whichever is later.
+SELECT s.id, s.psp_id, s.rail, s.status, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
-  AND s.status = 'active'
-  AND s.collection_policy <> 'engine'
+  AND ((s.status = 'active' AND s.collection_policy <> 'engine')
+       OR (s.status = 'past_due' AND s.collection_policy = 'provider'
+           AND (s.provider_read_at IS NULL OR s.provider_read_at < sqlc.arg(overdue_before)::timestamptz)))
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
                   WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
   AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)

@@ -566,16 +566,27 @@ type BillingInvoice struct {
 	AmountPaid      *int64
 	UncollectibleAt *time.Time
 	// A usage invoice's collection: charge_automatically (charged to the currency's collection card) or send_invoice (the customer remits).
-	CollectionMethod       *string
-	PoNumber               *string
-	Memo                   *string
-	Tax                    []byte
-	BillingContacts        []byte
-	CollectionFailureCount *int32
-	// A usage invoice's first declined collection, which its retry schedule counts from.
-	CollectionFailedAt *time.Time
-	// When a usage invoice's next scheduled charge runs: its due date when it opens, then the retry schedule's; NULL while none is scheduled (stopped until the customer designates a card).
+	CollectionMethod *string
+	PoNumber         *string
+	Memo             *string
+	Tax              []byte
+	BillingContacts  []byte
+	// When OpenRails next charges the bill: a usage invoice's due date, a renewal its PSP refused for the merchant re-sent after a backoff, a resumed case's budget day, or the next dunning retry, which the dunning decision (collection.Decline) sets from the merchant's current policy, network advice and the case's cap. NULL while none is scheduled (dunning_wait says why) or for a renewal before its first charge, which its subscription's period end makes due.
 	NextCollectionAttemptAt *time.Time
+	// Declines charged against the dunning case's retry budget: the merchant's current policy allows its cycle's retries plus the first charge. Only the dunning decision counts one: a stale completion, a refusal for the merchant, the customer's own attempt, a fix-card or non-recoverable decline and a try-again answer on the quick ladder are recorded in payment_attempts but not charged, so this is not derived from them. Non-null exactly on bills OpenRails collects on a schedule.
+	DunningDeclines *int32
+	// Try-again answers retried on the policy's quick transient ladder, which charge nothing against the retry budget.
+	DunningTransientDeclines *int32
+	// When the latest charged decline was made, as its provider dated it; the next retry is spaced from it by the current policy.
+	DunningDeclinedAt *time.Time
+	// The earliest retry the card network's or PSP's advice allowed after a decline (a Mastercard retry-after, Stripe's advice), when it moved the next retry later than the policy's; a wait of advice when it fell at or past the next renewal. NULL when the policy set the retry.
+	DunningAdvisedAt *time.Time
+	// Why no retry is scheduled: payment_method (a declined card the customer must replace), advice (network advice allows none before the next renewal), held (a terminal outcome the merchant's controls hold), provider (NMI's own schedule charges next). NULL while a retry is scheduled or none is due.
+	DunningWait *string
+	// When the wait ends the case, set with it: the dunning window's end for payment_method (none on a usage invoice), the next renewal for advice, the instant held for held, the provider's grace for provider.
+	DunningEndsAt *time.Time
+	// A resumed case of an NMI schedule (a renewal missed while OpenRails was not collecting, found unpaid on a live schedule): its window runs from its first own attempt, this instant once admitted. NULL for a case opened on time, whose window runs from due_at.
+	DunningResumedAt *time.Time
 	// Frozen collection authority: engine, NMI schedule with existing OpenRails dunning, or provider billing. A provider bill is never a generic local charge command.
 	CollectionOwner string
 	// Initial observed enrollment, renewal, or a separate adjustment bill; NULL on a provider receipt of a subscription no read has dated, or one before its start (it may be the initial). Provider bills use scoped provider identity rather than period timestamps as document identity.
@@ -1458,7 +1469,7 @@ type BillingStoredCardCheck struct {
 	DueAt           time.Time
 }
 
-// Customers' subscriptions to recurring prices, whether OpenRails or the PSP runs the billing: status, current period, card, retry state and how it ended.
+// Customers' subscriptions to recurring prices, whether OpenRails or the PSP runs the billing: status, current period, card and how it ended. A dunning case lives on its renewal invoice (invoices.dunning_*).
 type BillingSubscription struct {
 	ID uuid.UUID
 	// What the subscription bills. NULL on a provider-run subscription its source did not know the price of: it adds no MRR until its provider's record or a later book states the price.
@@ -1478,11 +1489,7 @@ type BillingSubscription struct {
 	// When it began: as its provider states it, else the earliest evidence OpenRails holds (its period, a charge, its cancel decision, its end, its record). NULL only while no read of its provider has settled it (an import awaiting its first read).
 	StartedAt *time.Time
 	// When it ended or ends: as its provider or book states it, else the last evidence that it was live (a charge of it, its cancel decision, its start). NULL on a canceled row only while no read of its provider has settled it.
-	EndedAt       *time.Time
-	GraceEndsAt   *time.Time
-	LastRetryAt   *time.Time
-	RetryAttempts *int32
-	NextRetryAt   *time.Time
+	EndedAt *time.Time
 	// When the cancel was decided; NULL on a canceled subscription whose source did not record when (an import). ended_at is when its access ends or ended.
 	CanceledAt *time.Time
 	// Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).
@@ -1499,11 +1506,9 @@ type BillingSubscription struct {
 	// PSP that produced this remote subscription mirror row. Required.
 	PspID uuid.UUID
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
-	DeletedAt        *time.Time
-	TransientRetries int32
-	LifecycleRev     int64
-	RowVersion       int64
-	DunningPolicy    []byte
+	DeletedAt    *time.Time
+	LifecycleRev int64
+	RowVersion   int64
 	// Access duration accepted for the current paid phase in hours; NULL means no scheduled expiry. Retained independently of repricing.
 	AccessDurationHoursSnapshot *int32
 	// Seats of a per-seat price: renewals bill the unit price times this. NULL unless the price is sold per seat; only an engine-owned NMI or Stripe subscription has seats.
@@ -1512,16 +1517,12 @@ type BillingSubscription struct {
 	ProviderAccessDefaultSnapshot bool
 	// rail_subscription_id as an identity (billing.rail_subscription_key): every lookup by provider id matches it. A provider contact matching it spelled otherwise rewrites rail_subscription_id to the provider's spelling.
 	RailSubscriptionKey *string
-	// The earliest retry the network's advice allowed, when that advice set the scheduled retry: at or past the next renewal it deferred every retry, and the case ends at grace_ends_at. NULL when the dunning policy set it.
-	RetryAdvisedAt *time.Time
 	// The checkout session whose payment created the subscription, kept by a membership that replaces it; NULL for one imported or started at its provider.
 	CheckoutSessionID *uuid.UUID
 	// Why an unverified subscription is: awaiting_provider (no read of its provider since it became unverified: our record is stale) or unconfirmed (its provider was read and could not tell). NULL unless unverified.
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
-	// A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case's window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal's due date, and outside dunning.
-	ResumedAt *time.Time
 	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
 	// With the other terms_ columns, the recurring terms a provider-run subscription's provider last stated (NULL without; an engine-run one bills its price): from terms_due_at, each cycle bills terms_amount in terms_currency for all its seats on terms_price_id, every terms_cadence_hours or terms_cadence_months counted from terms_anchor_at (terms_due_at, or the day a calendar cadence keeps). terms_source is what accepted them (order:<invoice>, the provider's record, a renewal, an upgrade). The terms they replaced are terms changes; the terms in force at a due are the earliest terms change taking effect after it, else these.
@@ -1537,7 +1538,7 @@ type BillingSubscription struct {
 	RailState []byte
 }
 
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), and new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms changes are permanent.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), and new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms changes are permanent.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -1554,14 +1555,6 @@ type BillingSubscriptionChange struct {
 	ToCurrentPeriodEndsAt   *time.Time
 	FromPaymentMethodID     *uuid.UUID
 	ToPaymentMethodID       *uuid.UUID
-	FromNextRetryAt         *time.Time
-	ToNextRetryAt           *time.Time
-	FromLastRetryAt         *time.Time
-	ToLastRetryAt           *time.Time
-	FromRetryAttempts       *int32
-	ToRetryAttempts         *int32
-	FromTransientRetries    *int32
-	ToTransientRetries      *int32
 	FromGraceEndsAt         *time.Time
 	ToGraceEndsAt           *time.Time
 	Origin                  *string

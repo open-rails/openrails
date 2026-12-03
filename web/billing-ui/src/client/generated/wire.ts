@@ -2835,6 +2835,7 @@ export type SubscriptionChangePreview = {
 export type SubscriptionDunning = {
   paused: boolean
   pause_reason?: string
+  invoice_id: string | null
   attempts: number
   retries_left: number | null
   next_retry_at: string | null
@@ -2880,10 +2881,6 @@ export type SubscriptionHistoryAttribution = {
 export type SubscriptionHistoryBillingState = {
   price_id?: string
   payment_method_id?: string
-  next_retry_at?: string
-  last_retry_at?: string
-  retry_attempts?: number
-  transient_retries?: number
   grace_ends_at?: string
 }
 

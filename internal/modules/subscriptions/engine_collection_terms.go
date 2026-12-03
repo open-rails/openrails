@@ -148,20 +148,29 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingProviderIntent) (Subscrip
 	return p, nil
 }
 
-// EngineCollectionDue checks current scheduling eligibility for a fresh attempt.
-// Customer retries bypass a future backoff, never the absence of a retry schedule.
-func EngineCollectionDue(sub *models.Subscription, at time.Time, customer bool) bool {
-	if sub == nil || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil || sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.After(at) {
+// EngineCollectionDue checks current scheduling eligibility for a fresh
+// attempt; next is the next attempt its case invoice schedules (nil: none,
+// or no invoice yet). Customer retries bypass a future backoff, never the
+// absence of a retry schedule.
+func EngineCollectionDue(sub *models.Subscription, next *time.Time, at time.Time, customer bool) bool {
+	if !EngineRenewalDue(sub, at) {
 		return false
 	}
 	if customer {
-		return (sub.Status == models.StatusPastDue && sub.NextRetryAt != nil) || sub.Status == models.StatusAwaitingMethod
+		return (sub.Status == models.StatusPastDue && next != nil) || sub.Status == models.StatusAwaitingMethod
 	}
-	// An active renewal waits for NextRetryAt when set: a held refusal's backoff.
+	// An active renewal waits for its invoice's next attempt when set: a held
+	// refusal's backoff.
 	if sub.Status == models.StatusActive {
-		return sub.NextRetryAt == nil || !sub.NextRetryAt.After(at)
+		return next == nil || !next.After(at)
 	}
-	return sub.Status == models.StatusPastDue && sub.NextRetryAt != nil && !sub.NextRetryAt.After(at)
+	return sub.Status == models.StatusPastDue && next != nil && !next.After(at)
+}
+
+// EngineRenewalDue reports a live engine renewal whose period has ended.
+func EngineRenewalDue(sub *models.Subscription, at time.Time) bool {
+	return sub != nil && sub.CanceledAt == nil && sub.DeletionScheduledAt == nil && sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(at) &&
+		(sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod)
 }
 
 // AuthenticationDeadline is when an unanswered issuer challenge on this

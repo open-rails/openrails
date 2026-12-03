@@ -89,9 +89,8 @@ func parseCCBillDateUsingTimestamp(dateStr string) (*time.Time, error) {
 	return &end, nil
 }
 
-// ccbillGraceCap bounds how far past the paid term end a CCBill-announced
-// retry date may push the grace_ends_at pacing marker (when the stalled row
-// parks to `unknown`); grace_ends_at grants no access.
+// ccbillGraceCap bounds how far past the paid term end the CCBill-announced
+// retry date a notice names may fall.
 const ccbillGraceCap = 72 * time.Hour
 
 func capCCBillRetryAt(nextRetryAt, paidTermEnd *time.Time) *time.Time {
@@ -1723,17 +1722,11 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 			s.Log.InfoContext(ctx, "CCBill RenewalFailure changes nothing: the period is paid or the membership ended", "subscription_id", sub.ID, "status", sub.Status, "renewal_date", data.RenewalDate)
 			return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)
 		}
-		// CCBill's announced retry is informational; CCBill runs it.
-		sub.NextRetryAt = capCCBillRetryAt(nextRetryAt, sub.CurrentPeriodEndsAt)
-		sub.GraceEndsAt = nil
-		if sub.NextRetryAt != nil && sub.CurrentPeriodEndsAt != nil && sub.NextRetryAt.After(*sub.CurrentPeriodEndsAt) {
-			grace := *sub.NextRetryAt
-			sub.GraceEndsAt = &grace
-		}
-		if err := subscriptions.NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
-			return fmt.Errorf("record CCBill retry date for %s: %w", sub.ID, err)
-		}
-		if err := s.recordNotices(ctx, d, ccbillNotice{data: billing.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
+		// CCBill's announced retry is informational and runs at CCBill:
+		// OpenRails stores no schedule it does not run, and tells the
+		// customer the date in the notice.
+		retry := capCCBillRetryAt(nextRetryAt, sub.CurrentPeriodEndsAt)
+		if err := s.recordNotices(ctx, d, ccbillNotice{data: billing.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason, NextAttemptAt: retry}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
 			return err
 		}
 		return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)

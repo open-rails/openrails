@@ -290,10 +290,11 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		if err != nil {
 			return err
 		}
-		failures := 0
-		if sub.RetryAttempts != nil {
-			failures = *sub.RetryAttempts
+		c, _, err := subscriptions.LockCase(ctx, d, sub)
+		if err != nil {
+			return err
 		}
+		failures := c.Declines
 		charged, err := subscriptions.PaymentMethodOf(ctx, q, sub)
 		if err != nil {
 			return err
@@ -696,10 +697,11 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 		if err := h.renewalInvoiceUnpaid(ctx, d, in, p, failure); err != nil {
 			return err
 		}
-		failures := 0
-		if sub.RetryAttempts != nil {
-			failures = *sub.RetryAttempts
+		c, _, err := subscriptions.LockCase(ctx, d, sub)
+		if err != nil {
+			return err
 		}
+		failures := c.Declines
 		if (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) && failures == p.FailureCount {
 			action := verdict.Action
 			if in.Rail == "stripe" && code == "canceled" {
@@ -748,6 +750,10 @@ func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIn
 	a.Kind, a.Owner, a.At, a.Step = attempts.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), attempts.OwnerEngine, at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
 	a.Renewal = &attempts.Renewal{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.PreviousPeriodEnd}
+	// Each try names the renewal invoice its case runs on.
+	if p.InvoiceID != uuid.Nil {
+		a.InvoiceID = &p.InvoiceID
+	}
 	a.TokenType = payments.DefaultTokenType(in.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
 	return attempts.Record(ctx, d.Gen(ctx), a)

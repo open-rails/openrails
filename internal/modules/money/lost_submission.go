@@ -43,7 +43,7 @@ func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.
 	if sub.Status != models.StatusActive {
 		return nil
 	}
-	if policy, err := subscriptions.CasePolicy(ctx, h.DB, sub); err != nil || !policy.SuspendWhenHeld {
+	if policy, err := subscriptions.DunningPolicy(ctx, h.DB); err != nil || !policy.SuspendWhenHeld {
 		return err
 	}
 	ctx, cancel := intents.LedgerWriteContext(ctx)
@@ -60,7 +60,7 @@ func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.
 		if sub.Status != models.StatusActive || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
 			return nil
 		}
-		if policy, err := subscriptions.CasePolicy(ctx, d, sub); err != nil || !policy.SuspendWhenHeld {
+		if policy, err := subscriptions.DunningPolicy(ctx, d); err != nil || !policy.SuspendWhenHeld {
 			return err
 		}
 		first, err := intents.NewStore(d).RecordProgressIfAbsent(ctx, in.ID, unresolvedRenewalGraceKey, h.now().Format(time.RFC3339Nano))

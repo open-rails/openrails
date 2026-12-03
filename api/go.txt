@@ -4267,6 +4267,7 @@ pkg openrails/billing, type SubscriptionDunning struct, Amount *int64 `json:"amo
 pkg openrails/billing, type SubscriptionDunning struct, Attempts int `json:"attempts"`
 pkg openrails/billing, type SubscriptionDunning struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type SubscriptionDunning struct, FinalRetryAt *time.Time `json:"final_retry_at"`
+pkg openrails/billing, type SubscriptionDunning struct, InvoiceID *InvoiceID `json:"invoice_id"`
 pkg openrails/billing, type SubscriptionDunning struct, LastFailureReason *DeclineReason `json:"last_failure_reason"`
 pkg openrails/billing, type SubscriptionDunning struct, NextRetryAt *time.Time `json:"next_retry_at"`
 pkg openrails/billing, type SubscriptionDunning struct, PauseReason string `json:"pause_reason,omitempty"`
@@ -4301,12 +4302,8 @@ pkg openrails/billing, type SubscriptionHistoryAttribution struct, OperationID *
 pkg openrails/billing, type SubscriptionHistoryAttribution struct, Origin string `json:"origin,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, GraceEndsAt *time.Time `json:"grace_ends_at,omitempty"`
-pkg openrails/billing, type SubscriptionHistoryBillingState struct, LastRetryAt *time.Time `json:"last_retry_at,omitempty"`
-pkg openrails/billing, type SubscriptionHistoryBillingState struct, NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryBillingState struct, PriceID *PriceID `json:"price_id,omitempty"`
-pkg openrails/billing, type SubscriptionHistoryBillingState struct, RetryAttempts *int `json:"retry_attempts,omitempty"`
-pkg openrails/billing, type SubscriptionHistoryBillingState struct, TransientRetries *int `json:"transient_retries,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryChange struct
 pkg openrails/billing, type SubscriptionHistoryChange struct, Decision string `json:"decision,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryChange struct, From SubscriptionHistoryBillingState `json:"from"`

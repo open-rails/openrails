@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -24,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
@@ -44,7 +46,8 @@ type resolvedPlan struct {
 	fingerprint           int64
 	fiatAmount            int64
 	currency              string
-	// retryAttempts is the subscription's consecutive-failure count so far.
+	// retryAttempts is the case's charged declines so far, on the renewal
+	// invoice.
 	retryAttempts int
 	// The subscription a failed pull is an attempt of.
 	customerID, pspID uuid.UUID
@@ -255,6 +258,17 @@ func (h *Handler) crankOne(ctx context.Context, row *models.SolanaSubscription, 
 				CustomerID: plan.customerID, FromPriceID: plan.priceID, FromProductID: plan.productID, PriceID: plan.priceID,
 				ProductID: plan.productID, ProductName: plan.description, Amount: plan.fiatAmount, Currency: plan.currency,
 				Quantity: plan.quantity, AccessDurationHours: plan.accessDurationHours, ProviderAccessDefault: plan.providerAccessDefault, PeriodStart: start, PeriodEnd: start.Add(time.Duration(periodHours) * time.Hour)}
+			// The declined period's renewal invoice carries the dunning case;
+			// a later pull of it settles that invoice.
+			cycleHours, err := safecast.Convert[int](periodHours)
+			if err != nil {
+				return crankOutcome{}, fmt.Errorf("solana crank: period hours overflow: %w", err)
+			}
+			if _, err := invoices.OpenRenewal(ctx, h.DB.Gen(ctx), row.MerchantID, invoices.Renewal{SubscriptionID: subID, CustomerID: plan.customerID,
+				PriceID: plan.priceID, ProductID: plan.productID, Description: plan.description, Quantity: plan.quantity, Amount: plan.fiatAmount, Currency: plan.currency,
+				PeriodStart: accepted.PeriodStart, PeriodEnd: accepted.PeriodEnd, BillingIntervalHours: &cycleHours, AccessDurationHours: plan.accessDurationHours}, h.now()); err != nil {
+				return crankOutcome{}, fmt.Errorf("solana crank: open the renewal invoice: %w", err)
+			}
 			if err := h.Lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{
 				Prepared:        accepted,
 				Rail:            models.RailSolana,
@@ -267,9 +281,9 @@ func (h *Handler) crankOne(ctx context.Context, row *models.SolanaSubscription, 
 			}); err != nil {
 				return crankOutcome{}, fmt.Errorf("solana crank: fail membership: %w", err)
 			}
-			// The next pull is the membership's next retry, which FailMembership
-			// set from the case's dunning policy. None means that failure ended
-			// it, or it waits past due for a person: nothing more is pulled.
+			// The next pull is the case's next retry on the renewal invoice,
+			// which FailMembership set from the merchant's current policy. None
+			// means that failure ended it, or it waits past due for a person.
 			if err := solanasubs.SchedulePull(ctx, h.DB, subID); err != nil {
 				return crankOutcome{}, err
 			}
@@ -306,6 +320,12 @@ func (h *Handler) finalizePull(ctx context.Context, agreement *Agreement, receip
 		Payment: payment, Settled: true, SettlementSource: "cash",
 		Lines: []observed.Line{{PriceID: &agreement.PriceID, ProductID: &agreement.ProductID, Description: agreement.Description,
 			UnitAmount: unit, Amount: agreement.Amount, Quantity: agreement.Quantity, BillingIntervalHours: &hours, AccessDurationHours: agreement.AccessDurationHours, ProviderAccessDefault: agreement.ProviderAccessDefault}},
+	}
+	// A period a declined pull dunned settles on its renewal invoice.
+	if open, err := h.DB.Gen(ctx).LockSubscriptionCase(ctx, gen.LockSubscriptionCaseParams{MerchantID: row.MerchantID, SubscriptionID: row.SubscriptionID, DueAt: receipt.PeriodStart}); err == nil {
+		bill.ExistingInvoiceID = &open.ID
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 	if err := h.Lifecycle.RenewMembership(ctx, &subscriptions.RenewMembershipParams{Rail: models.RailSolana, RailSubscriptionID: row.SubscriptionPDA,
 		ProviderBill: bill, TransactionID: receipt.Signature, Amount: agreement.Amount, AmountProvided: true, Currency: agreement.Currency,
@@ -380,10 +400,11 @@ func (h *Handler) resolvePlan(ctx context.Context, row *models.SolanaSubscriptio
 	if err != nil {
 		return resolvedPlan{}, fmt.Errorf("solana crank: load price: %w", err)
 	}
-	retryAttempts := 0
-	if sub.RetryAttempts != nil {
-		retryAttempts = *sub.RetryAttempts
+	c, _, err := subscriptions.CaseFor(ctx, h.DB, sub)
+	if err != nil {
+		return resolvedPlan{}, fmt.Errorf("solana crank: read the dunning case: %w", err)
 	}
+	retryAttempts := c.Declines
 	cfg := price.ForPSP(sub.PspID).PSPLinkForRail(models.RailSolana)
 	if cfg == nil {
 		return resolvedPlan{}, fmt.Errorf("solana crank: price %s has no solana rail config", price.ID)

@@ -62,9 +62,8 @@ type LocalSubscription struct {
 	CancelType                    string
 	DeletionScheduledAt           *time.Time
 	TierGroup                     string
-	LastRetryAt                   *time.Time
-	RetryAttempts                 int
-	NextRetryAt                   *time.Time
+	// NextRetryAt is its case invoice's next attempt.
+	NextRetryAt *time.Time
 	// ScheduledPriceID is a price change the provider already bills from the
 	// next renewal; TierChangePending an unresolved in-place tier change.
 	ScheduledPriceID  *uuid.UUID
@@ -231,7 +230,6 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			EndedAt:             row.EndedAt,
 			CanceledAt:          row.CanceledAt,
 			DeletionScheduledAt: row.DeletionScheduledAt,
-			LastRetryAt:         row.LastRetryAt,
 			NextRetryAt:         row.NextRetryAt,
 			ScheduledPriceID:    row.ScheduledPriceID,
 			TierChangePending:   row.TierChangePending,
@@ -243,9 +241,6 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 		}
 		if row.TierGroup != nil {
 			s.TierGroup = *row.TierGroup
-		}
-		if row.RetryAttempts != nil {
-			s.RetryAttempts = int(*row.RetryAttempts)
 		}
 
 		state.Subscriptions = append(state.Subscriptions, s)

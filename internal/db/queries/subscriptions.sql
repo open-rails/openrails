@@ -8,8 +8,7 @@ INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status, started_at,
     ended_at, current_period_starts_at, current_period_ends_at, rail,
-    rail_subscription_id, payment_method_id, last_retry_at,
-    retry_attempts, next_retry_at, grace_ends_at,
+    rail_subscription_id, payment_method_id,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
     created_at, updated_at, psp_id, collection_policy, quantity,
     unverified_reason, tier_group
@@ -20,8 +19,7 @@ INSERT INTO billing.subscriptions (
     sqlc.narg(started_at)::timestamptz,
     sqlc.narg(ended_at), sqlc.narg(current_period_starts_at), sqlc.narg(current_period_ends_at),
     sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
-    sqlc.narg(payment_method_id), sqlc.narg(last_retry_at),
-    sqlc.narg(retry_attempts), sqlc.narg(next_retry_at), sqlc.narg(grace_ends_at),
+    sqlc.narg(payment_method_id),
     sqlc.narg(cancel_type), sqlc.narg(canceled_at),
     sqlc.narg(deletion_scheduled_at), sqlc.narg(gateway_response),
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
@@ -52,12 +50,6 @@ UPDATE billing.subscriptions SET
     rail_subscription_id = CASE WHEN billing.rail_subscription_key(sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_subscription_id)::text, '')) = subscriptions.rail_subscription_key
         THEN subscriptions.rail_subscription_id ELSE NULLIF(sqlc.arg(rail_subscription_id)::text, '') END,
     payment_method_id = sqlc.narg(payment_method_id),
-    last_retry_at = sqlc.narg(last_retry_at),
-    retry_attempts = sqlc.narg(retry_attempts),
-    transient_retries = sqlc.arg(transient_retries)::int,
-    next_retry_at = sqlc.narg(next_retry_at),
-    grace_ends_at = sqlc.narg(grace_ends_at),
-    retry_advised_at = sqlc.narg(retry_advised_at),
     cancel_type = sqlc.narg(cancel_type),
     canceled_at = sqlc.narg(canceled_at),
     deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
@@ -65,9 +57,6 @@ UPDATE billing.subscriptions SET
     provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
     gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
-    dunning_policy = sqlc.narg(dunning_policy)::jsonb,
-    -- A resumed case is a dunning case: a row leaving dunning drops it.
-    resumed_at = CASE WHEN sqlc.arg(status)::text IN ('past_due', 'awaiting_method') THEN sqlc.narg(resumed_at)::timestamptz END,
     unverified_reason = CASE WHEN sqlc.arg(status)::text = 'unverified'
         THEN COALESCE(CASE WHEN subscriptions.status = 'unverified' THEN subscriptions.unverified_reason END, 'awaiting_provider') END,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = sqlc.arg(product_id)::uuid FOR SHARE),
@@ -98,12 +87,6 @@ UPDATE billing.subscriptions SET
     rail_subscription_id = CASE WHEN billing.rail_subscription_key(sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_subscription_id)::text, '')) = subscriptions.rail_subscription_key
         THEN subscriptions.rail_subscription_id ELSE NULLIF(sqlc.arg(rail_subscription_id)::text, '') END,
     payment_method_id = sqlc.narg(payment_method_id),
-    last_retry_at = sqlc.narg(last_retry_at),
-    retry_attempts = sqlc.narg(retry_attempts),
-    transient_retries = sqlc.arg(transient_retries)::int,
-    next_retry_at = sqlc.narg(next_retry_at),
-    grace_ends_at = sqlc.narg(grace_ends_at),
-    retry_advised_at = sqlc.narg(retry_advised_at),
     cancel_type = sqlc.narg(cancel_type),
     canceled_at = sqlc.narg(canceled_at),
     deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
@@ -111,9 +94,6 @@ UPDATE billing.subscriptions SET
     provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
     gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
-    dunning_policy = sqlc.narg(dunning_policy)::jsonb,
-    -- A resumed case is a dunning case: a row leaving dunning drops it.
-    resumed_at = CASE WHEN sqlc.arg(status)::text IN ('past_due', 'awaiting_method') THEN sqlc.narg(resumed_at)::timestamptz END,
     unverified_reason = CASE WHEN sqlc.arg(status)::text = 'unverified'
         THEN COALESCE(CASE WHEN subscriptions.status = 'unverified' THEN subscriptions.unverified_reason END, 'awaiting_provider') END,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = sqlc.arg(product_id)::uuid FOR SHARE),
@@ -427,56 +407,60 @@ FOR NO KEY UPDATE OF s;
 -- collection due. A row the pass left unchanged is due again at the next pass. Ids only, in id
 -- order after a cursor, so a pass reaches every merchant; due rows run per merchant.
 -- name: ListDueDunningMerchants :many
+-- CROSS-MERCHANT: the merchants with due dunning work (ListDueDunningSubscriptions),
+-- each branch on its own partial index: a dunning case's retry or a held
+-- renewal's re-send due on its renewal invoice, an engine renewal due with no
+-- open renewal invoice yet, and a dunning wait that has ended.
 SELECT d.merchant_id
 FROM (
-    SELECT s.merchant_id
-      FROM billing.subscriptions s
-     WHERE s.status = 'past_due' AND s.next_retry_at IS NOT NULL
-       AND s.next_retry_at <= sqlc.arg(now)::timestamptz
-       AND s.rail = 'nmi' AND s.rail = ANY(sqlc.arg(rails)::text[])
-       AND s.collection_policy <> 'engine'
-       AND s.deleted_at IS NULL
+    SELECT i.merchant_id
+      FROM billing.invoices i
+      JOIN billing.subscriptions s ON s.merchant_id = i.merchant_id AND s.id = i.subscription_id
+     WHERE i.status = 'open' AND i.payment_status <> 'processing'
+       AND i.next_collection_attempt_at <= sqlc.arg(now)::timestamptz
+       AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+       AND i.period_starts_at = s.current_period_ends_at
+       AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due') AND s.rail = ANY(sqlc.arg(rails)::text[])
+       AND (s.collection_policy = 'nmi_schedule' OR sqlc.arg(include_engine)::boolean)
        AND NOT EXISTS (
-             SELECT 1 FROM billing.provider_intents i
-              WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
-                AND i.intent_type = 'manual_rebill'
-                AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
+             SELECT 1 FROM billing.provider_intents p
+              WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
+                AND p.intent_type IN ('subscription_collection', 'manual_rebill')
+                AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
        AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = s.merchant_id AND NOT c.rebills_held)
-       AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
-    UNION ALL
-    SELECT s.merchant_id
-      FROM billing.subscriptions s
-     WHERE s.grace_ends_at IS NOT NULL
-       AND s.grace_ends_at <= sqlc.arg(now)::timestamptz
-       AND s.status = 'awaiting_method'
-       AND s.rail = ANY(sqlc.arg(rails)::text[])
-       AND ((sqlc.arg(include_engine)::boolean AND s.collection_policy = 'engine')
-            OR (s.collection_policy = 'nmi_schedule' AND s.rail = 'nmi'))
-       AND s.deleted_at IS NULL
-    UNION ALL
-    SELECT s.merchant_id
-      FROM billing.subscriptions s
-     WHERE s.grace_ends_at IS NOT NULL
-       AND s.grace_ends_at <= sqlc.arg(now)::timestamptz
-       AND s.status = 'past_due' AND s.next_retry_at IS NULL
-       AND ((s.collection_policy <> 'engine'
-             AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
-            OR (sqlc.arg(include_engine)::boolean AND (s.retry_advised_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = s.merchant_id AND c.destructive_armed))))
-       AND s.deleted_at IS NULL
+       AND (s.collection_policy = 'engine'
+            OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
     UNION ALL
     SELECT s.merchant_id
       FROM billing.subscriptions s
      WHERE sqlc.arg(include_engine)::boolean
-       AND s.collection_policy = 'engine' AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
+       AND s.collection_policy = 'engine' AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
        AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
-       AND ((s.status = 'active' AND s.next_retry_at IS NULL) OR s.next_retry_at <= sqlc.arg(now)::timestamptz)
        AND s.rail = ANY(sqlc.arg(rails)::text[])
        AND NOT EXISTS (
-             SELECT 1 FROM billing.provider_intents i
-              WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
-                AND i.intent_type = 'subscription_collection'
-                AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
+             SELECT 1 FROM billing.invoices i
+              WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
+                AND i.collection_owner = 'engine' AND i.subscription_bill_kind = 'renewal'
+                AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open')
+       AND NOT EXISTS (
+             SELECT 1 FROM billing.provider_intents p
+              WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
+                AND p.intent_type = 'subscription_collection'
+                AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
        AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = s.merchant_id AND NOT c.rebills_held)
+    UNION ALL
+    SELECT i.merchant_id
+      FROM billing.invoices i
+      JOIN billing.subscriptions s ON s.merchant_id = i.merchant_id AND s.id = i.subscription_id
+     WHERE i.status = 'open' AND i.dunning_ends_at <= sqlc.arg(now)::timestamptz
+       AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+       AND i.period_starts_at = s.current_period_ends_at
+       AND s.deleted_at IS NULL AND s.status IN ('past_due', 'awaiting_method') AND s.rail = ANY(sqlc.arg(rails)::text[])
+       AND (s.collection_policy = 'nmi_schedule' OR sqlc.arg(include_engine)::boolean)
+       -- A held outcome waits for the merchant's destructive arming.
+       AND (i.dunning_wait <> 'held' OR EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = s.merchant_id AND c.destructive_armed))
+       AND (i.dunning_wait <> 'provider'
+            OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
 ) d
 WHERE d.merchant_id > sqlc.arg(after_merchant_id)::uuid
 GROUP BY d.merchant_id
@@ -484,38 +468,56 @@ ORDER BY d.merchant_id
 LIMIT sqlc.arg(merchant_limit)::int;
 
 -- name: ListDueDunningSubscriptions :many
--- Dunning work due in one merchant (see ListDueDunningMerchants): NMI retries
--- due with none queued, awaiting_method past grace (due to end), past_due past
--- grace with no retry (a provider-billed row due to be read by id, or a case
--- network advice deferred to its next renewal, or a held engine case whose
--- merchant is now armed, due to end), and engine
--- collections due (an active one held by a refusal at its next_retry_at),
--- including one whose stored method is unusable, which
--- admission routes to awaiting_method (never the default card). A stale PSP's
--- provider-billed rows wait: neither retried nor read past grace. Most overdue
+-- One merchant's due dunning work (ListDueDunningMerchants's branches), with
+-- each row's due instant: its case invoice's next attempt, the end of its
+-- dunning wait, or for an engine renewal with no open renewal invoice its
+-- period's end. A renewal awaiting a card with no invoice yet (a paid
+-- enrollment whose card was not stored) is admitted at its period's end like
+-- any other: the unusable card opens its invoice waiting for one. Most overdue
 -- first, a page after the (due instant, id) cursor: a row the pass left due is
 -- behind the cursor, so it never hides later due work.
-SELECT * FROM billing.subscriptions sub
-WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND ((sub.collection_policy <> 'engine' AND sub.rail='nmi' AND sub.rail = ANY(sqlc.arg(rails)::text[]) AND sub.status='past_due' AND sub.next_retry_at IS NOT NULL AND sub.next_retry_at <= sqlc.arg(now)::timestamptz
-        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=sub.merchant_id AND i.subscription_id=sub.id AND i.intent_type='manual_rebill' AND i.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable')))
-       OR (sub.status='awaiting_method' AND sub.grace_ends_at <= sqlc.arg(now)::timestamptz AND sub.rail = ANY(sqlc.arg(rails)::text[])
-           AND ((sqlc.arg(include_engine)::boolean AND sub.collection_policy='engine') OR (sub.collection_policy='nmi_schedule' AND sub.rail='nmi')))
-       OR ((sub.collection_policy <> 'engine' OR (sqlc.arg(include_engine)::boolean AND (sub.retry_advised_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = sub.merchant_id AND c.destructive_armed)))) AND sub.status='past_due' AND sub.next_retry_at IS NULL AND sub.grace_ends_at <= sqlc.arg(now)::timestamptz)
-       OR (sqlc.arg(include_engine)::boolean AND sub.collection_policy='engine' AND sub.rail = ANY(sqlc.arg(rails)::text[]) AND sub.current_period_ends_at <= sqlc.arg(now)::timestamptz
-           AND ((sub.status='active' AND sub.next_retry_at IS NULL) OR (sub.status IN ('active', 'past_due') AND sub.next_retry_at <= sqlc.arg(now)::timestamptz))
-           AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=sub.merchant_id AND i.subscription_id=sub.id AND i.intent_type='subscription_collection' AND i.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable'))))
-  AND sub.deleted_at IS NULL
-  AND NOT (sub.collection_policy <> 'engine' AND sub.status = 'past_due'
-           AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL))
-  -- A merchant's held rebills wait: neither its
-  -- retries nor its engine renewals are due.
-  AND NOT (((sub.status='past_due' AND sub.next_retry_at IS NOT NULL) OR (sub.collection_policy='engine' AND sub.status='active'))
-           AND NOT EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = sub.merchant_id AND NOT c.rebills_held))
+SELECT sqlc.embed(sub), due.at::timestamptz AS due_at
+FROM billing.subscriptions sub
+LEFT JOIN LATERAL (
+    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at
+      FROM billing.invoices i
+     WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
+       AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = sub.collection_policy
+       AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open'
+     ORDER BY i.created_at, i.id
+     LIMIT 1) c ON true
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN c.dunning_wait IS NOT NULL THEN c.dunning_ends_at
+                WHEN c.next_collection_attempt_at IS NOT NULL THEN c.next_collection_attempt_at
+                ELSE sub.current_period_ends_at END AS at) due
+WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL
+  AND sub.rail = ANY(sqlc.arg(rails)::text[])
+  AND (sub.collection_policy = 'nmi_schedule' OR (sqlc.arg(include_engine)::boolean AND sub.collection_policy = 'engine'))
+  AND due.at <= sqlc.arg(now)::timestamptz
+  AND (
+        -- A case's retry or a held renewal's re-send.
+        (c.next_collection_attempt_at IS NOT NULL AND sub.status IN ('active', 'past_due')
+         AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
+                           AND p.intent_type IN ('subscription_collection', 'manual_rebill') AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
+         AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held)
+         AND (sub.collection_policy = 'engine'
+              OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
+        -- An engine renewal due with no open renewal invoice.
+     OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'awaiting_method')
+         AND NOT EXISTS (SELECT 1 FROM billing.invoices i WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
+                           AND i.collection_owner = 'engine' AND i.subscription_bill_kind = 'renewal' AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open')
+         AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
+                           AND p.intent_type = 'subscription_collection' AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
+         AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held))
+        -- A dunning wait that has ended.
+     OR (c.dunning_wait IS NOT NULL AND sub.status IN ('past_due', 'awaiting_method')
+         AND (c.dunning_wait <> 'held' OR EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND m.destructive_armed))
+         AND (c.dunning_wait <> 'provider'
+              OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
+  )
   AND (sqlc.narg(after_due_at)::timestamptz IS NULL
-       OR (CASE WHEN sub.status='awaiting_method' OR (sub.status='past_due' AND sub.next_retry_at IS NULL) THEN sub.grace_ends_at WHEN sub.collection_policy='engine' AND sub.status='active' THEN sub.current_period_ends_at ELSE sub.next_retry_at END, sub.id)
-          > (sqlc.narg(after_due_at)::timestamptz, sqlc.arg(after_id)::uuid))
-ORDER BY CASE WHEN sub.status='awaiting_method' OR (sub.status='past_due' AND sub.next_retry_at IS NULL) THEN sub.grace_ends_at WHEN sub.collection_policy='engine' AND sub.status='active' THEN sub.current_period_ends_at ELSE sub.next_retry_at END, sub.id
+       OR (due.at, sub.id) > (sqlc.narg(after_due_at)::timestamptz, sqlc.arg(after_id)::uuid))
+ORDER BY due.at, sub.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: CountPriceCohort :many
@@ -553,14 +555,23 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid;
 -- name: ListSubscriptionsToWake :many
 -- The delinquent memberships OpenRails collects that a replaced card retries
 -- at the next due pass (a retry not yet due, or one network advice on the old
--- card set), and those awaiting a card
+-- card set, on its case invoice), and those awaiting a card
 -- (subscriptions.WakeForReplacedMethod).
 SELECT s.id FROM billing.payment_methods pm
 JOIN billing.subscriptions s ON s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
+LEFT JOIN LATERAL (
+    SELECT i.next_collection_attempt_at, i.dunning_advised_at
+      FROM billing.invoices i
+     WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
+       AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
+       AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+     ORDER BY i.created_at, i.id
+     LIMIT 1) c ON true
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
   AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = pm.id
   AND s.collection_policy IN ('engine', 'nmi_schedule')
-  AND (s.status = 'awaiting_method' OR (s.status = 'past_due' AND (s.next_retry_at IS NULL OR s.next_retry_at > sqlc.arg(now)::timestamptz OR s.retry_advised_at IS NOT NULL)))
+  AND (s.status = 'awaiting_method' OR (s.status = 'past_due'
+       AND (c.next_collection_attempt_at IS NULL OR c.next_collection_attempt_at > sqlc.arg(now)::timestamptz OR c.dunning_advised_at IS NOT NULL)))
   AND s.deleted_at IS NULL
 ORDER BY s.id;
 

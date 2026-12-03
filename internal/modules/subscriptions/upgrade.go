@@ -88,7 +88,6 @@ func (s *SubscriptionLifecycleService) SupersedeForUpgradeTx(ctx context.Context
 		start := at.Add(-time.Microsecond)
 		old.CurrentPeriodStartsAt = &start
 	}
-	old.ClearRetrySchedule()
 	old.MarkLifecycleDecision("tier_change_superseded")
 	if err := NewSubscriptionRepo(txDB).UpdateAt(ctx, old, s.now()); err != nil {
 		return err

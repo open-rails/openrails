@@ -301,7 +301,10 @@ type SubscriptionDunning struct {
 	// PauseReason is automatic_collection_paused (a limited write posture) or
 	// provider_writes_disabled (readonly). A full posture clears this hold; a
 	// provider-owned retry schedule is not paused by OpenRails' posture.
-	PauseReason       string         `json:"pause_reason,omitempty"`
+	PauseReason string `json:"pause_reason,omitempty"`
+	// InvoiceID is the renewal invoice the case runs on: its dunning state
+	// lives there, not on the subscription.
+	InvoiceID         *InvoiceID     `json:"invoice_id"`
 	Attempts          int            `json:"attempts"`
 	RetriesLeft       *int           `json:"retries_left"`
 	NextRetryAt       *time.Time     `json:"next_retry_at"`

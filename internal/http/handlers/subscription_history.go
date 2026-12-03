@@ -136,8 +136,8 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 	case row.Source == 1:
 		out.Kind = "subscription_billing_change"
 		out.Change = &billing.SubscriptionHistoryChange{Kind: row.Kind, Decision: row.Reason,
-			From: billing.SubscriptionHistoryBillingState{NextRetryAt: row.FromNextRetryAt, LastRetryAt: row.FromLastRetryAt, GraceEndsAt: row.FromGraceEndsAt},
-			To:   billing.SubscriptionHistoryBillingState{NextRetryAt: row.ToNextRetryAt, LastRetryAt: row.ToLastRetryAt, GraceEndsAt: row.ToGraceEndsAt}}
+			From: billing.SubscriptionHistoryBillingState{GraceEndsAt: row.FromGraceEndsAt},
+			To:   billing.SubscriptionHistoryBillingState{GraceEndsAt: row.ToGraceEndsAt}}
 		if row.FromPaymentMethodID != nil {
 			id := billing.PaymentMethodID(*row.FromPaymentMethodID)
 			out.Change.From.PaymentMethodID = &id
@@ -145,22 +145,6 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 		if row.ToPaymentMethodID != nil {
 			id := billing.PaymentMethodID(*row.ToPaymentMethodID)
 			out.Change.To.PaymentMethodID = &id
-		}
-		if row.FromRetryAttempts != nil {
-			n := int(*row.FromRetryAttempts)
-			out.Change.From.RetryAttempts = &n
-		}
-		if row.ToRetryAttempts != nil {
-			n := int(*row.ToRetryAttempts)
-			out.Change.To.RetryAttempts = &n
-		}
-		if row.FromTransientRetries != nil {
-			n := int(*row.FromTransientRetries)
-			out.Change.From.TransientRetries = &n
-		}
-		if row.ToTransientRetries != nil {
-			n := int(*row.ToTransientRetries)
-			out.Change.To.TransientRetries = &n
 		}
 		out.Change.From.PriceID, out.Change.To.PriceID = (*billing.PriceID)(row.FromPriceID), (*billing.PriceID)(row.ToPriceID)
 		if row.PriceMigrationID != nil {
