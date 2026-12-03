@@ -98,7 +98,7 @@ func TestRenewalCollectors(t *testing.T) {
 		a.clock.advanceTo(retry)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		arrive(first, "the retry")
-		status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "pay-during-retry")
+		status, raw := payMyRenewal(t, a, invoice, chargedCard(t, a, sub), "pay-during-retry")
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_in_progress"`)
 		require.Equal(t, before+1, paymentIntentCreates(p), "only the retry reached Stripe")
@@ -118,7 +118,7 @@ func TestRenewalCollectors(t *testing.T) {
 		before = paymentIntentCreates(p)
 		first, release = parked()
 		answered := make(chan int, 1)
-		method := *sub.PaymentMethodID
+		method := chargedCard(t, a, sub)
 		go func() {
 			status, _, _ := a.do(context.WithoutCancel(t.Context()), http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken,
 				billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{PaymentMethodID: &method}}, map[string]string{"Idempotency-Key": "pay-before-retry"})
