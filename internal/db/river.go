@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/pgidentity"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 )
 
@@ -181,6 +182,28 @@ func (d *DB) ValidateRiverJobBinding(ctx context.Context, pool *pgxpool.Pool, sc
 	if exists == nil || !*exists {
 		return fmt.Errorf("%w from schema %q", ErrRiverTablesMissing, schema)
 	}
+	return nil
+}
+
+// BindInsertOnlyRiver binds an insert-only River client in schema unless a
+// producer is bound: a one-off process's jobs wait there for the fleet.
+func (d *DB) BindInsertOnlyRiver(ctx context.Context, schema string) error {
+	if d.river != nil {
+		d.river.mu.RLock()
+		bound := d.river.inserter != nil
+		d.river.mu.RUnlock()
+		if bound {
+			return nil
+		}
+	}
+	producer, err := river.NewClient(riverpgxv5.New(d.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: d.Log})
+	if err != nil {
+		return fmt.Errorf("River producer: %w", err)
+	}
+	if err := d.ValidateRiverJobBinding(ctx, d.Pool(), schema); err != nil {
+		return fmt.Errorf("River producer: %w", err)
+	}
+	d.SetRiverJobInserter(producer)
 	return nil
 }
 

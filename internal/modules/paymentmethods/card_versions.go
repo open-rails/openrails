@@ -212,6 +212,12 @@ type AccountUpdaters interface {
 	AccountUpdater(ctx context.Context, method gen.BillingPaymentMethod) (AccountUpdater, bool, error)
 }
 
+// NetworkTokens provisions a stored card's network token at its vault, under
+// the idempotency key key; ok is false when the vault provisions none.
+type NetworkTokens interface {
+	NetworkToken(ctx context.Context, method gen.BillingPaymentMethod, key string) (card Card, ok bool, err error)
+}
+
 // AccountUpdater asks a holder for one stored card's current card. A repeated
 // key returns the first answer.
 type AccountUpdater interface {

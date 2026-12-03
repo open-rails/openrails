@@ -352,10 +352,12 @@ func TestDunningSchedule(t *testing.T) {
 		return billing.DunningPolicy{Tiers: []billing.DunningTier{{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: hours}, {RetryAfterHours: []int{48, 96, 144, 216}}},
 			TransientRetryMinutes: ptr([]int{})}
 	}
-	setPolicy := func(t *testing.T, a *authorityWorld, policy billing.DunningPolicy) {
+	// setPolicy changes the policy and waits for its follow-up.
+	setPolicy := func(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], policy billing.DunningPolicy) {
 		t.Helper()
 		_, err := a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
 		require.NoError(t, err)
+		followed(t, fleet)
 	}
 	// declineThrough runs the pass at each due retry until the case has
 	// charged n declines, each retry spaced as next gives it.
@@ -388,7 +390,7 @@ func TestDunningSchedule(t *testing.T) {
 		waiting := declineThrough(t, a, fleet, sub, 4, func(f int) time.Time { return due.Add(time.Duration(12*f) * time.Hour) })
 		charges := p.effects(t)
 		// Lowered to three retries: nothing ends when the policy is saved.
-		setPolicy(t, a, weekly(12, 24, 36))
+		setPolicy(t, a, fleet, weekly(12, 24, 36))
 		subscriptionState(t, a, sub.ID, "past_due")
 		require.True(t, waiting.Dunning.NextRetryAt.Equal(due.Add(48*time.Hour)))
 		a.clock.Advance(due.Add(48*time.Hour).Sub(a.clock.Now()) - time.Minute)
@@ -413,7 +415,7 @@ func TestDunningSchedule(t *testing.T) {
 		declineThrough(t, a, fleet, sub, 3, func(f int) time.Time { return due.Add(time.Duration(12*f) * time.Hour) })
 		// Raised to five retries with shorter gaps: retry 3 moves to the new
 		// spacing from the last decline (due+24h), and two more follow it.
-		setPolicy(t, a, weekly(12, 24, 30, 40, 50))
+		setPolicy(t, a, fleet, weekly(12, 24, 30, 40, 50))
 		moved := subscriptionState(t, a, sub.ID, "past_due")
 		require.True(t, moved.Dunning.NextRetryAt.Equal(due.Add(30*time.Hour)), "retry 3 at %v", moved.Dunning.NextRetryAt)
 		require.Equal(t, 3, *moved.Dunning.RetriesLeft)
@@ -434,6 +436,29 @@ func TestDunningSchedule(t *testing.T) {
 			return err == nil && current.Status == billing.SubscriptionStatus("canceled")
 		}, 20*time.Second, 20*time.Millisecond)
 		require.Len(t, p.effects(t), 7, "enrollment, the first charge and five retries")
+	})
+
+	t.Run("OR-J16-S203/a-policy-change-followed-by-another-edit-before-its-follow-up-still-moves-open-cases", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, dunningPolicy(weekly(12, 24, 36, 48)), func(w *world) { w.clock.Advance(-15 * 24 * time.Hour) })
+		enableLifecycleMaintenance(t, a)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		fleet := startFleet(t, a.world)
+		declineThrough(t, a, fleet, sub, 3, func(f int) time.Time { return due.Add(time.Duration(12*f) * time.Hour) })
+		// Both edits are recorded before either follow-up runs.
+		require.NoError(t, fleet.QueuePause(t.Context(), queueBilling, nil))
+		time.Sleep(time.Second) // the pause reaches the fleet within milliseconds
+		policy := weekly(12, 24, 30, 40, 50)
+		_, err := a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{DunningPolicy: &policy}})
+		require.NoError(t, err)
+		_, err = a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha renamed")})
+		require.NoError(t, err)
+		require.NoError(t, fleet.QueueResume(t.Context(), queueBilling, nil))
+		followed(t, fleet)
+		moved := subscriptionState(t, a, sub.ID, "past_due")
+		require.True(t, moved.Dunning.NextRetryAt.Equal(due.Add(30*time.Hour)), "retry 3 moved onto the current policy: %v", moved.Dunning.NextRetryAt)
+		require.Equal(t, 3, *moved.Dunning.RetriesLeft)
 	})
 
 	t.Run("OR-J16-S90/a-declined-renewal-retries-on-its-invoices-schedule-recovers-and-access-follows", func(t *testing.T) {

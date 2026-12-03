@@ -359,8 +359,9 @@ const PlatformCustodian = "platform"
 // Profile holds the public links (support_url, subscribe_url, billing_url,
 // terms and privacy) and sender details; notices pick a URL by purpose
 // (MerchantProfile.NotificationURL), else support_url. AlertEmail receives
-// high and critical findings. UsageBilling is the default billing day (it
-// seeds new accounts only) and per-currency credit limits, minimum invoices,
+// high and critical findings. UsageBilling is the billing day of every
+// account without its own anchor (a change moves each from its next bill) and
+// per-currency credit limits, minimum invoices,
 // collection thresholds and delinquency floors; BillingPeriodBoundary and
 // ArrearsGraceDays govern when usage arrears are billed and become
 // delinquent. BillingPolicies are named spend policies and

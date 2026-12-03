@@ -78,7 +78,7 @@ SELECT count(*) FROM billing.money_accounts WHERE merchant_id = $1
 
 -- name: PurgeMerchantRowsMoneyAccounts :exec
 UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
-    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
     usage_due_at = NULL, updated_at = now()
 WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL);
 

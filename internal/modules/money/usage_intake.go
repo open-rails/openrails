@@ -1288,14 +1288,23 @@ func addSat(a, b int64) int64 {
 type periodAnchor struct {
 	anchor   time.Time
 	boundary string
+	// usage cuts a usage-billed account's periods.
+	usage *usageSchedule
 }
 
 func (p periodAnchor) start(at time.Time) (time.Time, error) {
+	if p.usage != nil {
+		start, _, err := p.usage.period(at)
+		return start, err
+	}
 	return CurrentBillingPeriodStart(at, p.anchor, p.boundary)
 }
 
 // period is the period at falls in, as PricingPeriod cuts it.
 func (p periodAnchor) period(at time.Time) (time.Time, time.Time, error) {
+	if p.usage != nil {
+		return p.usage.period(at)
+	}
 	start, err := p.start(at)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
@@ -1353,12 +1362,13 @@ func (s *MoneyService) periodAnchors(ctx context.Context, q *gen.Queries, mercha
 			}
 			for _, c := range customers {
 				row, ok := have[c]
-				if !ok || row.UsageBillingAnchor == nil || row.UsageNextBillAt == nil {
+				if !ok || row.UsageNextBillAt == nil {
 					if row, err = s.ensureUsageBillingAccount(ctx, q, c, currency, cfg); err != nil {
 						return nil, err
 					}
 				}
-				out[account{c, currency}] = periodAnchor{anchor: *row.UsageBillingAnchor, boundary: BillingBoundaryAnniversary}
+				schedule := usageScheduleOf(ctx, q, row, cfg)
+				out[account{c, currency}] = periodAnchor{anchor: schedule.anchor, boundary: BillingBoundaryAnniversary, usage: &schedule}
 			}
 			continue
 		}

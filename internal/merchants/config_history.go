@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -55,12 +56,12 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 		// recorded first, as the source's. One that does not decode is not
 		// read, so not recorded, and never as a deletion.
 		if _, unread := before.Rejected[name]; !unread {
-			if err := s.recordDocuments(ctx, q, id, recorded, nil, prior, []string{name}, s.reloadProvenance()); err != nil {
+			if err := s.recordDocuments(ctx, tx, id, recorded, nil, prior, []string{name}, s.reloadProvenance()); err != nil {
 				return err
 			}
 		}
 		written := map[string]merchantdocs.Document{name: merchantdocs.DocumentOf(name, next, revision)}
-		return s.recordDocuments(ctx, q, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now()))
+		return s.recordDocuments(ctx, tx, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now()))
 	})
 	if putErr != nil {
 		return putErr
@@ -115,7 +116,7 @@ func (s *Service) RecordConfigLoad(ctx context.Context, id billing.MerchantID, p
 			})
 		}
 		names := append(slices.Collect(maps.Keys(after)), gone...)
-		return s.recordDocuments(ctx, q, id, recorded, before, after, names, s.reloadProvenance())
+		return s.recordDocuments(ctx, tx, id, recorded, before, after, names, s.reloadProvenance())
 	})
 }
 
@@ -190,10 +191,13 @@ func recordedConfig(ctx context.Context, q *gen.Queries, id billing.MerchantID) 
 
 // recordDocuments records each named document's change from what history
 // recorded to after, and updates recorded. before is what the replica held,
-// to tell a credential's change; nil when it held nothing to compare.
-func (s *Service) recordDocuments(ctx context.Context, q *gen.Queries, id billing.MerchantID, recorded map[string]*recordedDocument, before, after map[string]merchantdocs.Document, names []string, p history.Provenance) error {
+// to tell a credential's change; nil when it held nothing to compare. A
+// settings change queues its follow-up with itself.
+func (s *Service) recordDocuments(ctx context.Context, tx pgx.Tx, id billing.MerchantID, recorded map[string]*recordedDocument, before, after map[string]merchantdocs.Document, names []string, p history.Provenance) error {
+	q := gen.New(tx)
 	slices.Sort(names)
 	var entries []history.Entry
+	follow := SettingsFollowArgs{MerchantID: id.UUID(), ChangedAt: p.At.UTC()}
 	for _, name := range slices.Compact(names) {
 		objectType, objectID := configObject(id, name)
 		rec, known := recorded[name]
@@ -250,12 +254,28 @@ func (s *Service) recordDocuments(ctx context.Context, q *gen.Queries, id billin
 		for field, v := range cur.Fields {
 			fieldsAfter[field] = canonical(v)
 		}
+		follow.note(name, rec.fields, fieldsAfter, !known)
 		recorded[name] = &recordedDocument{revision: cur.Revision, fields: fieldsAfter}
 	}
 	if len(entries) == 0 {
 		return nil
 	}
-	return history.Record(ctx, q, id.UUID(), p, entries...)
+	if err := history.Record(ctx, q, id.UUID(), p, entries...); err != nil || follow.empty() {
+		return err
+	}
+	if s.jobs == nil {
+		return errors.New("merchants: a settings change's follow-up has no job queue")
+	}
+	at, err := q.ConfigurationClock(ctx)
+	if err != nil {
+		return err
+	}
+	follow.RecordedAt = at.UTC()
+	if follow.ChangedAt.IsZero() {
+		follow.ChangedAt = follow.RecordedAt
+	}
+	_, err = s.jobs.InsertRiverJobTx(ctx, tx, follow, nil)
+	return err
 }
 
 // canonical is a JSON value as Go writes it: jsonb, which the recorded

@@ -313,7 +313,8 @@ func (s *MoneyService) usagePeriodStart(ctx context.Context, q *gen.Queries, mer
 		if err != nil {
 			return time.Time{}, err
 		}
-		return CurrentBillingPeriodStart(occurred, *row.UsageBillingAnchor, BillingBoundaryAnniversary)
+		start, _, err := usageScheduleOf(ctx, q, row, cfg).period(occurred)
+		return start, err
 	}
 	boundary, err := s.billingPeriodBoundary(ctx)
 	if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {

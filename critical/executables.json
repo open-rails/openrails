@@ -3369,6 +3369,9 @@
     "OR-J25-S50": [
       "TestBalanceActions/OR-J25-S50/a-lapsing-lot-with-a-running-charge-tells-the-host"
     ],
+    "OR-J25-S53": [
+      "TestSettingsFollow/OR-J25-S53/a-changed-default-low-line-tells-customers-under-it-once-whatever-the-order-or-retries"
+    ],
     "OR-J06-S87": [
       "TestStripeWebhookDueWork/OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open"
     ],
@@ -4145,6 +4148,12 @@
     "OR-J12-S94": [
       "TestCardCustody/OR-J12-S94/a-removal-set-aside-keeps-a-platform-card-from-export-until-a-retry-erases-it"
     ],
+    "OR-J12-S95": [
+      "TestSettingsFollow/OR-J12-S95/arming-a-vaults-updater-checks-the-cards-renewals-already-pay-on"
+    ],
+    "OR-J12-S96": [
+      "TestSettingsFollow/OR-J12-S96/network-tokens-turned-on-are-provisioned-for-renewing-cards-with-no-customer-present"
+    ],
     "OR-J62-S09": [
       "TestOrphans/OR-J62-S09/mapping-a-price-lands-its-orphaned-subscriptions-and-clears-its-import-records"
     ],
@@ -4201,6 +4210,9 @@
     "OR-J26-S78": [
       "TestNMIPacing/OR-J26-S78/a-renewal-whose-order-read-fails-before-any-sale-is-no-submitted-charge-and-is-collected-once-nmi-answers"
     ],
+    "OR-J26-S79": [
+      "TestSettingsFollow/OR-J26-S79/a-changed-billing-day-moves-inheriting-accounts-and-their-pricing-from-their-next-bill"
+    ],
     "OR-J20-S71": [
       "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator",
       "TestRefundRecovery/OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator/refunded-in-the-dashboard",
@@ -4226,6 +4238,9 @@
     ],
     "OR-J23-S68": [
       "TestUsageLimits/OR-J23-S68/a-catalog-file-with-a-misspelled-field-is-refused-naming-the-field-and-applies-nothing"
+    ],
+    "OR-J23-S74": [
+      "TestSettingsFollow/OR-J23-S74/a-sessions-length-changes-while-it-counts-usage"
     ],
     "OR-J06-S158": [
       "TestMerchantConfigEdits/OR-J06-S158/a-document-with-a-field-that-looks-like-a-typo-is-refused-and-its-previous-revision-serves"
@@ -4488,6 +4503,9 @@
     ],
     "OR-J16-S202": [
       "TestConcurrency/OR-J16-S202/two-due-runs-of-a-merchant-at-once-share-its-resumed-attempt-budget"
+    ],
+    "OR-J16-S203": [
+      "TestDunningSchedule/OR-J16-S203/a-policy-change-followed-by-another-edit-before-its-follow-up-still-moves-open-cases"
     ]
   }
 }

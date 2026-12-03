@@ -52,6 +52,40 @@ func (b *MerchantCollectionAdapterBuilder) AccountUpdater(ctx context.Context, m
 	return basisTheoryUpdater{client: client, token: ref, tenant: custody.AccountID, container: custody.Container}, true, nil
 }
 
+var _ paymentmethods.NetworkTokens = (*MerchantCollectionAdapterBuilder)(nil)
+
+// NetworkToken provisions the network token of a card a merchant's Basis
+// Theory vault holds, when the vault provisions them: from the stored token,
+// no customer present. The vault provisions one per card number.
+func (b *MerchantCollectionAdapterBuilder) NetworkToken(ctx context.Context, m gen.BillingPaymentMethod, key string) (paymentmethods.Card, bool, error) {
+	if b == nil || b.merchants() == nil || m.Custodian != models.CustodianBasisTheory || models.DerefStr(m.RailMethodRef) == "" {
+		return paymentmethods.Card{}, false, nil
+	}
+	svc := b.merchants()
+	custody, err := svc.BasisTheoryCustodianConfig(ctx, billing.MerchantID(m.MerchantID), m.CustodianID)
+	if errors.Is(err, merchants.ErrCustodianNotDeclared) {
+		return paymentmethods.Card{}, false, nil
+	}
+	if err != nil {
+		return paymentmethods.Card{}, false, err
+	}
+	if !custody.NetworkTokens {
+		return paymentmethods.Card{}, false, nil
+	}
+	if custody.Custodian != m.Custodian || b.BasisTheoryTransport != nil && custody.Environment != config.ClassTest {
+		return paymentmethods.Card{}, false, errors.New("network token: card custody identity changed")
+	}
+	client, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: b.DB}, billing.MerchantID(m.MerchantID), basistheory.Config{APIKey: custody.APIKey, BaseURL: custody.APIBaseURL, Transport: b.BasisTheoryTransport})
+	if err != nil {
+		return paymentmethods.Card{}, false, err
+	}
+	nt, err := client.CreateNetworkToken(ctx, basistheory.NetworkTokenRequest{TokenID: models.DerefStr(m.RailMethodRef), IdempotencyKey: key})
+	if err != nil {
+		return paymentmethods.Card{}, true, err
+	}
+	return paymentmethods.Card{NetworkTokenID: nt.ID, NetworkTokenStatus: nt.Status, NetworkTokenPAR: nt.PAR}, true, nil
+}
+
 type basisTheoryUpdater struct {
 	client                   *basistheory.Client
 	token, tenant, container string

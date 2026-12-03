@@ -45,7 +45,7 @@ func (s *Service) BasisTheoryCustodianConfig(ctx context.Context, id billing.Mer
 		base = "https://api.test.basistheory.com"
 	}
 	return &config.ResolvedCustodian{Key: c.Key, Custodian: c.Kind, Environment: c.Environment, AccountID: c.AccountID, APIKey: c.Secret(custodians.SecretAPIKey), PublicAPIKey: settings.PublicAPIKey, APIBaseURL: base,
-		AccountUpdater: settings.AccountUpdater, AccountUpdaterLookaheadDays: settings.LookaheadDays()}, nil
+		AccountUpdater: settings.AccountUpdater, AccountUpdaterLookaheadDays: settings.LookaheadDays(), NetworkTokens: settings.NetworkTokens}, nil
 }
 
 // PlatformCustodianConfig reads operator-managed credentials, never a merchant

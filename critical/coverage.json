@@ -5308,6 +5308,11 @@
       "name": "An expiring credit lot with a running charge sends the host a depletion event"
     },
     {
+      "id": "OR-J25-S53",
+      "journey": "J25",
+      "name": "A changed default low line tells customers under it once, whatever the order of the changes or retries of their follow-ups"
+    },
+    {
       "id": "OR-J06-S87",
       "journey": "J06",
       "name": "An unresolved undeclared account alerts its operator once: later billing passes alert it no more and its finding stays open"
@@ -6468,6 +6473,16 @@
       "name": "A card removal set aside before it ran keeps a platform card from export, and the person's retry revives the same removal, which erases the card"
     },
     {
+      "id": "OR-J12-S95",
+      "journey": "J12",
+      "name": "Arming a vault's account updater checks the cards live renewals already pay on"
+    },
+    {
+      "id": "OR-J12-S96",
+      "journey": "J12",
+      "name": "Network tokens turned on are provisioned for renewing cards with no customer present"
+    },
+    {
       "id": "OR-J62-S09",
       "journey": "J62",
       "name": "Mapping a price places what waited on it: a subscription an applied import could not land and one a webhook named, both records of the price's one finding, land once; the finding closes with its last record and the import's record blocked on the price waits no longer"
@@ -6558,6 +6573,11 @@
       "name": "An engine NMI renewal whose order read fails before any sale is sent raises no submitted-charge finding and is retried; once NMI answers it is collected once"
     },
     {
+      "id": "OR-J26-S79",
+      "journey": "J26",
+      "name": "A changed billing day moves inheriting accounts and their pricing periods from their next bill; late usage is priced in the period it belongs to"
+    },
+    {
       "id": "OR-J20-S71",
       "journey": "J20",
       "name": "A Stripe refund unseen past Stripe's idempotency window raises life.refund.unresolved; the operator closes it with a receipt Stripe confirms is a succeeded refund of the charge for the reserved amount that OpenRails has not recorded and no other operation made, or a release only while Stripe lists no unrecorded refund of the charge"
@@ -6591,6 +6611,11 @@
       "id": "OR-J23-S68",
       "journey": "J23",
       "name": "An operator's catalog file naming a misspelled field (biling_interval_months) is refused by catalog apply, naming the field and the one it nearly spells, and applies nothing"
+    },
+    {
+      "id": "OR-J23-S74",
+      "journey": "J23",
+      "name": "A session's length changes while it counts usage: a longer one applies to sessions opened later, a shorter one also ends the open sessions"
     },
     {
       "id": "OR-J06-S158",
@@ -7011,6 +7036,11 @@
       "id": "OR-J16-S202",
       "journey": "J16",
       "name": "Two runs of a merchant's due work started at once on two workers run one after the other, so the day's budget of resumed attempts admits one attempt across both"
+    },
+    {
+      "id": "OR-J16-S203",
+      "journey": "J16",
+      "name": "A policy change followed by another edit before its follow-up runs still moves open cases onto the current policy"
     }
   ]
 }

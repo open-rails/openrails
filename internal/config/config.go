@@ -287,8 +287,9 @@ type ResolvedCustodian struct {
 	PublicAPIKey string
 	// ProfileID is the merchant-owned HyperSwitch business profile.
 	ProfileID string
-	// NetworkTokens arms NT provisioning on instrument creation (never
-	// load-bearing; charge routing stays pan_proxy on NMI gateways).
+	// NetworkTokens arms NT provisioning on instrument creation and for
+	// renewing cards (never load-bearing; charge routing stays pan_proxy on
+	// NMI gateways).
 	NetworkTokens bool
 	// AccountUpdater arms the real-time Account Updater, the priced add-on
 	// that refreshes the card number charged through NMI.

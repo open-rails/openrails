@@ -54,6 +54,8 @@ type merchantBT struct {
 	throttle      bool
 	throttled     int
 	throttledKeys []string
+	// provisioned are the tokens a network token was asked for, in order.
+	provisioned []string
 	// webhookKey signs webhook deliveries; its public half is the CDN's key.
 	webhookKey *rsa.PrivateKey
 }
@@ -113,6 +115,12 @@ func (b *merchantBT) updaterAsked() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.updaterCalls...)
+}
+
+func (b *merchantBT) networkTokensAsked() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.provisioned...)
 }
 
 func (b *merchantBT) setThrottle(on bool) {
@@ -292,6 +300,20 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/account-updater/real-time":
 		b.accountUpdate(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/network-tokens":
+		var body struct {
+			TokenID string `json:"token_id"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || r.Header.Get("BT-IDEMPOTENCY-KEY") == "" {
+			w.WriteHeader(400)
+			return
+		}
+		if _, ok := b.tokens[body.TokenID]; !ok {
+			w.WriteHeader(404)
+			return
+		}
+		b.provisioned = append(b.provisioned, body.TokenID)
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "nt-" + body.TokenID, "tenant_id": merchantBTTenant, "status": "active", "par": "PAR" + body.TokenID, "token_id": body.TokenID})
 	case r.URL.Path == "/applications/key":
 		_ = json.NewEncoder(w).Encode(map[string]string{"tenant_id": merchantBTTenant})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/token-intents/"):

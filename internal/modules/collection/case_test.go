@@ -55,7 +55,7 @@ func TestDeclineFollowsTheCurrentPolicy(t *testing.T) {
 		t.Fatalf("four charged declines leave the fourth retry of four: %+v", c)
 	}
 	// On retry 3, raised to five retries with new intervals: each decline
-	// spaces the next retry by the new policy (ReplanDunning moves a retry
+	// spaces the next retry by the new policy (ReplanDunningPolicy moves a retry
 	// already scheduled).
 	c = week
 	for i := range 3 {

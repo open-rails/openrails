@@ -121,9 +121,10 @@ var registry = map[string]Descriptor{
 		Settings: []SettingKey{
 			// The PUBLIC application key the payment page tokenizes with.
 			{Name: SettingPublicAPIKey, Kind: ValueString, Required: true, Public: true, PublicField: "public_api_key"},
-			// Network-token provisioning at instrument creation (the $-add-on;
-			// never load-bearing — a provisioning failure warns and the
-			// instrument stays pan_proxy).
+			// Network-token provisioning at instrument creation, and for the
+			// renewing cards it holds once turned on (the $-add-on; never
+			// load-bearing — a provisioning failure warns and the instrument
+			// stays pan_proxy).
 			{Name: SettingNetworkTokens, Kind: ValueBool},
 			// Account Updater: the other priced add-on, and the one that
 			// refreshes the card number NMI is charged with.

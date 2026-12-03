@@ -94,32 +94,108 @@ func NextUsageBillingDate(now, anchor time.Time) time.Time {
 	return next
 }
 
+// usageAnchor is the monthly anchor an account's usage bills on: the
+// customer's own, else the merchant's billing day as it is now.
+func usageAnchor(row gen.BillingMoneyAccount, cfg *billing.UsageBillingSettings) time.Time {
+	if row.UsageBillingAnchor != nil {
+		return *row.UsageBillingAnchor
+	}
+	// January contains every valid day; its year is immaterial to recurrence.
+	return time.Date(2000, time.January, cfg.BillingDay, 0, 0, 0, 0, time.UTC)
+}
+
+// usageSchedule cuts a usage-billed account's pricing periods: its current
+// period, [startsAt, nextBillAt), while that bill is ahead; then its anchor's
+// anniversaries, never before a period or bill already started. A changed
+// billing day so moves periods from the next scheduled bill, as billing.
+// Usage dated before the current period falls in the one its usage recorded.
+type usageSchedule struct {
+	anchor               time.Time
+	startsAt, nextBillAt *time.Time
+	// prior reads the period usage recorded before the current one, once,
+	// when a date before it needs it.
+	prior func() (start, end *time.Time, err error)
+}
+
+func scheduleOf(row gen.BillingMoneyAccount, cfg *billing.UsageBillingSettings) usageSchedule {
+	return usageSchedule{anchor: usageAnchor(row, cfg), startsAt: row.UsagePeriodStartsAt, nextBillAt: row.UsageNextBillAt}
+}
+
+// usageScheduleOf is row's schedule, reading through q the period its usage
+// recorded before the current one when a date needs it.
+func usageScheduleOf(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, cfg *billing.UsageBillingSettings) usageSchedule {
+	u := scheduleOf(row, cfg)
+	if u.startsAt == nil {
+		return u
+	}
+	var start, end *time.Time
+	var err error
+	read := false
+	u.prior = func() (*time.Time, *time.Time, error) {
+		if !read {
+			read = true
+			prior, e := q.GetUsagePriorPeriod(ctx, gen.GetUsagePriorPeriodParams{MerchantID: row.MerchantID, CustomerID: row.CustomerID, Currency: row.Currency, Before: *u.startsAt})
+			switch {
+			case e == nil:
+				start, end = &prior.PeriodStartsAt, &prior.PeriodEndsAt
+			case !errors.Is(e, pgx.ErrNoRows):
+				err = e
+			}
+		}
+		return start, end, err
+	}
+	return u
+}
+
+// period is the pricing period at falls in.
+func (u usageSchedule) period(at time.Time) (time.Time, time.Time, error) {
+	at = at.UTC()
+	if u.startsAt != nil && u.nextBillAt != nil && !at.Before(*u.startsAt) && at.Before(*u.nextBillAt) {
+		return u.startsAt.UTC(), u.nextBillAt.UTC(), nil
+	}
+	if u.startsAt != nil && at.Before(*u.startsAt) && u.prior != nil {
+		start, end, err := u.prior()
+		if err != nil {
+			return time.Time{}, time.Time{}, err
+		}
+		if start != nil && !at.Before(*start) && at.Before(*end) {
+			return start.UTC(), end.UTC(), nil
+		}
+	}
+	start, end := currentAnniversaryStart(at, u.anchor), NextUsageBillingDate(at, u.anchor)
+	for _, floor := range []*time.Time{u.startsAt, u.nextBillAt} {
+		if floor != nil && !floor.After(at) && floor.After(start) {
+			start = floor.UTC()
+		}
+	}
+	if u.startsAt != nil && at.Before(*u.startsAt) && u.startsAt.Before(end) {
+		end = u.startsAt.UTC()
+	}
+	return start, end, nil
+}
+
 func (s *MoneyService) ensureUsageBillingAccount(ctx context.Context, q *gen.Queries, customer uuid.UUID, currency string, cfg *billing.UsageBillingSettings) (gen.BillingMoneyAccount, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return gen.BillingMoneyAccount{}, err
 	}
 	existing, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
-	if err == nil && existing.UsageBillingAnchor != nil && existing.UsageNextBillAt != nil {
+	if err == nil && existing.UsageNextBillAt != nil {
 		return existing, nil
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return existing, err
 	}
-	// January contains every valid day; its year is immaterial to recurrence.
-	anchor := time.Date(2000, time.January, cfg.BillingDay, 0, 0, 0, 0, time.UTC)
-	if err == nil && existing.UsageBillingAnchor != nil {
-		anchor = *existing.UsageBillingAnchor
-	}
-	next := NextUsageBillingDate(s.now(), anchor)
+	anchor := usageAnchor(existing, cfg)
+	from := s.now()
 	if first, err := q.EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
-		next = NextUsageBillingDate(first, anchor)
+		from = first
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return existing, err
 	}
 	return q.EnsureUsageBillingAccount(ctx, gen.EnsureUsageBillingAccountParams{
 		MerchantID: mid.UUID(), CustomerID: customer, Currency: currency,
-		Anchor: anchor, NextBillAt: next, Now: s.now(),
+		NextBillAt: NextUsageBillingDate(from, anchor), PeriodStartsAt: currentAnniversaryStart(from, anchor), Now: s.now(),
 	})
 }
 
@@ -341,17 +417,24 @@ func (s *MoneyService) BillDueUsageAccount(ctx context.Context, customer uuid.UU
 		}
 		// Due next at the bill date while something is pending. The check
 		// completes with the invoice: a failed one leaves the account due.
-		var next *time.Time
+		var next, started *time.Time
+		if due {
+			start, _, err := scheduleOf(row, cfg).period(now)
+			if err != nil {
+				return err
+			}
+			started = &start
+		}
 		if _, err := q.EarliestPendingOwed(ctx, gen.EarliestPendingOwedParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency}); err == nil {
 			at := *row.UsageNextBillAt
 			if due {
-				at = NextUsageBillingDate(now, *row.UsageBillingAnchor)
+				at = NextUsageBillingDate(now, usageAnchor(row, cfg))
 			}
 			next = &at
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		return q.CompleteUsageBillingCheck(ctx, gen.CompleteUsageBillingCheckParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, NextBillAt: next, Now: now})
+		return q.CompleteUsageBillingCheck(ctx, gen.CompleteUsageBillingCheckParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency, NextBillAt: next, PeriodStartsAt: started, Now: now})
 	})
 	return billed, err
 }

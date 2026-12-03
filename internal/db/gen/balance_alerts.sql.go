@@ -73,6 +73,56 @@ func (q *Queries) ListBalanceDeadlineAccounts(ctx context.Context, merchantID uu
 	return items, nil
 }
 
+const listInheritedLowLineAccounts = `-- name: ListInheritedLowLineAccounts :many
+SELECT a.customer_id FROM billing.money_accounts a
+JOIN billing.customers c ON c.merchant_id = a.merchant_id AND c.id = a.customer_id
+WHERE a.merchant_id=$1::uuid AND a.currency=$2::text
+  AND a.customer_id > $3::uuid
+  AND NOT COALESCE(c.low_balance_amounts ? $2::text, false)
+  AND (a.low_alerted_at < $4::timestamptz OR a.balance <= $5::bigint)
+ORDER BY a.customer_id
+LIMIT $6::int
+`
+
+type ListInheritedLowLineAccountsParams struct {
+	MerchantID      uuid.UUID
+	Currency        string
+	AfterCustomerID uuid.UUID
+	ChangedAt       time.Time
+	Line            int64
+	RowLimit        int32
+}
+
+// A page, after the cursor, of the customers with an account in currency, no
+// low line of their own in it, and a low alert told before changed_at or a
+// balance at or under line: those a changed default line may tell.
+func (q *Queries) ListInheritedLowLineAccounts(ctx context.Context, arg ListInheritedLowLineAccountsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listInheritedLowLineAccounts,
+		arg.MerchantID,
+		arg.Currency,
+		arg.AfterCustomerID,
+		arg.ChangedAt,
+		arg.Line,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, customer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsageBalanceAccounts = `-- name: ListUsageBalanceAccounts :many
 SELECT b.customer_id::uuid FROM billing.money_accounts b
 WHERE b.merchant_id=$1::uuid AND b.customer_id=ANY($2::uuid[])
@@ -168,9 +218,34 @@ func (q *Queries) RearmLowBalanceAlerts(ctx context.Context, arg RearmLowBalance
 	return err
 }
 
+const rearmLowBalanceAlertsBefore = `-- name: RearmLowBalanceAlertsBefore :exec
+UPDATE billing.money_accounts SET low_alerted_at=NULL
+WHERE merchant_id=$1::uuid AND currency=$2::text
+  AND customer_id=ANY($3::uuid[]) AND low_alerted_at < $4::timestamptz
+`
+
+type RearmLowBalanceAlertsBeforeParams struct {
+	MerchantID  uuid.UUID
+	Currency    string
+	CustomerIds []uuid.UUID
+	ChangedAt   time.Time
+}
+
+// A changed default line re-arms the low alerts told before it changed.
+func (q *Queries) RearmLowBalanceAlertsBefore(ctx context.Context, arg RearmLowBalanceAlertsBeforeParams) error {
+	_, err := q.db.Exec(ctx, rearmLowBalanceAlertsBefore,
+		arg.MerchantID,
+		arg.Currency,
+		arg.CustomerIds,
+		arg.ChangedAt,
+	)
+	return err
+}
+
 const setBalanceAlerts = `-- name: SetBalanceAlerts :exec
 UPDATE billing.money_accounts
-SET low_alerted_at=$1::timestamptz, depleted_alerted_at=$2::timestamptz
+SET low_alerted_at=CASE WHEN $1::timestamptz IS NOT NULL THEN COALESCE(low_alerted_at, clock_timestamp()) END,
+    depleted_alerted_at=$2::timestamptz
 WHERE merchant_id=$3::uuid AND customer_id=$4::uuid
   AND currency=$5::text
 `
@@ -183,6 +258,7 @@ type SetBalanceAlertsParams struct {
 	Currency          string
 }
 
+// A low alert is stamped by the database clock, as the changes that re-arm it.
 func (q *Queries) SetBalanceAlerts(ctx context.Context, arg SetBalanceAlertsParams) error {
 	_, err := q.db.Exec(ctx, setBalanceAlerts,
 		arg.LowAlertedAt,

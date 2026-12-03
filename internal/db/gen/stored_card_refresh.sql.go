@@ -218,6 +218,62 @@ func (q *Queries) ListPlannedStoredCardChecks(ctx context.Context, arg ListPlann
 	return items, nil
 }
 
+const markVaultStoredCardChecks = `-- name: MarkVaultStoredCardChecks :many
+INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
+SELECT pm.merchant_id, pm.id, $1::timestamptz
+FROM billing.custodians v
+JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.custodian_id = v.id
+WHERE v.merchant_id = $2::uuid AND v.key = $3::text
+  AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
+  AND pm.id > $4::uuid
+  AND EXISTS (SELECT 1 FROM billing.subscriptions s
+      WHERE s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
+        AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = pm.id
+        AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
+        AND s.current_period_ends_at IS NOT NULL)
+ORDER BY pm.id
+LIMIT $5::int
+ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = LEAST(stored_card_checks.due_at, EXCLUDED.due_at)
+RETURNING payment_method_id
+`
+
+type MarkVaultStoredCardChecksParams struct {
+	DueAt                time.Time
+	MerchantID           uuid.UUID
+	CustodianKey         string
+	AfterPaymentMethodID uuid.UUID
+	RowLimit             int32
+}
+
+// A vault's card settings changed: a page, after the cursor, of its active
+// cards a live subscription renews on, each due for a look by due_at, when
+// every replica serves the change.
+func (q *Queries) MarkVaultStoredCardChecks(ctx context.Context, arg MarkVaultStoredCardChecksParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, markVaultStoredCardChecks,
+		arg.DueAt,
+		arg.MerchantID,
+		arg.CustodianKey,
+		arg.AfterPaymentMethodID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var payment_method_id uuid.UUID
+		if err := rows.Scan(&payment_method_id); err != nil {
+			return nil, err
+		}
+		items = append(items, payment_method_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const planStoredCardCheck = `-- name: PlanStoredCardCheck :execrows
 UPDATE billing.stored_card_checks SET due_at = $1::timestamptz
 WHERE merchant_id = $2 AND payment_method_id = $3

@@ -802,10 +802,12 @@ type BillingMoneyAccount struct {
 	TierNextAt *time.Time
 	// The merchants.tier_rules_generation earned_tier was computed under; NULL until first computed.
 	TierRulesGeneration *int64
-	// Monthly UTC anchor of a usage-billed currency's pricing and invoicing; threshold payments never move it.
+	// The customer's own monthly UTC anchor of a usage-billed currency's pricing and invoicing; NULL follows the merchant's billing_day as it is when read. Threshold payments never move it.
 	UsageBillingAnchor *time.Time
 	// The next monthly usage bill, past until its check runs; NULL while nothing is pending.
-	UsageNextBillAt           *time.Time
+	UsageNextBillAt *time.Time
+	// Start of the usage pricing period its next bill ends: set when the account enrolls and when a scheduled bill runs, so a changed billing day moves periods only from the next bill.
+	UsagePeriodStartsAt       *time.Time
 	UsageMinimumInvoiceAmount *int64
 	// When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.
 	UsageDueAt *time.Time
@@ -1492,7 +1494,7 @@ type BillingSubscription struct {
 	DeletionScheduledAt *time.Time
 	MerchantID          uuid.UUID
 	CustomerID          uuid.UUID
-	// PSP that produced this remote subscription mirror row. Required.
+	// The PSP account the subscription is on: a provider-run one's, which runs its renewals; an OpenRails-run one's, which its renewals charge through, the account its recurring agreement's references belong to (a card a PSP's own vault holds is that PSP's). Required.
 	PspID uuid.UUID
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt    *time.Time

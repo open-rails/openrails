@@ -78,6 +78,8 @@ Basis Theory's Account Updater is asked about due cards only: triggers mark
 an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 `account_updater` operation whose id is the vendor's idempotency key.
 
+A change of a vault's `account_updater`, `account_updater_lookahead_days` or `network_tokens` marks every active card of it a live subscription renews on (`openrails.settings_follow`): the scan checks a card whose window is open now unless it was checked since the window opened, and plans the others for their window. A vault that provisions network tokens has one provisioned for each such card without one, from its stored token with no customer present; never load-bearing, a failure only warns. Turned off, the cards keep their tokens.
+
 The operation's key is the card, its handle, its last check and the day, so a retried job or a decline beside a renewal check shares one request. The vault holds that key 24 hours, so an attempt that would be sent past the window (a hold keeps its attempt, which expiry spares) ends unsent instead: the same key then would be a new billed request (OR-J12-S201). Every check moves `account_updater_checked_at` forward, even on a clock that has not moved, so a check after another is a new request (OR-J39-S49).
 
 A declined card's refresh that finds no new card asks for one on the subscriptions in dunning on it, within their case (`AskForDeclinedCard`); one the card still pays is asked when its own renewal declines, so each customer hears once a case. A decline that lands while a refresh of its card runs queues its own refresh after it.

@@ -192,7 +192,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 1 | `customers` |
 | [invoices.sql](../internal/db/queries/invoices.sql) | 24 | `invoice_lines`, `invoices`, `payments`, `subscriptions` |
 | [leases.sql](../internal/db/queries/leases.sql) | 7 | `leases`, `usage_holds` |
-| [limits.sql](../internal/db/queries/limits.sql) | 4 | `catalog_grants`, `catalog_limits`, `limit_windows` |
+| [limits.sql](../internal/db/queries/limits.sql) | 5 | `catalog_grants`, `catalog_limits`, `consumptions`, `limit_windows` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
 | [merchant_binding.sql](../internal/db/queries/merchant_binding.sql) | 1 | `merchants` |
@@ -236,7 +236,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
 | [solana_pay.sql](../internal/db/queries/solana_pay.sql) | 6 | `provider_intents` |
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 1 | `subscriptions` |
-| [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 4 | `payment_methods`, `operator_findings`, `stored_card_checks` |
+| [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 5 | `payment_methods`, `operator_findings`, `stored_card_checks` |
 | [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 11 | `money_accounts`, `psp_reads`, `stored_card_checks`, `subscription_changes` |
 | [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 11 | `subscription_changes`, `subscriptions` |
 | [terms.sql](../internal/db/queries/terms.sql) | 1 | `subscription_changes`, `subscriptions` |

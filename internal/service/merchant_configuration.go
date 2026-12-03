@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -213,14 +211,6 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		if why, kept := set.Rejected[merchantconfig.UnitsDoc]; kept {
 			return nil, apperr.Conflictf("the configuration was written, but %s", why)
-		}
-		// Open dunning cases follow the new policy from their next step.
-		if params.MerchantSettings != nil && params.MerchantSettings.DunningPolicy != nil {
-			if err := s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				return subscriptions.ReplanDunning(ctx, s.rt.DB.NewWithPgxTx(tx), mid.UUID(), s.now())
-			}); err != nil {
-				return nil, fmt.Errorf("the dunning policy was written; re-plan open cases: %w", err)
-			}
 		}
 		return s.configurationState(ctx, mid, set)
 	}

@@ -1,14 +1,16 @@
 -- name: EnsureUsageBillingAccount :one
 -- The account bills at its next bill date and is due no later. One without
--- a billing mode is billed in arrears.
+-- a billing mode is billed in arrears. Its anchor stays the customer's own,
+-- none to follow the merchant's billing day.
 INSERT INTO billing.money_accounts AS a (merchant_id, customer_id, currency, billing_mode,
-    usage_billing_anchor, usage_next_bill_at, usage_due_at, created_at, updated_at)
+    usage_next_bill_at, usage_period_starts_at, usage_due_at, created_at, updated_at)
 VALUES (sqlc.arg(merchant_id), sqlc.arg(customer_id), sqlc.arg(currency), 'arrears',
-    sqlc.arg(anchor)::timestamptz, sqlc.arg(next_bill_at)::timestamptz, sqlc.arg(next_bill_at)::timestamptz,
+    sqlc.arg(next_bill_at)::timestamptz, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(next_bill_at)::timestamptz,
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz)
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     billing_mode = COALESCE(a.billing_mode, EXCLUDED.billing_mode),
-    usage_billing_anchor = COALESCE(a.usage_billing_anchor, EXCLUDED.usage_billing_anchor),
+    usage_period_starts_at = CASE WHEN a.usage_next_bill_at IS NULL
+        THEN GREATEST(a.usage_period_starts_at, EXCLUDED.usage_period_starts_at) ELSE a.usage_period_starts_at END,
     usage_next_bill_at = COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
     usage_due_at = LEAST(a.usage_due_at, COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
 RETURNING *;
@@ -16,8 +18,10 @@ RETURNING *;
 -- name: UpdateUsageBillingAccount :exec
 UPDATE billing.money_accounts SET
     usage_billing_anchor = CASE WHEN sqlc.arg(set_anchor)::boolean THEN sqlc.narg(anchor)::timestamptz ELSE usage_billing_anchor END,
-    usage_next_bill_at = CASE WHEN sqlc.arg(set_anchor)::boolean THEN sqlc.narg(next_bill_at)::timestamptz ELSE usage_next_bill_at END,
-    usage_due_at = CASE WHEN sqlc.arg(set_anchor)::boolean THEN LEAST(usage_due_at, sqlc.narg(next_bill_at)::timestamptz) ELSE usage_due_at END,
+    usage_next_bill_at = CASE WHEN sqlc.arg(set_anchor)::boolean AND sqlc.narg(anchor)::timestamptz IS DISTINCT FROM usage_billing_anchor
+        THEN sqlc.narg(next_bill_at)::timestamptz ELSE usage_next_bill_at END,
+    usage_due_at = CASE WHEN sqlc.arg(set_anchor)::boolean AND sqlc.narg(anchor)::timestamptz IS DISTINCT FROM usage_billing_anchor
+        THEN LEAST(usage_due_at, sqlc.narg(next_bill_at)::timestamptz) ELSE usage_due_at END,
     usage_minimum_invoice_amount = CASE WHEN sqlc.arg(set_minimum)::boolean THEN sqlc.narg(minimum_invoice_amount)::bigint ELSE usage_minimum_invoice_amount END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
@@ -91,9 +95,10 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- name: CompleteUsageBillingCheck :exec
 -- A check done: the account is next due at its bill date, null with nothing
--- pending.
+-- pending; a scheduled bill that ran starts the next period.
 UPDATE billing.money_accounts SET
     usage_next_bill_at = sqlc.narg(next_bill_at)::timestamptz, usage_due_at = sqlc.narg(next_bill_at)::timestamptz,
+    usage_period_starts_at = COALESCE(sqlc.narg(period_starts_at)::timestamptz, usage_period_starts_at),
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text;
 
@@ -101,7 +106,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 SELECT customer_id, currency, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount
 FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-    AND (usage_billing_anchor IS NOT NULL OR usage_minimum_invoice_amount IS NOT NULL)
+    AND (usage_period_starts_at IS NOT NULL OR usage_billing_anchor IS NOT NULL OR usage_minimum_invoice_amount IS NOT NULL)
 ORDER BY customer_id, currency;
 
 -- name: LatestUsageInvoiceEndInCurrency :one
@@ -112,3 +117,12 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_
     AND currency=sqlc.arg(currency)::text AND origin='usage';
 -- name: LockUsagePolicy :exec
 SELECT pg_advisory_lock(hashtext(current_database()),hashtext(sqlc.arg(policy_key)::text));
+
+-- name: GetUsagePriorPeriod :one
+-- The latest pricing period the account recorded usage in that started
+-- before before: where usage dated before its current period belongs.
+SELECT period_starts_at, period_ends_at FROM billing.usage_totals
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND period_starts_at < sqlc.arg(before)::timestamptz
+ORDER BY period_starts_at DESC, period_ends_at DESC
+LIMIT 1;
