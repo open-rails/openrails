@@ -1293,6 +1293,16 @@
       "name": "A merchant whose Solana subscription has renewed by a pull exports its book and restores it with the pull's frozen agreement, its fenced execution on the pull, attempt and bill, and the subscription intact, and the destination's next pull renews it again"
     },
     {
+      "id": "OR-J31-S22",
+      "journey": "J31",
+      "name": "An archive import that keeps sending is read past the listener's read timeout, while a peer that stops sending is cut off"
+    },
+    {
+      "id": "OR-J31-S23",
+      "journey": "J31",
+      "name": "An archive upload holds no merchant lock until the whole archive has arrived: the import spools and verifies it, then restores it in one transaction"
+    },
+    {
       "id": "OR-J32-S01",
       "journey": "J32",
       "name": "Provision find list and rename merchant retain stable identity"
@@ -6548,6 +6558,21 @@
       "name": "A user's merchant claim holds no pooled connection while it runs: twelve users' claims at once on a six-connection pool all complete, and an unverified user's claims are refused for the email before any lock"
     },
     {
+      "id": "OR-J32-S18",
+      "journey": "J32",
+      "name": "A manifest apply converges an existing merchant's trusted application: added, changed and removed"
+    },
+    {
+      "id": "OR-J32-S19",
+      "journey": "J32",
+      "name": "A trusted application the manifest cannot declare (an issuer another merchant holds, a merchant without a permission group) is refused alone: the merchant's declaration serves, nothing is retried and the issuer stays with its merchant"
+    },
+    {
+      "id": "OR-J32-S20",
+      "journey": "J32",
+      "name": "A merchant entry whose remote_application is misspelled, far or near, or holds an unread field leaves the declared issuer enabled and reports it"
+    },
+    {
       "id": "OR-J07-S22",
       "journey": "J07",
       "name": "An application's retried EraseCustomer answers its waiting erasure: one erasure, the budget spent once"
@@ -6876,6 +6901,31 @@
       "id": "OR-J04-S114",
       "journey": "J04",
       "name": "Replicas of different builds that read one merchant declaration report one fingerprint, the digest of the document as declared, and hold nothing; a host declaring a value differently holds that merchant's writes"
+    },
+    {
+      "id": "OR-J04-S115",
+      "journey": "J04",
+      "name": "A config file the operator names that does not exist refuses boot"
+    },
+    {
+      "id": "OR-J04-S116",
+      "journey": "J04",
+      "name": "OPENRAILS_CONFIG names the configuration file when --config is unset"
+    },
+    {
+      "id": "OR-J04-S117",
+      "journey": "J04",
+      "name": "The metrics report the event store as an optional dependency that goes down and comes back"
+    },
+    {
+      "id": "OR-J04-S118",
+      "journey": "J04",
+      "name": "A prune whose log directory cannot be written refuses before it reads or changes anything"
+    },
+    {
+      "id": "OR-J04-S119",
+      "journey": "J04",
+      "name": "A readiness probe that is refused and an unreachable Redis log nothing but structured lines, and no error per probe"
     },
     {
       "id": "OR-J15-S137",

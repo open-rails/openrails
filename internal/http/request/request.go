@@ -81,6 +81,36 @@ func (r *Request) Budget(d time.Duration) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(r.Request.Context(), d)
 }
 
+// BodyWithIdleTimeout lets active uploads outlive the listener's whole-request
+// read timeout while keeping that timeout for a peer that stops sending.
+func (r *Request) BodyWithIdleTimeout() io.Reader {
+	server, ok := r.Request.Context().Value(http.ServerContextKey).(*http.Server)
+	if !ok || server.ReadTimeout <= 0 {
+		return r.Request.Body
+	}
+	b := bodyIdleReader{body: r.Request.Body, conn: http.NewResponseController(r.w), timeout: server.ReadTimeout}
+	if err := b.extend(); err != nil {
+		r.Log.DebugContext(r.Request.Context(), "body read: connection read deadline could not be extended", logx.Err(err), "request_id", r.RequestID())
+		return r.Request.Body
+	}
+	return b
+}
+
+type bodyIdleReader struct {
+	body    io.Reader
+	conn    *http.ResponseController
+	timeout time.Duration
+}
+
+func (b bodyIdleReader) extend() error {
+	return b.conn.SetReadDeadline(time.Now().Add(b.timeout))
+}
+
+func (b bodyIdleReader) Read(p []byte) (int, error) {
+	_ = b.extend() // it succeeded on this connection before
+	return b.body.Read(p)
+}
+
 // logRefusal records a response the handler itself chose. A 4xx is the
 // contract answering as designed and logs at info; only a 5xx is an error an
 // operator must act on.
@@ -155,6 +185,14 @@ func (r *Request) AbortCode(code billing.ErrorCode, message string) {
 // code's meaning.
 func (r *Request) ErrorCode(code billing.ErrorCode, message string) {
 	r.APIError(api.Coded(code, message))
+}
+
+// QuietErrorCode is ErrorCode without the refusal's log line, for a route
+// polled so often that its handler logs only a change (readiness).
+func (r *Request) QuietErrorCode(code billing.ErrorCode, message string) {
+	err := api.Coded(code, message)
+	err.WithRequestID(r.RequestID())
+	r.writeAPIError(err)
 }
 
 // AbortAPIError is APIError that also stops the middleware chain.

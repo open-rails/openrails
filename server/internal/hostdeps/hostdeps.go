@@ -148,24 +148,32 @@ func (o *Opened) degrade(field string, err error) {
 	o.Degraded = append(o.Degraded, config.Degradation{Field: field, Err: err})
 }
 
-// Report reports to rt's readiness what Open left out and the Vault
-// session's health, which a supervisor probes until Close.
+// Report reports to rt's readiness what Open left out and the optional
+// Vault session and ClickHouse health, which a supervisor probes until Close.
 func (o *Opened) Report(ctx context.Context, rt *app.Runtime) {
 	rt.RefuseDegraded(o.Degraded)
-	if o.vault == nil {
+	if o.vault == nil && o.Deps.ClickHouse == nil {
 		return
 	}
 	ctx, stop := context.WithCancel(ctx)
 	o.closes = append(o.closes, stop)
 	sup := deps.New()
-	dep := sup.Add("vault_login", deps.Optional, o.vault.Probe, nil)
+	report := func(name string, probe deps.Probe) {
+		dep := sup.Add(name, deps.Optional, probe, nil)
+		rt.ReportDependency(name, func() error {
+			if st := dep.Status(); !st.Up {
+				return errors.New(st.LastError)
+			}
+			return nil
+		})
+	}
+	if o.vault != nil {
+		report("vault_login", o.vault.Probe)
+	}
+	if o.Deps.ClickHouse != nil {
+		report("clickhouse", o.Deps.ClickHouse.Ping)
+	}
 	sup.Start(ctx)
-	rt.ReportDependency("vault_login", func() error {
-		if st := dep.Status(); !st.Up {
-			return errors.New(st.LastError)
-		}
-		return nil
-	})
 }
 
 // Close closes what Open opened, the pool last.

@@ -27,7 +27,7 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "config.yaml", "Path to config file")
+	configPath := flag.String("config", "", "Path to config file (default: OPENRAILS_CONFIG, else config.yaml)")
 	manifest := flag.String("merchant-manifest", "", "Merchant manifest converged at boot")
 	lifetime := flag.Duration("max-lifetime", time.Hour, "Exit after this long")
 	flag.Parse()

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-rails/authkit"
+	"github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
 
 	"github.com/open-rails/openrails/internal/buildinfo"
@@ -32,6 +33,12 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+}
+
+type redisLogger struct{ log *slog.Logger }
+
+func (l redisLogger) Printf(ctx context.Context, format string, v ...interface{}) {
+	l.log.WarnContext(ctx, fmt.Sprintf(format, v...))
 }
 
 func newRootCmd() *cobra.Command {
@@ -56,6 +63,7 @@ func newRootCmd() *cobra.Command {
 				return err
 			}
 			slog.SetDefault(slog.New(handler))
+			redis.SetLogger(redisLogger{slog.Default()})
 			if cfg.EnvFile != "" {
 				slog.Info("config: loaded environment overrides", "path", cfg.EnvFile)
 			}
@@ -70,7 +78,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.SetVersionTemplate(build.String() + "\n")
 
 	rootCmd.PersistentFlags().
-		StringP("config", "c", "config.yaml", "Path to config file")
+		StringP("config", "c", "", "Path to config file (default: OPENRAILS_CONFIG, else config.yaml)")
 
 	serverCmd := &cobra.Command{
 		Use:   "run-server",
@@ -104,7 +112,7 @@ func newRootCmd() *cobra.Command {
 
 	migratePgCmd := &cobra.Command{
 		Use:   "pg",
-		Short: "Apply OpenRails, AuthKit and River migrations",
+		Short: "Apply OpenRails, AuthKit and River migrations, and the event store's with clickhouse",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return applyStandaloneMigrations(cmd.Context(), hostconfig.FromContext(cmd.Context()))
 		},

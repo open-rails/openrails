@@ -847,6 +847,12 @@
     "OR-J31-S21": [
       "TestBillingArchive/OR-J31-S21/a-renewed-solana-subscription-moves-with-its-pull-and-keeps-renewing"
     ],
+    "OR-J31-S22": [
+      "TestBillingArchive/OR-J31-S22/an-archive-import-that-keeps-sending-is-read-past-the-listeners-read-timeout"
+    ],
+    "OR-J31-S23": [
+      "TestBillingArchive/OR-J31-S23/an-archive-upload-holds-no-merchant-lock-until-the-whole-archive-has-arrived"
+    ],
     "OR-J32-S01": [
       "TestMerchantHost/OR-J32-S01/provision-find-list-rename-retains-identity"
     ],
@@ -4195,6 +4201,15 @@
     "OR-J32-S17": [
       "TestMerchantHost/OR-J32-S17/claims-hold-no-pooled-connection-and-an-unverified-email-takes-no-lock"
     ],
+    "OR-J32-S18": [
+      "TestMerchantHost/OR-J32-S18/a-manifest-apply-converges-an-existing-merchants-trusted-application-added-changed-and-removed"
+    ],
+    "OR-J32-S19": [
+      "TestMerchantHost/OR-J32-S19/an-issuer-the-manifest-cannot-declare-is-refused-alone-and-the-merchants-declaration-serves"
+    ],
+    "OR-J32-S20": [
+      "TestMerchantHost/OR-J32-S20/a-misspelled-remote-application-leaves-the-declared-issuer-enabled"
+    ],
     "OR-J07-S22": [
       "TestDirectoryAuthority/OR-J07-S22/a-retried-erasure-answers-the-waiting-one"
     ],
@@ -4407,6 +4422,21 @@
     ],
     "OR-J04-S114": [
       "TestReplicaSet/OR-J04-S114/replicas-of-different-builds-reading-one-declaration-agree-and-a-changed-value-holds"
+    ],
+    "OR-J04-S115": [
+      "TestHostDeps/OR-J04-S115/a-config-file-the-operator-names-that-does-not-exist-refuses-boot"
+    ],
+    "OR-J04-S116": [
+      "TestHostDeps/OR-J04-S116/OPENRAILS_CONFIG-names-the-configuration-file-when-config-is-unset"
+    ],
+    "OR-J04-S117": [
+      "TestHostDeps/OR-J04-S117/the-metrics-report-the-event-store-as-an-optional-dependency-that-goes-down-and-comes-back"
+    ],
+    "OR-J04-S118": [
+      "TestHostDeps/OR-J04-S118/a-prune-whose-log-directory-cannot-be-written-refuses-before-it-reads-or-changes-anything"
+    ],
+    "OR-J04-S119": [
+      "TestHostDeps/OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe"
     ],
     "OR-J15-S137": [
       "TestWithoutLeases/OR-J15-S137/prune-never-removes-a-row-that-landed-while-it-read-the-provider"

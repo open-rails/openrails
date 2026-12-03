@@ -3,8 +3,14 @@
 package critical_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,7 +24,9 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/open-rails/openrails"
+	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -97,6 +105,118 @@ func archivedRow(t *testing.T, w *world, merchant billing.MerchantID, table, whe
 }
 
 func TestBillingArchive(t *testing.T) {
+	t.Run("OR-J31-S22/an-archive-import-that-keeps-sending-is-read-past-the-listeners-read-timeout", func(t *testing.T) {
+		source := newAuthorityWorld(t, fullWrites)
+		customer := billing.CustomerID(uuid.New())
+		grants, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 12345, Source: "critical", SourceID: "steady-upload"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source.world)
+		mux := http.NewServeMux()
+		require.NoError(t, openrailshttp.Mount(mux, target.engine, openrails.Routes{Auth: source.auth.Authenticator(), RouteGroups: openrails.RouteGroups{MerchantConfig: true}}))
+		server := httptest.NewUnstartedServer(mux)
+		server.Config.ReadTimeout = time.Second
+		server.Start()
+		defer server.Close()
+
+		for _, steady := range []bool{false, true} {
+			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+			require.NoError(t, conn.SetDeadline(time.Now().Add(8*time.Second)))
+			_, err = fmt.Fprintf(conn, "POST /v1/merchant/billing-archive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-ndjson\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", server.Listener.Addr(), source.alphaKey.Secret, len(archive))
+			require.NoError(t, err)
+			started := time.Now()
+			chunk := (len(archive) + 11) / 12
+			for offset := 0; offset < len(archive); offset += chunk {
+				if steady {
+					time.Sleep(250 * time.Millisecond)
+				}
+				_, err = conn.Write(archive[offset:min(offset+chunk, len(archive))])
+				require.NoError(t, err)
+				if !steady {
+					break
+				}
+			}
+			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			require.NoError(t, err)
+			raw, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			require.NoError(t, conn.Close())
+			if !steady {
+				require.Equal(t, http.StatusBadRequest, response.StatusCode, string(raw))
+				require.GreaterOrEqual(t, time.Since(started), 750*time.Millisecond)
+				require.Less(t, time.Since(started), 2500*time.Millisecond, "a silent peer is cut by the listener's read timeout")
+				restored, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+				require.NoError(t, err)
+				require.Empty(t, restored.Items)
+				continue
+			}
+			require.Equal(t, http.StatusOK, response.StatusCode, string(raw))
+			require.Greater(t, time.Since(started), 2*server.Config.ReadTimeout)
+			var receipt billing.BillingArchiveImport
+			require.NoError(t, json.Unmarshal(raw, &receipt))
+			require.Equal(t, client.MerchantID(), receipt.MerchantID)
+			require.Positive(t, receipt.Rows)
+			restored, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+			require.NoError(t, err)
+			require.Equal(t, grants, restored.Items)
+			balance(t, client, customer, 12345, 0, 12345)
+		}
+	})
+	t.Run("OR-J31-S23/an-archive-upload-holds-no-merchant-lock-until-the-whole-archive-has-arrived", func(t *testing.T) {
+		source := newAuthorityWorld(t, fullWrites)
+		customer := billing.CustomerID(uuid.New())
+		grants, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 6789, Source: "critical", SourceID: "slow-upload"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source.world)
+		mux := http.NewServeMux()
+		require.NoError(t, openrailshttp.Mount(mux, target.engine, openrails.Routes{Auth: source.auth.Authenticator(), RouteGroups: openrails.RouteGroups{MerchantConfig: true}}))
+		server := httptest.NewUnstartedServer(mux)
+		server.Config.ReadTimeout = 10 * time.Second
+		server.Start()
+		defer server.Close()
+
+		conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+		require.NoError(t, err)
+		defer conn.Close()
+		require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+		_, err = fmt.Fprintf(conn, "POST /v1/merchant/billing-archive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-ndjson\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", server.Listener.Addr(), source.alphaKey.Secret, len(archive))
+		require.NoError(t, err)
+		half := len(archive) / 2
+		require.Greater(t, half, bytes.IndexByte(archive, '\n'), "the first half carries the archive's header")
+		_, err = conn.Write(archive[:half])
+		require.NoError(t, err)
+		merchants := pgx.Identifier{target.schema, "merchants"}.Sanitize()
+		locked := func() bool {
+			tx, err := target.pool.Begin(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+merchants+" WHERE id = $1 FOR UPDATE NOWAIT", client.MerchantID().UUID())
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				return true
+			}
+			require.NoError(t, err)
+			return false
+		}
+		for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+			require.False(t, locked(), "the merchant row is free while its archive is still arriving")
+		}
+		_, err = conn.Write(archive[half:])
+		require.NoError(t, err)
+		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		require.NoError(t, err)
+		raw, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		require.Equal(t, http.StatusOK, response.StatusCode, string(raw))
+		restored, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Equal(t, grants, restored.Items, "the spooled archive restores")
+	})
 	t.Run("restore-resumes-credit-expiry-and-running-depletion", func(t *testing.T) {
 		source := newWorld(t, futureNoon)
 		start := source.clock.Now()

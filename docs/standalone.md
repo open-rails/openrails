@@ -152,8 +152,7 @@ In production set an https `public_url`, mount a real signing key and `totp.key`
 
 Each key of `config.yaml` but a policy section ([below](#configuration-reference)) can come from three places; the later wins:
 
-1. `config.yaml` (`--config`/`-c`, else `OPENRAILS_CONFIG`, else `config.yaml`
-   in the working directory or `config/`).
+1. `config.yaml` (`--config`/`-c`, else `OPENRAILS_CONFIG`, else `config.yaml` in the working directory or `config/`). A file named by the flag or the variable must exist; the default `config.yaml` is optional.
 2. Mounted secret files: a file named like the key's environment variable under
    `/vault/secrets` (`VAULT_SECRETS_PATH` names another directory). Vault Agent,
    a Kubernetes Secret or CSI renders them.
@@ -325,7 +324,8 @@ none boots control-plane-only. At boot:
 1. The manifest parses: a stale field it does not take is ignored, with a warning and a `consistency.merchant_config.ignored_field` finding (a retired key names what replaced it; a misplaced one, such as top-level `users` or `catalogs` or an entry's own `slug`, where it belongs). A field that nearly spells a key at its level (case, `_` and `-` aside, an `s` added or dropped, or two edits), or whose drop would empty a `psp_routing` rule's `match`, refuses that document alone, which reports `consistency.merchant_config.not_served`; settings and PSP declarations the configuration API would refuse, and secrets for an undeclared PSP, refuse boot.
 2. Missing merchants are created and each PSP's and custodian's identity is recorded; PostgreSQL keeps only those identities, never configuration. A name that already belongs to a merchant is bound only when the manifest created or bound that merchant before, or nobody (no user, key or application) holds a role in it. Any other merchant under the name, such as one a user claimed, is refused and reported until an operator renames one of them and restarts, and never receives the manifest's configuration. A one-off command that reads the manifest (`openrails catalog apply --merchant-manifest`, the conventional path) configures only a merchant the manifest created or a boot bound, and refuses any other.
 3. A document the merchant still cannot serve is refused alone and reported (`openrails_configuration`); the merchant serves the rest.
-4. Each PSP's environment is verified with its provider in the background
+4. An existing merchant's `remote_application` is declared after its document: a changed one replaces the issuer's keys, and an entry without one disables the issuer it declared before. Deleting the whole entry leaves that issuer enabled, and so does an entry with an unread field that is, resembles or sits under `remote_application`. An issuer that cannot be declared, such as one another merchant holds, is refused alone and reported as `merchants.<name>.remote_application`; the merchant's document still serves.
+5. Each PSP's environment is verified with its provider in the background
    before it arms; the server never waits on a provider to start.
 
 Without Vault the file is the configuration, held in memory with its credentials: the configuration routes read it (never credentials) and the edit routes are not mounted. Change it by editing the file and restarting. `openrails get-merchant-config` and `apply-merchant-config` read and apply metadata by revision where Vault holds it (a field the applied file does not take refuses it, naming the field and the one it nearly spells); `push-merchant-config --insert` creates the merchants a manifest names; `dump-merchant-config --slug` prints a merchant's configuration in the manifest's shape, without credentials.
@@ -709,7 +709,7 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 |---|---|
 | `GET /` | a summary, always 200: `service`, `version`, `status` (`ready` or `not_ready`, as `/health/ready` would answer) and `links` to `/v1`, `/v1/config`, the console (`/admin/`, null when disabled) and the health routes. Public, and says no more than `/health/ready` |
 | `GET /health/live` | the process serves HTTP; only after PostgreSQL answers and migrations finish, so allow a long startup probe |
-| `GET /health/ready` | PostgreSQL, the merchants service, the River producer, a local River consumer, and a second factor staff can enroll (`totp.key`). Redis, Vault, PSP posture and refused configuration are degraded, never failing. Public and detail-free: a failure is logged and answers 503 |
+| `GET /health/ready` | PostgreSQL, the merchants service, the River producer, a local River consumer, and a second factor staff can enroll (`totp.key`). Redis, Vault, ClickHouse, PSP posture and refused configuration are degraded, never failing. Public and detail-free: a failure is logged and answers 503 |
 | `GET /metrics` on `metrics_port` | the operator's Prometheus telemetry, on its own listener so it is never public (unset serves none; the chart enables it on 9090 with its own ClusterIP Service): `openrails_dependency_up{dependency,class}`, `openrails_abuse_state_fallbacks_total` and, per job kind, `openrails_job_overrunning`, `openrails_job_retryable`, `openrails_job_discarded` and `openrails_job_last_completed_timestamp_seconds`. Not the merchant dashboard's business metrics, which are the `/v1/metrics` API on `port`. `Server.MetricsHandler` mounts it in your own binary |
 | probes | `openrails_psp_posture`, `openrails_configuration` (what is not served and why), `openrails_solana_crankers` and `openrails_job_progress` |
 | `openrails workers [--json]` | each job kind as River holds it: overrunning, retrying and discarded jobs, last completion and the newest error |
@@ -1041,7 +1041,7 @@ the merchant the token is bound to.
 |---|---|
 | `openrails run-server [--no-workers] [--merchant-manifest PATH]` | serve the API and work jobs; `--no-workers` serves but is never ready |
 | `openrails run-worker [--merchant-manifest PATH]` | work jobs only |
-| `openrails migrate up`, `openrails migrate pg` | apply OpenRails', AuthKit's and River's migrations |
+| `openrails migrate up`, `openrails migrate pg` | apply OpenRails', AuthKit's and River's migrations, and the event store's when ClickHouse is configured |
 | `openrails migrate status [--json]` | compare the applied ledger with the binary's; non-zero on any mismatch |
 | `openrails version` | the version, commit and build date |
 | `openrails setup-link` | print a single-use link, valid 24 hours, that creates an owner account, replacing a live one; works while operators exist (break-glass) |

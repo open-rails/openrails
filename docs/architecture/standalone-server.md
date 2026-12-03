@@ -50,14 +50,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 ### Boot merchants
 
-`serverboot.ReconcileBootMerchantManifest` runs on `run-server` and `run-worker`. It
-loads the manifest (`bootstrap.LoadMerchantConfigManifest`),
-creates each missing merchant with its AuthKit group and `remote_application` (a
-trusted issuer), and puts file declarations in place
-(`merchantbootstrap.ProvisionMerchant`). Only PostgreSQL or an unreadable manifest
-fails boot. A merchant it cannot provision is refused alone, and `retry.Forever`
-re-runs the whole manifest in the background until every one is provisioned.
-Without the default manifest the server boots control-plane only.
+`serverboot.ReconcileBootMerchantManifest` runs on `run-server` and `run-worker`. It loads the manifest (`bootstrap.LoadMerchantConfigManifest`), creates each missing merchant with its AuthKit group and `remote_application` (a trusted issuer), puts file declarations in place (`merchantbootstrap.ProvisionMerchant`), then converges each bound merchant's `remote_application`. An entry without one disables the issuer it declared before; deleting the whole entry leaves that issuer enabled, and so does an entry with an unread field that is, resembles or sits under `remote_application`. An issuer that cannot be declared is refused alone (`merchants.<slug>.remote_application`) and the merchant's declaration still serves. Only PostgreSQL or an unreadable manifest fails boot. A merchant it cannot provision is refused alone, and `retry.Forever` re-runs the whole manifest in the background until every one is provisioned. Without the default manifest the server boots control-plane only.
 
 ### Control plane
 
@@ -102,9 +95,7 @@ engine's jobs run on its own River and AuthKit's on AuthKit's.
   (`merchants`, `merchant`, `book`, `billing`, `catalog`, `destructive-holds`,
   `admin-lockouts`, `workers`, …). `applyStandaloneMigrations` runs `engine.Migrate`,
   then `authkit.Migrate` with River's schema.
-- `Dockerfile`: builds billing-ui, the console and the payment page, embeds them,
-  cross-compiles with `CGO_ENABLED=0`, and runs as uid 1001 on Alpine with
-  `EXPOSE 3053`, a `/health/ready` healthcheck and `CMD ["run-server"]`.
+- `Dockerfile`: builds billing-ui, the console and the payment page, embeds them, cross-compiles with `CGO_ENABLED=0`, and runs as uid 1001 on Alpine with `EXPOSE 3053`, a `/health/ready` healthcheck on the `PORT` variable's port (3053 unset; `port:` in `config.yaml` does not move it) and `CMD ["run-server"]`.
 - `deploy/helm/openrails`: one Deployment running `run-server`, with ConfigMap,
   Service, Ingress, PodDisruptionBudget and ServiceMonitor templates. Releases publish
   it at the image's version.

@@ -5,6 +5,9 @@ package critical_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -304,6 +308,102 @@ products:
 		var products int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "products"}.Sanitize()+" p JOIN "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" m ON m.id = p.merchant_id WHERE m.slug = 'claimed-shop'").Scan(&products))
 		require.Zero(t, products, "nothing ran under the manifest's configuration")
+	})
+	t.Run("OR-J32-S18/a-manifest-apply-converges-an-existing-merchants-trusted-application-added-changed-and-removed", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+		})
+		keys := staffKeys(t)
+		manifest := filepath.Join(t.TempDir(), "merchant.yaml")
+		const merchant = "version: 1\nmerchants:\n  trusted-shop:\n    display_name: Trusted Shop\n"
+		applications := pgx.Identifier{w.schema + "_auth", "remote_applications"}.Sanitize()
+		bootManifest(t, w, keys, manifest, merchant)
+		group := merchantGroup(t, w, "trusted-shop")
+		var count int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+applications+" WHERE permission_group_id = $1::uuid", group).Scan(&count))
+		require.Zero(t, count, "the first boot declares no trusted application")
+
+		const issuer = "https://trusted-shop.critical.invalid"
+		for _, kid := range []string{"first", "rotated"} {
+			x := manifestJWKX(t)
+			bootManifest(t, w, keys, manifest, merchant+manifestApplication("remote_application", issuer, kid, x))
+			var app iam.RemoteApplication
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT permission_group_id::text, enabled, public_keys FROM "+applications+" WHERE issuer = $1", issuer).Scan(&app.GroupID, &app.Enabled, &app.PublicKeys), "the later boot registers the declared application")
+			require.Equal(t, group, app.GroupID, "the issuer belongs to the existing merchant's group")
+			require.True(t, app.Enabled, "the declared issuer is enabled")
+			require.Len(t, app.PublicKeys, 1)
+			require.NotNil(t, app.PublicKeys[0].JWK)
+			require.Equal(t, kid, app.PublicKeys[0].JWK.Kid)
+			require.Equal(t, x, app.PublicKeys[0].JWK.X, "a later declaration replaces its verification key")
+		}
+		bootManifest(t, w, keys, manifest, merchant)
+		require.False(t, issuerEnabled(t, w, issuer, group), "removing remote_application disables the previously declared issuer")
+	})
+	t.Run("OR-J32-S19/an-issuer-the-manifest-cannot-declare-is-refused-alone-and-the-merchants-declaration-serves", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+		})
+		keys := staffKeys(t)
+		out, err := staffCLI(t, w, keys, nil, "billing", "prepare-target", "--merchant", uuid.NewString(), "--slug", "unbound-shop", "--unbound-merchants").CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		manifest := filepath.Join(t.TempDir(), "merchant.yaml")
+		const issuer = "https://first-shop.critical.invalid"
+		application := manifestApplication("remote_application", issuer, "first", manifestJWKX(t))
+		first := "version: 1\nmerchants:\n  first-shop:\n    display_name: First Shop\n" + application
+		bootManifest(t, w, keys, manifest, first+"  second-shop:\n    display_name: Second Shop\n")
+		group := merchantGroup(t, w, "first-shop")
+		require.True(t, issuerEnabled(t, w, issuer, group))
+
+		// second-shop declares first-shop's issuer; unbound-shop has no permission group.
+		log := bootManifest(t, w, keys, manifest, first+"  second-shop:\n    display_name: Second Shop Renamed\n"+application+"  unbound-shop:\n    display_name: Unbound Shop\n")
+		refused := map[string]bool{}
+		for _, record := range bootLogged(log, "openrails: not served; everything else serves") {
+			subject, _ := record["subject"].(string)
+			refused[subject] = true
+		}
+		require.True(t, refused["merchants.second-shop.remote_application"], "the issuer it cannot declare is refused under its own name: %s", log)
+		require.False(t, refused["merchants.second-shop"], "the merchant whose issuer is refused is provisioned: %s", log)
+		require.False(t, refused["merchants.unbound-shop"], "a merchant without a permission group is provisioned: %s", log)
+		require.False(t, refused["merchants.unbound-shop.remote_application"], "a merchant without a permission group and without an application has nothing to refuse: %s", log)
+		ensured := map[string]bool{}
+		for _, record := range bootLogged(log, "merchant bootstrap: merchant ensured") {
+			slug, _ := record["merchant"].(string)
+			ensured[slug] = true
+		}
+		require.True(t, ensured["second-shop"], "its declaration is in place: %s", log)
+		require.True(t, ensured["unbound-shop"], "its declaration is in place: %s", log)
+		require.NotContains(t, log, "retrying in the background", "nothing is unprovisioned")
+		require.True(t, issuerEnabled(t, w, issuer, group), "the issuer stays with the merchant that declared it")
+	})
+	t.Run("OR-J32-S20/a-misspelled-remote-application-leaves-the-declared-issuer-enabled", func(t *testing.T) {
+		w := newWorld(t)
+		t.Cleanup(func() {
+			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+		})
+		keys := staffKeys(t)
+		manifest := filepath.Join(t.TempDir(), "merchant.yaml")
+		const merchant = "version: 1\nmerchants:\n  trusted-shop:\n    display_name: Trusted Shop\n"
+		const issuer = "https://trusted-shop.critical.invalid"
+		x := manifestJWKX(t)
+		bootManifest(t, w, keys, manifest, merchant+manifestApplication("remote_application", issuer, "first", x))
+		group := merchantGroup(t, w, "trusted-shop")
+		require.True(t, issuerEnabled(t, w, issuer, group))
+		for _, key := range []string{"remote_aplication", "remote_app", "remote_application"} {
+			application := manifestApplication(key, issuer, "first", x)
+			if key == "remote_application" {
+				application += "      jwks_url: " + issuer + "/jwks\n"
+			}
+			log := bootManifest(t, w, keys, manifest, merchant+application)
+			require.True(t, issuerEnabled(t, w, issuer, group), "%s: an entry that may mean an application it does not declare leaves the issuer enabled", key)
+			subjects := []string{}
+			for _, record := range bootLogged(log, "openrails: not served; everything else serves") {
+				subject, _ := record["subject"].(string)
+				subjects = append(subjects, subject)
+			}
+			require.Contains(t, subjects, "merchants.trusted-shop.remote_application", "%s: the boot reports the application it left as it is: %s", key, log)
+		}
 	})
 	t.Run("OR-J32-S10/a-renamed-merchant-answers-only-at-its-new-name", func(t *testing.T) {
 		w := newStandaloneWorld(t)
@@ -675,4 +775,69 @@ products:
 		require.NotNil(t, read.DisplayName)
 		require.Equal(t, "Sandbox", *read.DisplayName)
 	})
+}
+
+// bootManifest writes manifest to path, boots run-worker on it until its
+// worker runs, stops it and answers its log.
+func bootManifest(t *testing.T, w *world, keys, path, manifest string) string {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(manifest), 0o600))
+	cmd := staffCLI(t, w, keys, nil, "run-worker", "--merchant-manifest", path)
+	log := &lockedBuffer{}
+	cmd.Stdout, cmd.Stderr = log, log
+	require.NoError(t, cmd.Start())
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	require.Eventually(t, func() bool {
+		return strings.Contains(log.String(), "merchant startup: manifest applied") && strings.Contains(log.String(), "OpenRails background work running")
+	}, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest and starts its worker: %s", log)
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, cmd.Wait(), "the worker stops cleanly: %s", log)
+	return log.String()
+}
+
+// bootLogged are the JSON records of log whose msg is msg.
+func bootLogged(log, msg string) []map[string]any {
+	var out []map[string]any
+	for line := range strings.SplitSeq(log, "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == msg {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+// manifestApplication is a merchant entry's application under key: issuer
+// with one static Ed25519 key.
+func manifestApplication(key, issuer, kid, x string) string {
+	return fmt.Sprintf("    %s:\n      issuer: %s\n      jwks:\n        keys:\n          - {kty: OKP, crv: Ed25519, kid: %s, x: %s}\n", key, issuer, kid, x)
+}
+
+// manifestJWKX is a fresh Ed25519 public key as a JWK's x.
+func manifestJWKX(t *testing.T) string {
+	t.Helper()
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(public)
+}
+
+// merchantGroup is the permission group of the merchant named slug.
+func merchantGroup(t *testing.T, w *world, slug string) string {
+	t.Helper()
+	var group string
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT permission_group_id::text FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE slug = $1", slug).Scan(&group))
+	return group
+}
+
+// issuerEnabled reports whether issuer is enabled in group.
+func issuerEnabled(t *testing.T, w *world, issuer, group string) bool {
+	t.Helper()
+	var enabled bool
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT enabled FROM "+pgx.Identifier{w.schema + "_auth", "remote_applications"}.Sanitize()+" WHERE issuer = $1 AND permission_group_id = $2::uuid", issuer, group).Scan(&enabled))
+	return enabled
 }
