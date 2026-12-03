@@ -18,6 +18,10 @@ import (
 // wallet signs: one durable operation per prepared transaction.
 const ChangeType = "solana_tier_change"
 
+// ChangeNeverLanded is the evidence key of a change whose transaction
+// provably cannot land: only then may its operation be ended unsettled.
+const ChangeNeverLanded = "never_landed"
+
 // ChangeKey addresses the pending change of one prepared transaction.
 func ChangeKey(reference string) string { return ChangeType + ":" + reference }
 

@@ -337,7 +337,8 @@ LIMIT sqlc.arg(row_limit)::int;
 -- An operator's cancel of intents that are not executing and never reached
 -- their provider: pending or failed_retryable, past none of fences (the marks
 -- a type writes before its provider call), never a collection: a renewal's,
--- or one bound to an invoice or checkout session.
+-- or one bound to an invoice or checkout session. A Solana plan change's
+-- transaction is in the wallet from its start: only one proven never to land.
 -- name: CancelProviderIntents :many
 -- canceled_* is the person's cancel, which a revive keeps.
 UPDATE billing.provider_intents
@@ -354,6 +355,7 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sq
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
   AND intent_type <> 'subscription_collection'
   AND num_nonnulls(invoice_id, checkout_session_id) = 0
+  AND (intent_type <> 'solana_tier_change' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
 
 -- The pending reservations of the refunds a cancel superseded: never sent,

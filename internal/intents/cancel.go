@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -152,7 +153,8 @@ var cancelFences = []string{
 
 // Cancelable reports an intent an operator may cancel: waiting, never past a
 // fence, never a collection (a renewal's, or one an invoice or checkout
-// session is bound to: its bill would be left processing).
+// session is bound to: its bill would be left processing), and never a Solana
+// plan change the wallet's transaction may still settle.
 func Cancelable(in gen.BillingProviderIntent) bool {
 	if in.Status != StatusPending && in.Status != StatusFailedRetryable || in.IntentType == subscriptions.TypeSubscriptionCollection ||
 		in.InvoiceID != nil || in.CheckoutSessionID != nil {
@@ -166,6 +168,11 @@ func Cancelable(in gen.BillingProviderIntent) bool {
 		if _, ok := evidence[fence]; ok {
 			return false
 		}
+	}
+	if in.IntentType == solanasubs.ChangeType {
+		// Its transaction is in the wallet from the moment it is stored.
+		_, expired := evidence[solanasubs.ChangeNeverLanded]
+		return expired
 	}
 	return true
 }
