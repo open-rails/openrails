@@ -186,7 +186,7 @@ tasks:
     desc: Generate SQL bindings and prepare every query against a disposable migrated database
     env:
       SQLC_DATABASE_URL:
-        sh: 'if [ -n "${SQLC_DATABASE_URL:-}" ]; then echo "$SQLC_DATABASE_URL"; else scripts/sqlc-vet-db.sh; fi'
+        sh: 'if [ -n "${SQLC_DATABASE_URL:-}" ]; then echo "$SQLC_DATABASE_URL"; else go -C tools run ./contracts sqlc-db; fi'
     cmds:
       - 'test -n "$SQLC_DATABASE_URL"'
       - '{{.SQLC}} generate'

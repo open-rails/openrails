@@ -103,8 +103,8 @@ Checks:
 
 ### 5. Contracts match the code
 `internal/contract` generates the wire types and route table from the route
-catalog, and the error codes and currency scales from their registries; `go run
-./scripts/contracts` (and `pnpm contract:check`) fails on a stale file. The package
+catalog, and the error codes and currency scales from their registries; `go -C
+tools run ./contracts` (and `pnpm contract:check`) fails on a stale file. The package
 ships at OpenRails' version.
 
 Checks:

@@ -149,7 +149,7 @@ in-process and remote clients see the same API. The image, chart and modules sha
 version.
 
 Checks:
-- `go run ./scripts/contracts` covers the server module's API.
+- `go -C tools run ./contracts` covers the server module's API.
 - Every engine route is mounted from `internal/http/routes` (`RegisterMetaRoutes`,
   `RegisterUserRoutes`, `RegisterCustomerRoutes`, `RegisterStaffRoutes`,
   `RegisterAppRoutes`, `RegisterWebhookRoutes`), never copied; `Routes` passes

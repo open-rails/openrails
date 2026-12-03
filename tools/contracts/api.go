@@ -1,24 +1,9 @@
-// contracts verifies or rewrites the reviewed contracts: the Go API list
-// (api/go.txt), the schema list (api/schema.txt) and the files generated
-// from the route catalog (api/openapi.json, the TypeScript wire types, the
-// route and error-code tables in docs/api).
-//
-// The schema list is read from a real PostgreSQL: -dsn, or OPENRAILS_E2E_DSN,
-// names a disposable server. Without one the list is only checked against the
-// migration files, and -write refuses to leave it behind them. The event
-// store's list (api/clickhouse.txt) is read the same way from the disposable
-// ClickHouse -clickhouse names.
-//
-// -lint instead checks the Go API against its conventions and the findings
-// baseline (api/lint-baseline.txt), needing no database; -lint -prune drops
-// the baseline lines that no longer match.
 package main
 
 import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -33,35 +18,15 @@ import (
 	"github.com/open-rails/openrails/internal/schemasnapshot"
 )
 
-func main() {
-	write := flag.Bool("write", false, "write the reviewed current contracts")
-	dsn := flag.String("dsn", os.Getenv(schemasnapshot.DSNEnv), "disposable PostgreSQL server the schema list is read from")
-	clickHouse := flag.String("clickhouse", "", "disposable ClickHouse server (host:port or clickhouse:// DSN) the event store's list is read from")
-	lint := flag.Bool("lint", false, "check the Go API against its conventions and "+apisurface.BaselineFile)
-	prune := flag.Bool("prune", false, "with -lint, drop the baseline lines that match nothing")
-	flag.Parse()
-	var err error
-	switch {
-	case *prune && !*lint:
-		err = fmt.Errorf("-prune needs -lint")
-	case *lint:
-		err = lintAPI(*prune)
-	default:
-		err = run(*write, strings.TrimSpace(*dsn), strings.TrimSpace(*clickHouse))
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
-
-func run(write bool, dsn, clickHouse string) error {
+// contracts checks, or rewrites, the Go API list, the schema lists and the
+// files generated from the route catalog. The generated files come first: the
+// Go API is read from the package they complete.
+func contracts(ctx context.Context, write bool, dsn, clickHouse string) error {
 	root, err := os.OpenRoot(".")
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	ctx := context.Background()
 	if !write {
 		if err := contract.Verify(root.FS()); err != nil {
 			return err
@@ -173,7 +138,7 @@ func schema(ctx context.Context, root *os.Root, dsn string, write bool) error {
 		return err
 	}
 	if dsn == "" {
-		if err := inventory(listed); err != nil {
+		if err := archiveInventory(listed); err != nil {
 			return err
 		}
 		return schemasnapshot.CheckMigrations(listed)
@@ -182,7 +147,7 @@ func schema(ctx context.Context, root *os.Root, dsn string, write bool) error {
 	if err != nil {
 		return err
 	}
-	if err := inventory(applied); err != nil {
+	if err := archiveInventory(applied); err != nil {
 		return err
 	}
 	if write {
@@ -199,11 +164,11 @@ var (
 	schemaColumn = regexp.MustCompile(`^  column ("(?:[^"]|"")+"|\S+) (.+)$`)
 )
 
-// inventory requires the merchant archive's table inventory to name exactly
+// archiveInventory requires the merchant archive's table inventory to name exactly
 // the schema list's tables, and its column decisions to match their columns:
 // the archive judges only its inventory, so a table or column a schema change
 // adds without a decision would otherwise refuse every export and restore.
-func inventory(schema []byte) error {
+func archiveInventory(schema []byte) error {
 	var tables []string
 	for _, m := range schemaTable.FindAllSubmatch(schema, -1) {
 		tables = append(tables, string(m[1]))

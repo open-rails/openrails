@@ -13,8 +13,8 @@ in_modules() {
 # Static guards: one command each.
 guards() {
   bash scripts/check-image-digests.sh
-  go run ./scripts/contracts -lint
-  go run ./scripts/docscheck
+  go -C tools run ./contracts lint
+  go -C tools run ./contracts docs
   go -C server test -run '^TestExamples$' ./internal/hostconfig
   gofmt_clean
 }

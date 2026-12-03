@@ -73,7 +73,7 @@ Checks:
 Each route is one catalog entry (`ops.go` and `merchant.go` in `internal/http/routes`) that generates its `Client` method, OpenAPI and TypeScript types; the CLI's `proposals` commands run the same `proposals.Executor` (`internal/hosttools`). `billing.Finding`, `ProposalResults` and `AlertWebhook` are in `api/go.txt`.
 
 Checks:
-- `go run ./scripts/contracts` finds `api/openapi.json`, `api/go.txt` and the route tables current.
+- `go -C tools run ./contracts` finds `api/openapi.json`, `api/go.txt` and the route tables current.
 - `TestClientProbe` sends each catalog route's `Client` method and checks its method, path and query.
 
 ### 6. Data lifecycle

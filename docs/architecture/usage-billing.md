@@ -90,7 +90,7 @@ The running-charge types are in `api/go.txt`, the routes in the route catalog an
 `api/openapi.json`, the tables in `api/schema.txt` and `api/clickhouse.txt`. Before
 v1.0.0 a release may still break them.
 Checks:
-- `go run ./scripts/contracts` leaves the snapshots unchanged.
+- `go -C tools run ./contracts` leaves the snapshots unchanged.
 - `Client.WithTx`'s only running-charge methods in `api/go.txt` are the two `…Tx`
   forms above.
 

@@ -351,7 +351,7 @@ func (m *model) openAPI() ([]byte, error) {
 			"title", "OpenRails",
 			"version", "v1",
 			"description", "OpenRails' HTTP API, from the API root: a standalone server serves it at /, an embedded host beneath its mount (usually /billing). "+
-				"Generated from the route catalog (internal/http/routes) by `go run ./scripts/contracts -write`; do not edit.",
+				"Generated from the route catalog (internal/http/routes) by `go -C tools run ./contracts -write`; do not edit.",
 		),
 		"paths", paths,
 		"components", newObj(

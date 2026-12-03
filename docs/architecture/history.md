@@ -47,7 +47,7 @@ Checks:
 The read routes are catalog entries that generate their `Client` methods, OpenAPI and TypeScript types; `billing.LogEntry` and its enums are in `api/go.txt`, and payloads carry `history.Version`.
 
 Checks:
-- `go run ./scripts/contracts` shows no removed or changed line here.
+- `go -C tools run ./contracts` shows no removed or changed line here.
 
 ### 6. Data lifecycle
 `merchant_config_changes` is permanent and append-only (`immutable_merchant_config_changes`, `immutable_merchant_config_changes_truncate`): a merchant purge keeps it, the merchant archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant. A subscription's provider writes follow `provider_intents`' retention (instruction-only writes 25 months after they last changed, the rest permanent) and move with the merchant archive. Neither is partitioned.

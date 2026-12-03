@@ -68,5 +68,5 @@ func Verify(fsys fs.FS) error {
 		return nil
 	}
 	sort.Strings(stale)
-	return fmt.Errorf("%w; run `go run ./scripts/contracts -write` and review the change:\n  %s", ErrStale, strings.Join(stale, "\n  "))
+	return fmt.Errorf("%w; run `go -C tools run ./contracts -write` and review the change:\n  %s", ErrStale, strings.Join(stale, "\n  "))
 }

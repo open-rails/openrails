@@ -214,7 +214,7 @@ in `api/go.txt` and `api/openapi.json`; `payments` and `provider_intents` are in
 `api/schema.txt`. The in-process client calls the same routes as the remote one.
 
 Checks:
-- `go run ./scripts/contracts` shows no removed line here.
+- `go -C tools run ./contracts` shows no removed line here.
 - A new reversal kind adds to the `reversal_kind` CHECK and `billing.PaymentKind`.
 
 ### 6. Data lifecycle

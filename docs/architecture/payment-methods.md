@@ -189,7 +189,7 @@ methods in `api/go.txt`; the custody keys and CHECKs (`custodians_binding_check`
 `payment_methods_psp_vault_check`) in `api/schema.txt`.
 
 Checks:
-- `go run ./scripts/contracts` reports no change under `api/`; OR-J12-S06 and S07 run removal over HTTP and both clients alike.
+- `go -C tools run ./contracts` reports no change under `api/`; OR-J12-S06 and S07 run removal over HTTP and both clients alike.
 
 ### 6. Data lifecycle
 

@@ -211,7 +211,7 @@ Import reads only `archivewire.Version`. The CLI calls the same `GET /v1/merchan
 and `POST /v1/merchant/billing-archive` in process and over HTTP.
 
 Checks:
-- `go run ./scripts/contracts` covers these methods and routes.
+- `go -C tools run ./contracts` covers these methods and routes.
 - `archivewire` refuses a header whose `Version` is not `Version`.
 
 ### 6. Data lifecycle

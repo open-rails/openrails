@@ -151,7 +151,7 @@ in-process `Client` reaches the same handlers (`internal/http/inprocess`), and
 `ApplyOperatorCatalog` normalizes its document through the JSON wire form.
 
 Checks:
-- `go run ./scripts/contracts` passes with no catalog line removed.
+- `go -C tools run ./contracts` passes with no catalog line removed.
 - Re-applying an unchanged document reports no change, and after a product's delete creates it again (OR-J05-S22); a retry under one `Idempotency-Key` answers the first receipt and applies nothing (OR-J05-S23).
 - `Catalog.PreviewMigration` and `Catalog.Migrate` run their routes' checks and service calls in both modes; the other migration routes are HTTP-only.
 

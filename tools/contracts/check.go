@@ -108,8 +108,9 @@ func linksOnly(p string) bool {
 		strings.HasPrefix(p, ".claude/") || strings.HasPrefix(p, "docs/architecture/")
 }
 
+// excluded is a test fixture's tree.
 func excluded(p string) bool {
-	return strings.HasPrefix(p, "scripts/testdata/") || strings.HasPrefix(p, "scripts/docscheck/testdata/")
+	return strings.HasPrefix(p, "testdata/") || strings.Contains(p, "/testdata/")
 }
 
 // Check runs every rule over the tree; with write it rewrites tagged fences.
@@ -235,7 +236,7 @@ func Check(t Tree, idx *Index, write bool) (*Report, error) {
 				continue
 			}
 			if !write {
-				add(pos(fe.Open), cStale, "guide:%s differs from %s:%d; run docscheck -write", fe.Source, r.File, r.Line)
+				add(pos(fe.Open), cStale, "guide:%s differs from %s:%d; run `go -C tools run ./contracts docs -write`", fe.Source, r.File, r.Line)
 				continue
 			}
 			d.Lines = append(d.Lines[:fe.Open+1], append(want, d.Lines[fe.Close:]...)...)
@@ -635,7 +636,7 @@ func (r *Report) Summary() (string, bool) {
 		n[f.Class]++
 	}
 	dead := n[cRoute] + n[cIdent] + n[cPerm] + n[cCode] + n[cEvent] + n[cSchema]
-	line := fmt.Sprintf("docscheck: dead references %d (routes %d, identifiers %d, permissions %d, codes %d, events %d, schema %d); broken links %d; snippets: stale %d, untagged %d, unknown %d, unused %d, malformed %d; yaml %d; coverage %d; absent %d",
+	line := fmt.Sprintf("docs: dead references %d (routes %d, identifiers %d, permissions %d, codes %d, events %d, schema %d); broken links %d; snippets: stale %d, untagged %d, unknown %d, unused %d, malformed %d; yaml %d; coverage %d; absent %d",
 		dead, n[cRoute], n[cIdent], n[cPerm], n[cCode], n[cEvent], n[cSchema], n[cLink], n[cStale], n[cUntagged], n[cUnknown], n[cUnused], n[cRegion], n[cYAML], n[cCoverage], n[cAbsent])
 	if r.Rewritten > 0 {
 		line += fmt.Sprintf("; rewrote %d fences", r.Rewritten)

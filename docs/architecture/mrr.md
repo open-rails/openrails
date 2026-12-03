@@ -53,7 +53,7 @@ MRR is served on the merchant's subscription routes and read through its metrics
 `billing.SubscriptionMRR`, `MRRRisk` and the subscription list's `scheduled_change_before`, `at_risk` and `risk_reason` are in `api/go.txt` and `api/openapi.json`; `mrr_log` is in `api/schema.txt`.
 
 Checks:
-- `go run ./scripts/contracts` shows no removed or changed line here.
+- `go -C tools run ./contracts` shows no removed or changed line here.
 
 ### 6. Data lifecycle
 `mrr_log` is permanent and append-only; its only delete is a restate's of its subscription's imported levels. A merchant purge keeps it, like `subscription_changes`. A merchant archive carries it as written.

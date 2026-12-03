@@ -163,7 +163,7 @@ func Compare(findings []string, baseline []byte) ([]string, error) {
 		errs = append(errs, fmt.Errorf("%d new API findings; fix them (%s only shrinks):\n  %s", len(added), BaselineFile, strings.Join(added, "\n  ")))
 	}
 	if len(stale) > 0 {
-		errs = append(errs, fmt.Errorf("%d %s lines match nothing; drop them with go run ./scripts/contracts -lint -prune:\n  %s", len(stale), BaselineFile, strings.Join(stale, "\n  ")))
+		errs = append(errs, fmt.Errorf("%d %s lines match nothing; drop them with go -C tools run ./contracts lint -prune:\n  %s", len(stale), BaselineFile, strings.Join(stale, "\n  ")))
 	}
 	return kept, errors.Join(errs...)
 }
@@ -171,7 +171,7 @@ func Compare(findings []string, baseline []byte) ([]string, error) {
 // Baseline is the file holding lines.
 func Baseline(lines []string) []byte {
 	var b strings.Builder
-	b.WriteString("# Go API findings still to fix: rule identifier. Lines are only removed\n# (go run ./scripts/contracts -lint -prune); internal/apisurface/lint.go has the rules.\n")
+	b.WriteString("# Go API findings still to fix: rule identifier. Lines are only removed\n# (go -C tools run ./contracts lint -prune); internal/apisurface/lint.go has the rules.\n")
 	for _, line := range lines {
 		b.WriteString(line + "\n")
 	}

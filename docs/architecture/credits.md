@@ -109,7 +109,7 @@ are in `api/schema.txt`. The in-process client calls the same routes as the remo
 one.
 
 Checks:
-- `go run ./scripts/contracts` verifies the generated credit API and schema.
+- `go -C tools run ./contracts` verifies the generated credit API and schema.
 - OR-J22-S62 verifies the current staff grant and read routes and the removal of the manual lot actions.
 
 ### 6. Data lifecycle

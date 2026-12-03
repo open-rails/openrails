@@ -62,7 +62,7 @@ Every route here is one catalog entry (`internal/http/routes/messages.go`) that 
 The baseline declares `delivery_receipts` itself: the columns, constraints and indexes User Intelligence's store declares, with OpenRails' keys to `merchants` and `customers` and its `email` channel check. It holds no inbox state.
 
 Checks:
-- `go run ./scripts/contracts` finds `api/openapi.json`, `api/go.txt` and the route tables current.
+- `go -C tools run ./contracts` finds `api/openapi.json`, `api/go.txt` and the route tables current.
 - `TestBaselineHoldsDeliveryReceipts` fails when the baseline's `delivery_receipts` lacks a column, constraint or index the store declares, or its status check differs from the store's statuses.
 - OR-J39-S16 reads the message log in process and remotely alike.
 

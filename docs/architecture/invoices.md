@@ -118,7 +118,7 @@ Every route is declared once in the route catalog; admin and app routes carry th
 through the in-process transport, so both clients answer alike. Invoices, lines and collections are in `api/go.txt`, `api/openapi.json` and `api/schema.txt`.
 
 Checks:
-- `go run ./scripts/contracts` passes with no removed or changed line.
+- `go -C tools run ./contracts` passes with no removed or changed line.
 - Each `Name` in `internal/http/routes/invoices.go` is a `Client` method that calls
   that route.
 

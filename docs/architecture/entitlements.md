@@ -168,7 +168,7 @@ Checks:
 ### 5. Contracts match the code
 Their types are in `api/go.txt`, the routes in the route catalog and `api/openapi.json`, the tables in `api/schema.txt`. `include_validity` was added to the request; a server older than the SDK refuses it with `unknown_field`, so the server is deployed first. The in-process `Client` has no entitlement cache and always answers live; a remote client answers alike except that a revocation, a removed key or a seat change can show up to `MaxAge` late, unless the check goes through an `Uncached` handle. `NewGate` takes a remote or in-process `*Client`, never one made with `ActingFor`: the in-process client reaches the same handlers through an in-process transport, and the gate prices named units with the server's own `limits` code. Before v1.0.0 a release may still break them: `0003_usage_limits` dropped `admission_operations`, and `0044_drop_request_holds` the request-hold API with `limit_holds` and `limit_hold_parts`.
 Checks:
-- `go run ./scripts/contracts` leaves the snapshots unchanged.
+- `go -C tools run ./contracts` leaves the snapshots unchanged.
 - `cacheableEntitlementKeys` sends checks with `at`, prefixes or invalid keys to
   the server, so validation answers alike.
 - OR-J23-S19: remote and embedded gates decide alike, warm without I/O.

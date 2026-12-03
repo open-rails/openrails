@@ -162,7 +162,7 @@ func (s *Surface) Text() []byte {
 }
 
 // ErrStale reports a stale api/go.txt.
-var ErrStale = errors.New(File + " is stale: run go run ./scripts/contracts -write")
+var ErrStale = errors.New(File + " is stale: run go -C tools run ./contracts -write")
 
 func importPath(rel string) string {
 	if rel == "" {

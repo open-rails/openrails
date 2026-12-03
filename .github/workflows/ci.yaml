@@ -170,7 +170,7 @@ jobs:
       - run: python3 scripts/check-ci-policy.py
       - run: bash scripts/check.sh guards
       - name: Released migrations are unchanged
-        run: bash scripts/check-released-migrations.sh
+        run: go -C tools run ./contracts released
       - name: Workflow lint
         run: |
           curl --fail --silent --show-error --location \
@@ -322,7 +322,7 @@ jobs:
           SQLC_ADMIN_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable
         run: |
           sqlc_bin="$(scripts/ci-install-tool.sh sqlc)"
-          export SQLC_DATABASE_URL="$(scripts/sqlc-vet-db.sh)"
+          export SQLC_DATABASE_URL="$(go -C tools run ./contracts sqlc-db)"
           echo "SQLC_DATABASE_URL=$SQLC_DATABASE_URL" >> "$GITHUB_ENV"
           "$sqlc_bin" generate
           "$sqlc_bin" vet
@@ -343,13 +343,13 @@ jobs:
       # the schema lists are read from databases migrated on these servers.
       - name: Reviewed contracts are current
         if: ${{ !cancelled() }}
-        run: go run ./scripts/contracts -dsn 'postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable' -clickhouse 127.0.0.1:19000
+        run: go -C tools run ./contracts -dsn 'postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable' -clickhouse 127.0.0.1:19000
       # Snapshots are written against a database; a drifted run offers them as a patch to review and commit.
       # The SQL bindings are the regenerated-sqlc patch's, so the two never overlap.
       - name: Regenerate the drifted contracts as a patch
         if: ${{ failure() }}
         run: |
-          go run ./scripts/contracts -write -dsn 'postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable' -clickhouse 127.0.0.1:19000
+          go -C tools run ./contracts -write -dsn 'postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable' -clickhouse 127.0.0.1:19000
           git add -A -- . ':(exclude)internal/db/gen' && git diff --cached --binary > "$RUNNER_TEMP/regenerated-contracts.patch"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ failure() }}

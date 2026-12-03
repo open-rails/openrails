@@ -41,6 +41,6 @@
 // omitted columns a row needs derived as their writers derive them
 // (derivedColumns); an identical retry returns already_imported and a
 // different archive is refused. New OpenRails tables and columns need an
-// explicit decision: `go run ./scripts/contracts` checks them against
+// explicit decision: `go -C tools run ./contracts` checks them against
 // api/schema.txt.
 package merchantarchive

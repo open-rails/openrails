@@ -1,16 +1,9 @@
-// docscheck keeps the documentation true to the code: guide snippets match
-// their `guide:NAME` regions in examples/, YAML regions parse strictly,
-// code spans name routes, Go identifiers, permissions, error codes, event
-// types and schema objects that exist, and relative links and anchors
-// resolve. -write rewrites tagged fences from their regions; -inventory
-// lists the Go identifiers docs/guide.md uses.
 package main
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -27,18 +20,13 @@ import (
 	"github.com/open-rails/openrails/internal/http/routes"
 )
 
-func main() {
-	write := flag.Bool("write", false, "rewrite tagged fences from their examples/ regions")
-	inventory := flag.Bool("inventory", false, "list the Go identifiers docs/guide.md references")
-	root := flag.String("root", ".", "repository checkout or export to check")
-	flag.Parse()
-	if err := run(context.Background(), *root, *write, *inventory); err != nil {
-		fmt.Fprintln(os.Stderr, "docscheck:", err)
-		os.Exit(1)
-	}
-}
-
-func run(ctx context.Context, root string, write, inventory bool) error {
+// docs keeps the documentation true to the code: guide snippets match their
+// `guide:NAME` regions in examples/, YAML regions parse strictly, code spans
+// name routes, Go identifiers, permissions, error codes, event types and
+// schema objects that exist, and relative links and anchors resolve. write
+// rewrites tagged fences from their regions; inventory lists the Go
+// identifiers docs/guide.md uses.
+func docs(ctx context.Context, root string, write, inventory bool) error {
 	files, err := listFiles(ctx, root)
 	if err != nil {
 		return err
@@ -148,7 +136,7 @@ func realIndex(ctx context.Context, root string) (*Index, error) {
 		}
 		idx.Go.addTSExports(readAll(filepath.Join(ak, "auth-ui", "src"), "index.ts")...)
 	} else {
-		fmt.Fprintln(os.Stderr, "docscheck: AuthKit's source is not in the module cache; its names count as dead")
+		fmt.Fprintln(os.Stderr, "docs: AuthKit's source is not in the module cache; its names count as dead")
 	}
 	idx.Go.addTSExports(readAll(filepath.Join(root, "web", "billing-ui", "src"), "index.ts")...)
 	if idx.Coverage, err = buildCoverage(root, string(goTxt)); err != nil {

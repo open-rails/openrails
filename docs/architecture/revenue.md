@@ -54,7 +54,7 @@ Checks:
 `billing.Balance`, `billing.BalanceTransaction`, `billing.CreditGrant`, `billing.RevenueReport` and the routes above are in `api/go.txt` and `api/openapi.json`; the tables are in `api/schema.txt`.
 
 Checks:
-- `go run ./scripts/contracts` shows no removed line for these types and routes.
+- `go -C tools run ./contracts` shows no removed line for these types and routes.
 - `balance_transactions_type_check` fixes each type's signs and whether it names a lot.
 
 ### 6. Data lifecycle

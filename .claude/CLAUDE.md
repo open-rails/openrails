@@ -45,7 +45,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   the Go API (`openrails`, `billing`, `catalog`, `adapters/*`, `web/console`, `web/pay`, `server`), the
   HTTP API, and the database schema. `api/go.txt` lists both modules.
 - Each has a generated snapshot: `api/go.txt`, `api/openapi.json`, `api/schema.txt`, and the
-  event store's `api/clickhouse.txt`. `go run ./scripts/contracts` verifies them (CI runs it with
+  event store's `api/clickhouse.txt`. `go -C tools run ./contracts` verifies them (CI runs it with
   `-dsn` and `-clickhouse`); `-write` rewrites them and the files
   generated from the route catalog. The schema lists need `-dsn` (or `OPENRAILS_E2E_DSN`) naming a
   disposable PostgreSQL 18 and `-clickhouse` a disposable ClickHouse 26.8.
@@ -278,7 +278,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   lives in the tracker, maintainer internals in Go doc comments on what they describe.
   No tracker ids, no host names. A document names only routes, Go identifiers, tables,
   permissions and error codes that exist.
-- `go run ./scripts/docscheck` (in guards) enforces it: Go and YAML fences equal their
+- `go -C tools run ./contracts docs` (in guards) enforces it: Go and YAML fences equal their
   `// guide:<name>` regions in `examples/` (`-write` refreshes them), references and links
   resolve, and the guide names every handle method, server config key, chart value and
   CLI command, and none that does not exist. `docs/architecture/` gets the link check only.
@@ -293,4 +293,4 @@ through `host-four`; these are placeholders, not customer or repository names.
   `scripts/check.sh vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,
   every build tag) and `unit` (each module's untagged tests).
 - CI also runs the shared injected-code scan, `open-rails/helpers`' `injection-scan.yml` pinned by commit; it has no local copy.
-- Static checks: `scripts/check.sh guards`, `go -C tools run ./lint`, `sqlc vet` and `go run ./scripts/contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go run ./scripts/contracts -lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails.
+- Static checks: `scripts/check.sh guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.

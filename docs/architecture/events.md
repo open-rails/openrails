@@ -54,7 +54,7 @@ Checks:
 `GET /v1/app/events` is one catalog entry (`internal/http/routes/ops.go`) that generates its `Client` method, OpenAPI and TypeScript types; the in-process and remote `Client` both send it through `Client.send`. `billing.Event`, `EventPage` and `EventListParams` are in `api/go.txt`. A fact carries a `version` for payload changes.
 
 Checks:
-- `go run ./scripts/contracts` finds `api/openapi.json`, `api/go.txt` and the route tables current.
+- `go -C tools run ./contracts` finds `api/openapi.json`, `api/go.txt` and the route tables current.
 - `TestClientProbe` sends each catalog route's `Client` method and checks its method, path and query.
 - `Client.Events` maps `invalid_cursor` and `event_cursor_expired` the same way for both clients.
 

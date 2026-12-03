@@ -1,18 +1,3 @@
-// schemaproof proves that the working tree's migrations build exactly the
-// database another revision's migrations build. It applies both chains through
-// migrate.Apply to scratch databases, in the default schema and in another one
-// (through the schema rewriter), and requires identical pg_dump output: schema
-// and data with privileges, without owners. pg_dump orders objects itself, so
-// the files' own layout does not matter. A squash of the chain into one
-// baseline is proven against the chain it replaces.
-//
-//	go run ./scripts/schemaproof -ref REVISION [-dsn URL] [-pg-dump COMMAND] [-keep DIR]
-//
-// -dsn (or OPENRAILS_E2E_DSN) names a disposable PostgreSQL 18 server whose
-// role may create databases. -pg-dump (or PG_DUMP) is the pg_dump 18 command,
-// "pg_dump" on PATH by default; CI runs the server container's
-// ("docker exec critical-postgres pg_dump"), which must reach the server at
-// the DSN's address.
 package main
 
 import (
@@ -21,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -43,59 +27,49 @@ import (
 	"github.com/open-rails/openrails/internal/sqlschema"
 )
 
-const dir = "internal/migrate/postgres"
+// migrations is the PostgreSQL migration chain's directory.
+const migrations = "internal/migrate/postgres"
 
 // otherSchema is where the rewriter relocates both chains.
-const otherSchema = "schemaproof"
-
-func main() {
-	ref := flag.String("ref", "", "revision whose migration chain is the reference")
-	dsn := flag.String("dsn", os.Getenv(schemasnapshot.DSNEnv), "disposable PostgreSQL 18 server")
-	keep := flag.String("keep", "", "directory to keep the dumps in")
-	pgDumpCommand := "pg_dump"
-	if v := strings.TrimSpace(os.Getenv("PG_DUMP")); v != "" {
-		pgDumpCommand = v
-	}
-	flag.StringVar(&pgDumpCommand, "pg-dump", pgDumpCommand, "the pg_dump 18 command, split on spaces")
-	flag.Parse()
-	if pgDump = strings.Fields(pgDumpCommand); len(pgDump) == 0 {
-		pgDump = []string{"pg_dump"}
-	}
-	if err := run(context.Background(), *ref, strings.TrimSpace(*dsn), *keep); err != nil {
-		fmt.Fprintln(os.Stderr, "schemaproof:", err)
-		os.Exit(1)
-	}
-}
+const otherSchema = "proof"
 
 // pgDump is the pg_dump command and its leading arguments.
 var pgDump []string
 
-func run(ctx context.Context, ref, dsn, keep string) error {
+// proof proves that the working tree's migrations build exactly the database
+// ref's migrations build. It applies both chains through migrate.Apply to
+// scratch databases, in the default schema and in another one (through the
+// schema rewriter), and requires identical pg_dump output: schema and data
+// with privileges, without owners. pg_dump orders objects itself, so the
+// files' own layout does not matter. A squash of the chain into one baseline
+// is proven against the chain it replaces.
+
+func proof(ctx context.Context, ref, dsn, keep string) error {
 	if ref == "" {
-		return fmt.Errorf("-ref must name the revision whose chain is the reference")
+		return fmt.Errorf("proof: -ref must name the revision whose chain is the reference")
 	}
 	if dsn == "" {
-		return fmt.Errorf("-dsn or %s must name a disposable PostgreSQL server", schemasnapshot.DSNEnv)
+		return fmt.Errorf("proof: -dsn or %s must name a disposable PostgreSQL server", schemasnapshot.DSNEnv)
 	}
 	old, oldCount, err := chainAt(ctx, ref)
 	if err != nil {
 		return err
 	}
-	tree := os.DirFS(dir)
+	tree := os.DirFS(migrations)
 	names, err := fs.Glob(tree, "*.up.sql")
 	if err != nil {
 		return err
 	}
 	out := keep
 	if out == "" {
-		if out, err = os.MkdirTemp("", "schemaproof-"); err != nil {
+		if out, err = os.MkdirTemp("", "contracts-proof-"); err != nil {
 			return err
 		}
 		defer os.RemoveAll(out)
 	} else if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
-	fmt.Printf("reference: %s at %s (%d files); candidate: %s in the working tree (%d files)\n", dir, ref, oldCount, dir, len(names))
+	fmt.Printf("reference: %s at %s (%d files); candidate: %s in the working tree (%d files)\n", migrations, ref, oldCount, migrations, len(names))
 	for _, schema := range []string{sqlschema.Authored, otherSchema} {
 		want, err := dump(ctx, dsn, schema, old)
 		if err != nil {
@@ -170,9 +144,9 @@ func word(c byte) bool {
 
 // chainAt reads ref's migration files from git.
 func chainAt(ctx context.Context, ref string) (fs.FS, int, error) {
-	list, err := exec.CommandContext(ctx, "git", "ls-tree", "--name-only", ref, dir+"/").Output()
+	list, err := exec.CommandContext(ctx, "git", "ls-tree", "--name-only", ref, migrations+"/").Output()
 	if err != nil {
-		return nil, 0, fmt.Errorf("list %s at %s: %w", dir, ref, err)
+		return nil, 0, fmt.Errorf("list %s at %s: %w", migrations, ref, err)
 	}
 	chain := fstest.MapFS{}
 	for _, name := range strings.Fields(string(list)) {
@@ -186,7 +160,7 @@ func chainAt(ctx context.Context, ref string) (fs.FS, int, error) {
 		chain[path.Base(name)] = &fstest.MapFile{Data: body}
 	}
 	if len(chain) == 0 {
-		return nil, 0, fmt.Errorf("%s has no migrations at %s", dir, ref)
+		return nil, 0, fmt.Errorf("%s has no migrations at %s", migrations, ref)
 	}
 	return chain, len(chain), nil
 }
@@ -201,7 +175,7 @@ func dump(ctx context.Context, dsn, schema string, chain fs.FS) ([]byte, error) 
 	defer admin.Close(context.WithoutCancel(ctx))
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
-	name := "schemaproof_" + hex.EncodeToString(suffix[:])
+	name := "proof_" + hex.EncodeToString(suffix[:])
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
 		return nil, err
 	}

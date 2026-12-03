@@ -142,7 +142,7 @@ in-process `Client` reaches the same handlers, so both answer alike. Snapshots:
 are CHECK constraints.
 
 Checks:
-- `go run ./scripts/contracts` shows no removed or changed line here.
+- `go -C tools run ./contracts` shows no removed or changed line here.
 - `Subscriptions.List`, `Get` and `Cancel` are the Go operations; the other staff routes and the `/v1/me` routes are HTTP-only.
 
 ### 6. Data lifecycle

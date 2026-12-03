@@ -302,7 +302,7 @@ return the same `*Client`. `stripeapi.APIVersion` pins the outbound
 `Stripe-Version` and the registered endpoint alike.
 
 Checks:
-- `go run ./scripts/contracts` reports no change under `api/`; `intent_type` is free text, so a new operation type is additive.
+- `go -C tools run ./contracts` reports no change under `api/`; `intent_type` is free text, so a new operation type is additive.
 - `stripeapi.guardTransport.RoundTrip` sets `Stripe-Version` on every request lacking it.
 
 ### 6. Data lifecycle
