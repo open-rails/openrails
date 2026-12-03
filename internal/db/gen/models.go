@@ -1291,7 +1291,7 @@ type BillingProviderIntent struct {
 	Reference *string
 	// The provider transaction that settled a collection.
 	TransactionID *string
-	// A payment page or wallet collection's state: its return URL, the page and its URL, a FlexForm's terms, a Solana quote and payer.
+	// A payment page or wallet collection's state: its return URL, the page and its URL, a FlexForm's terms, a Solana quote and payer. A watched Solana Pay collection also holds its watch: until watch_ends_at (7 days past its deadline, so late and second transfers are seen) the poller reads its reference's history at next_attempt_at, from where it stopped (seen_until, scan_stack, scan_below), and offers the wallet one transaction at a time (built_transaction, built_valid_height); the watch keys are dropped when it ends.
 	RailState []byte
 }
 
@@ -1439,78 +1439,6 @@ type BillingScheduledChange struct {
 	Reason  *string
 }
 
-// The deployment's Solana cranker keys, which publish Solana plans and pull each renewal; one row per cranker, pinned to the public key it first had.
-type BillingSolanaCranker struct {
-	// vault_transit:<key> or local_keypair:<public key>.
-	Name string
-	// The cranker's public key at its first use.
-	PublicKey string
-	PinnedAt  time.Time
-}
-
-// Every Solana transaction seen carrying a Solana Pay reference and what OpenRails did with it: credited as a payment, held for review, a duplicate, or ignored. Retention: permanent for credited and review receipts; an ignored receipt goes with its settled reference.
-type BillingSolanaPayReceipt struct {
-	MerchantID     uuid.UUID
-	Reference      string
-	Signature      string
-	OperationID    uuid.UUID
-	Disposition    string
-	ReviewReason   *string
-	Recipient      string
-	TokenMint      string
-	ExpectedAmount int64
-	ReceivedAmount int64
-	Payer          *string
-	LandedAt       *time.Time
-	PaymentID      *uuid.UUID
-	ResolvedAt     *time.Time
-	Resolution     *string
-	CreatedAt      time.Time
-}
-
-// One Solana Pay payment request per collection: the reference a buyer's on-chain transfer must carry, and OpenRails' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.
-type BillingSolanaPayReference struct {
-	MerchantID       uuid.UUID
-	Reference        string
-	OperationID      uuid.UUID
-	Kind             string
-	Status           string
-	ExpiresAt        time.Time
-	WatchEndsAt      time.Time
-	NextPollAt       time.Time
-	Signature        *string
-	SeenUntil        *string
-	ScanStack        []string
-	ScanBelow        *string
-	BuiltTransaction *string
-	BuiltValidHeight *int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-}
-
-// On-chain state of each Solana subscription: its program accounts, subscriber wallet, token mint, treasury and when its next renewal pull is due.
-type BillingSolanaSubscription struct {
-	ID               uuid.UUID
-	MerchantID       uuid.UUID
-	SubscriptionID   uuid.UUID
-	SubscriberWallet string
-	AuthorityPda     string
-	SubscriptionPda  string
-	PlanPda          string
-	// The plan's owner: the deployment cranker that publishes it and pulls each renewal.
-	MerchantAddress          string
-	Mint                     string
-	PlanCreatedAtFingerprint int64
-	LastPulledPeriodStartsAt *time.Time
-	LastSignature            *string
-	NextPullAt               time.Time
-	Status                   string
-	CreatedAt                time.Time
-	UpdatedAt                time.Time
-	// Where every pull lands.
-	Treasury string
-}
-
 // Vault-held cards (Basis Theory or the platform vault) to check for updates before their next renewal, and when each check is due; a row goes when none is due.
 type BillingStoredCardCheck struct {
 	MerchantID      uuid.UUID
@@ -1594,6 +1522,8 @@ type BillingSubscription struct {
 	TermsCadenceMonths *int32
 	TermsAnchorAt      *time.Time
 	TermsDueAt         *time.Time
+	// What its rail needs beyond rail_subscription_id: a Solana subscription's subscriber wallet (subscriber_wallet) and its plan's creation time when it subscribed (plan_created_at, which a plan recreated at the same address no longer matches). Its plan, owner, treasury and mint are its price's Solana binding; its rail_subscription_id is the subscription's program account.
+	RailState []byte
 }
 
 // Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), and new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms changes are permanent.

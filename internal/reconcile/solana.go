@@ -38,7 +38,7 @@ const (
 // SolanaSubscriptionRef identifies one locally-known on-chain subscription:
 // the subscription PDA (which is also the local
 // subscriptions.rail_subscription_id for solana memberships) and its
-// plan PDA. The caller supplies these from billing.solana_subscriptions.
+// plan PDA, its price's Solana plan.
 type SolanaSubscriptionRef struct {
 	SubscriptionPDA  string
 	PlanPDA          string

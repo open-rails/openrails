@@ -180,6 +180,16 @@ func (s *SolanaTransactionService) BlockHeight(ctx context.Context) (uint64, err
 	return rpc.GetBlockHeight(ctx, chainrpc.CommitmentConfirmed)
 }
 
+// FinalizedBlockHeight is the finalized block height: a transaction whose
+// last valid block height it passed can never land.
+func (s *SolanaTransactionService) FinalizedBlockHeight(ctx context.Context) (uint64, error) {
+	rpc := s.rpcClient(ctx)
+	if rpc == nil {
+		return 0, fmt.Errorf("solana rpc client unavailable")
+	}
+	return rpc.GetBlockHeight(ctx, chainrpc.CommitmentFinalized)
+}
+
 // referenceCheckLimit and referenceCheckTimeout bound the rebuild check.
 const (
 	referenceCheckLimit   = 2 * signaturePage

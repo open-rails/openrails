@@ -49,31 +49,30 @@ func (r *CollectionRepo) SaveSolanaSubscriptionPDA(ctx context.Context, id uuid.
 	return err
 }
 
-func (r *CollectionRepo) BindSolanaTransactionRequest(ctx context.Context, session *models.Collection, payer string, now time.Time) error {
+// BindSolanaTransactionRequest binds the collection's reference and the
+// wallet that asked for its transaction (bound: payer, and a subscribe's
+// subscriber_wallet), leaving the rest of its state as it is.
+func (r *CollectionRepo) BindSolanaTransactionRequest(ctx context.Context, session *models.Collection, bound map[string]any, now time.Time) error {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return queryScopeErr
 	}
-
 	if session == nil {
 		return errors.New("collection is nil")
 	}
 	if session.Reference == nil || strings.TrimSpace(*session.Reference) == "" {
 		return errors.New("collection reference is required")
 	}
-	if session.RailState == nil {
-		return errors.New("collection rail state is required")
-	}
 	ref := strings.TrimSpace(*session.Reference)
-	payer = strings.TrimSpace(payer)
-	if payer == "" {
+	payer, _ := bound["payer"].(string)
+	if strings.TrimSpace(payer) == "" {
 		return errors.New("solana payer is required")
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 	session.UpdatedAt = now
-	state, err := models.ToJSONB(session.RailState)
+	state, err := models.ToJSONB(bound)
 	if err != nil {
 		return err
 	}
@@ -82,7 +81,7 @@ func (r *CollectionRepo) BindSolanaTransactionRequest(ctx context.Context, sessi
 		Reference: &ref,
 		RailState: state,
 		UpdatedAt: now,
-		Payer:     payer,
+		Payer:     strings.TrimSpace(payer),
 	})
 	if err != nil {
 		return err

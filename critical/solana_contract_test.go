@@ -577,13 +577,15 @@ func TestSolanaContracts(t *testing.T) {
 		invoice := s.invoice(t, false)
 		s.walletTransaction(t, invoice)
 		reference := invoice.Payment.NextAction.Payload["reference"]
-		table := pgx.Identifier{s.schema, "solana_pay_references"}.Sanitize()
+		table := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
 		var created, next time.Time
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT created_at, next_poll_at FROM "+table+" WHERE reference = $1", reference).Scan(&created, &next))
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT created_at, next_attempt_at FROM "+table+" WHERE reference = $1 AND rail_state ? 'watch_ends_at'", reference).Scan(&created, &next))
 		require.WithinDuration(t, created, next, 3*time.Second)
 		sequence := pgx.Identifier{s.schema, "scan_progress_writes"}.Sanitize()
 		function := pgx.Identifier{s.schema, "count_scan_progress_writes"}.Sanitize()
-		_, err := s.pool.Exec(t.Context(), "CREATE SEQUENCE "+sequence+"; CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('"+sequence+"'); RETURN NEW; END $$; CREATE TRIGGER count_scan_progress_writes AFTER UPDATE OF seen_until, scan_stack, scan_below ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+function+"()")
+		_, err := s.pool.Exec(t.Context(), "CREATE SEQUENCE "+sequence+"; CREATE FUNCTION "+function+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('"+sequence+"'); RETURN NEW; END $$; CREATE TRIGGER count_scan_progress_writes AFTER UPDATE OF rail_state ON "+table+" FOR EACH ROW WHEN ("+
+			"(OLD.rail_state -> 'seen_until', OLD.rail_state -> 'scan_stack', OLD.rail_state -> 'scan_below') IS DISTINCT FROM (NEW.rail_state -> 'seen_until', NEW.rail_state -> 'scan_stack', NEW.rail_state -> 'scan_below')"+
+			") EXECUTE FUNCTION "+function+"()")
 		require.NoError(t, err)
 		startFleet(t, s.world)
 		for _, step := range []struct {
@@ -607,7 +609,7 @@ func TestSolanaContracts(t *testing.T) {
 				if s.clock.Now().Before(at.Add(time.Second)) {
 					s.advance(t, 100*time.Millisecond)
 				}
-				err := s.pool.QueryRow(t.Context(), "SELECT next_poll_at FROM "+table+" WHERE reference = $1", reference).Scan(&next)
+				err := s.pool.QueryRow(t.Context(), "SELECT next_attempt_at FROM "+table+" WHERE reference = $1", reference).Scan(&next)
 				return err == nil && s.wire.historyReads(reference) > reads && next.After(s.clock.Now()) && next.Before(at.Add(45*time.Second))
 			}, 10*time.Second, 20*time.Millisecond)
 			require.WithinDuration(t, at.Add(step.interval), next, 2*time.Second, "reference age %s", step.age)

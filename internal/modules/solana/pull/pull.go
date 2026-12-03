@@ -17,6 +17,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -85,7 +86,7 @@ func decodePayload(intent gen.BillingProviderIntent) (Payload, error) {
 	if err := json.Unmarshal(intent.Payload, &p); err != nil {
 		return p, fmt.Errorf("decode solana pull payload: %w", err)
 	}
-	if p.SubscriptionPDA == "" || p.RowID == uuid.Nil || p.NextPullAt.IsZero() {
+	if p.SubscriptionPDA == "" || p.NextPullAt.IsZero() || intent.SubscriptionID == nil {
 		return p, errors.New("solana pull payload is incomplete")
 	}
 	return p, nil
@@ -104,13 +105,14 @@ func recordedSignature(intent gen.BillingProviderIntent) (string, error) {
 	return evidence.TransactionID, nil
 }
 
-func (h *Handler) loadRow(ctx context.Context, p Payload) (*models.SolanaSubscription, error) {
-	return solanasubs.NewSolanaSubscriptionRepo(h.DB).GetBySubscriptionPDA(ctx, p.SubscriptionPDA)
+// loadRow reads the pulled subscription's chain accounts and due time.
+func (h *Handler) loadRow(ctx context.Context, intent gen.BillingProviderIntent) (*models.SolanaSubscription, error) {
+	return solanasubs.NewSolanaSubscriptionRepo(h.DB).GetBySubscriptionID(ctx, *intent.SubscriptionID)
 }
 
-// CheckRelevance: the pull applies while the row is still active ON the same
-// period anchor. A cancel/expiry or an advanced next_pull_at (renewal applied,
-// dunning rescheduled, already-paid advanced) supersedes the intent.
+// CheckRelevance: the pull applies while its subscription is live and still
+// due at the same time. A cancel or a moved due time (renewal applied, dunning
+// rescheduled) supersedes the intent.
 func (h *Handler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
 	p, err := decodePayload(intent)
 	if err != nil {
@@ -119,17 +121,21 @@ func (h *Handler) CheckRelevance(ctx context.Context, intent gen.BillingProvider
 	if signature, err := recordedSignature(intent); err != nil || signature != "" {
 		return intents.StillRelevant(), nil
 	}
-	row, err := h.loadRow(ctx, p)
+	sub, err := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, *intent.SubscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return intents.SupersededBy("solana subscription row no longer exists"), nil
+			return intents.SupersededBy("solana subscription no longer exists"), nil
 		}
 		return intents.Relevance{}, err
 	}
-	if row.Status != models.SolanaSubscriptionActive {
-		return intents.SupersededBy(fmt.Sprintf("solana subscription no longer active (status=%s)", row.Status)), nil
+	if sub.Status == models.StatusCanceled {
+		return intents.SupersededBy("solana subscription canceled"), nil
 	}
-	if row.NextPullAt.UTC().Unix() != p.NextPullAt.UTC().Unix() {
+	due := sub.CurrentPeriodEndsAt
+	if sub.NextRetryAt != nil {
+		due = sub.NextRetryAt
+	}
+	if due == nil || due.UTC().Unix() != p.NextPullAt.UTC().Unix() {
 		return intents.SupersededBy("pull period advanced past this intent's anchor"), nil
 	}
 	return intents.StillRelevant(), nil
@@ -143,11 +149,13 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 	if err != nil {
 		return intents.Terminal(err.Error())
 	}
-	row, err := h.loadRow(ctx, p)
+	row, err := h.loadRow(ctx, intent)
+	if errors.Is(err, solanasubs.ErrPlanMismatch) {
+		return intents.Parked(err.Error())
+	}
 	if err != nil {
 		return intents.Retryable("load solana subscription: " + err.Error())
 	}
-	repo := solanasubs.NewSolanaSubscriptionRepo(h.DB)
 
 	// A previously-recorded signature means a tx WAS signed (and possibly
 	// landed). Resolve it via the chain BEFORE any re-pull: landed ⇒ renewal
@@ -173,7 +181,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 			if err := p.Agreement.validate(intent, p); err != nil {
 				return intents.Parked("landed pull has no qualified accepted agreement: " + err.Error())
 			}
-			return h.repairFromSignature(ctx, repo, p.Agreement, intent, sig)
+			return h.repairFromSignature(ctx, p.Agreement, intent, sig)
 		case sigVerdictNotLanded:
 			// Release only this exact signature after a positive chain revert.
 			// A later signer outage must not block a cancel of an unpaid period.
@@ -189,10 +197,20 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
 		return out
 	}
+	// Only the cranker holding the plan owner's key signs its pulls: a plan
+	// whose owner no listed cranker holds waits, signing nothing, until one
+	// does.
+	if err := h.Cranker.Owns(ctx, row.MerchantAddress); errors.Is(err, recurring.ErrUnheldPlan) {
+		return intents.Blocked(blocks.SolanaPlanOwner(row.MerchantAddress), err.Error())
+	} else if err != nil {
+		return intents.Retryable("read the crankers' keys: " + err.Error())
+	}
 	p.Agreement, err = h.freezeAgreement(ctx, intent, p, row)
 	switch {
 	case errors.Is(err, errPullEpisodeOver):
 		return intents.TerminalWithEvidence(err.Error(), map[string]any{"not_executed": true})
+	case errors.Is(err, errPullChangePending):
+		return intents.Deferred(err.Error(), h.now().Add(pendingChangeRecheck))
 	case err != nil:
 		return intents.Retryable("freeze the pull agreement: " + err.Error())
 	}
@@ -216,11 +234,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 			if err != nil {
 				return err
 			}
-			current, err := solanasubs.NewSolanaSubscriptionRepo(d).GetBySubscriptionPDA(ctx, p.SubscriptionPDA)
-			if err != nil {
-				return err
-			}
-			if err := pullEpisodeState(sub, current, p.NextPullAt, p.Agreement); err != nil {
+			if err := pullEpisodeState(ctx, d, sub, p.NextPullAt, p.Agreement); err != nil {
 				return err
 			}
 			execution = &observed.Execution{IntentID: intent.ID, ClaimAttempt: intent.Attempts, Signature: sig, SubmittedAt: h.now().Truncate(time.Microsecond),
@@ -251,7 +265,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 	// The intent id is the memo local-id: it exists durably before the send,
 	// so the stamped pull is chain-recognizable even if every local send
 	// record is lost.
-	outcome, crankErr := h.crankOne(ctx, repo, &p.Agreement.Row, p.Agreement.plan(), intent.ID, presubmit)
+	outcome, crankErr := h.crankOne(ctx, &p.Agreement.Row, p.Agreement.plan(), intent.ID, presubmit)
 	if recorded != "" && h.Gas != nil {
 		h.Gas(ctx, billing.MerchantID(intent.MerchantID))
 	}
@@ -261,6 +275,9 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 		}
 		if errors.Is(crankErr, errPullTermsMoved) && recorded == "" {
 			return intents.Retryable(crankErr.Error())
+		}
+		if errors.Is(crankErr, errPullChangePending) && recorded == "" {
+			return intents.Deferred(crankErr.Error(), h.now().Add(pendingChangeRecheck))
 		}
 		if recorded != "" || outcome.signature != "" {
 			// The tx was signed (and its signature durably recorded) before the
@@ -284,7 +301,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 			return intents.Ambiguous("pull landed before settlement: " + err.Error())
 		}
 		intent.ResultEvidence, _ = json.Marshal(map[string]any{"transaction_id": outcome.signature, "execution": execution})
-		return h.repairFromSignature(ctx, repo, p.Agreement, intent, outcome.signature)
+		return h.repairFromSignature(ctx, p.Agreement, intent, outcome.signature)
 	case crankUnqualifiedPaid:
 		evidence["transaction_id"] = recorded
 		return intents.TerminalWithEvidence(outcome.reason, evidence)
@@ -348,7 +365,7 @@ func (h *Handler) Verify(ctx context.Context, intent gen.BillingProviderIntent) 
 	if err := p.Agreement.validate(intent, p); err != nil {
 		return intents.Parked("landed pull has no qualified accepted agreement: " + err.Error())
 	}
-	return h.repairFromSignature(ctx, solanasubs.NewSolanaSubscriptionRepo(h.DB), p.Agreement, intent, sig)
+	return h.repairFromSignature(ctx, p.Agreement, intent, sig)
 }
 
 // The proof names its exact signature. A subsequent signed pull has a new
@@ -393,8 +410,8 @@ func (h *Handler) expiredUnseen(ctx context.Context, intent gen.BillingProviderI
 }
 
 // repairFromSignature runs the renewal repair for a pull FINALIZED on-chain:
-// RenewMembership (idempotent on the signature) + AdvanceAfterPull.
-func (h *Handler) repairFromSignature(ctx context.Context, repo *solanasubs.SolanaSubscriptionRepo, agreement *Agreement, intent gen.BillingProviderIntent, sig string) intents.Outcome {
+// RenewMembership (idempotent on the signature), then the next period's pull.
+func (h *Handler) repairFromSignature(ctx context.Context, agreement *Agreement, intent gen.BillingProviderIntent, sig string) intents.Outcome {
 	receipt, err := recurring.VerifyPullReceipt(ctx, h.Chain, &agreement.Row, sig, agreement.TokenAmount, agreement.PeriodHours, agreement.TokenDecimals, intent.ID)
 	if errors.Is(err, recurring.ErrPaymentNotLanded) {
 		return intents.Ambiguous("pull landed; its settlement awaits finality")
@@ -408,7 +425,7 @@ func (h *Handler) repairFromSignature(ctx context.Context, repo *solanasubs.Sola
 	if json.Unmarshal(intent.ResultEvidence, &evidence) != nil || evidence.Execution == nil || evidence.Execution.IntentID != intent.ID || evidence.Execution.Signature != sig {
 		return intents.Parked("recorded pull has no matching submitted execution identity")
 	}
-	if err := h.finalizePull(ctx, repo, agreement, receipt, evidence.Execution); err != nil {
+	if err := h.finalizePull(ctx, agreement, receipt, evidence.Execution); err != nil {
 		return intents.Ambiguous("pull landed on-chain, but settlement failed: " + err.Error())
 	}
 	return intents.Succeeded(map[string]any{"transaction_id": sig, "verified_existing": true, "execution": evidence.Execution,

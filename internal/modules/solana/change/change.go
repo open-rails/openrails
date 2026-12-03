@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
@@ -69,18 +70,31 @@ func (h *Handler) Backoff(attempts int32) time.Duration {
 	return min(time.Duration(max(attempts, 1))*lookFloor, lookCeiling)
 }
 
-// Record stores a prepared change before its transaction reaches the wallet.
+// Record stores a prepared change before its transaction reaches the wallet,
+// under the subscription's lock: refused while its renewal pull is due or
+// signed and unresolved, or another change is pending (solanasubs.ChangeAdmissible).
+// The pull checks for a pending change under the same lock, so only one of
+// them takes money for a period.
 func (h *Handler) Record(ctx context.Context, merchantID, pspID uuid.UUID, c solanasubs.Change) error {
 	if h.Store == nil {
 		return errors.New("solana plan change: no operation store")
 	}
-	_, err := h.Store.Enqueue(ctx, intents.EnqueueParams{
-		MerchantID: merchantID, Provider: string(models.RailSolana), IntentType: solanasubs.ChangeType,
-		SubscriptionID: &c.OldSubscriptionID, PriceID: &c.PriceID, PspID: pspID, Payload: c,
-		IdempotencyKey: solanasubs.ChangeKey(c.Reference), NextAttemptAt: c.PreparedAt.Add(firstLook),
-		Origin: intents.OriginUser, OriginReason: "solana plan change",
+	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := h.DB.NewWithPgxTx(tx)
+		if _, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, c.OldSubscriptionID); err != nil {
+			return err
+		}
+		if err := solanasubs.ChangeAdmissible(ctx, d, c.OldSubscriptionID, h.now()); err != nil {
+			return err
+		}
+		_, err := intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{
+			MerchantID: merchantID, Provider: string(models.RailSolana), IntentType: solanasubs.ChangeType,
+			SubscriptionID: &c.OldSubscriptionID, PriceID: &c.PriceID, PspID: pspID, Payload: c,
+			IdempotencyKey: solanasubs.ChangeKey(c.Reference), NextAttemptAt: c.PreparedAt.Add(firstLook),
+			Origin: intents.OriginUser, OriginReason: "solana plan change",
+		})
+		return err
 	})
-	return err
 }
 
 // Hint settles the subscription's pending change to priceID that signature

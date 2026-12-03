@@ -19,8 +19,7 @@
 // checkout sessions with no collection 397 days;
 // carts 30 days idle;
 // the event log 90 days; webhook_events
-// 90 days after completion; idempotency_keys and
-// solana_pay_references at expiry (after the 7-day watch); limit_windows a day after
+// 90 days after completion; idempotency_keys at expiry; limit_windows a day after
 // window_ends_at, a staff reset 61 days after it started (usage settled after a
 // window ended counts toward none); consumptions a day after window_ends_at;
 // leases with their usage holds 61 days

@@ -296,9 +296,6 @@ func solanaResumeRefusal(ctx context.Context, r *httprequest.Request, sub *model
 		}
 		return api.Coded(billing.CodeInternalError, "failed to load the on-chain subscription")
 	}
-	if row.Status != models.SolanaSubscriptionCanceled {
-		return api.Coded(billing.CodeInvalidParam, "resume unsupported: the subscription's renewal record is no longer resumable")
-	}
 	renewable, err := recurring.RenewableOnChain(ctx, r.State.SolanaRPCResolver.ChainReader(), row)
 	if err != nil {
 		if refusal := solanaUnavailable(r.Log, err); refusal != nil {

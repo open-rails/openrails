@@ -1241,8 +1241,9 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
 			return fmt.Errorf("resume membership: update subscription: %w", err)
 		}
+		// The cranker pulls a resumed Solana subscription's next period.
 		if subscription.Rail == models.RailSolana {
-			if err := resumeSolanaSubscription(ctx, txdb, subscription.ID); err != nil {
+			if err := solanasubs.SchedulePull(ctx, txdb, subscription.ID); err != nil {
 				return fmt.Errorf("resume membership: %w", err)
 			}
 		}
@@ -1635,15 +1636,6 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 		return fmt.Errorf("apply local cancellation: update subscription %s: %w", sub.ID, err)
 	}
 
-	// Stop the Solana cranker in the same transaction. A missing mirror is a
-	// no-op; any other error rolls the cancellation back so a retry cannot
-	// leave the cranker active.
-	if sub.Rail == models.RailSolana {
-		if err := cancelSolanaSubscriptionCascade(ctx, dbb, sub.ID); err != nil {
-			return fmt.Errorf("apply local cancellation: cancel Solana subscription %s: %w", sub.ID, err)
-		}
-	}
-
 	entSvc := s.newLifecycleEntitlementService(dbb)
 	if len(c.RevokeSources) > 0 {
 		if err := entSvc.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, c.RevokeAsOf, c.RevokeReason, c.RevokeSources...); err != nil {
@@ -1884,46 +1876,6 @@ func samePeriodEnd(belief, current *time.Time) bool {
 		return true
 	}
 	return current != nil && current.Equal(*belief)
-}
-
-// cancelSolanaSubscriptionCascade cancels the linked solana_subscriptions row
-// so the cranker, the only puller, stops billing. d must be the transaction's
-// handle. Idempotent; a missing row (never enrolled) is a no-op.
-func cancelSolanaSubscriptionCascade(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) error {
-	solanaRepo := solanasubs.NewSolanaSubscriptionRepo(d)
-	row, err := solanaRepo.GetBySubscriptionID(ctx, subscriptionID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			d.Log.InfoContext(ctx, "no solana_subscriptions row linked to canceled subscription; nothing to cascade", "subscription_id", subscriptionID)
-			return nil
-		}
-		return fmt.Errorf("lookup solana_subscriptions row: %w", err)
-	}
-	if row.Status == models.SolanaSubscriptionCanceled {
-		return nil
-	}
-	if err := solanaRepo.SetStatus(ctx, row.ID, models.SolanaSubscriptionCanceled); err != nil {
-		return fmt.Errorf("set solana_subscriptions status canceled: %w", err)
-	}
-	d.Log.InfoContext(ctx, "cascaded cancellation to solana_subscriptions row; cranker stopped", "subscription_id", subscriptionID, "solana_subscription_id", row.ID)
-	return nil
-}
-
-// resumeSolanaSubscription re-arms the mirror a cancel stopped, so the
-// cranker pulls the next period. A missing or expired mirror cannot resume.
-func resumeSolanaSubscription(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) error {
-	solanaRepo := solanasubs.NewSolanaSubscriptionRepo(d)
-	row, err := solanaRepo.GetBySubscriptionID(ctx, subscriptionID)
-	if err != nil {
-		return fmt.Errorf("lookup solana_subscriptions row: %w", err)
-	}
-	if row.Status != models.SolanaSubscriptionCanceled {
-		return fmt.Errorf("Solana subscription mirror is not canceled (status %s)", row.Status)
-	}
-	if err := solanaRepo.SetStatus(ctx, row.ID, models.SolanaSubscriptionActive); err != nil {
-		return fmt.Errorf("set solana_subscriptions status active: %w", err)
-	}
-	return nil
 }
 
 // ExpireMembership expires a subscription and revokes associated roles

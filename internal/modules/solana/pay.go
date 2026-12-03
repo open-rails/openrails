@@ -11,7 +11,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -53,8 +52,8 @@ func RequireMintInfo(ctx context.Context, chain MintInfoSource, mint string) (*s
 	return chain.MintInfo(ctx, key)
 }
 
-// RegisterReference gives a transaction-request collection its one
-// reference and puts it under the poller's watch. Idempotent per attempt.
-func (s *SolanaPayService) RegisterReference(ctx context.Context, kind ReferenceKind, sessionID uuid.UUID, reference string, quoteExpiresAt time.Time) (gen.BillingSolanaPayReference, error) {
-	return NewPayLedger(s.db).Register(ctx, kind, sessionID, strings.TrimSpace(reference), quoteExpiresAt, s.now())
+// WatchReference puts a transaction-request collection's reference under the
+// poller's watch from its credit deadline. Idempotent per collection.
+func (s *SolanaPayService) WatchReference(ctx context.Context, kind ReferenceKind, collectionID uuid.UUID, reference string, deadline time.Time) error {
+	return StartWatch(ctx, s.db, kind, collectionID, strings.TrimSpace(reference), deadline, s.now())
 }

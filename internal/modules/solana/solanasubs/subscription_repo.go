@@ -2,20 +2,41 @@ package solanasubs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
+	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// SolanaSubscriptionRepo persists the on-chain state of recurring Solana
-// subscriptions.
+// A Solana subscription is its subscriptions row: its program account is
+// rail_subscription_id, its subscriber wallet and its plan's creation time
+// when it subscribed are rail_state (State), and its plan (owner, treasury,
+// mint) is its price's Solana binding on its PSP. Its next pull is due at its
+// dunning retry, else its period end.
+
+// State is a Solana subscription's rail_state.
+type State struct {
+	SubscriberWallet string `json:"subscriber_wallet"`
+	PlanCreatedAt    int64  `json:"plan_created_at,string"`
+}
+
+// ErrPlanMismatch: the subscription's program account is not its wallet's on
+// its price's plan, so nothing of the plan's may be signed for it.
+var ErrPlanMismatch = errors.New("solana: the subscription's program account is not its price's plan's")
+
+// SolanaSubscriptionRepo reads Solana subscriptions' chain accounts.
 type SolanaSubscriptionRepo struct {
 	db *db.DB
 }
@@ -24,166 +45,93 @@ func NewSolanaSubscriptionRepo(d *db.DB) *SolanaSubscriptionRepo {
 	return &SolanaSubscriptionRepo{db: d}
 }
 
-func solanaSubscriptionFromGen(s gen.BillingSolanaSubscription) *models.SolanaSubscription {
-	return &models.SolanaSubscription{
-		ID:                       s.ID,
-		MerchantID:               s.MerchantID,
-		SubscriptionID:           s.SubscriptionID,
-		SubscriberWallet:         s.SubscriberWallet,
-		AuthorityPDA:             s.AuthorityPda,
-		SubscriptionPDA:          s.SubscriptionPda,
-		PlanPDA:                  s.PlanPda,
-		MerchantAddress:          s.MerchantAddress,
-		Treasury:                 s.Treasury,
-		Mint:                     s.Mint,
-		PlanCreatedAtFingerprint: s.PlanCreatedAtFingerprint,
-		LastPulledPeriodStartsAt: s.LastPulledPeriodStartsAt,
-		LastSignature:            s.LastSignature,
-		NextPullAt:               s.NextPullAt,
-		Status:                   s.Status,
-		CreatedAt:                s.CreatedAt,
-		UpdatedAt:                s.UpdatedAt,
-	}
-}
-
-// Upsert inserts the row or, if one already exists for the subscription PDA,
-// refreshes its mutable identity/state, and schedules its due pull. Idempotent
-// on subscription_pda so the enroll-confirmation poller can run at-least-once
-// safely.
-func (r *SolanaSubscriptionRepo) Upsert(ctx context.Context, s *models.SolanaSubscription) error {
-	if s == nil {
-		return errors.New("solana subscription is nil")
-	}
-	scope, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	if s.MerchantID != scope.UUID() {
-		return errors.New("solana subscription merchant does not match context")
-	}
-	now := time.Now().UTC()
-	if s.ID == uuid.Nil {
-		s.ID = uuidutil.NewV7()
-	}
-	if s.CreatedAt.IsZero() {
-		s.CreatedAt = now
-	}
-	s.UpdatedAt = now
-	if s.Status == "" {
-		s.Status = models.SolanaSubscriptionActive
-	}
-	return r.write(ctx, scope.UUID(), s.ID, func(ctx context.Context, q *gen.Queries) error {
-		return r.upsert(ctx, q, scope.UUID(), s)
-	})
-}
-
-func (r *SolanaSubscriptionRepo) upsert(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s *models.SolanaSubscription) error {
-	if err := q.UpsertSolanaSubscription(ctx, gen.UpsertSolanaSubscriptionParams{
-		ID:                       s.ID,
-		MerchantID:               merchantID,
-		SubscriptionID:           s.SubscriptionID,
-		SubscriberWallet:         s.SubscriberWallet,
-		AuthorityPda:             s.AuthorityPDA,
-		SubscriptionPda:          s.SubscriptionPDA,
-		PlanPda:                  s.PlanPDA,
-		MerchantAddress:          s.MerchantAddress,
-		Treasury:                 s.Treasury,
-		Mint:                     s.Mint,
-		PlanCreatedAtFingerprint: s.PlanCreatedAtFingerprint,
-		LastPulledPeriodStartsAt: s.LastPulledPeriodStartsAt,
-		LastSignature:            s.LastSignature,
-		NextPullAt:               s.NextPullAt,
-		Status:                   s.Status,
-		CreatedAt:                s.CreatedAt,
-		UpdatedAt:                s.UpdatedAt,
-	}); err != nil {
-		return err
-	}
-	// A conflict keeps the stored row's id; the episode is scheduled on it.
-	stored, err := q.GetSolanaSubscriptionByPDA(ctx, gen.GetSolanaSubscriptionByPDAParams{MerchantID: merchantID, SubscriptionPda: s.SubscriptionPDA})
-	if err != nil {
-		return err
-	}
-	s.ID = stored.ID
-	return nil
-}
-
-// UpsertTx persists a mirror row through the caller's transaction.
-func (r *SolanaSubscriptionRepo) UpsertTx(ctx context.Context, txDB *db.DB, s *models.SolanaSubscription) error {
-	if txDB == nil {
-		return errors.New("transaction DB is required")
-	}
-	return NewSolanaSubscriptionRepo(txDB).Upsert(ctx, s)
-}
-
-// GetBySubscriptionPDA returns the row for an on-chain subscription PDA.
-func (r *SolanaSubscriptionRepo) GetBySubscriptionPDA(ctx context.Context, pda string) (*models.SolanaSubscription, error) {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	row, err := r.db.Gen(ctx).GetSolanaSubscriptionByPDA(ctx, gen.GetSolanaSubscriptionByPDAParams{MerchantID: scopeMerchantID.UUID(), SubscriptionPda: pda})
-	if err != nil {
-		return nil, err
-	}
-	return solanaSubscriptionFromGen(row), nil
-}
-
-// GetBySubscriptionID returns the row linked to a lifecycle subscription.
+// GetBySubscriptionID returns the chain accounts of a Solana subscription,
+// read from it and its price's binding; not found when it has none.
 func (r *SolanaSubscriptionRepo) GetBySubscriptionID(ctx context.Context, subscriptionID uuid.UUID) (*models.SolanaSubscription, error) {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	row, err := r.db.Gen(ctx).GetSolanaSubscriptionBySubscriptionID(ctx, gen.GetSolanaSubscriptionBySubscriptionIDParams{MerchantID: scopeMerchantID.UUID(), SubscriptionID: subscriptionID})
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return solanaSubscriptionFromGen(row), nil
-}
-
-// AdvanceAfterPull records a confirmed pull: stamps the signature + period start
-// and moves next_pull_at forward, scheduling the next period's pull. Source of
-// truth for "paid through" is the confirmed pull, not wall-clock.
-func (r *SolanaSubscriptionRepo) AdvanceAfterPull(ctx context.Context, id, subscriptionID uuid.UUID, episodeAt, periodStart time.Time, signature string, nextPullAt time.Time) error {
-	ps := periodStart.UTC()
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return scopeErr
+	row, err := r.db.Gen(ctx).GetSolanaSubscriptionChain(ctx, gen.GetSolanaSubscriptionChainParams{MerchantID: mid.UUID(), ID: subscriptionID})
+	if err != nil {
+		return nil, err
 	}
-	return r.write(ctx, scopeMerchantID.UUID(), id, func(ctx context.Context, q *gen.Queries) error {
-		return q.AdvanceSolanaSubscriptionAfterPull(ctx, gen.AdvanceSolanaSubscriptionAfterPullParams{
-			MerchantID:     scopeMerchantID.UUID(),
-			ID:             id,
-			SubscriptionID: subscriptionID, EpisodeAt: episodeAt.UTC(),
-			LastPulledPeriodStartsAt: &ps,
-			LastSignature:            &signature,
-			NextPullAt:               nextPullAt.UTC(),
-			UpdatedAt:                time.Now().UTC(),
-		})
-	})
+	return accountsOf(row)
 }
 
-// SetNextPullAt reschedules the next pull without recording a payment: a
-// declined pull's next attempt is the membership's dunning retry.
-func (r *SolanaSubscriptionRepo) SetNextPullAt(ctx context.Context, id uuid.UUID, nextPullAt time.Time) error {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return scopeErr
+func accountsOf(row gen.GetSolanaSubscriptionChainRow) (*models.SolanaSubscription, error) {
+	if row.RailSubscriptionID == nil || len(row.RailState) == 0 || row.PlanPda == nil {
+		return nil, fmt.Errorf("solana subscription %s has no chain record: %w", row.ID, pgx.ErrNoRows)
 	}
-	return r.write(ctx, scopeMerchantID.UUID(), id, func(ctx context.Context, q *gen.Queries) error {
-		return q.SetSolanaSubscriptionNextPullAt(ctx, gen.SetSolanaSubscriptionNextPullAtParams{
-			MerchantID: scopeMerchantID.UUID(),
-			ID:         id,
-			NextPullAt: nextPullAt.UTC(),
-			UpdatedAt:  time.Now().UTC(),
-		})
-	})
+	var state State
+	if err := json.Unmarshal(row.RailState, &state); err != nil {
+		return nil, fmt.Errorf("solana subscription %s state: %w", row.ID, err)
+	}
+	var plan map[string]any
+	if err := json.Unmarshal(row.Configuration, &plan); err != nil {
+		return nil, fmt.Errorf("solana subscription %s plan: %w", row.ID, err)
+	}
+	text := func(k string) string { v, _ := plan[k].(string); return strings.TrimSpace(v) }
+	out := &models.SolanaSubscription{MerchantID: row.MerchantID, SubscriptionID: row.ID, PspID: row.PspID,
+		SubscriberWallet: state.SubscriberWallet, SubscriptionPDA: *row.RailSubscriptionID, PlanPDA: *row.PlanPda,
+		MerchantAddress: text("merchant_address"), Treasury: text("treasury"), Mint: text("mint"), PlanCreatedAtFingerprint: state.PlanCreatedAt}
+	if row.NextRetryAt != nil {
+		out.NextPullAt = row.NextRetryAt.UTC()
+	} else if row.CurrentPeriodEndsAt != nil {
+		out.NextPullAt = row.CurrentPeriodEndsAt.UTC()
+	}
+	wallet, err := solanago.PublicKeyFromBase58(out.SubscriberWallet)
+	if err != nil {
+		return nil, fmt.Errorf("solana subscription %s wallet: %w", row.ID, err)
+	}
+	mint, err := solanago.PublicKeyFromBase58(out.Mint)
+	if err != nil {
+		return nil, fmt.Errorf("solana subscription %s mint: %w", row.ID, err)
+	}
+	planPDA, err := solanago.PublicKeyFromBase58(out.PlanPDA)
+	if err != nil {
+		return nil, fmt.Errorf("solana subscription %s plan: %w", row.ID, err)
+	}
+	sub, _, err := subscriptions.DeriveSubscriptionPDA(planPDA, wallet)
+	if err != nil {
+		return nil, err
+	}
+	if sub.String() != out.SubscriptionPDA {
+		return nil, fmt.Errorf("solana subscription %s (%s): %w", row.ID, out.SubscriptionPDA, ErrPlanMismatch)
+	}
+	authority, _, err := subscriptions.DeriveSubscriptionAuthority(wallet, mint)
+	if err != nil {
+		return nil, err
+	}
+	out.AuthorityPDA = authority.String()
+	return out, nil
 }
 
-// MerchantWallet is a merchant's plan owner (a cranker) with active
-// subscriptions: how many, on how many plans.
-type MerchantWallet struct {
+// Enroll records a verified first payment's wallet and plan on the
+// subscription it opened, and schedules its next pull, in the caller's
+// transaction.
+func Enroll(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, wallet string, planCreatedAt int64, now time.Time) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(State{SubscriberWallet: wallet, PlanCreatedAt: planCreatedAt})
+	if err != nil {
+		return err
+	}
+	n, err := d.Gen(ctx).SetSolanaSubscriptionState(ctx, gen.SetSolanaSubscriptionStateParams{MerchantID: mid.UUID(), ID: subscriptionID, RailState: raw, Now: now})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("solana subscription %s: %w", subscriptionID, pgx.ErrNoRows)
+	}
+	return SchedulePull(ctx, d, subscriptionID)
+}
+
+// PlanOwner is a cranker key owning plans with live subscriptions on a PSP:
+// how many subscriptions, on how many plans.
+type PlanOwner struct {
 	PSPID           uuid.UUID
 	MerchantID      uuid.UUID
 	MerchantAddress string
@@ -191,25 +139,22 @@ type MerchantWallet struct {
 	Plans           int64
 }
 
-// ListActiveMerchantWallets returns each merchant's plan owners with active
-// subscriptions: the SOL floats the gas-alert worker watches.
-func (r *SolanaSubscriptionRepo) ListActiveMerchantWallets(ctx context.Context) ([]MerchantWallet, error) {
+// ListActiveMerchantWallets returns each merchant's plan owners with live
+// subscriptions: the keys that sign their renewals.
+func (r *SolanaSubscriptionRepo) ListActiveMerchantWallets(ctx context.Context) ([]PlanOwner, error) {
 	if _, ok := merchant.FromContext(ctx); ok {
-		return r.listActiveMerchantWalletsScoped(ctx)
+		return r.planOwners(ctx)
 	}
-	merchantIDs, err := r.activeMerchantIDs(ctx)
+	merchantIDs, err := r.db.Gen(ctx).ListActiveMerchantIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]MerchantWallet, 0)
+	var out []PlanOwner
 	for _, id := range merchantIDs {
 		err := r.db.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(id)), func(ctx context.Context) error {
-			rows, err := r.listActiveMerchantWalletsScoped(ctx)
-			if err != nil {
-				return err
-			}
+			rows, err := r.planOwners(ctx)
 			out = append(out, rows...)
-			return nil
+			return err
 		})
 		if err != nil {
 			return nil, err
@@ -218,47 +163,18 @@ func (r *SolanaSubscriptionRepo) ListActiveMerchantWallets(ctx context.Context) 
 	return out, nil
 }
 
-func (r *SolanaSubscriptionRepo) listActiveMerchantWalletsScoped(ctx context.Context) ([]MerchantWallet, error) {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	rows, err := r.db.Gen(ctx).ListActiveSolanaMerchantWallets(ctx, scopeMerchantID.UUID())
+func (r *SolanaSubscriptionRepo) planOwners(ctx context.Context) ([]PlanOwner, error) {
+	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]MerchantWallet, 0, len(rows))
+	rows, err := r.db.Gen(ctx).ListSolanaPlanOwners(ctx, mid.UUID())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PlanOwner, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, MerchantWallet{PSPID: row.PspID, MerchantID: row.MerchantID, MerchantAddress: row.MerchantAddress, Subscriptions: row.Subscriptions, Plans: row.Plans})
+		out = append(out, PlanOwner{PSPID: row.PspID, MerchantID: mid.UUID(), MerchantAddress: row.Owner, Subscriptions: row.Subscriptions, Plans: row.Plans})
 	}
 	return out, nil
-}
-
-// SetStatus transitions the on-chain record's lifecycle: canceled or expired
-// stops its pulls; active (a resume) schedules its due one again.
-func (r *SolanaSubscriptionRepo) SetStatus(ctx context.Context, id uuid.UUID, status string) error {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return scopeErr
-	}
-	return r.write(ctx, scopeMerchantID.UUID(), id, func(ctx context.Context, q *gen.Queries) error {
-		return q.SetSolanaSubscriptionStatus(ctx, gen.SetSolanaSubscriptionStatusParams{
-			MerchantID: scopeMerchantID.UUID(),
-			ID:         id,
-			Status:     status,
-			UpdatedAt:  time.Now().UTC(),
-		})
-	})
-}
-
-// SetStatusTx transitions a mirror row through the caller's transaction.
-func (r *SolanaSubscriptionRepo) SetStatusTx(ctx context.Context, txDB *db.DB, id uuid.UUID, status string) error {
-	if txDB == nil {
-		return errors.New("transaction DB is required")
-	}
-	return NewSolanaSubscriptionRepo(txDB).SetStatus(ctx, id, status)
-}
-
-func (r *SolanaSubscriptionRepo) activeMerchantIDs(ctx context.Context) ([]uuid.UUID, error) {
-	return r.db.Gen(ctx).ListActiveMerchantIDs(ctx)
 }

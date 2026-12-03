@@ -245,7 +245,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		return fmt.Errorf("add merchant due worker: %w", err)
 	}
 	// The causes work waits on, rechecked where their truth lives.
-	truth := blocks.Truth{PSPHeld: r.pspHeld}
+	truth := blocks.Truth{PSPHeld: r.pspHeld, PlanOwnerUnheld: r.solanaPlanOwnerUnheld}
 	if r.DestructiveAdmissions != nil {
 		truth.EndLapsedTrips = r.DestructiveAdmissions.EndLapsed
 	}

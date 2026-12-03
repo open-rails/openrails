@@ -55,6 +55,9 @@ const (
 	// KindSubscriptionUnknown: a provider event names a subscription
 	// OpenRails has no record of.
 	KindSubscriptionUnknown Kind = "subscription.unknown"
+	// KindSolanaPlanOwner: no listed Solana cranker holds the key that owns
+	// a plan (removed, or rotated away), so its pulls cannot be signed.
+	KindSolanaPlanOwner Kind = "solana.plan_owner"
 )
 
 // The merchant's own controls.
@@ -95,6 +98,9 @@ func SubscriptionUnknown(psp uuid.UUID, ref string) Cause {
 	return with(KindSubscriptionUnknown, psp.String()+":"+ref)
 }
 
+// SolanaPlanOwner is the Solana key owning plans no listed cranker holds.
+func SolanaPlanOwner(owner string) Cause { return with(KindSolanaPlanOwner, owner) }
+
 func with(k Kind, arg string) Cause { return Cause(string(k) + ":" + arg) }
 
 // Kind is the cause's family.
@@ -112,6 +118,14 @@ func (c Cause) arg() string {
 // ScopeKey is a breaker cause's scope.
 func (c Cause) ScopeKey() string {
 	if c.Kind() != KindBreaker {
+		return ""
+	}
+	return c.arg()
+}
+
+// SolanaOwner is a Solana plan owner cause's key.
+func (c Cause) SolanaOwner() string {
+	if c.Kind() != KindSolanaPlanOwner {
 		return ""
 	}
 	return c.arg()
@@ -184,6 +198,7 @@ var specs = map[Kind]spec{
 	KindCustomerUnlinked:    {owner: OwnerOperator, finding: "life.customer.unlinked", label: "an unlinked provider customer", orphans: true},
 	KindChargeUnknown:       {owner: OwnerOperator, finding: "life.charge.unknown", label: "an unknown provider charge", orphans: true},
 	KindSubscriptionUnknown: {owner: OwnerOperator, finding: "life.subscription.unknown", label: "an unknown provider subscription", orphans: true},
+	KindSolanaPlanOwner:     {owner: OwnerOperator, finding: "life.block.solana_plan_owner", label: "the Solana cranker key that owns the plan"},
 }
 
 // Parse reads a stored cause key.
@@ -200,6 +215,10 @@ func Parse(s string) (Cause, error) {
 	case KindBreaker:
 		if c.arg() == "" {
 			return "", fmt.Errorf("cause %q names no breaker scope", s)
+		}
+	case KindSolanaPlanOwner:
+		if c.arg() == "" {
+			return "", fmt.Errorf("cause %q names no key", s)
 		}
 	default:
 		if _, ok := c.PSP(); !ok {

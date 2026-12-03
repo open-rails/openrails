@@ -53,6 +53,7 @@ var registry = []Spec{
 	{Type: "life.block.breaker", Label: "Destructive actions tripped their breaker", Severity: SeverityCritical, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertNone},
 	{Type: "life.block.destructive", Label: "Work waits for the merchant's destructive arming", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.block.psp_credentials", Label: "Work waits for a PSP's credentials", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
+	{Type: "life.block.solana_plan_owner", Label: "Solana renewals wait for the key that owns their plan", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.block.rebills", Label: "Charges wait for the merchant's rebills", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.block.writes", Label: "Provider work waits for the merchant's writes", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.cadence.unknown", Label: "Price without a billing cadence", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},

@@ -9,7 +9,6 @@ import (
 
 	solanago "github.com/gagliardetto/solana-go"
 
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 )
 
@@ -65,10 +64,6 @@ func decimalsValue(v any) bool {
 	return err == nil
 }
 
-func solanaSubscriptionStatus(v any) bool {
-	return v == models.SolanaSubscriptionActive || v == models.SolanaSubscriptionCanceled || v == models.SolanaSubscriptionExpired
-}
-
 // solanaExecution is a signed pull as its fence recorded it before
 // submission (observed.Execution); only the block height is optional.
 func solanaExecution(v any) bool {
@@ -86,16 +81,15 @@ func solanaExecution(v any) bool {
 	return err == nil && claim > 0 && claim <= math.MaxInt32
 }
 
-// solanaPullAgreementJSON is pull.Agreement: the subscription row and terms
-// a pull froze.
+// solanaPullAgreementJSON is pull.Agreement: the subscription's chain
+// accounts and terms a pull froze.
 var solanaPullAgreementJSON = object(map[string]jsonRule{
 	"plan_fingerprint": integerValue,
 	"row": object(map[string]jsonRule{
-		"id": uuidValue, "merchant_id": uuidValue, "subscription_id": uuidValue, "psp_id": uuidValue,
+		"merchant_id": uuidValue, "subscription_id": uuidValue, "psp_id": uuidValue,
 		"subscriber_wallet": solanaAddress, "authority_pda": solanaAddress, "subscription_pda": solanaAddress, "plan_pda": solanaAddress,
 		"merchant_address": solanaAddress, "treasury": solanaAddress, "mint": solanaAddress,
-		"plan_created_at_fingerprint": integerValue, "last_pulled_period_starts_at": instantValue, "last_signature": solanaSignature,
-		"next_pull_at": instantValue, "status": solanaSubscriptionStatus, "created_at": instantValue, "updated_at": instantValue,
+		"plan_created_at_fingerprint": integerValue, "next_pull_at": instantValue,
 	}),
 	"price_id": uuidValue, "product_id": uuidValue, "customer_id": uuidValue, "description": textValue,
 	"amount": moneyStringValue, "currency": textValue, "native_decimals": decimalsValue,
@@ -104,7 +98,7 @@ var solanaPullAgreementJSON = object(map[string]jsonRule{
 	"retry_attempts": integerValue, "episode_at": instantValue, "previous_period_end": nullable(instantValue),
 })
 
-var solanaPullPayloadJSON = object(map[string]jsonRule{"subscription_pda": solanaAddress, "row_id": uuidValue, "next_pull_at": instantValue, "agreement": solanaPullAgreementJSON})
+var solanaPullPayloadJSON = object(map[string]jsonRule{"subscription_pda": solanaAddress, "next_pull_at": instantValue, "agreement": solanaPullAgreementJSON})
 
 // solanaPullEvidenceJSON is what a pull records: its fenced execution, the
 // receipt it settled, or why it moved no money.

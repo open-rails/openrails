@@ -250,16 +250,6 @@ COMMENT ON TABLE billing.run_leases IS 'Exclusive running work across the deploy
 COMMENT ON COLUMN billing.run_leases.key IS 'The job kind or schedule name; a running pass''s adds .run; a merchant''s pull is pull:<merchant_id>.';
 COMMENT ON COLUMN billing.run_leases.holder IS 'The holding fleet''s River schema, or a running pass''s or pull''s token.';
 
-CREATE TABLE billing.solana_crankers (
-    name text NOT NULL CHECK (btrim(name) <> ''),
-    public_key text NOT NULL CHECK (btrim(public_key) <> ''),
-    pinned_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (name)
-);
-COMMENT ON TABLE billing.solana_crankers IS 'The deployment''s Solana cranker keys, which publish Solana plans and pull each renewal; one row per cranker, pinned to the public key it first had.';
-COMMENT ON COLUMN billing.solana_crankers.name IS 'vault_transit:<key> or local_keypair:<public key>.';
-COMMENT ON COLUMN billing.solana_crankers.public_key IS 'The cranker''s public key at its first use.';
-
 -- ---------------------------------------------------------------------------
 -- PSPs and custodians
 -- ---------------------------------------------------------------------------
@@ -1270,6 +1260,7 @@ CREATE TABLE billing.subscriptions (
     terms_cadence_months integer CHECK (terms_cadence_months BETWEEN 0 AND 1200),
     terms_anchor_at timestamptz,
     terms_due_at timestamptz,
+    rail_state jsonb CHECK (jsonb_typeof(rail_state) = 'object'),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT subscriptions_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT subscriptions_terms_price_id_fkey FOREIGN KEY (merchant_id, terms_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
@@ -1333,6 +1324,7 @@ COMMENT ON COLUMN billing.subscriptions.ended_at IS 'When it ended or ends: as i
 COMMENT ON COLUMN billing.subscriptions.resumed_at IS 'A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case''s window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal''s due date, and outside dunning.';
 COMMENT ON COLUMN billing.subscriptions.provider_read_at IS 'When a read of its provider last settled the subscription: a webhook''s or verification''s converge, a pull''s decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).';
 COMMENT ON COLUMN billing.subscriptions.terms_source IS 'With the other terms_ columns, the recurring terms a provider-run subscription''s provider last stated (NULL without; an engine-run one bills its price): from terms_due_at, each cycle bills terms_amount in terms_currency for all its seats on terms_price_id, every terms_cadence_hours or terms_cadence_months counted from terms_anchor_at (terms_due_at, or the day a calendar cadence keeps). terms_source is what accepted them (order:<invoice>, the provider''s record, a renewal, an upgrade). The terms they replaced are terms changes; the terms in force at a due are the earliest terms change taking effect after it, else these.';
+COMMENT ON COLUMN billing.subscriptions.rail_state IS 'What its rail needs beyond rail_subscription_id: a Solana subscription''s subscriber wallet (subscriber_wallet) and its plan''s creation time when it subscribed (plan_created_at, which a plan recreated at the same address no longer matches). Its plan, owner, treasury and mint are its price''s Solana binding; its rail_subscription_id is the subscription''s program account.';
 
 CREATE INDEX subscriptions_canceled_at_id_idx ON billing.subscriptions (merchant_id, canceled_at DESC, id DESC)
     WHERE deleted_at IS NULL AND canceled_at IS NOT NULL;
@@ -1558,36 +1550,6 @@ CREATE INDEX scheduled_changes_price_id_idx ON billing.scheduled_changes (mercha
 CREATE INDEX scheduled_changes_subscription_id_idx ON billing.scheduled_changes (merchant_id, subscription_id);
 CREATE UNIQUE INDEX scheduled_changes_subscription_id_key ON billing.scheduled_changes (merchant_id, subscription_id)
     WHERE status = 'scheduled';
-
-CREATE TABLE billing.solana_subscriptions (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    subscription_id uuid NOT NULL,
-    subscriber_wallet text NOT NULL,
-    authority_pda text NOT NULL,
-    subscription_pda text NOT NULL,
-    plan_pda text NOT NULL,
-    merchant_address text NOT NULL,
-    mint text NOT NULL,
-    plan_created_at_fingerprint bigint NOT NULL,
-    last_pulled_period_starts_at timestamptz,
-    last_signature text,
-    next_pull_at timestamptz NOT NULL,
-    status text NOT NULL CHECK (status IN ('active', 'canceled', 'expired')),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    treasury text NOT NULL,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT solana_subscriptions_subscription_pda_key UNIQUE (subscription_pda),
-    CONSTRAINT solana_subscriptions_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.solana_subscriptions IS 'On-chain state of each Solana subscription: its program accounts, subscriber wallet, token mint, treasury and when its next renewal pull is due.';
-COMMENT ON COLUMN billing.solana_subscriptions.merchant_address IS 'The plan''s owner: the deployment cranker that publishes it and pulls each renewal.';
-COMMENT ON COLUMN billing.solana_subscriptions.treasury IS 'Where every pull lands.';
-
-CREATE INDEX solana_subscriptions_next_pull_at_idx ON billing.solana_subscriptions (merchant_id, next_pull_at)
-    WHERE status = 'active';
-CREATE INDEX solana_subscriptions_subscription_id_idx ON billing.solana_subscriptions (merchant_id, subscription_id);
 
 -- ---------------------------------------------------------------------------
 -- Invoices, payments and access
@@ -2298,72 +2260,6 @@ COMMENT ON COLUMN billing.carts.lines IS '[{price_id, quantity, amount}]; quanti
 
 CREATE INDEX carts_last_changed_at_idx ON billing.carts (last_changed_at);
 
-CREATE TABLE billing.solana_pay_references (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    reference text NOT NULL,
-    operation_id uuid NOT NULL,
-    kind text NOT NULL CHECK (kind IN ('purchase', 'subscribe')),
-    status text NOT NULL CHECK (status IN ('pending', 'confirmed', 'expired')),
-    expires_at timestamptz NOT NULL,
-    watch_ends_at timestamptz NOT NULL,
-    next_poll_at timestamptz NOT NULL,
-    signature text,
-    seen_until text,
-    scan_stack text[] NOT NULL DEFAULT '{}',
-    scan_below text,
-    built_transaction text,
-    built_valid_height bigint,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, reference),
-    CONSTRAINT solana_pay_references_operation_id_key UNIQUE (merchant_id, operation_id),
-    CONSTRAINT solana_pay_references_signature_check CHECK ((status = 'confirmed') = (signature IS NOT NULL)),
-    CONSTRAINT solana_pay_references_window_check CHECK (watch_ends_at >= expires_at),
-    CONSTRAINT solana_pay_references_built_check CHECK ((built_transaction IS NULL) = (built_valid_height IS NULL))
-);
-COMMENT ON TABLE billing.solana_pay_references IS 'One Solana Pay payment request per collection: the reference a buyer''s on-chain transfer must carry, and OpenRails'' watch of the chain for it. Retention: settled references are deleted after their 7-day watch window.';
-
-CREATE INDEX solana_pay_references_next_poll_at_idx ON billing.solana_pay_references (next_poll_at);
-CREATE INDEX solana_pay_references_watch_ends_at_idx ON billing.solana_pay_references (watch_ends_at)
-    WHERE status <> 'pending';
-
-CREATE TABLE billing.solana_pay_receipts (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    reference text NOT NULL,
-    signature text NOT NULL,
-    operation_id uuid NOT NULL,
-    disposition text NOT NULL,
-    review_reason text,
-    recipient text NOT NULL,
-    token_mint text NOT NULL,
-    expected_amount bigint NOT NULL,
-    received_amount bigint NOT NULL,
-    payer text,
-    landed_at timestamptz,
-    payment_id uuid,
-    resolved_at timestamptz,
-    resolution text,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, reference, signature),
-    CONSTRAINT solana_pay_receipts_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT solana_pay_receipts_disposition_check CHECK (
-        (disposition = 'credited' AND payment_id IS NOT NULL AND (review_reason IS NULL OR review_reason = 'overpaid'))
-        OR (disposition = 'review' AND ((payment_id IS NULL AND review_reason IN ('already_paid', 'late', 'underpaid', 'session_closed', 'wrong_asset', 'unreadable', 'settle_failed'))
-            OR (payment_id IS NOT NULL AND review_reason = 'session_closed')))
-        OR (disposition = 'duplicate' AND payment_id IS NULL AND review_reason = 'claimed_elsewhere')
-        OR (disposition = 'ignored' AND payment_id IS NULL AND review_reason IS NULL)
-    ),
-    CONSTRAINT solana_pay_receipts_resolution_check CHECK ((resolved_at IS NULL) = (resolution IS NULL) AND (resolved_at IS NULL OR review_reason IS NOT NULL)),
-    CONSTRAINT solana_pay_receipts_amounts_check CHECK (expected_amount >= 0 AND received_amount >= 0)
-);
-COMMENT ON TABLE billing.solana_pay_receipts IS 'Every Solana transaction seen carrying a Solana Pay reference and what OpenRails did with it: credited as a payment, held for review, a duplicate, or ignored. Retention: permanent for credited and review receipts; an ignored receipt goes with its settled reference.';
-
-CREATE INDEX solana_pay_receipts_created_at_idx ON billing.solana_pay_receipts (merchant_id, created_at)
-    WHERE review_reason IS NOT NULL AND resolved_at IS NULL;
-CREATE INDEX solana_pay_receipts_operation_id_idx ON billing.solana_pay_receipts (merchant_id, operation_id);
-CREATE UNIQUE INDEX solana_pay_receipts_signature_recipient_token_mint_key ON billing.solana_pay_receipts (signature, recipient, token_mint)
-    WHERE disposition IN ('credited', 'review');
-
 -- ---------------------------------------------------------------------------
 -- Provider operations
 -- ---------------------------------------------------------------------------
@@ -2468,7 +2364,7 @@ COMMENT ON COLUMN billing.provider_intents.customer_id IS 'The customer whose in
 COMMENT ON COLUMN billing.provider_intents.amount IS 'What a collection collects, in native units of currency, frozen when written.';
 COMMENT ON COLUMN billing.provider_intents.reference IS 'A Solana Pay collection''s reference, which the buyer''s transfer carries.';
 COMMENT ON COLUMN billing.provider_intents.transaction_id IS 'The provider transaction that settled a collection.';
-COMMENT ON COLUMN billing.provider_intents.rail_state IS 'A payment page or wallet collection''s state: its return URL, the page and its URL, a FlexForm''s terms, a Solana quote and payer.';
+COMMENT ON COLUMN billing.provider_intents.rail_state IS 'A payment page or wallet collection''s state: its return URL, the page and its URL, a FlexForm''s terms, a Solana quote and payer. A watched Solana Pay collection also holds its watch: until watch_ends_at (7 days past its deadline, so late and second transfers are seen) the poller reads its reference''s history at next_attempt_at, from where it stopped (seen_until, scan_stack, scan_below), and offers the wallet one transaction at a time (built_transaction, built_valid_height); the watch keys are dropped when it ends.';
 COMMENT ON COLUMN billing.provider_intents.blocked_by IS 'The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause''s release wakes it.';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)
@@ -2510,6 +2406,9 @@ CREATE INDEX provider_intents_customer_unsettled_idx ON billing.provider_intents
 -- Collections waiting on their customer, by deadline: the expiry pass.
 CREATE INDEX provider_intents_waiting_idx ON billing.provider_intents (merchant_id, expires_at)
     WHERE status = 'requires_action';
+-- Solana Pay collections whose reference the poller watches, by next read.
+CREATE INDEX provider_intents_solana_watch_idx ON billing.provider_intents (next_attempt_at)
+    WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at';
 -- Stripe pages and Solana wallets that expired with nothing paid: retention.
 -- A CCBill FlexForm link never expires, so its collection is kept.
 CREATE INDEX provider_intents_abandoned_idx ON billing.provider_intents (merchant_id, expires_at)
@@ -2544,14 +2443,10 @@ ALTER TABLE billing.invoices ADD CONSTRAINT invoices_operation_id_fkey
     FOREIGN KEY (merchant_id, operation_id) REFERENCES billing.provider_intents (merchant_id, id) ON DELETE SET NULL (operation_id) DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_operation_id_fkey
     FOREIGN KEY (merchant_id, operation_id) REFERENCES billing.provider_intents (merchant_id, id) ON DELETE SET NULL (operation_id) DEFERRABLE INITIALLY DEFERRED;
-ALTER TABLE billing.solana_pay_references ADD CONSTRAINT solana_pay_references_operation_id_fkey
-    FOREIGN KEY (merchant_id, operation_id) REFERENCES billing.provider_intents (merchant_id, id) ON DELETE CASCADE;
-ALTER TABLE billing.solana_pay_receipts ADD CONSTRAINT solana_pay_receipts_operation_id_fkey
-    FOREIGN KEY (merchant_id, operation_id) REFERENCES billing.provider_intents (merchant_id, id) ON DELETE RESTRICT;
 CREATE UNIQUE INDEX provider_intents_subscription_id_open_manual_rebill_key ON billing.provider_intents (merchant_id, subscription_id)
     WHERE intent_type = 'manual_rebill' AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_key ON billing.provider_intents (merchant_id, subscription_id)
-    WHERE intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'initial_membership') AND subscription_id IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
+    WHERE intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'solana_tier_change', 'initial_membership') AND subscription_id IS NOT NULL AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 -- What retention deletes: finished intents that only carried an instruction to
 -- a provider. Intents that moved or refused money, enrolled a membership or
 -- erased a card are the record of that and are not in this index.

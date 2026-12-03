@@ -28,6 +28,9 @@ type Truth struct {
 	// EndLapsedTrips ends the open trips of a breaker scope past their hold,
 	// as the next destructive action would, releasing what they held.
 	EndLapsedTrips func(ctx context.Context, merchantID uuid.UUID, scopeKey string) error
+	// PlanOwnerUnheld reports whether no listed Solana cranker holds a plan
+	// owner's key.
+	PlanOwnerUnheld func(ctx context.Context, owner string) (bool, error)
 }
 
 // Recheck reads each open cause where its truth lives. It ends the open
@@ -166,18 +169,25 @@ func (t Truth) recheck(ctx context.Context, d *db.DB, mid uuid.UUID, cause Cause
 			return 0, fmt.Errorf("end lapsed trips: %w", err)
 		}
 	}
-	pspHeld := true
+	held := true
 	if psp, ok := cause.PSP(); ok && cause.Kind() == KindPSPCredentials && t.PSPHeld != nil {
-		held, err := t.PSPHeld(ctx, mid, psp)
+		h, err := t.PSPHeld(ctx, mid, psp)
 		if err != nil {
 			return 0, fmt.Errorf("read the PSP's credentials: %w", err)
 		}
-		pspHeld = held
+		held = h
+	}
+	if owner := cause.SolanaOwner(); owner != "" && t.PlanOwnerUnheld != nil {
+		h, err := t.PlanOwnerUnheld(ctx, owner)
+		if err != nil {
+			return 0, fmt.Errorf("read the crankers' keys: %w", err)
+		}
+		held = h
 	}
 	released := 0
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
-		in, err := InForce(ctx, q, mid, cause, now, pspHeld)
+		in, err := InForce(ctx, q, mid, cause, now, held)
 		if err != nil {
 			return err
 		}
@@ -198,10 +208,11 @@ func (t Truth) recheck(ctx context.Context, d *db.DB, mid uuid.UUID, cause Cause
 }
 
 // InForce reports whether cause still holds the merchant's work at now,
-// read where its truth lives. Truth it cannot reach itself is the caller's:
-// pspHeld for a PSP's credentials (Truth.PSPHeld); a trip past its hold is
-// in force until it is ended (Truth.EndLapsedTrips).
-func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, now time.Time, pspHeld bool) (bool, error) {
+// read where its truth lives. Truth it cannot reach itself is the caller's,
+// held: a PSP's credentials unusable (Truth.PSPHeld), a plan owner's key no
+// cranker holds (Truth.PlanOwnerUnheld); a trip past its hold is in force
+// until it is ended (Truth.EndLapsedTrips).
+func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, now time.Time, held bool) (bool, error) {
 	psp, _ := cause.PSP()
 	switch cause.Kind() {
 	case KindReadonly, KindLimited, KindRebills, KindDestructive:
@@ -222,8 +233,8 @@ func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, no
 	case KindBreaker:
 		open, err := q.ListOpenDestructiveHolds(ctx, []string{cause.ScopeKey()})
 		return err != nil || len(open) > 0, err
-	case KindPSPCredentials:
-		return pspHeld, nil
+	case KindPSPCredentials, KindSolanaPlanOwner:
+		return held, nil
 	case KindPSPUnavailable:
 		since, err := q.PSPFailingSince(ctx, gen.PSPFailingSinceParams{MerchantID: mid, PspID: psp})
 		if errors.Is(err, pgx.ErrNoRows) {

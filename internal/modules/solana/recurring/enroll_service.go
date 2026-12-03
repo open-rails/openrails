@@ -145,8 +145,5 @@ func (s *EnrollService) Verify(ctx context.Context, in EnrollInput) (*Enrollment
 		AuthorityPDA:             saPDA.String(),
 		PlanCreatedAtFingerprint: in.PlanCreatedAt,
 		NextPullAt:               end,
-		LastPulledPeriodStartsAt: &start,
-		LastSignature:            &sig,
-		Status:                   models.SolanaSubscriptionActive,
 	}}, nil
 }

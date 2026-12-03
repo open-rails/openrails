@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	solanago "github.com/gagliardetto/solana-go"
 
@@ -29,24 +28,6 @@ var ErrWritesReadOnly = errors.New("the merchant's provider writes are readonly:
 // renewals cannot be pulled.
 var ErrUnheldPlan = errors.New("no listed Solana cranker owns the plan, so its renewals cannot be pulled")
 
-// CrankerKeyChangedError refuses a cranker whose key is no longer the one it
-// was pinned to on first use.
-type CrankerKeyChangedError struct {
-	Name        string
-	Pinned, Now solanago.PublicKey
-}
-
-func (e *CrankerKeyChangedError) Error() string {
-	return fmt.Sprintf("solana cranker %s now has public key %s, not %s, the key it was pinned to: a Transit key rotation would make it another cranker; restore that key, or list a new Transit key as another cranker", e.Name, e.Now, e.Pinned)
-}
-
-// Pins record each cranker's public key on first use.
-type Pins interface {
-	// Pin records key for the named cranker unless it has one, and answers
-	// the key it is pinned to.
-	Pin(ctx context.Context, name string, key solanago.PublicKey) (solanago.PublicKey, error)
-}
-
 // Cranker is one listed cranker.
 type Cranker struct {
 	// Name names it without its secret (billing.SolanaCrankerConfig.Name).
@@ -54,25 +35,28 @@ type Cranker struct {
 	Signer solanaint.Signer
 }
 
-// Crankers are the deployment's crankers in order, each pinned to its first
-// public key. The first publishes new plans; each pulls the plans it owns.
+// Crankers are the deployment's listed crankers in order, each known by the
+// key it holds now. The first publishes new plans; each pulls the plans its
+// key owns. A plan's owner is fixed when it is published: a cranker whose key
+// changed (a rotated Transit key) owns none of the plans the old key did, so
+// they wait until a listed cranker holds that key again.
 type Crankers struct {
-	list []*pinnedCranker
+	list []*cranker
 }
 
-// NewCrankers lists crankers, pinning each in pins (nil pins nothing). Each
-// signs only for the merchant its context names while postures says that
-// merchant writes; without postures none signs.
-func NewCrankers(pins Pins, postures controls.Reader, crankers ...Cranker) *Crankers {
+// NewCrankers lists crankers. Each signs only for the merchant its context
+// names while postures says that merchant writes; without postures none
+// signs.
+func NewCrankers(postures controls.Reader, crankers ...Cranker) *Crankers {
 	c := &Crankers{}
 	for _, k := range crankers {
-		c.list = append(c.list, &pinnedCranker{name: k.Name, signer: k.Signer, pins: pins, postures: postures})
+		c.list = append(c.list, &cranker{name: k.Name, signer: k.Signer, postures: postures})
 	}
 	return c
 }
 
 // BuildCrankers builds the configured crankers; none when none is listed.
-func BuildCrankers(cfgs []billing.SolanaCrankerConfig, transit solanaint.TransitClient, pins Pins, postures controls.Reader) (*Crankers, error) {
+func BuildCrankers(cfgs []billing.SolanaCrankerConfig, transit solanaint.TransitClient, postures controls.Reader) (*Crankers, error) {
 	crankers := make([]Cranker, 0, len(cfgs))
 	for i, cfg := range cfgs {
 		var signer solanaint.Signer
@@ -93,7 +77,7 @@ func BuildCrankers(cfgs []billing.SolanaCrankerConfig, transit solanaint.Transit
 		}
 		crankers = append(crankers, Cranker{Name: config.SolanaCrankerName(cfg), Signer: signer})
 	}
-	return NewCrankers(pins, postures, crankers...), nil
+	return NewCrankers(postures, crankers...), nil
 }
 
 // Len is how many crankers are listed.
@@ -116,9 +100,9 @@ func (c *Crankers) Publisher(ctx context.Context) (solanaint.Signer, solanago.Pu
 	return c.list[0], key, nil
 }
 
-// Owner is the listed cranker holding owner's key. ErrUnheldPlan when every
-// cranker answered and none does; a cranker that cannot answer is reported
-// instead, since it may be the owner.
+// Owner is the listed cranker holding owner's key now. ErrUnheldPlan when
+// every cranker answered and none does; a cranker that cannot answer is
+// reported instead, since it may be the owner.
 func (c *Crankers) Owner(ctx context.Context, owner solanago.PublicKey) (solanaint.Signer, error) {
 	if c.Len() == 0 {
 		return nil, ErrNoCranker
@@ -142,6 +126,9 @@ func (c *Crankers) Owner(ctx context.Context, owner solanago.PublicKey) (solanai
 
 // Keys are the keys of the crankers that answer, with what the others said.
 func (c *Crankers) Keys(ctx context.Context) ([]solanago.PublicKey, error) {
+	if c == nil {
+		return nil, nil
+	}
 	var keys []solanago.PublicKey
 	var errs []error
 	for _, k := range c.list {
@@ -155,72 +142,29 @@ func (c *Crankers) Keys(ctx context.Context) ([]solanago.PublicKey, error) {
 	return keys, errors.Join(errs...)
 }
 
-// Changed names each listed cranker refused because its key is no longer
-// the one it was pinned to; the others map to nil.
-func (c *Crankers) Changed(ctx context.Context) map[string]error {
-	out := map[string]error{}
-	if c == nil {
-		return out
-	}
-	for _, k := range c.list {
-		var changed *CrankerKeyChangedError
-		if _, err := k.PublicKey(ctx); errors.As(err, &changed) {
-			out[k.name] = changed
-		} else {
-			out[k.name] = nil
-		}
-	}
-	return out
-}
-
-// pinnedCranker is a cranker that refuses to sign once its key is no longer
-// the one pinned on its first use, or for a merchant whose writes are
-// readonly.
-type pinnedCranker struct {
+// cranker signs, as the key its signer holds now, only for a merchant whose
+// writes are not readonly.
+type cranker struct {
 	name     string
 	signer   solanaint.Signer
-	pins     Pins
 	postures controls.Reader
-
-	mu     sync.Mutex
-	pinned solanago.PublicKey
 }
 
-func (p *pinnedCranker) PublicKey(ctx context.Context) (solanago.PublicKey, error) {
+func (p *cranker) PublicKey(ctx context.Context) (solanago.PublicKey, error) {
 	key, err := p.signer.PublicKey(ctx)
 	if err != nil {
 		return solanago.PublicKey{}, fmt.Errorf("solana cranker %s: %w", p.name, err)
 	}
-	p.mu.Lock()
-	pinned := p.pinned
-	p.mu.Unlock()
-	if pinned.IsZero() {
-		pinned = key
-		if p.pins != nil {
-			if pinned, err = p.pins.Pin(ctx, p.name, key); err != nil {
-				return solanago.PublicKey{}, fmt.Errorf("solana cranker %s: pin its key: %w", p.name, err)
-			}
-		}
-		p.mu.Lock()
-		p.pinned = pinned
-		p.mu.Unlock()
-	}
-	if !key.Equals(pinned) {
-		return solanago.PublicKey{}, &CrankerKeyChangedError{Name: p.name, Pinned: pinned, Now: key}
-	}
 	return key, nil
 }
 
-func (p *pinnedCranker) SignMessage(ctx context.Context, message []byte) (solanago.Signature, error) {
+func (p *cranker) SignMessage(ctx context.Context, message []byte) (solanago.Signature, error) {
 	mid, named := merchant.FromContext(ctx)
 	if !named || mid.IsZero() || p.postures == nil {
 		return solanago.Signature{}, ErrWritesReadOnly
 	}
 	if posture := p.postures.Posture(ctx, mid.UUID()); posture.ReadOnly() {
 		return solanago.Signature{}, fmt.Errorf("%w: %s", ErrWritesReadOnly, posture.Reason)
-	}
-	if _, err := p.PublicKey(ctx); err != nil {
-		return solanago.Signature{}, err
 	}
 	return p.signer.SignMessage(ctx, message)
 }

@@ -135,7 +135,7 @@ func termsOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent) (froze
 			return frozenTerms{}, nil
 		}
 		out := frozenTerms{amount: terms.Amount, currency: terms.Currency, customer: terms.CustomerID}
-		if row, err := d.Gen(ctx).GetSolanaSubscriptionBySubscriptionID(ctx, gen.GetSolanaSubscriptionBySubscriptionIDParams{MerchantID: in.MerchantID, SubscriptionID: sub.ID}); err == nil {
+		if row, err := solanasubs.NewSolanaSubscriptionRepo(d).GetBySubscriptionID(ctx, sub.ID); err == nil {
 			out.wallet = row.SubscriberWallet
 		}
 		return out, nil

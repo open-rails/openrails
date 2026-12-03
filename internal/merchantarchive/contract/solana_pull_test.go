@@ -48,22 +48,22 @@ func newPullBook(t *testing.T) *pullBook {
 	for i := range ids {
 		ids[i] = uuid.MustParse(fmt.Sprintf("01a211d7-a76c-7291-9740-%012x", 0xdfd33f683500+i))
 	}
-	merchant, customer, sub, psp, row, price, product, operation, invoice, payment := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6], ids[7], ids[8], ids[9]
+	merchant, customer, sub, psp, price, product, operation, invoice, payment := ids[0], ids[1], ids[2], ids[3], ids[5], ids[6], ids[7], ids[8], ids[9]
 	usd, _ := moneyutil.LookupCurrency("USD")
 	episode := time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC)
 	landed := episode.Add(time.Minute)
 	hours, signature := 168, solanago.SignatureFromBytes(bytes.Repeat([]byte{9}, 64)).String()
-	agreement := pull.Agreement{Fingerprint: 1730000000, Row: models.SolanaSubscription{ID: row, MerchantID: merchant, SubscriptionID: sub, PspID: psp,
+	agreement := pull.Agreement{Fingerprint: 1730000000, Row: models.SolanaSubscription{MerchantID: merchant, SubscriptionID: sub, PspID: psp,
 		SubscriberWallet: solanaKey(1), AuthorityPDA: solanaKey(2), SubscriptionPDA: solanaKey(3), PlanPDA: solanaKey(4), MerchantAddress: solanaKey(5), Treasury: solanaKey(6), Mint: solanaKey(7),
-		PlanCreatedAtFingerprint: 1730000000, NextPullAt: episode, Status: models.SolanaSubscriptionActive, CreatedAt: episode.Add(-168 * time.Hour), UpdatedAt: episode.Add(-168 * time.Hour)},
+		PlanCreatedAtFingerprint: 1730000000, NextPullAt: episode},
 		PriceID: price, ProductID: product, CustomerID: customer, Description: "Chain purchase", Amount: 10_000_000, Currency: usd.Code, NativeDecimals: usd.Decimals,
 		TokenAmount: 10_000_000, TokenDecimals: 6, PeriodHours: 168, AccessDurationHours: &hours, EpisodeAt: episode, PreviousPeriodEnd: &episode}
 	execution := observed.Execution{IntentID: operation, ClaimAttempt: 1, Signature: signature, SubmittedAt: landed, LastValidBlockHeight: 250}
 	return &pullBook{
 		pull: map[string]string{"merchant_id": merchant.String(), "id": operation.String(), "rail": "solana", "intent_type": solanasubs.PullType, "subscription_id": sub.String(), "psp_id": psp.String(),
-			"idempotency_key": solanasubs.PullKey(row, episode), "status": "succeeded", "attempts": "1", "origin": "system",
+			"idempotency_key": solanasubs.PullKey(sub, episode), "status": "succeeded", "attempts": "1", "origin": "system",
 			"customer_id": customer.String(), "invoice_id": invoice.String(), "amount": "10000000", "currency": "USD", "payment_id": payment.String(), "transaction_id": signature},
-		payload: jsonMap(t, pull.Payload{Agreement: &agreement, PullEpisode: solanasubs.PullEpisode{SubscriptionPDA: solanaKey(3), RowID: row, NextPullAt: episode}}),
+		payload: jsonMap(t, pull.Payload{Agreement: &agreement, PullEpisode: solanasubs.PullEpisode{SubscriptionPDA: solanaKey(3), NextPullAt: episode}}),
 		evidence: jsonMap(t, map[string]any{"transaction_id": signature, "verified_existing": true, "execution": execution,
 			"solana_receipt": map[string]any{"signature": signature, "period_start": landed, "period_end": landed.Add(168 * time.Hour), "mint": solanaKey(7), "treasury": solanaKey(6)}}),
 	}

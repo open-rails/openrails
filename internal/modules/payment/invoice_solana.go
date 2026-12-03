@@ -386,6 +386,19 @@ func (s *CollectionService) buildPayableSolanaTransaction(ctx context.Context, a
 			return nil, err
 		}
 	} else if ok && s.now().After(quote) {
+		// The transaction offered stays the one offered until the chain can
+		// provably no longer include it: a fresh quote while it can still land
+		// would leave the wallet two payable transactions.
+		if w, err := solanamodule.WatchOf(attempt); err == nil && w.Built != "" && !w.Paid() {
+			height, err := s.solanaTransactionService.FinalizedBlockHeight(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if height <= uint64(max(*w.BuiltValidHeight, 0)) {
+				return &solanamodule.PayTransactionResponse{TransactionBase64: w.Built,
+					Message: solanamodule.PaymentInstructions(models.DerefInt64(attempt.Amount), models.DerefStr(attempt.Currency), railStateText(attempt.RailState, "token_symbol"))}, nil
+			}
+		}
 		if session.Reference != nil {
 			landed, err := s.solanaTransactionService.ReferenceHasOurTransfer(ctx, *session.Reference, railStateText(attempt.RailState, "recipient"), railStateText(attempt.RailState, "token_mint"), session.ID)
 			if errors.Is(err, solanamodule.ErrReferenceUndetermined) {
@@ -460,15 +473,16 @@ func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.Collection
 	return invoice.Status == string(billing.InvoiceOpen) && invoice.OperationID != nil && *invoice.OperationID == session.ID, nil
 }
 
-// creditSolanaPayable records a verified transfer in the receipt transaction.
-func (s *CollectionService) creditSolanaPayable(ctx context.Context, d *db.DB, attempt *models.Collection, reference string, t solanamodule.ObservedTransfer) (uuid.UUID, invoices.Outcome, error) {
+// creditSolanaPayable records a verified transfer in the receipt transaction,
+// its payment keeping the transfer's evidence.
+func (s *CollectionService) creditSolanaPayable(ctx context.Context, d *db.DB, attempt *models.Collection, t solanamodule.ObservedTransfer, evidence map[string]any) (uuid.UUID, invoices.Outcome, error) {
 	landed := s.now().UTC()
 	if t.LandedAt != nil {
 		landed = *t.LandedAt
 	}
 	payment := uuidutil.NewV7()
 	charge := invoices.Charge{PaymentID: payment, OperationID: attempt.ID, PSPID: attempt.PspID, Rail: string(models.RailSolana),
-		TransactionID: t.Signature, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: landed}
+		TransactionID: t.Signature, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: landed, Metadata: evidence}
 	ctx = db.WithPSPID(ctx, attempt.PspID)
 	if attempt.CheckoutSessionID != nil {
 		outcome, err := s.checkouts.Settle(ctx, d, *attempt.CheckoutSessionID, &charge)
@@ -479,19 +493,11 @@ func (s *CollectionService) creditSolanaPayable(ctx context.Context, d *db.DB, a
 	return payment, outcome, err
 }
 
-// pollSolanaInvoiceNow asks the poller to read the collection's reference at once:
-// the customer says the wallet sent the transfer.
+// pollSolanaInvoiceNow asks the poller to read the collection's reference at
+// once: the customer says the wallet sent the transfer. An unwatched one has
+// nothing to read.
 func (s *CollectionService) pollSolanaInvoiceNow(ctx context.Context, attempt gen.BillingProviderIntent) error {
-	if attempt.Reference == nil {
-		return nil
-	}
-	ledger := solanamodule.NewPayLedger(s.db)
-	if _, err := ledger.Get(ctx, *attempt.Reference); db.IsNotFound(err) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	return ledger.Schedule(ctx, *attempt.Reference, s.now())
+	return solanamodule.ScheduleWatch(ctx, s.db.Gen(ctx), attempt.MerchantID, attempt.ID, s.now())
 }
 
 // railStateText is one text field of a collection's stored rail state.

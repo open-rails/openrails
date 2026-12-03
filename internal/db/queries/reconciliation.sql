@@ -334,12 +334,6 @@ WHERE payment_methods.merchant_id = sqlc.arg(merchant_id)::uuid AND rail = ANY (
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR payment_methods.customer_id = ANY(sqlc.narg(customer_ids)::uuid[]));
 
--- name: ReconcileListSolanaSubscriptionRefs :many
-SELECT subscription_pda, plan_pda, subscriber_wallet
-FROM billing.solana_subscriptions
-WHERE solana_subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid
-;
-
 -- Prices bound to this PSP (price_psp_bindings), archived included:
 -- grandfathered subscriptions still bill them.
 -- name: ReconcileListPricesWithPSPLinks :many
