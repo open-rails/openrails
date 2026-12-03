@@ -75,10 +75,10 @@ func TestHostDeps(t *testing.T) {
 			response.Body.Close()
 			return response.StatusCode
 		}
-		require.Eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 90*time.Second, 200*time.Millisecond)
+		eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 90*time.Second, 200*time.Millisecond)
 
 		proxy.cut()
-		require.Eventually(t, func() bool { return status("/health/ready") == http.StatusServiceUnavailable }, 15*time.Second, 200*time.Millisecond)
+		eventually(t, func() bool { return status("/health/ready") == http.StatusServiceUnavailable }, 15*time.Second, 200*time.Millisecond)
 		require.Equal(t, http.StatusOK, status("/health/live"))
 		// River normally polls each queue on a one-second interval.
 		time.Sleep(4 * time.Second)
@@ -87,7 +87,7 @@ func TestHostDeps(t *testing.T) {
 		require.Equal(t, 1, strings.Count(outageLogs, "PostgreSQL unavailable. River will retry"))
 
 		newStorageLink(t, target, address)
-		require.Eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 45*time.Second, 200*time.Millisecond)
+		eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 45*time.Second, 200*time.Millisecond)
 	})
 	t.Run("OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
 		w := newWorld(t)

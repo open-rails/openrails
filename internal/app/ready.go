@@ -128,7 +128,7 @@ func (r *Runtime) PostureState() error {
 // Redis.
 func (r *Runtime) startRedisMonitor() {
 	if r.AbuseState.UsesRedis() {
-		r.monitorDependency("redis", r.AbuseState.Probe)
+		r.monitorDependency("redis", nil, r.AbuseState.Probe)
 	}
 }
 
@@ -138,23 +138,25 @@ func (r *Runtime) startEventStoreMonitor() {
 		return
 	}
 	r.ReportDependency("clickhouse", store.Availability)
-	r.monitorDependency("clickhouse", func(ctx context.Context) error {
-		wasUp := store.Availability() == nil
+	reportedDown := false
+	r.monitorDependency("clickhouse", store.DownSignal(), func(ctx context.Context) error {
 		err := store.ProbeAvailability(ctx)
 		if ctx.Err() == context.Canceled {
 			return err
 		}
 		switch {
-		case wasUp && err != nil:
+		case !reportedDown && err != nil:
+			reportedDown = true
 			r.Log.WarnContext(ctx, "ClickHouse unavailable. Usage requests will ask callers to retry", logx.Err(err))
-		case !wasUp && err == nil:
+		case reportedDown && err == nil:
+			reportedDown = false
 			r.Log.InfoContext(ctx, "ClickHouse recovered")
 		}
 		return err
 	})
 }
 
-func (r *Runtime) monitorDependency(name string, probe func(context.Context) error) {
+func (r *Runtime) monitorDependency(name string, wake <-chan struct{}, probe func(context.Context) error) {
 	r.Go(name+" health", func(ctx context.Context) {
 		for attempt := 0; ; {
 			pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -163,16 +165,30 @@ func (r *Runtime) monitorDependency(name string, probe func(context.Context) err
 			if ctx.Err() != nil {
 				return
 			}
-			wait := 10 * time.Second
 			if err != nil {
-				wait = retry.Backoff(attempt, retry.Base, retry.Max)
+				if !retry.Sleep(ctx, retry.Backoff(attempt, retry.Base, retry.Max)) {
+					return
+				}
 				attempt++
-			} else {
-				attempt = 0
+				continue
 			}
-			if !retry.Sleep(ctx, wait) {
+			attempt = 0
+			if !sleepOrWake(ctx, 10*time.Second, wake) {
 				return
 			}
 		}
 	})
+}
+
+func sleepOrWake(ctx context.Context, d time.Duration, wake <-chan struct{}) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-wake:
+		return true
+	case <-t.C:
+		return true
+	}
 }

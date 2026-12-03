@@ -31,7 +31,7 @@ import (
 // erasureEvents starts the world's fleet and follows its job outcomes.
 func erasureEvents(t *testing.T, w *world) <-chan *river.Event {
 	t.Helper()
-	events, unsubscribe := quietFleet(t, w).Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
+	events, unsubscribe := quietFleet(t, w).Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed, river.EventKindJobSnoozed)
 	t.Cleanup(unsubscribe)
 	return events
 }
@@ -253,7 +253,10 @@ func TestUsageRecovery(t *testing.T) {
 		stop := ".usage_events UPDATE"
 		conn.fail.Store(&stop)
 		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
-		require.Equal(t, river.EventKindJobFailed, awaitErasure(t, events), "the first run stops part way")
+		require.Equal(t, river.EventKindJobSnoozed, awaitErasure(t, events), "the first run stops part way")
+		store := embedded.Graph(w.engine).Runtime.DB.EventStore()
+		eventually(t, func() bool { return store.Availability() == nil }, 15*time.Second, 20*time.Millisecond, "event store probe clears transient unavailability")
+		w.clock.Advance(time.Minute)
 		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events), "the next finishes")
 
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR metadata != '')"))

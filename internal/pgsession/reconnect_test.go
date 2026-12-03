@@ -125,6 +125,7 @@ func TestPaceReconnectsDeadlineAndCanceledProbe(t *testing.T) {
 		cfg, err := pgxpool.ParseConfig("postgres://example.invalid/database")
 		require.NoError(t, err)
 		const address = "primary.invalid:5432"
+		dialTimeout := errors.New("dial tcp: i/o timeout")
 		calls := 0
 		probing := make(chan struct{})
 		cfg.ConnConfig.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -134,7 +135,16 @@ func TestPaceReconnectsDeadlineAndCanceledProbe(t *testing.T) {
 				<-ctx.Done()
 				return nil, ctx.Err()
 			case 2:
+				conn, peer := net.Pipe()
+				_ = peer.Close()
+				return conn, nil
+			case 3:
+				return nil, dialTimeout
+			case 4:
 				close(probing)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			case 5:
 				<-ctx.Done()
 				return nil, ctx.Err()
 			default:
@@ -147,14 +157,24 @@ func TestPaceReconnectsDeadlineAndCanceledProbe(t *testing.T) {
 		dial := cfg.ConnConfig.DialFunc
 		ctx := t.Context()
 
+		// A single caller's short deadline must not open a pool-wide cooldown.
 		timed, cancelTimeout := context.WithTimeout(ctx, time.Millisecond)
 		defer cancelTimeout()
 		_, err = dial(timed, "tcp", address)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		_, err = dial(ctx, "tcp", address)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Equal(t, 1, calls, "a timed-out dial opens a cooldown")
+		conn, err := dial(ctx, "tcp", address)
+		require.NoError(t, err)
+		require.NoError(t, conn.Close())
+		require.Equal(t, 2, calls, "a short caller deadline does not poison subsequent healthy callers")
 
+		// A dial failure while the caller context is live opens the cooldown.
+		_, err = dial(ctx, "tcp", address)
+		require.ErrorIs(t, err, dialTimeout)
+		_, err = dial(ctx, "tcp", address)
+		require.ErrorIs(t, err, dialTimeout)
+		require.Equal(t, 3, calls, "a server dial timeout opens a cooldown")
+
+		// Canceling a probe permits the next caller to try.
 		time.Sleep(retry.Max)
 		probe, cancelProbe := context.WithCancel(ctx)
 		defer cancelProbe()
@@ -167,9 +187,52 @@ func TestPaceReconnectsDeadlineAndCanceledProbe(t *testing.T) {
 		cancelProbe()
 		require.ErrorIs(t, <-result, context.Canceled)
 
-		conn, err := dial(ctx, "tcp", address)
+		// A probe whose own short deadline expires also releases probing.
+		timedProbe, cancelTimedProbe := context.WithTimeout(ctx, time.Millisecond)
+		defer cancelTimedProbe()
+		_, err = dial(timedProbe, "tcp", address)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		conn, err = dial(ctx, "tcp", address)
 		require.NoError(t, err)
 		require.NoError(t, conn.Close())
-		require.Equal(t, 3, calls, "canceling a probe permits the next caller to try")
+		require.Equal(t, 6, calls, "canceling or timing out a probe permits the next caller to try")
 	})
+}
+
+func TestPaceReconnectsConnectTimeoutAndNilDialFunc(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1/database?sslmode=disable&connect_timeout=1")
+		require.NoError(t, err)
+		calls := 0
+		cfg.ConnConfig.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			calls++
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		PaceReconnects(cfg)
+
+		// ConnectTimeout expiring while the caller context is healthy opens cooldown.
+		_, err = pgx.ConnectConfig(t.Context(), cfg.Copy().ConnConfig)
+		require.Error(t, err)
+		_, err = pgx.ConnectConfig(t.Context(), cfg.Copy().ConnConfig)
+		require.Error(t, err)
+		require.Equal(t, 1, calls, "a ConnectTimeout dial failure opens cooldown")
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	go func() {
+		if c, acceptErr := listener.Accept(); acceptErr == nil {
+			_ = c.Close()
+		}
+	}()
+	cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1/database")
+	require.NoError(t, err)
+	cfg.ConnConfig.DialFunc = nil
+	PaceReconnects(cfg)
+	conn, err := cfg.ConnConfig.DialFunc(t.Context(), "tcp", listener.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
 }

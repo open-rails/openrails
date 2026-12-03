@@ -272,6 +272,7 @@ func TestUsageStore(t *testing.T) {
 		balance(t, w.alpha, customer, 995, 5, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		conn.refuse.Store(0)
+		eventually(t, func() bool { return engine.Graph(w.engine).Runtime.DB.EventStore().Availability() == nil }, 15*time.Second, 20*time.Millisecond, "event store probe clears transient unavailability")
 		settleUsage(t, w.alpha, stream, retry...)
 		balance(t, w.alpha, customer, 995, 5, 1000)
 		require.Equal(t, [4]uint64{5, 5, 5, 5}, storeCounts(t, w))
@@ -303,8 +304,8 @@ func TestUsageStore(t *testing.T) {
 
 		conn.down.Store(false)
 		var out *billing.SyncUsageResult
-		require.Eventually(t, func() bool {
-			out, err = w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, usageInput(user, "during", 2))})
+		eventually(t, func() bool {
+			out, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, usageInput(user, "during", 2))})
 			return err == nil
 		}, 45*time.Second, 200*time.Millisecond, "usage resumes after the event store's next successful probe")
 		require.Empty(t, out.Usage.Refused)
@@ -709,10 +710,14 @@ products:
 		// The store's part is a job River retries until the store answers.
 		events := erasureEvents(t, w)
 		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
-		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events))
+		for kind := awaitErasure(t, events); kind != river.EventKindJobCompleted; kind = awaitErasure(t, events) {
+			require.Equal(t, river.EventKindJobSnoozed, kind)
+			w.clock.Advance(time.Minute)
+		}
 		conn.refuse.Store(0)
-		settleUsage(t, a.alpha, stream, queued...)
 		store := engine.Graph(w.engine).Runtime.DB.EventStore()
+		eventually(t, func() bool { return store.Availability() == nil }, 15*time.Second, 20*time.Millisecond, "event store probe clears transient unavailability")
+		settleUsage(t, a.alpha, stream, queued...)
 		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), envelope.Token(), delayed),
 			"an older attempt of the envelope, made before the erasure, reaches the store late: its token was taken")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))

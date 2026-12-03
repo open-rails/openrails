@@ -25,6 +25,9 @@ type dialFailure struct {
 // backoff for failed TCP dials and for PostgreSQL refusing startup connections.
 func PaceReconnects(cfg *pgxpool.Config) {
 	dial := cfg.ConnConfig.DialFunc
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
 	tracer := &multitracer.Tracer{}
 	if cfg.ConnConfig.Tracer != nil {
 		tracer = multitracer.New(cfg.ConnConfig.Tracer)
@@ -37,7 +40,8 @@ func PaceReconnects(cfg *pgxpool.Config) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if attempt, _ := ctx.Value(startupAttemptKey{}).(*startupAttempt); attempt != nil && attempt.refusal != nil {
+		attempt, _ := ctx.Value(startupAttemptKey{}).(*startupAttempt)
+		if attempt != nil && attempt.refusal != nil {
 			return nil, attempt.refusal
 		}
 		mu.Lock()
@@ -59,7 +63,7 @@ func PaceReconnects(cfg *pgxpool.Config) {
 			delete(failed, address)
 		case failed[address] != previous:
 			// Another dial already recorded this address's new state.
-		case ctx.Err() == context.Canceled:
+		case callerEnded(ctx, attempt):
 			if previous != nil {
 				previous.probing = false
 			}
@@ -69,6 +73,17 @@ func PaceReconnects(cfg *pgxpool.Config) {
 		return conn, err
 	}
 }
+
+// callerEnded reports whether the caller's own context expired or canceled,
+// as opposed to a server refusal or pgconn's ConnectTimeout firing while the
+// caller is still live.
+func callerEnded(ctx context.Context, attempt *startupAttempt) bool {
+	if attempt != nil && attempt.callerErr != nil {
+		return attempt.callerErr() != nil
+	}
+	return ctx.Err() != nil
+}
+
 func nextFailure(err error, previous *dialFailure) *dialFailure {
 	attempt := 0
 	if previous != nil {
@@ -81,8 +96,9 @@ func nextFailure(err error, previous *dialFailure) *dialFailure {
 type startupAttemptKey struct{}
 
 type startupAttempt struct {
-	previous *dialFailure
-	refusal  error
+	previous  *dialFailure
+	refusal   error
+	callerErr func() error
 }
 
 // A PostgreSQL server in recovery can accept TCP and reject the startup
@@ -95,7 +111,7 @@ type startupBackoff struct {
 func (b *startupBackoff) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartData) context.Context {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	a := &startupAttempt{previous: b.failed}
+	a := &startupAttempt{previous: b.failed, callerErr: ctx.Err}
 	if a.previous != nil {
 		if a.previous.probing || time.Now().Before(a.previous.next) {
 			a.refusal = a.previous.err

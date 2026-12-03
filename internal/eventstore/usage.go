@@ -109,7 +109,7 @@ func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEve
 	}))
 	batch, err := s.conn.PrepareBatch(ctx, s.resolve(insertUsage))
 	if err != nil {
-		return fail("prepare usage insert", err)
+		return s.fail(ctx, "prepare usage insert", err)
 	}
 	defer func() { _ = batch.Abort() }()
 	for _, e := range events {
@@ -126,7 +126,7 @@ func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEve
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
 		}
 	}
-	return fail("insert usage", batch.Send())
+	return s.fail(ctx, "insert usage", batch.Send())
 }
 
 // Ping checks the connection for a caller without changing shared health.

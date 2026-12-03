@@ -105,10 +105,14 @@ func (c *resultCache) fresh(e cachedResult) bool {
 	return age >= 0 && age < CacheTTL
 }
 
+func (c *resultCache) redisAvailable() bool {
+	return c.rdb != nil && (c.redisUp == nil || c.redisUp())
+}
+
 // get is key's fresh result, if any.
 func (c *resultCache) get(ctx context.Context, key string) (*Result, bool) {
 	var e cachedResult
-	if c.rdb != nil && c.redisUp() {
+	if c.redisAvailable() {
 		raw, err := c.rdb.Get(ctx, key).Bytes()
 		if err == nil {
 			if err := json.Unmarshal(raw, &e); err != nil {
@@ -142,7 +146,7 @@ func (c *resultCache) put(ctx context.Context, key string, res *Result) {
 		return
 	}
 	e := cachedResult{At: c.now(), Body: body}
-	if c.rdb != nil && c.redisUp() {
+	if c.redisAvailable() {
 		if raw, err := json.Marshal(e); err == nil && c.rdb.Set(ctx, key, raw, CacheTTL).Err() == nil {
 			return
 		}
@@ -201,7 +205,7 @@ func (c *resultCache) do(ctx context.Context, key string, compute func(context.C
 
 // computeOnce computes key under its Redis lock when there is one.
 func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(context.Context) (*Result, error)) (*Result, error) {
-	if c.rdb != nil && c.redisUp() {
+	if c.redisAvailable() {
 		lock := key + ":computing"
 		for {
 			taken, err := c.rdb.SetNX(ctx, lock, "1", CacheTTL).Result()

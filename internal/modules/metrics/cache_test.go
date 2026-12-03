@@ -13,17 +13,19 @@ import (
 
 func TestReportCacheDuringRedisOutage(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		redisUp bool
+		name      string
+		redisUp   func() bool
+		usesRedis bool
 	}{
-		{name: "known outage"},
-		{name: "Redis misses and refuses the write", redisUp: true},
+		{name: "known outage", redisUp: func() bool { return false }},
+		{name: "Redis misses and refuses the write", redisUp: func() bool { return true }, usesRedis: true},
+		{name: "nil redisUp assumes Redis is available", redisUp: nil, usesRedis: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rdb := &reportCacheRedis{err: errors.New("Redis unavailable")}
 			now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 			var service Service
-			service.Cache(rdb, func() time.Time { return now }, func() bool { return tc.redisUp })
+			service.Cache(rdb, func() time.Time { return now }, tc.redisUp)
 			ctx := t.Context()
 			const key = "test-report"
 			queries := 0
@@ -39,7 +41,7 @@ func TestReportCacheDuringRedisOutage(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, [][]any{{count}}, cached.Rows)
 			require.Equal(t, 1, queries)
-			if tc.redisUp {
+			if tc.usesRedis {
 				require.Positive(t, rdb.reads)
 				require.Equal(t, 1, rdb.writes)
 			} else {
