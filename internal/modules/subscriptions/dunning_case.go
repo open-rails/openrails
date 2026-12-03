@@ -8,11 +8,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 )
 
@@ -113,6 +115,17 @@ func openCase(ctx context.Context, d *db.DB, sub *models.Subscription, now time.
 	return c, err
 }
 
+// regrantDunningAccess applies the current access_during_dunning to a
+// dunned member: its grace grant while access is kept, none under suspend.
+func regrantDunningAccess(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, now time.Time) error {
+	sub, err := NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscriptionID)
+	if err != nil || (sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) {
+		return err
+	}
+	ent := entitlements.NewEntitlementService(d, clockwork.NewFakeClockAt(now))
+	return dunningAccess(ctx, d, ent, sub, now)
+}
+
 // CaseFor is sub's dunning case, read without a lock (a quote, a view);
 // false when its due has no open renewal invoice.
 func CaseFor(ctx context.Context, d *db.DB, sub *models.Subscription) (collection.Case, bool, error) {
@@ -144,7 +157,7 @@ func DueInstant(sub *models.Subscription, c collection.Case, ok bool) time.Time 
 // decline by the new interval, never before standing advice; one the new
 // policy no longer allows keeps its time, and the due pass ends the case then
 // (EndPolicySpent). A renewal's wait for a card ends the new window after its
-// start.
+// start, and every dunned member's access follows access_during_dunning.
 func ReplanDunning(ctx context.Context, d *db.DB, merchantID uuid.UUID, now time.Time) error {
 	policy, err := DunningPolicy(ctx, d)
 	if err != nil {
@@ -158,6 +171,11 @@ func ReplanDunning(ctx context.Context, d *db.DB, merchantID uuid.UUID, now time
 		c, ok := collection.CaseOf(inv)
 		if !ok {
 			continue
+		}
+		if c.Renewal && inv.SubscriptionID != nil {
+			if err := regrantDunningAccess(ctx, d, *inv.SubscriptionID, now); err != nil {
+				return err
+			}
 		}
 		switch {
 		case c.Wait == collection.WaitNone && c.NextAttemptAt != nil && c.DeclinedAt != nil:

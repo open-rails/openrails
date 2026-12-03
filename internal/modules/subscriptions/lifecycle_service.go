@@ -604,7 +604,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			}
 			var graceErr error
 			if params.Prepared != nil && params.Prepared.AwaitingMethod {
-				graceErr = s.dunningAccess(ctx, dbb, entitlementService, subscription, now)
+				graceErr = dunningAccess(ctx, dbb, entitlementService, subscription, now)
 			} else {
 				graceErr = pushRenewalGrace(ctx, dbb, entitlementService, subscription, &periodStartsAt, periodEndsAt)
 			}
@@ -2136,7 +2136,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// a non-recoverable decline, a spent schedule); under "suspend" access
 		// ends with the paid period.
 		if subscription.Status != models.StatusCanceled && entSvc != nil {
-			if err := s.dunningAccess(ctx, db, entSvc, subscription, now); err != nil {
+			if err := dunningAccess(ctx, db, entSvc, subscription, now); err != nil {
 				return err
 			}
 		}
@@ -2297,7 +2297,7 @@ func pspIDOf(subscription *models.Subscription) *uuid.UUID {
 
 // dunningAccess applies the merchant's policy through an explicit grace grant.
 // It never changes the expiry of purchased access.
-func (s *SubscriptionLifecycleService) dunningAccess(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, now time.Time) error {
+func dunningAccess(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, now time.Time) error {
 	if sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
 		return nil
 	}

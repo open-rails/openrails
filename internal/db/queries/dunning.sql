@@ -52,11 +52,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
 
 -- name: ListDunningReplans :many
 -- A merchant's open dunning cases a policy edit re-plans: a retry scheduled
--- after a charged decline, and a renewal's wait for a card. Locked, on the
--- due and wait indexes: as many as cases are open.
+-- after a charged decline, and a renewal's wait (its card wait re-ended, its
+-- member's access re-granted). Locked, on the due and wait indexes: as many
+-- as cases are open.
 SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open'
   AND ((next_collection_attempt_at IS NOT NULL AND payment_status <> 'processing' AND dunning_declines > 0 AND dunning_declined_at IS NOT NULL)
-       OR (dunning_wait = 'payment_method' AND dunning_ends_at IS NOT NULL))
+       OR (dunning_wait IS NOT NULL AND dunning_ends_at IS NOT NULL))
 ORDER BY id
 FOR UPDATE;
