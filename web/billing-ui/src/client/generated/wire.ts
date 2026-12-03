@@ -30,6 +30,20 @@ export type AdminAccess = {
   application_permissions: ("merchant:catalog:manage" | "merchant:catalog:read" | "merchant:checkout-sessions:manage" | "merchant:config:manage" | "merchant:config:read" | "merchant:customer:manage" | "merchant:customer:read" | "merchant:entitlements:read" | "merchant:events:read" | "merchant:invoices:manage" | "merchant:metrics:read" | "merchant:pending-actions:manage" | "merchant:pending-actions:read" | "merchant:usage:manage" | "merchant:usage:read" | "root:admin-rate-limits:unlock" | "root:catalog:manage" | "root:catalog:read" | "root:checkout-sessions:manage" | "root:config:manage" | "root:config:read" | "root:customer:manage" | "root:customer:read" | "root:entitlements:read" | "root:events:read" | "root:invoices:manage" | "root:merchants:create" | "root:merchants:delete" | "root:merchants:read" | "root:merchants:restore" | "root:metrics:read" | "root:pending-actions:manage" | "root:pending-actions:read" | "root:usage:manage" | "root:usage:read" | "root:worker-health:read")[]
 }
 
+export type AdmitParams = {
+  request_id?: string
+  customer_id?: string
+  invoker?: string
+  invoker_type?: "customer" | "delegated"
+  resource?: string
+  currency?: string
+  estimated_amount?: string
+  usage?: UsageEstimate
+  source?: string
+  roles?: string[]
+  strict?: boolean
+}
+
 export type Agreement = {
   id: string
   kind: "card_on_file" | "recurring" | "unscheduled"
@@ -404,6 +418,7 @@ export type CheckEntitlementsParams = {
   prefix_limit?: number
   at?: string
   include_validity?: boolean
+  tenure?: boolean
 }
 
 export type CheckoutFacts = {
@@ -503,17 +518,10 @@ export type ConnectionWebhooks = {
   errors_since: string
 }
 
-export type ConsumeParams = {
-  customer_id?: string
-  meter?: string
-  quantity?: string
-}
-
 export type Consumption = {
   id: string
   customer_id: string
-  meter: string
-  quantity: string
+  units: Record<string, number> | null
   limits: CustomerLimit[]
   refusal: Refusal | null
   consumed_at: string | null
@@ -1086,6 +1094,10 @@ export type EffectiveTrustLevel = {
   first_paid_at: string | null
 }
 
+export type EnsureCustomersParams = {
+  customer_ids?: string[]
+}
+
 export type EntitlementChange = {
   product_id: string
   product_key: string
@@ -1100,6 +1112,7 @@ export type EntitlementCheck = {
   held: Record<string, HeldEntitlements> | null
   evaluated_at: string | null
   valid_until: string | null
+  tenure: Record<string, number> | null
 }
 
 export type EntitlementReplacement = {
@@ -3088,6 +3101,13 @@ export type UsageBucket = {
   starts_at: string
   rows: UsageRow[]
   discount: string
+}
+
+export type UsageEstimate = {
+  amount?: string
+  event_type?: string
+  dimensions?: Record<string, number>
+  metadata?: Record<string, unknown>
 }
 
 export type UsageHold = {
