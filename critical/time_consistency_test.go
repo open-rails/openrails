@@ -3,7 +3,8 @@
 package critical_test
 
 import (
-	"context"
+	"bytes"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -17,7 +18,6 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
@@ -77,28 +77,30 @@ func TestTimeConsistency(t *testing.T) {
 		require.True(t, ahead, "an hour after the database's own clock")
 	})
 
-	t.Run("OR-J64-S04/an-embedded-hosts-pool-in-another-time-zone-is-refused", func(t *testing.T) {
-		pc, err := pgxpool.ParseConfig(os.Getenv("OPENRAILS_CRITICAL_DSN"))
-		require.NoError(t, err)
-		pc.MaxConns = 2
-		pc.ConnConfig.RuntimeParams["timezone"] = "America/New_York"
-		pool, err := pgxpool.NewWithConfig(t.Context(), pc)
-		require.NoError(t, err)
-		schema := criticalSchema()
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgx.Identifier{schema}.Sanitize()+", "+pgx.Identifier{schema + "_river"}.Sanitize()+" CASCADE")
+	t.Run("OR-J64-S04/a-hosts-pool-in-another-time-zone-starts-and-a-day-stays-24-hours", func(t *testing.T) {
+		// New York's clocks fall back on 2026-11-01: 15 days there from a
+		// due before it are 361 hours, 15 UTC days 360.
+		fallBack := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)
+		logs := &capturedLogs{}
+		a, _, sub := purchasedMembershipWith(t, 24, func(w *world) {
+			advanceTo(w, fallBack.Add(-8*24*time.Hour))
+			pc, err := pgxpool.ParseConfig(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 			require.NoError(t, err)
-			pool.Close()
+			pc.MaxConns = 16
+			pc.ConnConfig.RuntimeParams["timezone"] = "America/New_York"
+			w.deps.Postgres, err = pgxpool.NewWithConfig(t.Context(), pc)
+			require.NoError(t, err)
+			w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 		})
-		cfg := openrails.Config{Database: billing.DatabaseConfig{Schema: schema},
-			Merchants: []billing.MerchantDeclaration{{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha"}}}}
-		engine, err := openrails.New(t.Context(), cfg, openrails.Deps{Postgres: pool, Clock: clockwork.NewFakeClockAt(time.Now()), FXTransport: fixedFX(t)})
-		if engine != nil {
-			t.Cleanup(func() { _ = engine.Close(context.Background()) })
-		}
-		require.ErrorContains(t, err, "timezone=UTC", "days and weeks in SQL read in the session's zone")
+		require.Contains(t, logs.text(), `"time_zone":"America/New_York"`, "New warns about the zone, and billing runs")
+		due := *sub.CurrentPeriodEndsAt
+		require.True(t, due.Before(fallBack) && due.Add(360*time.Hour).After(fallBack), "due %s, 15 days before the change", due)
+		advanceTo(a.world, due.Add(360*time.Hour+30*time.Minute))
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, renewals.Items, 1)
+		require.Equal(t, due.Add(360*time.Hour), renewals.Items[0].ClosesAt, "15 days past due are 360 hours in any session zone")
+		require.Equal(t, "lost", renewals.Items[0].Outcome)
 	})
 
 	t.Run("OR-J64-S05/a-job-scheduled-on-the-test-clock-runs-when-the-test-clock-passes-it", func(t *testing.T) {
@@ -112,5 +114,33 @@ func TestTimeConsistency(t *testing.T) {
 			row, err := fleet.JobGet(t.Context(), job.Job.ID)
 			return err == nil && row.AttemptedAt != nil
 		}, 30*time.Second, 100*time.Millisecond, "River wakes it on the test clock, a day before the wall clock would")
+	})
+
+	t.Run("OR-J64-S06/a-restored-payment-dated-ahead-of-the-business-clock-is-refused", func(t *testing.T) {
+		source, _ := newPaymentWorld(t)
+		// The source's clock runs a day ahead of the destination's.
+		source.clock.Advance(24 * time.Hour)
+		paidExternally(t, source, customerOf(source.alice), messageSale(t, source), "ahead")
+		archive := archiveBytes(t, source.alpha)
+		_, client := archiveTarget(t, source.world)
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, billing.CodeBillingArchiveIntegrity, refused.Code, "a payment dated in the destination's future is refused, as its write is")
+	})
+
+	t.Run("OR-J64-S07/a-ccbill-voids-reversal-is-dated-by-the-business-clock", func(t *testing.T) {
+		a := ccbillWebhookWorld(t, func(w *world) { w.posture = "limited" })
+		price := ccbillMemberPrice(t, a.alpha)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		const ref, sale = "556677889900112266", "0812233445566778844"
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+		a.clock.Advance(time.Hour)
+		status, body := ccbillNotice(t, a, "Void", map[string]any{"subscriptionId": ref, "transactionId": sale, "amount": "10.00", "currencyCode": "840", "reason": "voided"})
+		require.Equal(t, http.StatusOK, status, body)
+		var occurred time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT occurred_at FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+			" WHERE merchant_id = $1 AND reversal_kind IS NOT NULL", a.alpha.MerchantID().UUID()).Scan(&occurred))
+		require.True(t, occurred.Equal(a.clock.Now().Truncate(time.Microsecond)), "the void's reversal is dated %s, not by the business clock", occurred)
 	})
 }

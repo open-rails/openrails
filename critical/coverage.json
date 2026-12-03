@@ -7360,12 +7360,22 @@
     {
       "id": "OR-J64-S04",
       "journey": "J64",
-      "name": "An embedded host's pool whose sessions are in another time zone is refused at New, naming timezone=UTC: OpenRails' SQL reads days and weeks in the session's zone"
+      "name": "An embedded host's pool whose sessions are in another time zone starts, New warning that names the zone; 15 days past a renewal's due across a daylight-saving change close it 360 hours on, as in UTC, so the zone changes no billing"
     },
     {
       "id": "OR-J64-S05",
       "journey": "J64",
       "name": "Beside an injected test clock, a River job scheduled a day ahead on it runs once the test clock passes it, a day before the wall clock would, without being forced"
+    },
+    {
+      "id": "OR-J64-S06",
+      "journey": "J64",
+      "name": "A billing archive whose payment is dated more than five minutes after the destination's business clock is refused billing_archive_integrity, the rule a payment's write keeps"
+    },
+    {
+      "id": "OR-J64-S07",
+      "journey": "J64",
+      "name": "A CCBill void's reversal is dated by the business clock, not the wall clock"
     }
   ]
 }

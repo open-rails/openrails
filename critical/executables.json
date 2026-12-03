@@ -4703,10 +4703,16 @@
       "TestTimeConsistency/OR-J64-S03/a-payment-on-a-business-clock-ahead-of-the-databases-is-recorded"
     ],
     "OR-J64-S04": [
-      "TestTimeConsistency/OR-J64-S04/an-embedded-hosts-pool-in-another-time-zone-is-refused"
+      "TestTimeConsistency/OR-J64-S04/a-hosts-pool-in-another-time-zone-starts-and-a-day-stays-24-hours"
     ],
     "OR-J64-S05": [
       "TestTimeConsistency/OR-J64-S05/a-job-scheduled-on-the-test-clock-runs-when-the-test-clock-passes-it"
+    ],
+    "OR-J64-S06": [
+      "TestTimeConsistency/OR-J64-S06/a-restored-payment-dated-ahead-of-the-business-clock-is-refused"
+    ],
+    "OR-J64-S07": [
+      "TestTimeConsistency/OR-J64-S07/a-ccbill-voids-reversal-is-dated-by-the-business-clock"
     ]
   }
 }
