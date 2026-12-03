@@ -384,7 +384,7 @@ export function MeterDetailPage() {
               }
             />{" "}
             <code className="text-foreground">
-              <AdminMessage id={"/app/leases/sync"} />
+              <AdminMessage id={"/app/usage/sync"} />
             </code>
             <AdminMessage id={" with this shape."} />
           </p>

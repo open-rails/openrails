@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Usage arrives in lease syncs: a test is its own batch job, with its own
-// lease and numbering.
+// Usage arrives in usage syncs: a test is its own batch job, with its own
+// stream and numbering.
 
 func setMeterAndPrice(ctx context.Context, client *openrails.Client, key string, meter billing.SetMeterParams, req billing.CreatePriceParams) (*billing.Meter, error) {
 	if _, err := client.SetMeter(ctx, key, meter); err != nil {
@@ -43,29 +43,29 @@ func usageMeter(t *testing.T, client *openrails.Client, amount int64) (*billing.
 
 // usageInput is one compute report of units for a customer; its number is
 // given when it is sent.
-func usageInput(customer billing.CustomerID, id string, units int64) billing.LeaseUsage {
-	return billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "compute",
+func usageInput(customer billing.CustomerID, id string, units int64) billing.UsageItem {
+	return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "compute",
 		Dimensions: map[string]int64{"units": units}, Source: "critical", SourceID: id, Metadata: map[string]any{"source": "host work receipt"}}
 }
 
-// newLease is a fresh lease id, as a gate or a batch job picks one: a UUIDv7
+// newStream is a fresh stream id, as a gate or a batch job picks one: a UUIDv7
 // of the real clock, which the world's clock may run ahead of or behind.
-func newLease() billing.LeaseID { return billing.LeaseID(uuid.Must(uuid.NewV7())) }
+func newStream() billing.UsageStreamID { return billing.UsageStreamID(uuid.Must(uuid.NewV7())) }
 
-// leaseMintedAt is a UUIDv7 lease id minted at an instant.
-func leaseMintedAt(at time.Time) billing.LeaseID {
+// streamMintedAt is a UUIDv7 stream id minted at an instant.
+func streamMintedAt(at time.Time) billing.UsageStreamID {
 	id := uuid.Must(uuid.NewV7())
 	ms := uint64(at.UnixMilli())
 	for i := 0; i < 6; i++ {
 		id[i] = byte(ms >> (40 - 8*i))
 	}
-	return billing.LeaseID(id)
+	return billing.UsageStreamID(id)
 }
 
 // numbered numbers items from first on, in order. An item that names no
 // time occurred when it settles.
-func numbered(first int64, items ...billing.LeaseUsage) []billing.LeaseUsage {
-	out := make([]billing.LeaseUsage, len(items))
+func numbered(first int64, items ...billing.UsageItem) []billing.UsageItem {
+	out := make([]billing.UsageItem, len(items))
 	for i, item := range items {
 		item.N = first + int64(i)
 		out[i] = item
@@ -73,20 +73,20 @@ func numbered(first int64, items ...billing.LeaseUsage) []billing.LeaseUsage {
 	return out
 }
 
-// syncLease is one lease sync that must succeed as a call.
-func syncLease(t *testing.T, client *openrails.Client, params billing.SyncLeasesParams) *billing.SyncLeasesResult {
+// syncUsage is one usage sync that must succeed as a call.
+func syncUsage(t *testing.T, client *openrails.Client, params billing.SyncUsageParams) *billing.SyncUsageResult {
 	t.Helper()
-	out, err := client.SyncLeases(t.Context(), params)
+	out, err := client.SyncUsage(t.Context(), params)
 	require.NoError(t, err)
 	require.Len(t, out.LimitSets, len(params.Views))
 	return out
 }
 
-// settleUsage sends numbered items on a lease and requires that it settled every
+// settleUsage sends numbered items on a stream and requires that it settled every
 // one.
-func settleUsage(t *testing.T, client *openrails.Client, lease billing.LeaseID, items ...billing.LeaseUsage) *billing.SyncLeasesResult {
+func settleUsage(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, items ...billing.UsageItem) *billing.SyncUsageResult {
 	t.Helper()
-	out := syncLease(t, client, billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+	out := syncUsage(t, client, billing.SyncUsageParams{StreamID: stream, Usage: items})
 	for _, r := range out.Usage.Refused {
 		require.Failf(t, "usage refused", "item %d: %d %+v", r.N, r.Status, r.Error)
 	}
@@ -94,16 +94,16 @@ func settleUsage(t *testing.T, client *openrails.Client, lease billing.LeaseID, 
 	return out
 }
 
-// oneUsage settles one report on a lease of its own.
-func oneUsage(t *testing.T, client *openrails.Client, input billing.LeaseUsage) billing.LeaseID {
+// oneUsage settles one report on a stream of its own.
+func oneUsage(t *testing.T, client *openrails.Client, input billing.UsageItem) billing.UsageStreamID {
 	t.Helper()
-	lease := newLease()
-	settleUsage(t, client, lease, numbered(1, input)...)
-	return lease
+	stream := newStream()
+	settleUsage(t, client, stream, numbered(1, input)...)
+	return stream
 }
 
 // refusedItem is the refusal of item n.
-func refusedItem(t *testing.T, out *billing.SyncLeasesResult, n int64) billing.LeaseUsageRefusal {
+func refusedItem(t *testing.T, out *billing.SyncUsageResult, n int64) billing.UsageItemRefusal {
 	t.Helper()
 	for _, r := range out.Usage.Refused {
 		if r.N == n {
@@ -112,7 +112,7 @@ func refusedItem(t *testing.T, out *billing.SyncLeasesResult, n int64) billing.L
 		}
 	}
 	require.Failf(t, "item not refused", "item %d settled: %+v", n, out.Usage.Refused)
-	return billing.LeaseUsageRefusal{}
+	return billing.UsageItemRefusal{}
 }
 
 // nextMonth moves the clock past the start of the next UTC month: the

@@ -130,11 +130,11 @@ func ResetCustomerLimit(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// SyncLeases is a gate's lease sync: its usage settles in order, its
+// SyncUsage is a gate's usage sync: its usage settles in order, its
 // usage holds are replaced and each view it names is answered. The sync answers 200; each refused item
 // carries its own error.
-func SyncLeases(r *httprequest.Request) {
-	var params billing.SyncLeasesParams
+func SyncUsage(r *httprequest.Request) {
+	var params billing.SyncUsageParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -145,9 +145,9 @@ func SyncLeases(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	out, err := svc.SyncLeases(r.Request.Context(), params, func(c billing.CustomerID) bool { return serviceCustomerScopeAllows(r, c) })
+	out, err := svc.SyncUsage(r.Request.Context(), params, func(c billing.CustomerID) bool { return serviceCustomerScopeAllows(r, c) })
 	if err != nil {
-		writeRefusal(r, err, "lease sync failed")
+		writeRefusal(r, err, "usage sync failed")
 		return
 	}
 	for i := range out.Usage.Refused {

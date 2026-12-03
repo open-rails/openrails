@@ -134,7 +134,7 @@ type CleanupResult struct {
 	AbandonedCheckouts     int64
 	LimitWindows           int64
 	Consumptions           int64
-	Leases                 int64
+	UsageStreams           int64
 	LimitResets            int64
 	UsageTotals            int64
 	WebhookHealthDays      int64
@@ -206,7 +206,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 			KeptCutoff:                now.Add(-retention.KeptFacts),
 			ProviderWriteCutoff:       now.Add(-retention.ProviderWrites),
 			LimitWindowCutoff:         now.Add(-retention.LimitWindows),
-			ReplayCutoff:              now.Add(-retention.Leases),
+			ReplayCutoff:              now.Add(-retention.UsageStreams),
 			UsageTotalsCutoff:         now.Add(-retention.UsageTotals),
 			After:                     after,
 			MerchantLimit:             limit,
@@ -245,7 +245,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "leases", result.Leases, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "customer_messages", result.CustomerMessages, "kept_facts", result.KeptFacts})
+	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "usage_streams", result.UsageStreams, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "customer_messages", result.CustomerMessages, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -394,10 +394,10 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 			MerchantID: mid, Cutoff: now.Add(-retention.LimitWindows), RowLimit: limit,
 		})
 	})
-	// Leases (with their holds) and staff resets past the replay horizon.
-	sweep("delete leases", &result.Leases, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteLeasesBefore(ctx, gen.DeleteLeasesBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.Leases), RowLimit: limit,
+	// Usage streams (with their holds) and staff resets past the replay horizon.
+	sweep("delete usage streams", &result.UsageStreams, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return q.DeleteUsageStreamsBefore(ctx, gen.DeleteUsageStreamsBeforeParams{
+			MerchantID: mid, Cutoff: now.Add(-retention.UsageStreams), RowLimit: limit,
 		})
 	})
 	sweep("delete limit resets", &result.LimitResets, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {

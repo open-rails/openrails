@@ -8,7 +8,7 @@ import (
 // meteringRoutes is spend as it happens: a customer's usage report and
 // series, its own and staff's, the charges that run at a rate until they are
 // stopped, and the provider operations a host settles against its own
-// upstream costs. Usage itself arrives in lease syncs, which gates decide
+// upstream costs. Usage itself arrives in usage syncs, which gates decide
 // against (limits.go).
 var meteringRoutes = []Route{
 	{Method: GET, Path: "/v1/me/usage", EventStore: true, Group: Customer, Auth: AuthCustomer,

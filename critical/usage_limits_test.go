@@ -435,12 +435,12 @@ limits:
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, a.alphaRemote, customer, "free", 24*30)
-		report := func(key string, units int64, admitted *time.Time) billing.LeaseUsage {
-			return billing.LeaseUsage{N: 1, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+		report := func(key string, units int64, admitted *time.Time) billing.UsageItem {
+			return billing.UsageItem{N: 1, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
 				Currency: "USD", EventType: "work", Dimensions: map[string]int64{"units": units}, Amount: ptr(int64(0)),
 				Source: "critical", SourceID: key, AdmittedAt: admitted}
 		}
-		settleUsage(t, a.alpha, newLease(), report("free-usage", 55, nil))
+		settleUsage(t, a.alpha, newStream(), report("free-usage", 55, nil))
 		free := customerLimit(t, a.alpha, customer, "free_month")
 		require.EqualValues(t, 55, free.Used)
 		require.Equal(t, ptr(time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)), free.ResetsAt)
@@ -452,7 +452,7 @@ limits:
 		pro := customerLimit(t, a.alpha, customer, "pro_week")
 		require.EqualValues(t, 55, pro.Used)
 		require.EqualValues(t, 5, pro.Remaining)
-		settleUsage(t, a.alpha, newLease(), report("finish-pro", 5, nil))
+		settleUsage(t, a.alpha, newStream(), report("finish-pro", 5, nil))
 		require.Zero(t, customerLimit(t, a.alpha, customer, "pro_week").Remaining)
 		require.EqualValues(t, 40, customerLimit(t, a.alpha, customer, "free_month").Remaining)
 		grantLimitProduct(t, a.alphaRemote, customer, "proplus", 24*30)
@@ -464,8 +464,8 @@ limits:
 		require.Equal(t, ptr(monday.AddDate(0, 0, 7)), upgraded.ResetsAt)
 
 		admitted := a.clock.Now()
-		heldLease := newLease()
-		syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: heldLease, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "proplus_week", Unit: "units", Amount: 9}}})
+		heldLease := newStream()
+		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: heldLease, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "proplus_week", Unit: "units", Amount: 9}}})
 		a.clock.Advance(10 * time.Microsecond)
 		resetAt := a.clock.Now()
 		path := "/v1/admin/customers/" + customer.String() + "/limit-resets"
@@ -497,7 +497,7 @@ limits:
 		settleUsage(t, a.alpha, heldLease, report("capture-old-hold", 9, &admitted))
 		require.Zero(t, customerLimit(t, a.alpha, customer, "proplus_week").Used)
 		a.clock.Advance(time.Second)
-		settleUsage(t, a.alpha, newLease(), report("after-reset", 8, nil))
+		settleUsage(t, a.alpha, newStream(), report("after-reset", 8, nil))
 		replayed := reset()
 		require.Equal(t, fresh.WindowStartsAt, replayed.WindowStartsAt)
 		require.EqualValues(t, 8, replayed.Used)

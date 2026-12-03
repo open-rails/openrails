@@ -31,8 +31,8 @@ func TestDailyPosting(t *testing.T) {
 }
 
 // calendarMonthsAtMonthEnd prices usage by calendar month and starts at noon
-// on the first month's last day a day or more ahead: within a lease's replay
-// horizon of the real clock its lease ids are minted by.
+// on the first month's last day a day or more ahead: within a stream's replay
+// horizon of the real clock its stream ids are minted by.
 func calendarMonthsAtMonthEnd(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
 	m.BillingPeriodBoundary = "calendar_month"
@@ -59,11 +59,11 @@ func owedInItsPeriod(t *testing.T) {
 	usageMeter(t, w.alpha, 100)
 	// An unfunded customer: what posts is owed.
 	customer := billing.CustomerID(uuid.New())
-	settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "last-day", 2))...)
+	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "last-day", 2))...)
 	last := w.clock.Now().UTC()
 	boundary := time.Date(last.Year(), last.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 	advanceTo(w, boundary.Add(30*time.Second))
-	settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "first-minute", 3))...)
+	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "first-minute", 3))...)
 	fleet := startFleet(t, w)
 	posted := boundary.Add(time.Minute)
 	advanceTo(w, posted)
@@ -115,13 +115,13 @@ func fallBeforeRise(t *testing.T, currency catalog.Currency) {
 	priceMeter(t, client, "storage", "storage", "gb", currency, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
 	_, err := client.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
 	require.NoError(t, err)
-	use := func(id, eventType, property string, n int64, at time.Time) billing.LeaseUsage {
-		return billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
+	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageItem {
+		return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
 			Dimensions: map[string]int64{property: n}, Source: "critical", SourceID: id, OccurredAt: at}
 	}
 	last := w.clock.Now().UTC()
-	lease := newLease()
-	settleUsage(t, client, lease, numbered(1, use("eight", "compute", "units", 8, time.Time{}))...)
+	stream := newStream()
+	settleUsage(t, client, stream, numbered(1, use("eight", "compute", "units", 8, time.Time{}))...)
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
@@ -131,7 +131,7 @@ func fallBeforeRise(t *testing.T, currency catalog.Currency) {
 	// posted; the new month's storage costs 15. The posting credits the 20
 	// first, and the 15 draws it: 5 left, nothing owed or forgiven.
 	w.clock.Advance(10 * time.Hour)
-	settleUsage(t, client, lease, numbered(2, use("late", "compute", "units", 4, last.Add(time.Hour)), use("storage", "storage", "gb", 5, time.Time{}))...)
+	settleUsage(t, client, stream, numbered(2, use("late", "compute", "units", 4, last.Add(time.Hour)), use("storage", "storage", "gb", 5, time.Time{}))...)
 	nextDay(w)
 	postDays(t, fleet)
 	b := unitBalance(t, client, customer, currency, 5, 0, 5)
@@ -158,7 +158,7 @@ func chargeAtZoneMidnight(t *testing.T) {
 	_, err = w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 120})
 	require.NoError(t, err)
 	w.clock.Advance(10 * time.Minute)
-	settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "evening-work", 2))...)
+	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "evening-work", 2))...)
 	fleet := startFleet(t, w)
 
 	// Past UTC's midnight New York's day has not ended: nothing posts.
@@ -255,8 +255,8 @@ func receiptHoldsAFall(t *testing.T) {
 	last := w.clock.Now().UTC()
 	october := time.Date(last.Year(), last.Month(), 1, 0, 0, 0, 0, time.UTC)
 	november := october.AddDate(0, 1, 0)
-	lease := newLease()
-	settleUsage(t, w.alpha, lease, numbered(1, usageInput(customer, "eight", 8))...)
+	stream := newStream()
+	settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "eight", 8))...)
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
@@ -267,9 +267,9 @@ func receiptHoldsAFall(t *testing.T) {
 	w.clock.Advance(10 * time.Hour)
 	late := usageInput(customer, "late", 4)
 	late.OccurredAt = last.Add(time.Hour)
-	storage := billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+	storage := billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
 		Dimensions: map[string]int64{"gb": 5}, Source: "critical", SourceID: "storage"}
-	settleUsage(t, w.alpha, lease, numbered(2, late, storage)...)
+	settleUsage(t, w.alpha, stream, numbered(2, late, storage)...)
 	balance(t, w.alpha, customer, 905, 15, 920)
 	nextDay(w)
 	postDays(t, fleet)

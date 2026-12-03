@@ -38,7 +38,7 @@ import (
 
 // Usage is taken in, not posted: intake adds each item's quantities and
 // provisional price (the marginal price at the period position PostgreSQL's
-// running totals hold: what limits count) to its lease's running totals
+// running totals hold: what limits count) to its stream's running totals
 // (usage_totals), which the balance deducts as pending until a posting takes
 // them, and makes it one event in the event store, carrying its priced meter
 // cells (under the card print in force, in its pricing period) and the limit
@@ -85,10 +85,10 @@ func usageMetadata(m map[string]any) (string, error) {
 
 // UsageItem is one usage report to take in.
 type UsageItem struct {
-	// EventID is the item's intake identity (eventstore.LeaseEventID or
-	// RequestEventID); LeaseID and N number a lease's item.
+	// EventID is the item's intake identity (eventstore.StreamEventID or
+	// RequestEventID); StreamID and N number a stream's item.
 	EventID          uuid.UUID
-	LeaseID          uuid.UUID
+	StreamID         uuid.UUID
 	N                int64
 	Source, SourceID string
 	Customer         identity.CustomerID
@@ -979,7 +979,7 @@ func (b *UsageIntake) event(i int, it UsageItem, p pricedItem) *eventstore.Usage
 		invokerType = string(billing.InvokerTypeDelegated)
 	}
 	e := &eventstore.UsageEvent{EventID: it.EventID, CustomerID: billing.CustomerID(it.Customer.UUID()), Currency: it.Currency, EventType: it.EventType,
-		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, SourceID: it.SourceID, LeaseID: it.LeaseID,
+		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, SourceID: it.SourceID, StreamID: it.StreamID,
 		N: uint64(max(it.N, 0)), OccurredAt: it.OccurredAt, AdmittedAt: admitted, IngestedAt: b.now, PeriodStartsAt: p.period,
 		Dimensions: it.Dimensions, Metadata: it.metadata, Stated: it.Amount,
 		Charged: charged, Forgiven: forgiven, Limits: p.limits}
@@ -992,9 +992,9 @@ func (b *UsageIntake) event(i int, it UsageItem, p pricedItem) *eventstore.Usage
 
 // CommitUsageTx, in the caller's transaction: queues the customers' usage for
 // posting and holds its queued accounts, records the card prints, adds each item's
-// quantities and provisional price to its lease's running totals, opens the
+// quantities and provisional price to its stream's running totals, opens the
 // session and first-use windows and posts what failed items charge. The
-// caller settles each lease number once, in this transaction, so each item is
+// caller settles each stream number once, in this transaction, so each item is
 // in the totals once. The batch's events and the balances it moved join its
 // settlement, which the event store takes once the transaction commits.
 func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *UsageIntake) error {
@@ -1008,13 +1008,13 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 	marks := map[account]*mark{}
 	var accounts []account
 	var zone *time.Location
-	var lease uuid.UUID
+	var stream uuid.UUID
 	var err error
 	for i, e := range b.events {
 		if e == nil {
 			continue
 		}
-		lease = e.LeaseID
+		stream = e.StreamID
 		a := account{e.CustomerID.UUID(), e.Currency}
 		m := marks[a]
 		if m == nil {
@@ -1059,7 +1059,7 @@ func (s *MoneyService) CommitUsageTx(ctx context.Context, q *gen.Queries, b *Usa
 			return err
 		}
 	}
-	if err := b.addTotals(ctx, q, lease); err != nil {
+	if err := b.addTotals(ctx, q, stream); err != nil {
 		return err
 	}
 	customers := make([]uuid.UUID, 0, len(b.opens))
@@ -1143,7 +1143,7 @@ func (b *UsageIntake) queueUsage(ctx context.Context, q *gen.Queries, accounts [
 	return nil
 }
 
-// totalKey is a lease's running total: a customer's meter cell under one
+// totalKey is a stream's running total: a customer's meter cell under one
 // card print in a pricing period's lapse segment.
 type totalKey struct {
 	account
@@ -1151,10 +1151,10 @@ type totalKey struct {
 	meter, cell, print string
 }
 
-// addTotals adds each item's quantities and provisional price to the lease's
-// running totals, one row per key. Only the lease's syncs, which serialize
+// addTotals adds each item's quantities and provisional price to the stream's
+// running totals, one row per key. Only the stream's syncs, which serialize
 // on it, write its rows.
-func (b *UsageIntake) addTotals(ctx context.Context, q *gen.Queries, lease uuid.UUID) error {
+func (b *UsageIntake) addTotals(ctx context.Context, q *gen.Queries, stream uuid.UUID) error {
 	type total struct{ quantity, stated, requests, amount int64 }
 	sums := map[totalKey]*total{}
 	var keys []totalKey
@@ -1182,7 +1182,7 @@ func (b *UsageIntake) addTotals(ctx context.Context, q *gen.Queries, lease uuid.
 		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency), x.period.Compare(y.period),
 			strings.Compare(x.meter, y.meter), strings.Compare(x.cell, y.cell), strings.Compare(x.print, y.print), x.lapse.Compare(y.lapse))
 	})
-	arg := gen.AddUsageTotalsParams{MerchantID: b.merchant, LeaseID: lease, Now: b.now}
+	arg := gen.AddUsageTotalsParams{MerchantID: b.merchant, StreamID: stream, Now: b.now}
 	for _, k := range keys {
 		t := sums[k]
 		arg.CustomerIds, arg.Currencies = append(arg.CustomerIds, k.customer), append(arg.Currencies, k.currency)

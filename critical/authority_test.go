@@ -267,8 +267,8 @@ func TestAuthority(t *testing.T) {
 		require.NoError(t, err)
 		before, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
-		status, raw := a.request(t, "POST", "/v1/app/leases/sync", a.aliceToken, billing.SyncLeasesParams{LeaseID: newLease(),
-			Usage: []billing.LeaseUsage{{N: 1, CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call", Outcome: billing.UsageSucceeded}}})
+		status, raw := a.request(t, "POST", "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: newStream(),
+			Usage: []billing.UsageItem{{N: 1, CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call", Outcome: billing.UsageSucceeded}}})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"application_required"`)
 		after, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})

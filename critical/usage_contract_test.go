@@ -25,26 +25,26 @@ func TestUsageContracts(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 100)
-		lease := newLease()
+		stream := newStream()
 		items := numbered(1, usageInput(customer, "stable-event", 2))
-		settleUsage(t, w.alpha, lease, items...)
+		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
 		// A lost reply resends the item: it answers its receipt and settles
 		// nothing again.
-		replay := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.EqualValues(t, 1, replay.Usage.ThroughN)
 		require.Empty(t, replay.Usage.Refused)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
 		// A changed payload under the settled number is refused.
-		for _, change := range []func(*billing.LeaseUsage){
-			func(u *billing.LeaseUsage) { u.Dimensions = map[string]int64{"units": 99} },
-			func(u *billing.LeaseUsage) { u.Outcome, u.Amount = billing.UsageFailed, ptr(int64(201)) },
+		for _, change := range []func(*billing.UsageItem){
+			func(u *billing.UsageItem) { u.Dimensions = map[string]int64{"units": 99} },
+			func(u *billing.UsageItem) { u.Outcome, u.Amount = billing.UsageFailed, ptr(int64(201)) },
 		} {
 			changed := items[0]
 			change(&changed)
-			out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: []billing.LeaseUsage{changed}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}})
 			refused := refusedItem(t, out, 1)
 			require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
 			require.Equal(t, billing.CodeIdempotencyKeyReused, refused.Error.Code)
@@ -73,31 +73,31 @@ func TestUsageContracts(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		_, params := usageMeter(t, w.alpha, 100)
-		lease := newLease()
+		stream := newStream()
 		original := numbered(1, usageInput(customer, "before-price-edit", 2))
-		settleUsage(t, w.alpha, lease, original...)
+		settleUsage(t, w.alpha, stream, original...)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		params.Metered.Pricing.PerUnit.UnitAmount = 300
 		_, err := w.alpha.CreatePrice(t.Context(), params)
 		require.NoError(t, err)
 		late := usageInput(customer, "late-after-price-edit", 2)
 		late.OccurredAt = w.clock.Now().Add(-time.Hour)
-		settleUsage(t, w.alpha, lease, numbered(2, late)...)
+		settleUsage(t, w.alpha, stream, numbered(2, late)...)
 		balance(t, w.alpha, customer, 200, 800, 1000)
 		// The first item stays as it settled: its resend charges nothing.
-		replay := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: original})
+		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: original})
 		require.Empty(t, replay.Usage.Refused)
 		balance(t, w.alpha, customer, 200, 800, 1000)
 		changed := billing.SetMeterParams{EventType: "compute", ValueProperty: "different-units", Aggregation: catalog.AggregationSum}
 		_, err = w.alpha.SetMeter(t.Context(), "compute", changed)
 		require.ErrorIs(t, err, billing.ErrConflict, "settled usage pins the meter's reading")
-		var outside []billing.LeaseUsage
+		var outside []billing.UsageItem
 		for i, at := range []time.Time{w.clock.Now().Add(-36 * 24 * time.Hour), w.clock.Now().Add(time.Hour)} {
 			invalid := usageInput(customer, fmt.Sprintf("outside-%d", i), 2)
 			invalid.OccurredAt = at
 			outside = append(outside, invalid)
 		}
-		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(3, outside...)})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(3, outside...)})
 		require.EqualValues(t, 4, out.Usage.ThroughN, "a refused item is settled as refused")
 		for _, n := range []int64{3, 4} {
 			refused := refusedItem(t, out, n)
@@ -123,21 +123,21 @@ func TestUsageContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &missing))
 		require.Equal(t, billing.CodeInvalidParam, missing.Error.Code)
 		require.Equal(t, "currency", *missing.Error.Param)
-		lease := newLease()
+		stream := newStream()
 		items := numbered(1, usageInput(alice, "alice-good", 2), usageInput(billing.CustomerID{}, "invalid-customer", 5), usageInput(bob, "bob-good", 3))
-		out := syncLease(t, a.alphaRemote, billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+		out := syncUsage(t, a.alphaRemote, billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.EqualValues(t, 3, out.Usage.ThroughN)
 		require.Len(t, out.Usage.Refused, 1)
 		refused := refusedItem(t, out, 2)
 		require.Equal(t, http.StatusBadRequest, refused.Status)
 		require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
 
-		// Another merchant's credential names another lease under the same id:
+		// Another merchant's credential names another stream under the same id:
 		// it sees none of the first merchant's receipts.
-		foreign := syncLease(t, a.betaRemote, billing.SyncLeasesParams{LeaseID: lease, Usage: numbered(1, usageInput(billing.CustomerID(uuid.New()), "beta-own", 1))})
+		foreign := syncUsage(t, a.betaRemote, billing.SyncUsageParams{StreamID: stream, Usage: numbered(1, usageInput(billing.CustomerID(uuid.New()), "beta-own", 1))})
 		require.EqualValues(t, 1, foreign.Usage.ThroughN)
 		require.Empty(t, foreign.Usage.Refused)
-		status, raw = a.request(t, http.MethodPost, "/v1/app/leases/sync", a.aliceToken, billing.SyncLeasesParams{LeaseID: lease, Usage: items})
+		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 
 		report := func(token string) billing.Usage {
@@ -159,7 +159,7 @@ func TestUsageContracts(t *testing.T) {
 		a := newAuthorityWorld(t)
 		usageMeter(t, a.alphaRemote, 10)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
-		var items []billing.LeaseUsage
+		var items []billing.UsageItem
 		for i, row := range []struct {
 			invoker string
 			units   int64
@@ -170,7 +170,7 @@ func TestUsageContracts(t *testing.T) {
 		}
 		foreign := usageInput(bob, "foreign-report", 90)
 		foreign.Invoker = "foreign"
-		settleUsage(t, a.alphaRemote, newLease(), numbered(1, append(items, foreign)...)...)
+		settleUsage(t, a.alphaRemote, newStream(), numbered(1, append(items, foreign)...)...)
 		q := url.Values{"currency": {"USD"}, "group_by": {"invoker"}, "from": {a.clock.Now().Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {a.clock.Now().Add(time.Hour).Format(time.RFC3339Nano)}, "limit": {"1"}}
 		var all []billing.UsageRow
 		var firstCursor string
@@ -226,15 +226,15 @@ func TestUsageContracts(t *testing.T) {
 			_, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
 			require.NoError(t, err)
 		}
-		failed := func(id string, amount int64) billing.LeaseUsage {
+		failed := func(id string, amount int64) billing.UsageItem {
 			v := usageInput(customer, id, 0)
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
 		}
 		grant("lot-a", 300)
-		lease := newLease()
+		stream := newStream()
 		first := numbered(1, failed("failed-once", 400))
-		settleUsage(t, w.alpha, lease, first...)
+		settleUsage(t, w.alpha, stream, first...)
 		// A charged failure posts its own legs at once: 300 past the 100 of grace.
 		balance(t, w.alpha, customer, 0, 0, 0)
 		ledger, err := w.alpha.ListBalanceTransactions(t.Context(), customer, billing.BalanceTransactionListParams{Currency: "USD"})
@@ -242,20 +242,20 @@ func TestUsageContracts(t *testing.T) {
 		require.Len(t, ledger.Items, 2, "the grant and the failure's charge")
 
 		// Past the old key window lot A is empty and lot B funds the customer;
-		// the lease still knows what it settled.
+		// the stream still knows what it settled.
 		w.clock.Advance(36 * 24 * time.Hour)
 		grant("lot-b", 1000)
 		changed := first[0]
 		changed.Amount = ptr(int64(500))
-		refused := refusedItem(t, syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: []billing.LeaseUsage{changed}}), 1)
+		refused := refusedItem(t, syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}}), 1)
 		require.Equal(t, billing.CodeIdempotencyKeyReused, refused.Error.Code)
-		replay := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: lease, Usage: first})
+		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: first})
 		require.Empty(t, replay.Usage.Refused)
 		require.EqualValues(t, 1, replay.Usage.ThroughN)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// The resend counted nothing toward this window's grace.
-		settleUsage(t, w.alpha, lease, numbered(2, failed("failed-next", 100))...)
+		settleUsage(t, w.alpha, stream, numbered(2, failed("failed-next", 100))...)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
@@ -292,7 +292,7 @@ func TestUsageContracts(t *testing.T) {
 			t.Fatal("the correction never reached its fence")
 		}
 		// Alpha's own settlement waits for the correction's transaction (its
-		// lease sync first reads the merchant row the correction holds for its
+		// usage sync first reads the merchant row the correction holds for its
 		// catalog revision, before it would reach the fence).
 		fence := "openrails.usage_activity:" + w.alpha.MerchantID().UUID().String() + ":compute"
 		var correction int
@@ -300,7 +300,7 @@ func TestUsageContracts(t *testing.T) {
 			AND classid::bigint = (hashtextextended($1, 0) >> 32) & 4294967295 AND objid::bigint = hashtextextended($1, 0) & 4294967295`, fence).Scan(&correction))
 		settled := make(chan error, 1)
 		go func() {
-			_, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, usageInput(own, "alpha-during-correction", 2))})
+			_, err := w.alpha.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(own, "alpha-during-correction", 2))})
 			settled <- err
 		}()
 		require.Eventually(t, func() bool {
@@ -316,7 +316,7 @@ func TestUsageContracts(t *testing.T) {
 		// Beta settles usage while alpha's correction is open.
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		out, err := w.beta.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, usageInput(customer, "beta-during-correction", 2))})
+		out, err := w.beta.SyncUsage(ctx, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(customer, "beta-during-correction", 2))})
 		require.NoError(t, err, "another merchant's settlement waits for nothing")
 		require.Empty(t, out.Usage.Refused)
 		require.EqualValues(t, 1, out.Usage.ThroughN)

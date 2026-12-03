@@ -21,7 +21,7 @@ const (
 )
 
 // UsageParams is one report of metered usage with no admission: a gate's
-// Record numbers it on its lease and sends it on the next sync. SourceID is
+// Record numbers it on its usage stream and sends it on the next sync. SourceID is
 // the merchant's call id.
 type UsageParams struct {
 	CustomerID CustomerID `json:"customer_id"`

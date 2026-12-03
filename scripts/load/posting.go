@@ -53,7 +53,7 @@ func (p *PostingResult) check(name string, ok bool, format string, args ...any) 
 	fmt.Fprintf(os.Stderr, "[posting] check %s ok=%v %s\n", name, ok, fmt.Sprintf(format, args...))
 }
 
-// runPosting reports usage as a batch reporter would (lease syncs), makes
+// runPosting reports usage as a batch reporter would (usage syncs), makes
 // one customer heavy by copying its event in ClickHouse, times postings
 // before top-ups, lets a lot lapse, and runs the daily posting at the
 // month's end.
@@ -96,10 +96,10 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 
-	lease := billing.LeaseID(uuid.Must(uuid.NewV7()))
-	var items []billing.LeaseUsage
+	stream := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
+	var items []billing.UsageItem
 	item := func(customer billing.CustomerID, units int64) {
-		items = append(items, billing.LeaseUsage{N: int64(len(items) + 1), CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		items = append(items, billing.UsageItem{N: int64(len(items) + 1), CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 			EventType: "compute", Dimensions: map[string]int64{"units": units}, Source: "load", SourceID: fmt.Sprintf("post-%d", len(items)+1)})
 	}
 	units := func() int64 { return plan.Units[0] + rand.Int64N(plan.Units[1]-plan.Units[0]+1) }
@@ -116,7 +116,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		item(lapsing, 1000)
 	}
 	start := time.Now()
-	if err := e.syncAll(ctx, c, lease, items, r.Syncs); err != nil {
+	if err := e.syncAll(ctx, c, stream, items, r.Syncs); err != nil {
 		r.fail("ingest: %v", err)
 		return r
 	}
@@ -130,7 +130,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		}
 	}
 	start = time.Now()
-	if err := e.syncAll(ctx, c, lease, items[first:], r.Syncs); err != nil {
+	if err := e.syncAll(ctx, c, stream, items[first:], r.Syncs); err != nil {
 		r.fail("grouped ingest: %v", err)
 		return r
 	}
@@ -185,8 +185,8 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 
 	// The lot lapses; usage after it is the lasting lot's.
 	clock.Advance(lapseAt.Sub(clock.Now()) + time.Second)
-	after := billing.LeaseID(uuid.Must(uuid.NewV7()))
-	if err := e.syncAll(ctx, c, after, []billing.LeaseUsage{{N: 1, CustomerID: lapsing, Invoker: lapsing.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	after := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
+	if err := e.syncAll(ctx, c, after, []billing.UsageItem{{N: 1, CustomerID: lapsing, Invoker: lapsing.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 		EventType: "compute", Dimensions: map[string]int64{"units": 500}, Source: "load", SourceID: "after-lapse"}}, r.Syncs); err != nil {
 		r.fail("usage after lapse: %v", err)
 	}
@@ -226,13 +226,13 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	return r
 }
 
-// syncAll sends items on lease in syncs of the most a sync takes, resending
+// syncAll sends items on stream in syncs of the most a sync takes, resending
 // what a sync left for the next.
-func (e *env) syncAll(ctx context.Context, c *openrails.Client, lease billing.LeaseID, items []billing.LeaseUsage, h *Hist) error {
+func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.UsageStreamID, items []billing.UsageItem, h *Hist) error {
 	for len(items) > 0 {
 		batch := items[:min(len(items), billing.MaxSyncUsageItems)]
 		start := time.Now()
-		res, err := c.SyncLeases(ctx, billing.SyncLeasesParams{LeaseID: lease, Usage: batch})
+		res, err := c.SyncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Usage: batch})
 		if err != nil {
 			return err
 		}
@@ -275,10 +275,10 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	spread := max(int64(now.Sub(from).Seconds())-60, 1)
 	back := fmt.Sprintf("toIntervalSecond(number %% %d)", spread)
 	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_intake (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, "+
-		"lease_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, day_at, dimensions, metadata, amount, stated, charged, forgiven, "+
+		"stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, day_at, dimensions, metadata, amount, stated, charged, forgiven, "+
 		"`charges.meter`, `charges.cell`, `charges.print`, `charges.quantity`, `charges.stated`) "+
 		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, source, concat(source_id, '-', toString(number)), "+
-		"lease_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, ingested_at, period_starts_at, toStartOfDay(toDateTime(occurred_at - %[2]s, 'UTC')), "+
+		"stream_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, ingested_at, period_starts_at, toStartOfDay(toDateTime(occurred_at - %[2]s, 'UTC')), "+
 		"dimensions, metadata, toInt64(arraySum(charges.quantity)) * %[3]d, stated, charged, forgiven, "+
 		"charges.meter, charges.cell, charges.print, charges.quantity, charges.stated "+
 		"FROM `%[1]s`.usage_events AS src CROSS JOIN numbers(%[4]d) AS num WHERE src.merchant_id = toUUID('%[5]s') AND src.customer_id = toUUID('%[6]s')",
@@ -286,16 +286,16 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	if err := e.ch.Exec(ctx, q); err != nil {
 		return err
 	}
-	// The copies are numbered past their lease's settled number: they settle
+	// The copies are numbered past their stream's settled number: they settle
 	// there, as a sync would, or no posting takes them.
-	var lease uuid.UUID
+	var stream uuid.UUID
 	var through int64
-	if err := e.ch.QueryRow(ctx, fmt.Sprintf("SELECT lease_id, toInt64(max(n)) FROM `%s`.usage_events WHERE merchant_id = toUUID('%s') AND customer_id = toUUID('%s') GROUP BY lease_id ORDER BY 2 DESC LIMIT 1",
-		database, merchant, customer)).Scan(&lease, &through); err != nil {
-		return fmt.Errorf("the heavy customer's lease: %w", err)
+	if err := e.ch.QueryRow(ctx, fmt.Sprintf("SELECT stream_id, toInt64(max(n)) FROM `%s`.usage_events WHERE merchant_id = toUUID('%s') AND customer_id = toUUID('%s') GROUP BY stream_id ORDER BY 2 DESC LIMIT 1",
+		database, merchant, customer)).Scan(&stream, &through); err != nil {
+		return fmt.Errorf("the heavy customer's stream: %w", err)
 	}
-	_, err := e.pool.Exec(ctx, "UPDATE "+pgx.Identifier{database}.Sanitize()+".leases SET settled_through_n = GREATEST(settled_through_n, $3) WHERE merchant_id = $1 AND id = $2",
-		uuid.UUID(merchant), lease, through)
+	_, err := e.pool.Exec(ctx, "UPDATE "+pgx.Identifier{database}.Sanitize()+".usage_streams SET settled_through_n = GREATEST(settled_through_n, $3) WHERE merchant_id = $1 AND id = $2",
+		uuid.UUID(merchant), stream, through)
 	return err
 }
 

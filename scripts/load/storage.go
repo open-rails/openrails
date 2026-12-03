@@ -17,7 +17,7 @@ import (
 )
 
 // StorageResult is what the event store keeps per usage event. Usage is taken
-// in through lease syncs on a clock that spreads it over days ending now, and
+// in through usage syncs on a clock that spreads it over days ending now, and
 // measured from the database's active parts once TTLs are applied and the
 // parts merged.
 type StorageResult struct {
@@ -70,7 +70,7 @@ type HistoryRows struct {
 func (e *env) runStorage(ctx context.Context) *StorageResult {
 	plan := e.plan
 	r := &StorageResult{Shape: fmt.Sprintf("%d customers, %d events a customer a day over %d days, at random instants, each from one of %d invokers (the customer and its API keys); "+
-		"%d to %d units at %d micros a unit, a unique source_id, metadata {model, region}, and one daily spend window; %d reporters, each a lease a day, syncing its customers' items in time order",
+		"%d to %d units at %d micros a unit, a unique source_id, metadata {model, region}, and one daily spend window; %d reporters, each a stream a day, syncing its customers' items in time order",
 		plan.StorageCustomers, plan.StoragePerDay, plan.StorageDays, plan.StorageInvokers, plan.Units[0], plan.Units[1], plan.UnitPrice, plan.StorageReporters)}
 	end := time.Now().UTC().Add(-time.Hour).Truncate(time.Hour)
 	span := time.Duration(plan.StorageDays) * 24 * time.Hour
@@ -130,12 +130,12 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 		if end.After(to) {
 			end = to
 		}
-		shares := make([][]billing.LeaseUsage, reporters)
+		shares := make([][]billing.UsageItem, reporters)
 		for ci, cu := range s.customers {
 			for range plan.StoragePerDay {
 				invoker := invokers[ci][rng.IntN(len(invokers[ci]))]
 				units := plan.Units[0] + rng.Int64N(plan.Units[1]-plan.Units[0]+1)
-				shares[ci%reporters] = append(shares[ci%reporters], billing.LeaseUsage{CustomerID: cu, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+				shares[ci%reporters] = append(shares[ci%reporters], billing.UsageItem{CustomerID: cu, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 					EventType: "compute", Dimensions: map[string]int64{"units": units}, Metadata: map[string]any{"model": models[rng.IntN(len(models))], "region": regions[rng.IntN(len(regions))]},
 					Source: "api", SourceID: uuid.NewString(), OccurredAt: day.Add(time.Duration(rng.Int64N(int64(end.Sub(day)))))})
 			}
@@ -146,15 +146,15 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 		var mu sync.Mutex
 		var errs []error
 		for _, items := range shares {
-			slices.SortFunc(items, func(a, b billing.LeaseUsage) int { return a.OccurredAt.Compare(b.OccurredAt) })
+			slices.SortFunc(items, func(a, b billing.UsageItem) int { return a.OccurredAt.Compare(b.OccurredAt) })
 			for i := range items {
 				items[i].N = int64(i + 1)
 			}
 			w.Sent += int64(len(items))
-			lease := leaseMintedAt(day)
+			stream := streamMintedAt(day)
 			wg.Go(func() {
 				h := newHist()
-				err := e.syncAll(ctx, c, lease, items, h)
+				err := e.syncAll(ctx, c, stream, items, h)
 				mu.Lock()
 				defer mu.Unlock()
 				w.Syncs.Merge(h)
@@ -255,13 +255,13 @@ func (e *env) columns(ctx context.Context, database, table string) ([]ColumnStor
 	return out, rows.Err()
 }
 
-// leaseMintedAt is a UUIDv7 lease id minted at an instant, as a reporter
+// streamMintedAt is a UUIDv7 stream id minted at an instant, as a reporter
 // would mint it then.
-func leaseMintedAt(at time.Time) billing.LeaseID {
+func streamMintedAt(at time.Time) billing.UsageStreamID {
 	id := uuid.Must(uuid.NewV7())
 	ms := uint64(at.UnixMilli())
 	for i := range 6 {
 		id[i] = byte(ms >> (40 - 8*i))
 	}
-	return billing.LeaseID(id)
+	return billing.UsageStreamID(id)
 }

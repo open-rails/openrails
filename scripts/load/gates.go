@@ -217,7 +217,7 @@ func (t *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	if p, ok := r.Context().Value(probeKey{}).(*probe); ok && r.URL.Path == "/v1/app/admissions" {
 		p.server.Store(true)
 	}
-	if r.URL.Path != "/v1/app/leases/sync" {
+	if r.URL.Path != "/v1/app/usage/sync" {
 		return t.base.RoundTrip(r)
 	}
 	start := time.Now()
@@ -628,16 +628,16 @@ func (w *worker) report(done <-chan struct{}) {
 type fileOutbox struct {
 	mu      sync.Mutex
 	f       *os.File
-	pending map[billing.LeaseUsageRef]billing.LeaseUsage
+	pending map[billing.UsageItemRef]billing.UsageItem
 }
 
 type outboxRecord struct {
-	Put []billing.OutboxItem    `json:"put,omitempty"`
-	Ack []billing.LeaseUsageRef `json:"ack,omitempty"`
+	Put []billing.OutboxItem   `json:"put,omitempty"`
+	Ack []billing.UsageItemRef `json:"ack,omitempty"`
 }
 
 func openOutbox(path string) (*fileOutbox, error) {
-	o := &fileOutbox{pending: map[billing.LeaseUsageRef]billing.LeaseUsage{}}
+	o := &fileOutbox{pending: map[billing.UsageItemRef]billing.UsageItem{}}
 	if data, err := os.ReadFile(path); err == nil {
 		for line := range strings.SplitSeq(string(data), "\n") {
 			var r outboxRecord
@@ -645,7 +645,7 @@ func openOutbox(path string) (*fileOutbox, error) {
 				continue
 			}
 			for _, it := range r.Put {
-				o.pending[billing.LeaseUsageRef{LeaseID: it.LeaseID, N: it.Usage.N}] = it.Usage
+				o.pending[billing.UsageItemRef{StreamID: it.StreamID, N: it.Usage.N}] = it.Usage
 			}
 			for _, ref := range r.Ack {
 				delete(o.pending, ref)
@@ -678,7 +678,7 @@ func (o *fileOutbox) Put(_ context.Context, items []billing.OutboxItem) error {
 		return err
 	}
 	for _, it := range items {
-		o.pending[billing.LeaseUsageRef{LeaseID: it.LeaseID, N: it.Usage.N}] = it.Usage
+		o.pending[billing.UsageItemRef{StreamID: it.StreamID, N: it.Usage.N}] = it.Usage
 	}
 	return nil
 }
@@ -688,12 +688,12 @@ func (o *fileOutbox) Pending(context.Context) ([]billing.OutboxItem, error) {
 	defer o.mu.Unlock()
 	out := make([]billing.OutboxItem, 0, len(o.pending))
 	for ref, u := range o.pending {
-		out = append(out, billing.OutboxItem{LeaseID: ref.LeaseID, Usage: u})
+		out = append(out, billing.OutboxItem{StreamID: ref.StreamID, Usage: u})
 	}
 	return out, nil
 }
 
-func (o *fileOutbox) Ack(_ context.Context, refs []billing.LeaseUsageRef) error {
+func (o *fileOutbox) Ack(_ context.Context, refs []billing.UsageItemRef) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if err := o.write(outboxRecord{Ack: refs}); err != nil {

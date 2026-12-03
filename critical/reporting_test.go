@@ -231,7 +231,7 @@ func accountingDays(t *testing.T) {
 
 	// Usage at the same instant folds into the same local day.
 	pricedMeter(t, a.alphaRemote, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}})
-	settleUsage(t, a.alphaRemote, newLease(), numbered(1, usageInput(billing.CustomerID(uuid.MustParse(a.alice.ID)), "late-night-work", 2))...)
+	settleUsage(t, a.alphaRemote, newStream(), numbered(1, usageInput(billing.CustomerID(uuid.MustParse(a.alice.ID)), "late-night-work", 2))...)
 	units := map[string]int64{}
 	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"usage_units"}, By: []string{"time"}, Grain: "day", Range: q.Range}) {
 		units[fmt.Sprint(row["time"])] = whole(t, row["usage_units"])

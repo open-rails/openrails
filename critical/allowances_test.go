@@ -379,7 +379,7 @@ tier_entitlements: {gold: [spend-gold]}
 		require.NoError(t, err)
 
 		// Usage reporting and metered prices still need one.
-		_, err = a.alphaRemote.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: newLease()})
+		_, err = a.alphaRemote.SyncUsage(t.Context(), billing.SyncUsageParams{StreamID: newStream()})
 		requireNoStore(t, err)
 	})
 }

@@ -306,9 +306,9 @@ func usageLinesAreTheOwedLog(t *testing.T) {
 	a, _, customer := usageBillingWorld(t, true)
 	w := a.world
 	priceMeter(t, a.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3_000_000, DivideBy: 1}})
-	storage := billing.LeaseUsage{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+	storage := billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
 		Dimensions: map[string]int64{"gb": 2}, Source: "critical", SourceID: "lines-storage"}
-	settleUsage(t, a.alpha, newLease(), numbered(1, usageInput(customer, "lines-compute", 1), storage)...)
+	settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "lines-compute", 1), storage)...)
 	_, err := a.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "lines", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 	require.NoError(t, err)
 	fleet := quietFleet(t, w)

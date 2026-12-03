@@ -27,7 +27,7 @@ var ownedTables = []string{
 	"destructive_holds",
 	"disputes",
 	"idempotency_keys",
-	"leases",
+	"usage_streams",
 	"usage_holds",
 	"usage_deliveries",
 	"limit_windows",

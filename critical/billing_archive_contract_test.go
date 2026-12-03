@@ -534,8 +534,8 @@ func TestBillingArchive(t *testing.T) {
 		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "held-work"}})
 		require.NoError(t, err)
 		// A live gate holds usage for an open request.
-		lease := newLease()
-		syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
+		stream := newStream()
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
 		var partial bytes.Buffer
 		err = source.alpha.ExportBillingArchive(t.Context(), &partial)
 		require.Error(t, err)
@@ -544,7 +544,7 @@ func TestBillingArchive(t *testing.T) {
 		status, raw := source.request(t, "POST", "/v1/me/checkout-sessions", source.aliceToken, saleInput(t, source, provider), map[string]string{"Idempotency-Key": "after-failed-export"})
 		require.Equal(t, 201, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
-		syncLease(t, source.alpha, billing.SyncLeasesParams{LeaseID: lease, Close: true})
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		balance(t, source.alpha, customer, 1000, 0, 1000)
 		require.NotEmpty(t, archiveBytes(t, source.alpha))
 	})
