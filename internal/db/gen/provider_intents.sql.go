@@ -2468,6 +2468,48 @@ func (q *Queries) ListStuckProviderIntents(ctx context.Context, arg ListStuckPro
 	return items, nil
 }
 
+const listUnresolvedOperationOrders = `-- name: ListUnresolvedOperationOrders :many
+SELECT r.ref::uuid AS ref FROM unnest($1::uuid[]) AS r(ref)
+WHERE EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = $2::uuid AND i.id = r.ref
+      AND i.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable'))
+   OR EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = $2::uuid
+      AND i.intent_type IN ('subscription_collection', 'manual_rebill')
+      AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+      AND i.payload->>'order_reference' = r.ref::text)
+`
+
+type ListUnresolvedOperationOrdersParams struct {
+	Refs       []uuid.UUID
+	MerchantID uuid.UUID
+}
+
+// The references among refs that name an unresolved operation of the
+// merchant: its own id (a sale, an enrollment, an upgrade) or a renewal's
+// obligation order reference. Its completion books the charge, never a read.
+func (q *Queries) ListUnresolvedOperationOrders(ctx context.Context, arg ListUnresolvedOperationOrdersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listUnresolvedOperationOrders, arg.Refs, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var ref uuid.UUID
+		if err := rows.Scan(&ref); err != nil {
+			return nil, err
+		}
+		items = append(items, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockProviderIntentForCollectionCompletion = `-- name: LockProviderIntentForCollectionCompletion :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state FROM billing.provider_intents
 WHERE id = $1::uuid AND merchant_id = $2::uuid

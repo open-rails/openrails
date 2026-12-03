@@ -4440,6 +4440,9 @@
     ],
     "OR-J29-S202": [
       "TestConcurrency/OR-J29-S202/a-lapsed-claim-is-read-back-before-any-new-claim-executes-it"
+    ],
+    "OR-J15-S201": [
+      "TestConcurrency/OR-J15-S201/an-nmi-read-leaves-a-sale-its-operation-is-completing-to-that-operation"
     ]
   }
 }

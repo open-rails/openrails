@@ -6931,6 +6931,11 @@
       "id": "OR-J29-S202",
       "journey": "J29",
       "name": "A lapsed in_flight claim is never claimed again straight into execution by a wake, an explicit retry or its producer: it is recovered to unknown_needs_verify and read back first"
+    },
+    {
+      "id": "OR-J15-S201",
+      "journey": "J15",
+      "name": "An NMI daily read that meets a saved-card sale whose completion is still running leaves it to that operation: the sale is booked once, on the checkout's invoice, and the operation succeeds"
     }
   ]
 }

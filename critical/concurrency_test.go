@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,12 +17,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -73,6 +77,7 @@ func stripeRefundPosts(r *http.Request) bool {
 func TestConcurrency(t *testing.T) {
 	t.Run("OR-J29-S201/a-lapsed-claim-writes-no-outcome-over-the-live-claim-and-its-answer-is-kept", staleClaimFenced)
 	t.Run("OR-J29-S202/a-lapsed-claim-is-read-back-before-any-new-claim-executes-it", lapsedClaimReadBack)
+	t.Run("OR-J15-S201/an-nmi-read-leaves-a-sale-its-operation-is-completing-to-that-operation", nmiReadDefersInFlightSale)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -311,4 +316,91 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 	runToEnd(t, w, id, intents.StatusSuperseded)
 	require.Empty(t, s.p.core.Submitted("/v1/refunds"), "the refund never reaches Stripe")
 	require.Empty(t, s.p.core.Refunds())
+}
+
+// A saved-card NMI sale is approved and its completion waits. Another
+// replica's daily read of NMI's transactions meets the sale on alice's known
+// vault: its order names the unresolved operation, so the read leaves it,
+// and the completion books it once, on the checkout's invoice.
+func nmiReadDefersInFlightSale(t *testing.T) {
+	nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
+	fleet := hostFleet(t, nmi.world)
+	fleet.PeriodicJobs().Clear()
+	require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, fleet.Start(t.Context()))
+	_, book := soleProduct(t, nmi, "x1-book", 5_000_000, nil, nil)
+	_, film := soleProduct(t, nmi, "x1-film", 3_000_000, nil, nil)
+	runRegistered(t, fleet, "openrails.psp_transactions", 1)
+
+	first := newCheckout(t, nmi, "x1-first", book)
+	status, raw := nmi.request(t, http.MethodPost, checkoutPath(first)+"/pay", nmi.aliceToken, billing.PayParams{ExpectedTotal: first.Total, Reusable: ptr(true),
+		Payment: billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", AVS: "Z", CVV: "M"}), BillingDetails: billedTo("US", "10001")}},
+		map[string]string{"Idempotency-Key": "x1-first-pay"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
+	methods, err := nmi.alpha.ListPaymentMethods(t.Context(), customerOf(nmi.alice), billing.PaymentMethodListParams{})
+	require.NoError(t, err)
+	require.Len(t, methods.Items, 1)
+	saved := methods.Items[0].ID
+
+	arrived, release := make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	var once sync.Once
+	t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+		if site.Point == failpoint.BeforeComplete && site.Kind == "nmi_sale" {
+			once.Do(func() { close(arrived); <-release })
+		}
+		return nil
+	}))
+	second := newCheckout(t, nmi, "x1-second", film)
+	paid := make(chan int, 1)
+	go func() {
+		status, _, _ := nmi.do(context.WithoutCancel(t.Context()), http.MethodPost, checkoutPath(second)+"/pay", nmi.aliceToken,
+			billing.PayParams{ExpectedTotal: second.Total, Payment: billing.PaymentParams{PaymentMethodID: &saved}}, map[string]string{"Idempotency-Key": "x1-second-pay"})
+		paid <- status
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the second sale never reached its completion")
+	}
+	sale := journal.core.LastSale()
+	require.NotNil(t, sale)
+	charged := func() []billing.Payment {
+		listed, err := nmi.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(nmi.alice)})
+		require.NoError(t, err)
+		var out []billing.Payment
+		for _, p := range listed.Items {
+			if p.TransactionID == sale.TransactionID {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+
+	nmi.clock.Advance(time.Minute)
+	runRegistered(t, fleet, "openrails.psp_transactions", 1)
+	require.Empty(t, charged(), "the read leaves the operation's own sale to it")
+
+	releaseOnce()
+	select {
+	case status = <-paid:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the second pay never answered")
+	}
+	require.Equal(t, http.StatusOK, status)
+	done, err := nmi.alpha.GetCheckoutSession(t.Context(), second.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.CheckoutSessionComplete, done.Status)
+	booked := charged()
+	require.Len(t, booked, 1, "the sale is one payment")
+	require.NotNil(t, booked[0].InvoiceID)
+	require.Equal(t, *done.InvoiceID, *booked[0].InvoiceID, "on the checkout's own invoice")
+	var state string
+	require.NoError(t, nmi.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{nmi.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND checkout_session_id = $2 AND intent_type = 'nmi_sale'", nmi.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&state))
+	require.Equal(t, intents.StatusSucceeded, state)
+	runRegistered(t, fleet, "openrails.psp_transactions", 1)
+	require.Len(t, charged(), 1, "a later read books nothing more")
 }

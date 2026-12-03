@@ -821,6 +821,22 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.arg(key)::text <> 'initial_submitted'
        OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'));
 
+-- The references among refs that name an unresolved operation of the
+-- merchant: its own id (a sale, an enrollment, an upgrade) or a renewal's
+-- obligation order reference. Its completion books the charge, never a read.
+-- name: ListUnresolvedOperationOrders :many
+SELECT r.ref::uuid AS ref FROM unnest(sqlc.arg(refs)::uuid[]) AS r(ref)
+WHERE EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = r.ref
+      AND i.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable'))
+   OR EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND i.intent_type IN ('subscription_collection', 'manual_rebill')
+      AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+      AND i.payload->>'order_reference' = r.ref::text);
+
 -- name: ProviderIntentClaimHeld :one
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents
