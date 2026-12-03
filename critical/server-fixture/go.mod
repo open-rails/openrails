@@ -72,9 +72,8 @@ require (
 	github.com/muhlemmer/gu v0.3.1 // indirect
 	github.com/nyaruka/phonenumbers v1.8.1 // indirect
 	github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729 // indirect
-	github.com/open-rails/helpers v1.23.2-0.20261203065523-f4e606decad4 // indirect
+	github.com/open-rails/helpers v1.25.0 // indirect
 	github.com/open-rails/migratekit v1.13.0 // indirect
-	github.com/open-rails/user-intelligence v0.4.1-0.20261202195647-81e11f4e16c6 // indirect
 	github.com/paulmach/orb v0.14.0 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.33 // indirect
