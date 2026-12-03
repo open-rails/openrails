@@ -376,8 +376,10 @@ FOR NO KEY UPDATE OF s;
 -- name: ListDueDunningMerchants :many
 -- CROSS-MERCHANT: the merchants with due dunning work (ListDueDunningSubscriptions),
 -- each branch on its own partial index: a dunning case's retry or a held
--- renewal's re-send due on its renewal invoice, an engine renewal due with no
--- open renewal invoice yet, and a dunning wait that has ended.
+-- renewal's re-send due on its renewal invoice, an engine renewal due that
+-- nothing schedules (no open renewal invoice yet, or one charged
+-- automatically with neither a next attempt nor a wait: an attempt that
+-- moved no money, released), and a dunning wait that has ended.
 SELECT d.merchant_id
 FROM (
     SELECT i.merchant_id
@@ -408,7 +410,8 @@ FROM (
              SELECT 1 FROM billing.invoices i
               WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
                 AND i.collection_owner = 'engine' AND i.subscription_bill_kind = 'renewal'
-                AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open')
+                AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+                AND (i.next_collection_attempt_at IS NOT NULL OR i.dunning_wait IS NOT NULL OR i.collection_method <> 'charge_automatically'))
        AND NOT EXISTS (
              SELECT 1 FROM billing.provider_intents p
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
@@ -437,8 +440,7 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- name: ListDueDunningSubscriptions :many
 -- One merchant's due dunning work (ListDueDunningMerchants's branches), with
 -- each row's due instant: its case invoice's next attempt, the end of its
--- dunning wait, or for an engine renewal with no open renewal invoice its
--- period's end. A renewal awaiting a card with no invoice yet (a paid
+-- dunning wait, or for an engine renewal nothing schedules its period's end. A renewal awaiting a card with no invoice yet (a paid
 -- enrollment whose card was not stored) is admitted at its period's end like
 -- any other: the unusable card opens its invoice waiting for one. Most overdue
 -- first, a page after the (due instant, id) cursor: a row the pass left due is
@@ -446,7 +448,7 @@ LIMIT sqlc.arg(merchant_limit)::int;
 SELECT sqlc.embed(sub), due.at::timestamptz AS due_at
 FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at
+    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at, i.collection_method
       FROM billing.invoices i
      WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
        AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = sub.collection_policy
@@ -469,10 +471,10 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL
          AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held)
          AND (sub.collection_policy = 'engine'
               OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
-        -- An engine renewal due with no open renewal invoice.
-     OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'awaiting_method')
-         AND NOT EXISTS (SELECT 1 FROM billing.invoices i WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
-                           AND i.collection_owner = 'engine' AND i.subscription_bill_kind = 'renewal' AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open')
+        -- An engine renewal due that nothing schedules: no open renewal
+        -- invoice, or one charged automatically with no next attempt or wait.
+     OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND COALESCE(c.collection_method, 'charge_automatically') = 'charge_automatically'
+         AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'awaiting_method')
          AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type = 'subscription_collection' AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
          AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held))

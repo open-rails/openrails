@@ -1345,7 +1345,7 @@ CREATE INDEX subscriptions_checkout_session_id_idx ON billing.subscriptions (mer
     WHERE checkout_session_id IS NOT NULL;
 CREATE INDEX subscriptions_created_at_id_idx ON billing.subscriptions (merchant_id, created_at DESC, id DESC)
     WHERE deleted_at IS NULL;
--- Engine renewals coming due: a due one with no renewal invoice yet is admitted.
+-- Engine renewals coming due: a due one nothing schedules is admitted.
 CREATE INDEX subscriptions_current_period_ends_at_engine_due_global_idx ON billing.subscriptions (current_period_ends_at, merchant_id)
     WHERE collection_policy = 'engine' AND status IN ('active', 'awaiting_method') AND deleted_at IS NULL;
 CREATE INDEX subscriptions_current_period_ends_at_id_idx ON billing.subscriptions (merchant_id, current_period_ends_at, id)

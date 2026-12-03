@@ -1392,7 +1392,8 @@ FROM (
              SELECT 1 FROM billing.invoices i
               WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
                 AND i.collection_owner = 'engine' AND i.subscription_bill_kind = 'renewal'
-                AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open')
+                AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+                AND (i.next_collection_attempt_at IS NOT NULL OR i.dunning_wait IS NOT NULL OR i.collection_method <> 'charge_automatically'))
        AND NOT EXISTS (
              SELECT 1 FROM billing.provider_intents p
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
@@ -1439,8 +1440,10 @@ type ListDueDunningMerchantsParams struct {
 // order after a cursor, so a pass reaches every merchant; due rows run per merchant.
 // CROSS-MERCHANT: the merchants with due dunning work (ListDueDunningSubscriptions),
 // each branch on its own partial index: a dunning case's retry or a held
-// renewal's re-send due on its renewal invoice, an engine renewal due with no
-// open renewal invoice yet, and a dunning wait that has ended.
+// renewal's re-send due on its renewal invoice, an engine renewal due that
+// nothing schedules (no open renewal invoice yet, or one charged
+// automatically with neither a next attempt nor a wait: an attempt that
+// moved no money, released), and a dunning wait that has ended.
 func (q *Queries) ListDueDunningMerchants(ctx context.Context, arg ListDueDunningMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listDueDunningMerchants,
 		arg.Now,
@@ -1471,7 +1474,7 @@ const listDueDunningSubscriptions = `-- name: ListDueDunningSubscriptions :many
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, due.at::timestamptz AS due_at
 FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
-    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at
+    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at, i.collection_method
       FROM billing.invoices i
      WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
        AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = sub.collection_policy
@@ -1494,10 +1497,10 @@ WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL
          AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held)
          AND (sub.collection_policy = 'engine'
               OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
-        -- An engine renewal due with no open renewal invoice.
-     OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'awaiting_method')
-         AND NOT EXISTS (SELECT 1 FROM billing.invoices i WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
-                           AND i.collection_owner = 'engine' AND i.subscription_bill_kind = 'renewal' AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open')
+        -- An engine renewal due that nothing schedules: no open renewal
+        -- invoice, or one charged automatically with no next attempt or wait.
+     OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND COALESCE(c.collection_method, 'charge_automatically') = 'charge_automatically'
+         AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'awaiting_method')
          AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type = 'subscription_collection' AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
          AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held))
@@ -1530,8 +1533,7 @@ type ListDueDunningSubscriptionsRow struct {
 
 // One merchant's due dunning work (ListDueDunningMerchants's branches), with
 // each row's due instant: its case invoice's next attempt, the end of its
-// dunning wait, or for an engine renewal with no open renewal invoice its
-// period's end. A renewal awaiting a card with no invoice yet (a paid
+// dunning wait, or for an engine renewal nothing schedules its period's end. A renewal awaiting a card with no invoice yet (a paid
 // enrollment whose card was not stored) is admitted at its period's end like
 // any other: the unusable card opens its invoice waiting for one. Most overdue
 // first, a page after the (due instant, id) cursor: a row the pass left due is

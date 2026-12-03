@@ -395,21 +395,31 @@ WHERE id = sqlc.arg(id)
        OR (sqlc.narg(card_exp_month)::smallint IS NOT NULL AND card_exp_month IS DISTINCT FROM sqlc.narg(card_exp_month)::smallint)
        OR (sqlc.narg(card_exp_year)::smallint IS NOT NULL AND card_exp_year IS DISTINCT FROM sqlc.narg(card_exp_year)::smallint));
 
--- CROSS-MERCHANT: merchants holding an active provider-billed subscription
--- whose paid period ended before its rail's deadline (see
--- ListOverdueRenewals), ids in order after a cursor.
+-- CROSS-MERCHANT: merchants holding a provider-billed renewal to ask about
+-- (ListOverdueRenewals's rows: an active one past its rail's deadline, a
+-- provider-run past_due one unread since its provider's grace), ids in order
+-- after a cursor. Each branch on its own partial index.
 -- name: ListOverdueRenewalMerchants :many
-SELECT DISTINCT s.merchant_id
-FROM billing.subscriptions s
-WHERE s.status = 'active'
-  AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
-       OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))
-  AND s.collection_policy <> 'engine'
-  AND s.deleted_at IS NULL
-  AND s.merchant_id > sqlc.arg(after_merchant_id)::uuid
+SELECT DISTINCT d.merchant_id
+FROM (
+    SELECT s.merchant_id, s.psp_id
+      FROM billing.subscriptions s
+     WHERE s.status = 'active'
+       AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
+            OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))
+       AND s.collection_policy <> 'engine'
+       AND s.deleted_at IS NULL
+    UNION ALL
+    SELECT s.merchant_id, s.psp_id
+      FROM billing.subscriptions s
+     WHERE s.status = 'past_due' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
+       AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz
+       AND (s.provider_read_at IS NULL OR s.provider_read_at < sqlc.arg(overdue_before)::timestamptz)
+) d
+WHERE d.merchant_id > sqlc.arg(after_merchant_id)::uuid
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
-                  WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
-ORDER BY s.merchant_id
+                  WHERE f.merchant_id = d.merchant_id AND f.psp_id = d.psp_id AND f.stale_since IS NOT NULL)
+ORDER BY d.merchant_id
 LIMIT sqlc.arg(merchant_limit)::int;
 
 -- An active provider-billed subscription whose paid period ended before its
