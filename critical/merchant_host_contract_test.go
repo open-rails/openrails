@@ -509,8 +509,8 @@ products:
 			        'email', 'online', 'promotion', 'term', 'content', 'referrer', 'affiliate')
 			RETURNING merchant_id, id, customer_id, invoice_id, completed_at
 			) INSERT INTO `+invoices+`
-			(merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, completed_at, checkout_session_id)
-			SELECT merchant_id, invoice_id, customer_id, 'checkout', 'paid', 'USD', 0, 1001, 'succeeded', completed_at, id FROM completed`,
+			(merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, completed_at, checkout_session_id, collection_method)
+			SELECT merchant_id, invoice_id, customer_id, 'checkout', 'paid', 'USD', 0, 1001, 'succeeded', completed_at, id, 'charge_automatically' FROM completed`,
 			merchant, keptCheckout, customer, keptInvoice, method, a.clock.Now(), expiredAt)
 		require.NoError(t, err)
 		inserted, err := a.pool.Exec(t.Context(), "INSERT INTO "+lines+`
