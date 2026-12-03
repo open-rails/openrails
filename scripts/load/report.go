@@ -115,7 +115,8 @@ func summarize(r *Results) string {
 					s.BacklogStart, s.BacklogEnd, 100*s.MachineBusy, topCores(s.Cores, 4), strings.Join(s.Reasons, "; "))
 			}
 			p("")
-			p("Saturation: %s. Back at the base rates, the settlement backlog settled in %.0f s (-1: not within four minutes).", w.Saturation, w.CooldownSeconds)
+			p("Saturation: %s. Back at the base rates, the settlement backlog settled in %.0f s (-1: not within four minutes). Once traffic stopped, every capture was stored in %.0f s (-1: not within %s), before the gate processes stopped.",
+				w.Saturation, w.CooldownSeconds, w.SettleSeconds, settleBound)
 			p("")
 			loadTables(p, w.Steps)
 		}
@@ -236,7 +237,7 @@ func loadTables(p func(string, ...any), steps []Step) {
 	p("")
 	p("Write transactions are those assigned a transaction id; commits count reads too. Tuples written are inserted, updated and deleted. Per event is per usage event stored in ClickHouse in the step, every merchant's.")
 	p("")
-	p("| hot events/s | stored events/s | warm p99 ms (step) | write xacts | commits | tuples written (ins / upd / del) | tuples per event | write xacts per 1k events | WAL MB/s | WAL B per event | full-page images | connections (active, waiting) at most | lock waits > 100 ms (longest ms) |")
+	p("| hot events/s | stored events/s (hot) | warm p99 ms (step) | write xacts | commits | tuples written (ins / upd / del) | tuples per event | write xacts per 1k events | WAL MB/s | WAL B per event | full-page images | connections (active, waiting) at most | lock waits > 100 ms (longest ms) |")
 	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 	for _, s := range metered {
 		l := s.Load
@@ -244,7 +245,7 @@ func loadTables(p func(string, ...any), steps []Step) {
 		if l.PGLockWaits >= 0 {
 			waits = fmt.Sprintf("%d (%.0f)", l.PGLockWaits, l.PGLockWaitMaxMS)
 		}
-		p("| %d | %.0f | %s | %.1f | %.1f | %.0f (%.0f / %.0f / %.0f) | %s | %s | %.2f | %s | %.1f | %d (%d, %d) | %s |", s.Rate, l.Stored, ms(s.WarmP99US), l.PGWriteXacts, l.PGCommits,
+		p("| %d | %.0f (%.0f) | %s | %.1f | %.1f | %.0f (%.0f / %.0f / %.0f) | %s | %s | %.2f | %s | %.1f | %d (%d, %d) | %s |", s.Rate, l.Stored, s.HotStored, ms(s.WarmP99US), l.PGWriteXacts, l.PGCommits,
 			l.tuples(), l.PGInserted, l.PGUpdated, l.PGDeleted, per(l.tuples(), l.Stored), per(1000*l.PGWriteXacts, l.Stored), l.PGWALBytes/(1<<20), per(l.PGWALBytes, l.Stored),
 			l.PGWALFPI, l.PGConns, l.PGActive, l.PGLockWaiters, waits)
 	}

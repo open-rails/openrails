@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -317,13 +319,14 @@ func gatesCmd(ctx context.Context, args []string) error {
 				fmu.Unlock()
 			}
 			fctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			if err := m.gate.Flush(fctx); err != nil {
+			if err := flushUntil(fctx, m.gate); err != nil {
 				note("flush", err)
 			}
 			cancel()
 			cctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			if err := m.gate.Close(cctx); err != nil {
 				note("close", err)
+				w.count("unsent_at_close|"+m.Slug, unsentAtClose(err))
 			}
 			cancel()
 		})
@@ -339,6 +342,31 @@ func gatesCmd(ctx context.Context, args []string) error {
 	w.cmu.Unlock()
 	w.pmu.Unlock()
 	return writeJSON(spec.Results, res)
+}
+
+// flushUntil flushes until the usage settles or ctx ends: Flush answers
+// unavailable at the first sync that fails, and under load one often does.
+func flushUntil(ctx context.Context, g *openrails.Gate) error {
+	for {
+		err := g.Flush(ctx)
+		if err == nil || !errors.Is(err, openrails.ErrUnavailable) || ctx.Err() != nil {
+			return err
+		}
+		sleepCtx(ctx, time.Second)
+	}
+}
+
+var unsentPattern = regexp.MustCompile(`closed with (\d+) usage items unsent`)
+
+// unsentAtClose is how many usage items a Close error names as unsent: the
+// gate's queue, and any sync whose answer had not come back.
+func unsentAtClose(err error) int64 {
+	m := unsentPattern.FindStringSubmatch(err.Error())
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(m[1], 10, 64)
+	return n
 }
 
 // gateClients are the merchant handles the gates use, and what closes them.

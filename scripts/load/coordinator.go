@@ -52,8 +52,11 @@ type WorldResult struct {
 	Steps      []Step           `json:"steps"`
 	Saturation string           `json:"saturation"`
 	// CooldownSeconds is how long the settlement backlog took to settle at
-	// the base rates after the ramp; -1 when it did not within four minutes.
+	// the base rates after the ramp, within four minutes; SettleSeconds how
+	// long, once traffic stopped, every capture took to be stored before the
+	// gate processes stopped, within settleBound. Either is -1 past its bound.
 	CooldownSeconds float64               `json:"cooldown_seconds"`
+	SettleSeconds   float64               `json:"settle_seconds"`
 	TopUps          *Hist                 `json:"top_ups,omitempty"`
 	BillingPass     *PassResult           `json:"billing_pass,omitempty"`
 	Checks          []Check               `json:"checks"`
@@ -421,6 +424,54 @@ func (f *fleet) cooldown(ctx context.Context, schema string, ids []billing.Merch
 		sleepCtx(ctx, 2*time.Second)
 	}
 	return -1
+}
+
+// settleBound is how long settle waits.
+const settleBound = 5 * time.Minute
+
+// settle stops the main merchants' traffic and waits, up to settleBound,
+// for the requests in flight to end and every capture to be stored: a gate
+// stopped holding usage loses it without an outbox. It returns how long
+// that took, or -1.
+func (f *fleet) settle(ctx context.Context, schema string, ids []billing.MerchantID) float64 {
+	f.setPhase("settle")
+	zero := map[string]float64{}
+	for _, m := range f.ms {
+		zero[m.Slug] = 0
+	}
+	f.send(control{Op: "rates", Rates: zero})
+	f.send(control{Op: "drain", Rate: 0})
+	start := time.Now()
+	for time.Since(start) < settleBound && ctx.Err() == nil {
+		sleepCtx(ctx, 2*time.Second)
+		var captured, inflight int64
+		for _, c := range f.all() {
+			if !c.running() {
+				continue
+			}
+			l := c.live()
+			inflight += l.Inflight
+			for _, m := range f.ms {
+				captured += l.Captured[m.Slug]
+			}
+		}
+		stored, err := f.e.countEvents(ctx, schema, ids...)
+		if err == nil && inflight == 0 && stored >= captured {
+			logf("[%s] every capture stored %.0fs after traffic stopped", f.world.Name, time.Since(start).Seconds())
+			return time.Since(start).Seconds()
+		}
+	}
+	logf("[%s] captures still unstored %s after traffic stopped", f.world.Name, settleBound)
+	return -1
+}
+
+// cooled logs how the backlog settled after the ramp.
+func (f *fleet) cooled() {
+	if f.world.CooldownSeconds < 0 {
+		logf("[%s] backlog did not settle within four minutes of the ramp at the base rates", f.world.Name)
+		return
+	}
+	logf("[%s] backlog settled %.0fs after the ramp", f.world.Name, f.world.CooldownSeconds)
 }
 
 // offered is every main merchant's rate with the hot one's at hot.

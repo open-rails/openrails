@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,7 +168,7 @@ func TestScaleGateHoldsWritesToTheReferenceStep(t *testing.T) {
 	}
 	r := &Results{Plan: defaultPlan(), Worlds: map[string]*WorldResult{"scale": w}}
 	out := summarize(r)
-	for _, want := range []string{"Gate: **FAIL**", "### Postgres at each step", "| 40000 | 1000 | 0.04 | 44.0 |", "### ClickHouse at each step"} {
+	for _, want := range []string{"Gate: **FAIL**", "### Postgres at each step", "| 40000 | 1000 (0) | 0.04 | 44.0 |", "### ClickHouse at each step"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q:\n%s", want, out)
 		}
@@ -188,5 +189,15 @@ func TestScalePlanSplitsTheHotMerchant(t *testing.T) {
 		if got := activeCustomers(sp.Hot.Customers, sp.CustomerRate, rate); got != want {
 			t.Errorf("%v events/s: %d active customers, want %d", rate, got, want)
 		}
+	}
+}
+
+func TestUnsentAtCloseReadsTheGatesCount(t *testing.T) {
+	err := errors.New("openrails: gate: closed with 12989 usage items unsent (stream ust_1 items 3183 to 16171): context deadline exceeded")
+	if n := unsentAtClose(err); n != 12989 {
+		t.Fatalf("%d unsent", n)
+	}
+	if n := unsentAtClose(errors.New("context deadline exceeded")); n != 0 {
+		t.Fatalf("%d unsent", n)
 	}
 }

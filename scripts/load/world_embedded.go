@@ -101,7 +101,8 @@ func (e *env) runEmbedded(ctx context.Context) *WorldResult {
 		ids = append(ids, seeds[m.Slug].id)
 	}
 	w.CooldownSeconds = f.cooldown(ctx, schema, ids, time.Duration(plan.CooldownSeconds)*time.Second)
-	logf("[embedded] backlog settled %.0fs after the ramp", w.CooldownSeconds)
+	f.cooled()
+	w.SettleSeconds = f.settle(ctx, schema, ids)
 	f.endPhase()
 	logf("[embedded] stopping gate processes")
 	f.stopAll()
