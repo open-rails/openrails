@@ -3,8 +3,11 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +19,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/usagedelivery"
@@ -25,16 +30,20 @@ import (
 // pending usage and postings read the store's totals, and the delivery that
 // has the store take usage checks the balances it moved.
 
-// statementCounter counts the statements a pool runs for a context marked
-// counted: the engine's background work (the replica heartbeat, reloads of
-// merchant configuration) shares the pool and is no sync's.
-type statementCounter struct{ n atomic.Int64 }
-
-// counted marks the context whose statements a statementCounter counts.
-type counted struct{}
+// statementCounter counts the statements a pool runs for one request, by the
+// X-Request-ID it was sent with: the route gate binds that id into the
+// context every statement after it runs with, the request's delivery and the
+// checks after its commits included. A client's context values never reach
+// the engine (the in-process transport drops them), and the engine's
+// background loops (the replica heartbeat, the disputes wake loop) share the
+// pool under no request.
+type statementCounter struct {
+	request atomic.Pointer[string]
+	n       atomic.Int64
+}
 
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(counted{}) != nil {
+	if want := c.request.Load(); want != nil && history.RequestIDFrom(ctx) == *want {
 		c.n.Add(1)
 	}
 	return ctx
@@ -64,12 +73,18 @@ func TestUsageCounting(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), numbered(1, warm...)...)
 		count := func(items []billing.UsageItem) int64 {
 			t.Helper()
-			// The sync's statements, its delivery and the checks after their
-			// commits included: all run on its request's context.
+			id := uuid.NewString()
+			counter.request.Store(&id)
+			defer counter.request.Store(nil)
 			before := counter.n.Load()
-			out, err := invoke[*billing.SyncUsageResult](context.WithValue(t.Context(), counted{}, true), w.alpha, "SyncUsage",
-				billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, items...)})
+			route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, items...)}})
+			body, err := json.Marshal(in)
 			require.NoError(t, err)
+			var out billing.SyncUsageResult
+			header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
+			require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
+				return json.NewDecoder(resp.Body).Decode(&out)
+			}))
 			require.Empty(t, out.Usage.Refused)
 			require.EqualValues(t, len(items), out.Usage.ThroughN)
 			n := counter.n.Load() - before
