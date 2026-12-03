@@ -73,16 +73,16 @@ import (
 )
 
 const (
-	standaloneRiverDefaultQueueMaxWorkers = 10
-	standaloneRiverBillingQueueMaxWorkers = 20
+	riverDefaultQueueMaxWorkers = 10
+	riverBillingQueueMaxWorkers = 20
 	// #719: the global cap on concurrent per-merchant provider refresh jobs —
 	// the simple, honest per-provider rate limit (thousands of merchants share
 	// each provider's API budget; a small worker cap is the brake).
 	riverProviderRefreshQueueMaxWorkers = 4
-	// riverPSPImportQueueMaxWorkers bounds the PSP pulls one fleet runs at
+	// riverPSPImportQueueMaxWorkers bounds the PSP pulls one process runs at
 	// once: after an upgrade every PSP of every merchant pulls.
 	riverPSPImportQueueMaxWorkers = 2
-	// leaseConns sizes the separate pool that renews leases, copied from
+	// leaseConns sizes the separate pool that renews claims, copied from
 	// Deps.Postgres's configuration: count it in max_connections.
 	leaseConns = 4
 )
@@ -269,9 +269,8 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		directory = identity.Layered{Live: identity.Live{Lookup: overrides.UserInfo, DB: database}, Kept: kept}
 	}
 	customers := &identity.Customers{Directory: directory}
-	// Leases renew on their own connections (idempotency claims, the billing
-	// pass, NMI history, merchant pulls), so a pool their holders saturate
-	// never starves a renewal.
+	// Claims renew on their own connections (idempotency and webhook
+	// claims), so a pool their holders saturate never starves a renewal.
 	leaseDB, err := database.SeparatePool(ctx, leaseConns)
 	if err != nil {
 		return nil, fmt.Errorf("lease pool: %w", err)
@@ -463,9 +462,8 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		return nil, fmt.Errorf("initialize merchant configuration: %w", err)
 	}
 
-	// Jobs queue in RiverSchema from the start; Engine.Start binds the fleet
-	// that runs them there, OpenRails' own or the host's.
-	runtime.SetRiverSchema(config.RiverSchemaName(cfg))
+	// Jobs queue in OpenRails' River schema from the start; Engine.Start
+	// runs its client there.
 	if err := runtime.BindRiverProducer(ctx); err != nil {
 		return nil, err
 	}

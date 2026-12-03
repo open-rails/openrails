@@ -163,7 +163,7 @@ func newImportWorld(t *testing.T, psps ...string) *importWorld {
 // start runs the world's fleet.
 func (iw *importWorld) start(t *testing.T) {
 	t.Helper()
-	require.NoError(t, iw.engine.Start(t.Context(), openrails.WithRiverClient(iw.fleet)))
+	require.NoError(t, iw.engine.Start(t.Context()))
 	require.NoError(t, iw.fleet.Start(t.Context()))
 }
 

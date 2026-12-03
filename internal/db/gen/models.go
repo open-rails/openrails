@@ -1387,14 +1387,26 @@ type BillingPspSyncState struct {
 	UpdatedAt  time.Time
 }
 
-// Exclusive running work across the deployment: which fleet runs each periodic kind, which run of a pass is running, and each merchant's running pull.
-type BillingRunLease struct {
-	// The job kind or schedule name; a running pass's adds .run; a merchant's pull is pull:<merchant_id>.
-	Key string
-	// The holding fleet's River schema, or a running pass's or pull's token.
-	Holder    string
-	ExpiresAt time.Time
-	ClaimedAt time.Time
+// The processes running OpenRails on this database, each reporting what it shares with the others; a process deletes its row when it stops, and a row unseen for 10 minutes is deleted.
+type BillingReplica struct {
+	ID uuid.UUID
+	// The OpenRails module version the process runs.
+	Version string
+	// The id the process's Redis holds (openrails:replica_set:redis), or none without Redis; null until it is first read.
+	Redis *string
+	// Since when the process has reported redis.
+	RedisSince *time.Time
+	// The ClickHouse event store's id, or none without one.
+	EventStore string
+	// Each merchant the process declares, by slug: a SHA-256 of its declared document (secrets included), or vault:<mount>/<scope prefix> when Vault serves it.
+	MerchantConfigs []byte
+	// Where the configuration of a merchant the process does not declare comes from: vault:<mount>/<scope prefix>, or undeclared.
+	MerchantConfigDefault string
+	// The process's Config.PublicURL; null without one. A provider callback registered at any live replica's is kept.
+	PublicUrl *string
+	StartedAt time.Time
+	// The process's last heartbeat.
+	SeenAt time.Time
 }
 
 // Charges billed by the hour while something runs (a host's resource), at rate_per_hour from start until stopped; postings move what accrued to the balance. Retention: permanent, never pruned.

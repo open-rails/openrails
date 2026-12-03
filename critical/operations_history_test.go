@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -92,7 +91,7 @@ func TestOperationsHistory(t *testing.T) {
 			known[args["intent_id"]] = true
 		}
 		child := startWorkerProcess(t, a.world, p)
-		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		select {
 		case <-gate.arrived:
@@ -133,7 +132,7 @@ func TestOperationsHistory(t *testing.T) {
 
 		a.clock.Advance(20 * time.Minute)
 		startWorkerProcess(t, a.world, p)
-		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: running.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: running.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		renewalSettled(t, a, p, sub, due)
 		require.Eventually(t, func() bool {

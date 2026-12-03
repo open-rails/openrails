@@ -363,7 +363,7 @@ func (h *NMIUpgradeIntentHandler) pushScheduleAmount(ctx context.Context, client
 	if !nmiScheduleBoundaryMatches(remote.NextBillingDate, p.PeriodEnd) {
 		return errors.New("provider schedule billing boundary changed before the accepted update")
 	}
-	if err := intents.NewStore(h.Purchases.SubscriptionService.Database()).RequireClaim(ctx, in.ID, h.Purchases.now()); err != nil {
+	if err := intents.NewStore(h.Purchases.SubscriptionService.Database()).RequireClaim(ctx, in.ID); err != nil {
 		return err
 	}
 	if planID != "" {

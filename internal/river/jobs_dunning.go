@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
@@ -74,9 +75,7 @@ const (
 // ended unanswered or whose renewal is overdue. It never waits on a provider:
 // each operation's own job charges.
 type DunningWorker struct {
-	DB *db.DB
-	// Leases holds each merchant's due lease; nil is DB.
-	Leases *db.DB
+	DB     *db.DB
 	Config *billing.Config
 	Clock  clockwork.Clock
 	// NMIResolver arms store-scoped NMI clients per merchant. Consulted at the
@@ -160,27 +159,21 @@ func (w *DunningWorker) due(ctx context.Context) error {
 		return nil
 	}
 
-	run := w.newDueRun(now)
-	merchantsFailed := failures.New("merchants")
-	for _, mid := range merchantIDs {
-		// A merchant's due run a change of its controls queued, holding its
-		// lease, reads after that change: it does this merchant's work.
-		if err := run.merchant(ctx, mid); err != nil && !errors.Is(err, errDueBusy) {
-			// One merchant's failure must not abort the rest of the run.
-			w.Log.ErrorContext(ctx, "Dunning: merchant pass failed; continuing", logx.Err(err), "merchant_id", mid.String())
-			merchantsFailed.Add(mid.String(), err)
+	// Each merchant's due work is its own job, one at a time per merchant
+	// across every replica: one already queued or running takes it.
+	return w.DB.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		for _, mid := range merchantIDs {
+			if _, err := w.DB.InsertRiverJobTx(ctx, tx, blocks.DueArgs{MerchantID: mid}, nil); err != nil {
+				return fmt.Errorf("queue merchant %s's due work: %w", mid, err)
+			}
 		}
-	}
-	run.report(ctx, len(merchantIDs))
-	return merchantsFailed.Err()
+		return nil
+	})
 }
 
-// errDueBusy is a merchant's due work another run holds the lease on.
-var errDueBusy = errors.New("the merchant's due work is running")
-
-// DueMerchant runs one merchant's due work now, as the pass would: what a
-// released control held (its rebills, writes or destructive arming) does not
-// wait for the hour. errDueBusy while another run holds the merchant.
+// DueMerchant runs one merchant's due work: what the hourly pass found due,
+// or what a released control held (its rebills, writes or destructive
+// arming), which does not wait for the hour.
 func (w *DunningWorker) DueMerchant(ctx context.Context, mid uuid.UUID) error {
 	if w.NMIResolver == nil && w.EngineCollections == nil {
 		return nil
@@ -225,23 +218,11 @@ func (r *dueRun) report(ctx context.Context, merchants int) {
 	r.w.Log.Log(ctx, level, "Dunning: run completed", "merchants", merchants, "total", r.total, "success", r.success, "failed", r.failed, "window_expired", r.windowExpired, "materialized", r.materialized, "settled", r.settledCount)
 }
 
-// merchant runs mid's due work, in its scope, under its due lease: one run of
-// a merchant's due work at a time. errDueBusy while another holds it.
+// merchant runs mid's due work, in its scope. Each charge, ending and park
+// is admitted once whichever run reaches it: the provider intents' unique
+// keys hold one live collection per bill.
 func (r *dueRun) merchant(ctx context.Context, mid uuid.UUID) error {
 	w, lifecycle, nmiRails, includeEngine, now := r.w, r.lifecycle, r.nmiRails, r.includeEngine, r.now
-	leases := w.Leases
-	if leases == nil {
-		leases = w.DB
-	}
-	lease, err := leases.TryDueLease(ctx, mid, db.RunLeaseTTL)
-	if err != nil {
-		return fmt.Errorf("due lease: %w", err)
-	}
-	if lease == nil {
-		return errDueBusy
-	}
-	defer lease.Release()
-	ctx = lease.Context()
 	merchantID := billing.MerchantID(mid)
 	// The pin AND the proof it took: every read and write below runs under
 	// this merchant's openrails.merchant_id, exactly as a request would.

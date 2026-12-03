@@ -205,6 +205,10 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		pass.accountID = psp.AccountID
 		publication := w.Merchants.StripeWebhookPublication(mid, pspID)
 		verdict := gate.CheckMerchant(ctx, mid.UUID())
+		replicaURLs, err := w.DB.GenDirectory().ListLivePublicURLs(ctx)
+		if err != nil {
+			return fmt.Errorf("live replicas' public URLs: %w", err)
+		}
 		res, err := catalog.ReconcileManagedStripeWebhook(ctx, w.Log, catalog.ManagedStripeWebhookParams{
 			Publication:         publication,
 			StripeClients:       w.StripeClients,
@@ -217,6 +221,7 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 			Posture:             controls.View{DB: w.DB}.Posture(ctx, mid.UUID()),
 			Now:                 now,
 			AllowRetire:         verdict.Allowed,
+			ReplicaPublicURLs:   replicaURLs,
 		})
 		if err != nil {
 			return err

@@ -1,6 +1,4 @@
 pkg openrails, const DefaultEntitlementCheckMaxAge time.Duration = 120000000000
-pkg openrails, const QueueBilling untyped string = "billing"
-pkg openrails, const QueuePSPImport untyped string = "psp_import"
 pkg openrails, func DefaultConfig() Config
 pkg openrails, func Migrate(context.Context, *pgxpool.Pool, billing.DatabaseConfig) error
 pkg openrails, func MigrateClickHouse(context.Context, *pgxpool.Pool, driver.Conn, billing.ClickHouseConfig) error
@@ -10,7 +8,6 @@ pkg openrails, func NewRemote(string, RemoteOptions) (*Remote, error)
 pkg openrails, func Notifications(notify.Publisher, billing.MerchantID, ...string) *NotificationChannel
 pkg openrails, func ParseMerchantDocument([]byte) (billing.MerchantDocument, []string, error)
 pkg openrails, func VerifyEventNotice(http.Header, []byte, string) (billing.EventNotice, error)
-pkg openrails, func WithRiverClient(*river.Client[pgx.Tx]) StartOption
 pkg openrails, method (*BoundMerchantError) Error() string
 pkg openrails, method (*Client) AcknowledgeFindings(context.Context, billing.AcknowledgeFindingsParams) (*billing.FindingResults, error)
 pkg openrails, method (*Client) ActingFor(auth.Invoker) (*Client, error)
@@ -181,9 +178,8 @@ pkg openrails, method (*Engine) Probes() []Probe
 pkg openrails, method (*Engine) PublicConfig(Routes) (*billing.PublicConfig, error)
 pkg openrails, method (*Engine) Ready(context.Context) error
 pkg openrails, method (*Engine) ResolveCustomer(context.Context, auth.Authenticator, auth.Verified) (CustomerProof, error)
-pkg openrails, method (*Engine) RiverJobs() river.Contribution
 pkg openrails, method (*Engine) Routes(Routes) ([]Route, error)
-pkg openrails, method (*Engine) Start(context.Context, ...StartOption) error
+pkg openrails, method (*Engine) Start(context.Context) error
 pkg openrails, method (*Gate) Admit(context.Context, billing.AdmitParams) (*Ticket, error)
 pkg openrails, method (*Gate) Close(context.Context) error
 pkg openrails, method (*Gate) Consume(context.Context, billing.AdmitParams) (*Ticket, error)
@@ -341,7 +337,6 @@ pkg openrails, type SolanaPSP struct, Environment billing.Environment `psp:"envi
 pkg openrails, type SolanaPSP struct, RPCURL string `psp:"secrets.rpc_url"`
 pkg openrails, type SolanaPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
 pkg openrails, type SolanaPSP struct, Treasury string `psp:"treasury"`
-pkg openrails, type StartOption func(*startOptions)
 pkg openrails, type StripePSP struct
 pkg openrails, type StripePSP struct, AccountID string `psp:"account_id"`
 pkg openrails, type StripePSP struct, Archived bool `psp:"archived"`
@@ -2132,7 +2127,6 @@ pkg openrails/billing, type DashboardWidget struct, Query QueryMetricsParams `js
 pkg openrails/billing, type DashboardWidget struct, Title string `json:"title"`
 pkg openrails/billing, type DashboardWidget struct, Viz string `json:"viz"`
 pkg openrails/billing, type DatabaseConfig struct
-pkg openrails/billing, type DatabaseConfig struct, RiverSchema string `yaml:"-"`
 pkg openrails/billing, type DatabaseConfig struct, Schema string `yaml:"schema"`
 pkg openrails/billing, type DeclaredAdminGrant struct
 pkg openrails/billing, type DeclaredAdminGrant struct, Customer CustomerID `json:"customer"`
@@ -2898,6 +2892,7 @@ pkg openrails/billing, type MerchantDocument struct, Messages *MessageSettings `
 pkg openrails/billing, type MerchantDocument struct, Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, PSPs PSPs `yaml:"psps,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Slug string `yaml:"slug,omitempty"`
+pkg openrails/billing, type MerchantDocument struct, SourceDigest string `yaml:"-"`
 pkg openrails/billing, type MerchantDocument struct, embedded MerchantSettings
 pkg openrails/billing, type MerchantGroup struct
 pkg openrails/billing, type MerchantGroup struct, Deleted bool
@@ -5089,11 +5084,10 @@ pkg openrails/server, method (*Server) PurgeMerchant(context.Context, billing.Me
 pkg openrails/server, method (*Server) RenameMerchant(context.Context, billing.MerchantID, billing.RenameMerchantParams) (*billing.MerchantName, error)
 pkg openrails/server, method (*Server) RenameUserMerchant(context.Context, billing.MerchantID, string, billing.RenameMerchantParams) (*billing.MerchantName, error)
 pkg openrails/server, method (*Server) RestoreMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
-pkg openrails/server, method (*Server) RiverJobs() river.Contribution
 pkg openrails/server, method (*Server) Routes() ([]openrails.Route, error)
 pkg openrails/server, method (*Server) Run(context.Context) error
 pkg openrails/server, method (*Server) Serve(context.Context) error
-pkg openrails/server, method (*Server) Start(context.Context, ...openrails.StartOption) error
+pkg openrails/server, method (*Server) Start(context.Context) error
 pkg openrails/server, method (*Server) SubjectHasVaultedPaymentMethod(context.Context, billing.MerchantID, string) (bool, error)
 pkg openrails/server, method (*Server) UnlockAdminLockout(context.Context, string) error
 pkg openrails/server, method (Config) Addr() string

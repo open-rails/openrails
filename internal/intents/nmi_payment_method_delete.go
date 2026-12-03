@@ -167,7 +167,7 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 		return parkedBeforeEffect(err.Error())
 	}
 	store := NewStore(h.DB)
-	if err := store.RequireClaim(ctx, intent.ID, h.Clock.Now()); err != nil {
+	if err := store.RequireClaim(ctx, intent.ID); err != nil {
 		return parkedBeforeEffect("check NMI card removal claim: " + err.Error())
 	}
 	if err := store.RecordProgress(ctx, intent.ID, map[string]any{nmiCardDeleteCredentialProof: nmiDeleteCredentialProof(intent, client)}); err != nil {

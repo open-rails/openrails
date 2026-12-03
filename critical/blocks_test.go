@@ -80,7 +80,7 @@ func serialFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w, 1)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, w.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
 }

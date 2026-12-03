@@ -214,21 +214,21 @@ func (q *Queries) CancelProviderIntents(ctx context.Context, arg CancelProviderI
 const claimProviderIntentByID = `-- name: ClaimProviderIntentByID :one
 UPDATE billing.provider_intents pi
 SET status = 'in_flight',
-    lease_expires_at = $1::timestamptz,
+    lease_expires_at = now() + make_interval(secs => $1::float8),
     attempts = pi.attempts + 1,
     blocked_by = NULL,
     updated_at = now()
 WHERE pi.merchant_id = $2::uuid AND pi.id = $3
   AND (
         pi.status IN ('pending', 'failed_retryable')
-        OR (pi.status = 'in_flight' AND pi.lease_expires_at IS NOT NULL AND pi.lease_expires_at <= $4::timestamptz)
+        OR (pi.status = 'in_flight' AND pi.lease_expires_at IS NOT NULL AND pi.lease_expires_at <= now())
       )
   AND (pi.intent_type = 'subscription_collection' OR pi.status = 'in_flight' OR (pi.status = 'pending' AND pi.attempts > 0) OR pi.expires_at IS NULL OR pi.expires_at > $4::timestamptz)
   AND CASE $5::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
         WHEN 'due' THEN pi.status = 'in_flight'
              OR (pi.next_attempt_at <= $4::timestamptz AND pi.blocked_by IS NULL
-                 AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= $4::timestamptz))
+                 AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= now()))
         WHEN 'now' THEN true
         ELSE false
       END
@@ -236,11 +236,11 @@ RETURNING pi.id, pi.merchant_id, pi.rail, pi.intent_type, pi.subscription_id, pi
 `
 
 type ClaimProviderIntentByIDParams struct {
-	LeaseExpiresAt time.Time
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	Now            time.Time
-	Claim          string
+	LeaseSeconds float64
+	MerchantID   uuid.UUID
+	ID           uuid.UUID
+	Now          time.Time
+	Claim        string
 }
 
 // Claims one intent by id. claim names who asks: 'first' is the producer that
@@ -253,7 +253,7 @@ type ClaimProviderIntentByIDParams struct {
 // explicit retry clears the block and the gates decide again.
 func (q *Queries) ClaimProviderIntentByID(ctx context.Context, arg ClaimProviderIntentByIDParams) (BillingProviderIntent, error) {
 	row := q.db.QueryRow(ctx, claimProviderIntentByID,
-		arg.LeaseExpiresAt,
+		arg.LeaseSeconds,
 		arg.MerchantID,
 		arg.ID,
 		arg.Now,
@@ -311,31 +311,25 @@ func (q *Queries) ClaimProviderIntentByID(ctx context.Context, arg ClaimProvider
 
 const claimUnknownProviderIntentByID = `-- name: ClaimUnknownProviderIntentByID :one
 UPDATE billing.provider_intents
-SET lease_expires_at = $1::timestamptz,
+SET lease_expires_at = now() + make_interval(secs => $1::float8),
     updated_at = now()
 WHERE provider_intents.merchant_id = $2::uuid AND id = $3
   AND status = 'unknown_needs_verify'
-  AND (lease_expires_at IS NULL OR lease_expires_at <= $4::timestamptz)
+  AND (lease_expires_at IS NULL OR lease_expires_at <= now())
 RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state
 `
 
 type ClaimUnknownProviderIntentByIDParams struct {
-	LeaseExpiresAt time.Time
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	Now            time.Time
+	LeaseSeconds float64
+	MerchantID   uuid.UUID
+	ID           uuid.UUID
 }
 
 // Claims ONE unknown operation for operator resolution. Like the verifier
 // claim, status and attempts are unchanged; the lease excludes a concurrent
 // verifier or resolver.
 func (q *Queries) ClaimUnknownProviderIntentByID(ctx context.Context, arg ClaimUnknownProviderIntentByIDParams) (BillingProviderIntent, error) {
-	row := q.db.QueryRow(ctx, claimUnknownProviderIntentByID,
-		arg.LeaseExpiresAt,
-		arg.MerchantID,
-		arg.ID,
-		arg.Now,
-	)
+	row := q.db.QueryRow(ctx, claimUnknownProviderIntentByID, arg.LeaseSeconds, arg.MerchantID, arg.ID)
 	var i BillingProviderIntent
 	err := row.Scan(
 		&i.ID,
@@ -569,7 +563,7 @@ INSERT INTO billing.provider_intents (
     $10::timestamptz, $11,
     $12, $13, $14, $15, $16,
     $17::uuid, $18::uuid, $19::uuid,
-    $20::timestamptz, clock_timestamp()
+    clock_timestamp() + make_interval(secs => $20::float8), clock_timestamp()
 )
 ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
     status = CASE
@@ -669,7 +663,7 @@ type EnqueueProviderIntentParams struct {
 	PspID               *uuid.UUID
 	CustodianID         *uuid.UUID
 	DestructiveActionID *uuid.UUID
-	LeaseExpiresAt      *time.Time
+	HoldSeconds         *float64
 }
 
 // Financial operation ledger, always merchant-scoped. Production dispatch is one
@@ -684,7 +678,8 @@ type EnqueueProviderIntentParams struct {
 // terms it saw: a revive, or a refresh that changes the origin, PSP or
 // payload, clears it; a person's cancel (canceled_*) is kept.
 // lease_expires_at, when set, is the producer's hold on the first attempt it
-// runs inline. created_at is
+// runs inline, hold_seconds on the database's clock: every lease is on it, so
+// replicas' clocks never decide whose claim is live. created_at is
 // the insert's own instant, not its transaction's start: an operation inserted
 // under a row lock is later than every one committed before it took the lock.
 func (q *Queries) EnqueueProviderIntent(ctx context.Context, arg EnqueueProviderIntentParams) (BillingProviderIntent, error) {
@@ -708,7 +703,7 @@ func (q *Queries) EnqueueProviderIntent(ctx context.Context, arg EnqueueProvider
 		arg.PspID,
 		arg.CustodianID,
 		arg.DestructiveActionID,
-		arg.LeaseExpiresAt,
+		arg.HoldSeconds,
 	)
 	var i BillingProviderIntent
 	err := row.Scan(
@@ -811,7 +806,7 @@ SET result_evidence=coalesce(result_evidence,'{}'::jsonb)-'destructive_before_ef
 WHERE merchant_id=$2::uuid AND id=$3::uuid
  AND destructive_action_id=$4::uuid
  AND status='in_flight' AND attempts=$5::int
- AND lease_expires_at>$1::timestamptz
+ AND lease_expires_at>now()
 `
 
 type FenceDestructiveProviderSendParams struct {
@@ -844,7 +839,7 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
     updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND id = $5::uuid
   AND intent_type = 'solana_pull' AND status = 'in_flight'
-  AND attempts = $6::int AND lease_expires_at > $3::timestamptz
+  AND attempts = $6::int AND lease_expires_at > now()
 `
 
 type FenceSolanaPullSubmissionParams struct {
@@ -876,7 +871,7 @@ UPDATE billing.provider_intents
 SET payload = jsonb_set(payload, '{agreement}', $1::jsonb), updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND intent_type='solana_pull' AND status='in_flight' AND attempts=$5::int
-  AND lease_expires_at > $2::timestamptz
+  AND lease_expires_at > now()
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'transaction_id')
        OR result_evidence->>'transaction_id' = result_evidence->>'reverted_transaction_id')
 `
@@ -2988,16 +2983,16 @@ SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents
     WHERE merchant_id = $1::uuid AND id = $2::uuid
       AND status = $3::text AND attempts = $4::int
-      AND lease_expires_at > $5::timestamptz
+      AND lease_expires_at > now() + make_interval(secs => $5::float8)
 )
 `
 
 type ProviderIntentClaimHeldParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	Status     string
-	Attempts   int32
-	HeldUntil  time.Time
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	Status      string
+	Attempts    int32
+	HoldSeconds float64
 }
 
 func (q *Queries) ProviderIntentClaimHeld(ctx context.Context, arg ProviderIntentClaimHeldParams) (bool, error) {
@@ -3006,11 +3001,31 @@ func (q *Queries) ProviderIntentClaimHeld(ctx context.Context, arg ProviderInten
 		arg.ID,
 		arg.Status,
 		arg.Attempts,
-		arg.HeldUntil,
+		arg.HoldSeconds,
 	)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const providerIntentLeaseLeft = `-- name: ProviderIntentLeaseLeft :one
+SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM lease_expires_at - now()), 0), 0)::float8 AS seconds
+FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type ProviderIntentLeaseLeftParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// How long the operation's lease still holds on the database's clock; zero
+// when it holds none.
+func (q *Queries) ProviderIntentLeaseLeft(ctx context.Context, arg ProviderIntentLeaseLeftParams) (float64, error) {
+	row := q.db.QueryRow(ctx, providerIntentLeaseLeft, arg.MerchantID, arg.ID)
+	var seconds float64
+	err := row.Scan(&seconds)
+	return seconds, err
 }
 
 const pruneSucceededProviderIntent = `-- name: PruneSucceededProviderIntent :exec
@@ -3151,7 +3166,7 @@ UPDATE billing.provider_intents
 SET status = 'unknown_needs_verify', lease_expires_at = NULL, next_attempt_at = $1::timestamptz,
     last_failure_reason = 'executor lease expired; verify before retry', updated_at = now()
 WHERE merchant_id = $2::uuid AND id = $3::uuid
-  AND status = 'in_flight' AND (lease_expires_at IS NULL OR lease_expires_at <= $1::timestamptz)
+  AND status = 'in_flight' AND (lease_expires_at IS NULL OR lease_expires_at <= now())
 `
 
 type RecoverAbandonedProviderIntentByIDParams struct {
@@ -3193,22 +3208,21 @@ func (q *Queries) ReleaseUnknownProviderIntentClaim(ctx context.Context, arg Rel
 
 const renewProviderIntentClaim = `-- name: RenewProviderIntentClaim :execrows
 UPDATE billing.provider_intents
-SET lease_expires_at = $1::timestamptz,
+SET lease_expires_at = now() + make_interval(secs => $1::float8),
     updated_at = now()
 WHERE provider_intents.merchant_id = $2::uuid AND id = $3
   AND status = $4::text
   AND attempts = $5::int
   AND lease_expires_at IS NOT NULL
-  AND lease_expires_at > $6::timestamptz
+  AND lease_expires_at > now()
 `
 
 type RenewProviderIntentClaimParams struct {
-	LeaseExpiresAt time.Time
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	Status         string
-	Attempts       int32
-	Now            time.Time
+	LeaseSeconds float64
+	MerchantID   uuid.UUID
+	ID           uuid.UUID
+	Status       string
+	Attempts     int32
 }
 
 // Renews a live claim while its handler runs: the executor beats every lease/4,
@@ -3217,12 +3231,11 @@ type RenewProviderIntentClaimParams struct {
 // only the claim's own (status, attempts) fencing token renews. 0 rows = lost.
 func (q *Queries) RenewProviderIntentClaim(ctx context.Context, arg RenewProviderIntentClaimParams) (int64, error) {
 	result, err := q.db.Exec(ctx, renewProviderIntentClaim,
-		arg.LeaseExpiresAt,
+		arg.LeaseSeconds,
 		arg.MerchantID,
 		arg.ID,
 		arg.Status,
 		arg.Attempts,
-		arg.Now,
 	)
 	if err != nil {
 		return 0, err

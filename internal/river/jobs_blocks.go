@@ -62,11 +62,11 @@ func (w BlockRecheckWorker) Work(ctx context.Context, _ *river.Job[BlockRecheckA
 	return nil
 }
 
-// MerchantDueWorker runs one merchant's due work at once (blocks.DueArgs),
-// queued by a change of its controls. It holds the merchant's due lease, as
-// the hourly pass does for each merchant, so the two never run one
-// merchant's due work together: while the pass holds it, this looks again in
-// a minute, as the pass may have read before the change.
+// MerchantDueWorker runs one merchant's due work (blocks.DueArgs), queued by
+// the hourly pass or a change of its controls. One merchant's runs go one at
+// a time across every replica: a run waits while an earlier-started one of
+// its merchant still runs (one queued behind it after a change, which may
+// have read before the change).
 type MerchantDueWorker struct {
 	WorkerDefaults[blocks.DueArgs]
 	Dunning *DunningWorker
@@ -74,15 +74,41 @@ type MerchantDueWorker struct {
 
 func (MerchantDueWorker) Kind() string { return blocks.DueKind }
 
+// dueWait is how long a merchant's due run waits for the one before it.
+const dueWait = 15 * time.Second
+
 func (w MerchantDueWorker) Work(ctx context.Context, job *river.Job[blocks.DueArgs]) error {
 	if w.Dunning == nil {
 		return nil
 	}
-	err := w.Dunning.DueMerchant(ctx, job.Args.MerchantID)
-	if errors.Is(err, errDueBusy) {
-		return river.JobSnooze(time.Minute)
+	if before, err := earlierDueRun(ctx, job); err != nil || before {
+		return cmp.Or(err, river.JobSnooze(dueWait))
 	}
-	return err
+	return w.Dunning.DueMerchant(ctx, job.Args.MerchantID)
+}
+
+// earlierDueRun reports another run of job's merchant that started before it
+// and still runs, read from River's own job state.
+func earlierDueRun(ctx context.Context, job *river.Job[blocks.DueArgs]) (bool, error) {
+	client, err := river.ClientFromContextSafely[pgx.Tx](ctx)
+	if err != nil {
+		return false, nil
+	}
+	running, err := client.JobList(ctx, river.NewJobListParams().Kinds(blocks.DueKind).States(rivertype.JobStateRunning).First(1000))
+	if err != nil {
+		return false, fmt.Errorf("merchant due: read the merchant's runs: %w", err)
+	}
+	for _, other := range running.Jobs {
+		var args blocks.DueArgs
+		if other.ID == job.ID || other.AttemptedAt == nil || json.Unmarshal(other.EncodedArgs, &args) != nil || args.MerchantID != job.Args.MerchantID {
+			continue
+		}
+		mine := job.AttemptedAt
+		if mine == nil || other.AttemptedAt.Before(*mine) || other.AttemptedAt.Equal(*mine) && other.ID < job.ID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // orphansPage is how many records one read of a cause's orphans takes.

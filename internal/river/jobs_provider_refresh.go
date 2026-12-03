@@ -88,10 +88,7 @@ func RequestProviderRefresh(ctx context.Context, database *db.DB, id billing.Mer
 type ProviderRefreshWorker struct {
 	StripeClients *stripeapi.Factory
 	WorkerDefaults[ProviderRefreshRequestArgs]
-	DB *db.DB
-	// Leases renews the merchant's pull lease, on connections the pull cannot
-	// take; nil is DB.
-	Leases *db.DB
+	DB     *db.DB
 	Config *billing.Config
 	Clock  clockwork.Clock
 	// Merchants resolves per-merchant PSPs and scoped secrets. nil = nothing
@@ -186,21 +183,9 @@ func (w *ProviderRefreshWorker) work(ctx context.Context, mid, psp uuid.UUID) er
 	}
 	stats := providerRefreshStats{Merchants: 1}
 
-	// One refresh per merchant at a time, across every replica.
-	leases := w.Leases
-	if leases == nil {
-		leases = w.DB
-	}
-	lease, err := reconcile.LockMerchantPull(ctx, leases, mid)
-	if err != nil {
-		return err
-	}
-	if lease == nil {
-		return river.JobSnooze(5 * time.Second)
-	}
-	defer lease.Release()
-	ctx = lease.Context()
-
+	// One job reads a PSP at a time across every replica: the merchant's
+	// refresh is unique per merchant, a paced PSP's per PSP, and the
+	// merchant's refresh never reads a paced PSP itself.
 	// Fetchers and per-subscription probers arm per merchant, inside its scope.
 	// A rail that cannot arm is absent for that merchant (its WARN names
 	// merchant/rail/secret); the other rails keep pulling.
@@ -216,7 +201,7 @@ func (w *ProviderRefreshWorker) work(ctx context.Context, mid, psp uuid.UUID) er
 		Log:            w.Log,
 	}
 
-	err = w.refreshMerchant(ctx, mid, psp, builder, &stats, logger)
+	err := w.refreshMerchant(ctx, mid, psp, builder, &stats, logger)
 
 	// A pass that changed nothing is routine.
 	level := slog.LevelDebug
@@ -304,6 +289,9 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 					stats.LaneErrors++
 					logger.WarnContext(ctx, "Provider Refresh: queue a paced PSP's refresh failed", logx.Err(err), "psp_id", account.ID)
 				}
+				continue
+			case psp != uuid.Nil && !reconcile.Paced(fetcher):
+				// No longer paced: the merchant's refresh reads it.
 				continue
 			case reconcile.Paced(fetcher):
 				var wait time.Duration

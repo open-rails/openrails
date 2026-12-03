@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -472,7 +471,7 @@ func manualFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, w.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
 }

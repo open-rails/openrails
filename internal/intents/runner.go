@@ -346,7 +346,7 @@ func (r *Runner) ExecuteNowByID(ctx context.Context, id uuid.UUID) (gen.BillingP
 	return r.executeByID(ctx, id, r.Store.ClaimNowByID)
 }
 
-func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(context.Context, uuid.UUID, time.Time, time.Time) (gen.BillingProviderIntent, bool, error)) (gen.BillingProviderIntent, error) {
+func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingProviderIntent, bool, error)) (gen.BillingProviderIntent, error) {
 	// The in_flight claim is the record that a call may follow: it commits
 	// before the call, never with a caller's transaction.
 	if r.Store.db.Tx() != nil {
@@ -366,8 +366,7 @@ func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(conte
 		return row, nil
 	}
 
-	now := r.now()
-	claimed, ok, err := claim(ctx, row.ID, now, now.Add(r.lease()))
+	claimed, ok, err := claim(ctx, row.ID, r.now(), r.lease())
 	if err != nil {
 		return gen.BillingProviderIntent{}, err
 	}
@@ -406,8 +405,7 @@ func (r *Runner) renewClaimWhile(ctx context.Context, logEntry *slog.Logger, in 
 				return
 			case <-ticker.Chan():
 			}
-			now := r.now()
-			renewed, err := r.Store.RenewClaim(hbCtx, in.ID, in.Status, in.Attempts, now, now.Add(lease))
+			renewed, err := r.Store.RenewClaim(hbCtx, in.ID, in.Status, in.Attempts, lease)
 			switch {
 			case err != nil && hbCtx.Err() == nil:
 				// One run's renewals fail alike: the first is logged.
@@ -760,8 +758,7 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	if ManualPaymentMethodDelete(row) && !manualDeleteAllowed(ctx, id) {
 		return row, ErrManualPaymentMethodDeleteRequired
 	}
-	now := r.now()
-	in, ok, err := r.Store.ClaimUnknownByID(ctx, id, now, now.Add(r.lease()))
+	in, ok, err := r.Store.ClaimUnknownByID(ctx, id, r.lease())
 	if err != nil {
 		return gen.BillingProviderIntent{}, err
 	}

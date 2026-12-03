@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,8 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -200,7 +200,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionOpen, replaced.Status)
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, nmi.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		abandoned, err := nmi.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.abandoned"})
@@ -215,7 +215,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		nmi, journal := newNMIWorld(t)
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, nmi.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		lost, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-lost", DisplayName: "NMI lost", Entitlements: []string{"lost:owned"}})
 		require.NoError(t, err)
@@ -327,7 +327,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		nmi, journal := newNMIWorld(t)
 		fleet := hostFleet(t, nmi.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, nmi.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, nmi.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		product, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-partial", DisplayName: "NMI partial", Entitlements: []string{"partial:owned"}})
 		require.NoError(t, err)

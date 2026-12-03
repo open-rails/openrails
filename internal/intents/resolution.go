@@ -137,7 +137,7 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 		return row, fmt.Errorf("%w: %s", ErrResolutionUnsupported, row.IntentType)
 	}
 	now := r.now()
-	claimed, ok, err := r.Store.ClaimUnknownByID(ctx, id, now, now.Add(r.lease()))
+	claimed, ok, err := r.Store.ClaimUnknownByID(ctx, id, r.lease())
 	if err != nil {
 		return row, err
 	}
@@ -173,7 +173,7 @@ func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderInten
 		return row, fmt.Errorf("%w (status=%s)", ErrResolutionNotUnknown, row.Status)
 	}
 	now := r.now()
-	claimed, ok, err := r.Store.ClaimNowByID(ctx, row.ID, now, now.Add(r.lease()))
+	claimed, ok, err := r.Store.ClaimNowByID(ctx, row.ID, now, r.lease())
 	if err != nil {
 		return row, err
 	}

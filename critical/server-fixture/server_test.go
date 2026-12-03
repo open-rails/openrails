@@ -186,7 +186,7 @@ func TestServerFixture(t *testing.T) {
 	_, err = rand.Read(totpKey)
 	require.NoError(t, err)
 	srv, err := server.New(t.Context(), server.Config{
-		Engine: openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema, RiverSchema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin},
+		Engine: openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin},
 		// A hosted product's account policy: a host-owned consent scope and
 		// network terms; a test rig's lifted limits.
 		AuthKit: func(c *authkit.Config) {

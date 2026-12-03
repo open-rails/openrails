@@ -39,7 +39,7 @@ import (
 
 // nmiPrune runs `openrails prune` of alpha's NMI PSP over [since, until]:
 // a plan, or applied with expect.
-func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *int) reconcile.PruneResult {
+func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *int, wrap ...func(reconcile.RailFetcher) reconcile.RailFetcher) reconcile.PruneResult {
 	t.Helper()
 	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
@@ -52,9 +52,13 @@ func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *i
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	binding := reconcile.PSPBinding{ID: psp.ID.UUID(), Rail: "nmi", AccountID: psp.GatewayID}
+	var fetcher reconcile.RailFetcher = reconcile.NewNMIFetcher(client)
+	for _, w := range wrap {
+		fetcher = w(fetcher)
+	}
 	var res reconcile.PruneResult
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-		res, err = reconcile.PrunePSPExcess(ctx, database, reconcile.NewNMIFetcher(client), reconcile.ProviderNMI, binding,
+		res, err = reconcile.PrunePSPExcess(ctx, database, fetcher, reconcile.ProviderNMI, binding,
 			reconcile.PruneParams{Since: since, Until: until, Apply: expect != nil, ExpectedRows: expect, Actor: "critical operator"})
 		return err
 	}))
@@ -503,7 +507,7 @@ func TestProviderTime(t *testing.T) {
 		members, rebills := ccbillRebills(t, w, dataLink, times)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 

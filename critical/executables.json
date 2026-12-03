@@ -1014,9 +1014,6 @@
     "OR-J12-S07": [
       "TestMerchantCardRemoval/OR-J12-S07/merchant-card-removal-keeps-customer-scope"
     ],
-    "OR-J04-S07": [
-      "TestBackgroundJobs/OR-J04-S07/host-worker-on-the-composed-fleet-is-rescued-after-a-crash"
-    ],
     "OR-J29-S07": [
       "TestBackgroundJobs/OR-J29-S07/one-merchants-failed-pass-fails-the-job-after-the-others-finish"
     ],
@@ -1258,7 +1255,7 @@
       "TestCreditExpiry/OR-J22-S06/the-expiry-pass-posts-a-lapsed-arrears-credit-lot"
     ],
     "OR-J29-S08": [
-      "TestBackgroundJobs/OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-leases-and-orphan-state"
+      "TestBackgroundJobs/OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-leases"
     ],
     "OR-J19-S05": [
       "TestPriceMigrationContracts/OR-J19-S05/a-target-archived-since-moves-no-one"
@@ -1719,7 +1716,7 @@
       "TestBillingPass/OR-J04-S37/an-invoice-expiry-backlog-past-one-batch-drains-in-one-pass"
     ],
     "OR-J04-S38": [
-      "TestBillingPass/OR-J04-S38/a-pass-that-starts-while-one-runs-exits"
+      "TestBillingPass/OR-J04-S38/a-pass-queued-while-one-runs-is-that-one"
     ],
     "OR-J25-S37": [
       "TestLowBalanceAmounts/OR-J25-S37/funding-supersedes-the-earlier-low-balance-deadline"
@@ -2762,16 +2759,13 @@
       "TestProviderRenewals/OR-J41-S38/a-checkout-buying-two-subscriptions-records-each-once-on-one-invoice"
     ],
     "OR-J04-S80": [
-      "TestBillingPass/OR-J04-S80/two-passes-started-together-one-scans-the-other-exits-and-neither-holds-a-session"
+      "TestBillingPass/OR-J04-S80/two-passes-queued-together-are-one-that-holds-no-session"
     ],
     "OR-J04-S81": [
-      "TestBillingPass/OR-J04-S81/a-dead-passs-lease-lapses-and-the-next-pass-runs"
+      "TestBillingPass/OR-J04-S81/a-pass-whose-process-died-is-rescued-at-its-timeout-and-the-next-pass-runs"
     ],
     "OR-J04-S82": [
       "TestHostDeps/OR-J04-S82/provider-endpoints-are-loopback-fakes-never-beside-a-live-psp"
-    ],
-    "OR-J04-S84": [
-      "TestBackgroundJobs/OR-J04-S84/fleets-sharing-a-database-report-no-stall-while-another-queues-the-billing-pass"
     ],
     "OR-J04-S85": [
       "TestHostDeps/OR-J04-S85/a-vault-login-still-under-way-is-waited-for-never-reported-as-refused"
@@ -2787,12 +2781,6 @@
     ],
     "OR-J04-S89": [
       "TestTransactionPooler/OR-J04-S89/behind-pgbouncer-without-prepared-statements-no-statement-fails-and-a-preparing-pool-is-refused"
-    ],
-    "OR-J38-S83": [
-      "TestMerchantPullLease/OR-J38-S83/one-pull-of-a-merchant-runs-the-others-skip-and-none-holds-a-session"
-    ],
-    "OR-J38-S84": [
-      "TestMerchantPullLease/OR-J38-S84/a-pull-outlives-its-lease-period-and-a-dead-holders-lease-lapses"
     ],
     "OR-J05-S10": [
       "TestMerchantCurrencies/OR-J05-S10/a-restart-on-a-file-that-rescales-a-counted-unit-keeps-its-recorded-scale"
@@ -4350,6 +4338,48 @@
     ],
     "OR-J37-S86": [
       "TestSolanaContracts/OR-J37-S86/an-expired-quote-offers-its-transaction-again-until-it-can-no-longer-land"
+    ],
+    "OR-J04-S103": [
+      "TestReplicaSet/OR-J04-S103/replicas-share-one-queue-the-periodic-billing-pass-runs-once-and-host-jobs-stay-in-each-host"
+    ],
+    "OR-J04-S104": [
+      "TestReplicaSet/OR-J04-S104/a-due-renewal-queued-by-every-replica-is-charged-once"
+    ],
+    "OR-J04-S105": [
+      "TestReplicaSet/OR-J04-S105/a-provider-write-woken-on-every-replica-at-once-is-sent-once"
+    ],
+    "OR-J04-S106": [
+      "TestReplicaSet/OR-J04-S106/a-webhook-delivered-to-every-replica-is-applied-once"
+    ],
+    "OR-J04-S107": [
+      "TestReplicaSet/OR-J04-S107/a-replica-declaring-a-merchant-differently-raises-the-finding-and-sends-no-provider-write"
+    ],
+    "OR-J04-S108": [
+      "TestReplicaSet/OR-J04-S108/a-replica-on-another-redis-raises-the-finding-and-sends-no-provider-write"
+    ],
+    "OR-J04-S109": [
+      "TestReplicaSet/OR-J04-S109/a-replica-running-openrails-alone-joins-the-set-and-agrees"
+    ],
+    "OR-J04-S110": [
+      "TestReplicaSet/OR-J04-S110/replicas-whose-clocks-differ-by-five-minutes-never-take-each-others-live-claim"
+    ],
+    "OR-J04-S111": [
+      "TestReplicaSet/OR-J04-S111/the-pass-and-a-merchants-due-run-on-every-replica-ask-nmi-once-and-retry-once"
+    ],
+    "OR-J04-S112": [
+      "TestReplicaSet/OR-J04-S112/replicas-of-different-versions-raise-the-finding-hold-nothing-and-leave-a-newer-kind-to-the-newer-build"
+    ],
+    "OR-J04-S113": [
+      "TestReplicaSet/OR-J04-S113/replicas-with-different-public-urls-keep-one-stripe-endpoint"
+    ],
+    "OR-J04-S114": [
+      "TestReplicaSet/OR-J04-S114/replicas-of-different-builds-reading-one-declaration-agree-and-a-changed-value-holds"
+    ],
+    "OR-J15-S137": [
+      "TestWithoutLeases/OR-J15-S137/prune-never-removes-a-row-that-landed-while-it-read-the-provider"
+    ],
+    "OR-J38-S135": [
+      "TestWithoutLeases/OR-J38-S135/a-paced-refresh-of-a-psp-no-longer-paced-reads-nothing-and-the-merchants-refresh-reads-it"
     ]
   }
 }

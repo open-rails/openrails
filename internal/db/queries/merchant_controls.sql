@@ -1,15 +1,26 @@
 -- name: GetMerchantControls :one
--- A merchant's controls, its last recorded change of them, and whether this
--- database is the one the billing book was armed in. The last change is the
--- one written last: a merchant's control changes serialize and their ids are
--- the database's time-ordered uuidv7, while occurred_at is each writer's own
--- clock (a CLI's wall clock, an engine's).
+-- A merchant's controls, its last recorded change of them, whether this
+-- database is the one the billing book was armed in, and what the live
+-- replicas disagree on that the merchant's provider writes depend on ('' when
+-- they agree): its configuration, Redis, the event store. Their versions may
+-- differ (replicaset.Check reports it): a kind one does not know waits for
+-- one that does. The last change is the one written last: a merchant's control
+-- changes serialize and their ids are the database's time-ordered uuidv7,
+-- while occurred_at is each writer's own clock (a CLI's wall clock, an
+-- engine's). A replica is live seen within a minute; a value counts once
+-- reported for 5 minutes, which a rolling deploy or a Redis flush settles
+-- within (replicaset.Live, replicaset.Settle).
 SELECT m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
     l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at,
     EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
         WHERE b.singleton AND b.system_identifier = s.system_identifier::text
           AND d.datname = current_database() AND b.database_oid = d.oid
-          AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass))::boolean AS book_armed
+          AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass))::boolean AS book_armed,
+    (SELECT concat_ws(', ',
+        CASE WHEN count(DISTINCT r.redis) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') > 1 THEN 'Redis' END,
+        CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END,
+        CASE WHEN count(DISTINCT coalesce(r.merchant_configs ->> m.slug, r.merchant_config_default)) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'merchant configuration' END)
+     FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute')::text AS replicas_disagree
 FROM billing.merchants m
 LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (
     SELECT e.id FROM billing.merchant_config_changes e

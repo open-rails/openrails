@@ -312,17 +312,18 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id
 
 -- name: ReconcilePSPHasExecutingOperations :one
 -- Whether one of the PSP's provider operations is executing: claimed, its
--- lease live at now.
+-- lease live on the database's clock.
 SELECT EXISTS(SELECT 1 FROM billing.provider_intents
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-   AND status = 'in_flight' AND lease_expires_at > sqlc.arg(now)::timestamptz)::boolean;
+   AND status = 'in_flight' AND lease_expires_at > now())::boolean;
 
 -- name: ReconcileExecutingOperations :many
--- Of ids, the PSP's provider operations executing at now.
+-- Of ids, the PSP's provider operations executing, their leases live on the
+-- database's clock.
 SELECT id FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
   AND id = ANY (sqlc.arg(ids)::uuid[])
-  AND status = 'in_flight' AND lease_expires_at > sqlc.arg(now)::timestamptz;
+  AND status = 'in_flight' AND lease_expires_at > now();
 
 -- name: ReconcileListPaymentMethodsByRails :many
 -- rail_customer_ref is the rail's handle on the stored instrument (on NMI the

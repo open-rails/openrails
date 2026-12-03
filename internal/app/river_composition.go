@@ -3,45 +3,20 @@ package app
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	riverhelpers "github.com/open-rails/helpers/river"
-	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/riverqueue/river"
+
+	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
-func (r *Runtime) riverConfigurableLocked() error {
-	if r.riverClosed.Load() {
-		return fmt.Errorf("runtime is closed")
-	}
-	if r.riverCompositionSealed || r.RiverClient != nil || r.externalRiverClient {
-		return fmt.Errorf("River composition is already sealed: attach components before requesting RiverJobs")
-	}
-	return nil
-}
-
-// RiverJobs seals the attached component set before handing it to the host's
-// fleet; OpenRails' own River is then refused. Request it only after optional
-// control-plane attachment. No client is built and no job starts until the
-// host composes and starts the returned group.
-func (r *Runtime) RiverJobs() riverhelpers.Contribution { return r.riverJobs(true) }
-func (r *Runtime) riverJobs(host bool) riverhelpers.Contribution {
-	refuse := func(err error) riverhelpers.Contribution {
-		return riverhelpers.NewContribution("openrails", func(context.Context, *river.Config) error { return err }, nil, nil)
-	}
-	if r == nil {
-		return refuse(fmt.Errorf("runtime is nil"))
-	}
-	r.riverCompositionMu.Lock()
-	if err := r.riverConfigurableLocked(); err != nil {
-		r.riverCompositionMu.Unlock()
-		return refuse(err)
-	}
-	r.riverCompositionSealed = true
-	components := slices.Clone(r.riverContributions)
-	r.riverCompositionMu.Unlock()
+// riverJobs is OpenRails' own River composition: its workers, queues and
+// periodic jobs, and the binding of its producers to the client. Every
+// process on the billing database registers the same set: River's leader
+// schedules and rescues from its own registrations.
+func (r *Runtime) riverJobs() riverhelpers.Contribution {
 	claimed := false
-	own := riverhelpers.NewContribution("openrails", func(ctx context.Context, cfg *river.Config) error {
+	return riverhelpers.NewContribution("openrails", func(ctx context.Context, cfg *river.Config) error {
 		r.riverCompositionMu.Lock()
 		if r.riverClosed.Load() || r.riverCompositionFailed {
 			r.riverCompositionMu.Unlock()
@@ -49,30 +24,25 @@ func (r *Runtime) riverJobs(host bool) riverhelpers.Contribution {
 		}
 		claimed = true
 		r.riverCompositionMu.Unlock()
-		// New prepared River's tables in Database.RiverSchema only, and the
-		// producer it bound queues jobs there.
-		if want := r.riverSchemaOrDefault(); cfg.Schema != want {
-			return fmt.Errorf("openrails: River fleet schema %q differs from Config.Database.RiverSchema %q", cfg.Schema, want)
-		}
+		// Replicas of another version share the queue: a kind this one does
+		// not know waits, its attempts untouched, for one that does.
+		cfg.FetchOnlyKnownKinds = true
 		// River's rescuer returns a crashed job to work once it has run past
-		// its timeout and this window. It must not be shorter than JobTimeout.
+		// its timeout and this window.
 		if cfg.RescueStuckJobsAfter == 0 {
-			cfg.RescueStuckJobsAfter = max(riverjobs.RescueAfter, cfg.JobTimeout)
+			cfg.RescueStuckJobsAfter = riverjobs.RescueAfter
 		}
-		queues := map[string]int{
-			riverjobs.QueueBilling:         standaloneRiverBillingQueueMaxWorkers,
+		if cfg.Queues == nil {
+			cfg.Queues = map[string]river.QueueConfig{}
+		}
+		for name, count := range map[string]int{
+			river.QueueDefault:             riverDefaultQueueMaxWorkers,
+			riverjobs.QueueBilling:         riverBillingQueueMaxWorkers,
 			riverjobs.QueuePSPImport:       riverPSPImportQueueMaxWorkers,
 			riverjobs.QueueProviderRefresh: riverProviderRefreshQueueMaxWorkers,
-		}
-		if !host {
-			queues[river.QueueDefault] = standaloneRiverDefaultQueueMaxWorkers
-		}
-		for name, count := range queues {
-			if _, present := cfg.Queues[name]; !present {
+		} {
+			if _, set := cfg.Queues[name]; !set {
 				cfg.Queues[name] = river.QueueConfig{MaxWorkers: count}
-			}
-			if cfg.Queues[name].MaxWorkers < 1 {
-				return fmt.Errorf("required River queue %q is disabled", name)
 			}
 		}
 		if err := r.addBillingWorkersToRegistry(ctx, cfg.Workers); err != nil {
@@ -86,23 +56,21 @@ func (r *Runtime) riverJobs(host bool) riverhelpers.Contribution {
 			return err
 		}
 		r.riverCompositionMu.Lock()
+		defer r.riverCompositionMu.Unlock()
 		if r.riverClosed.Load() || r.riverCompositionFailed {
-			r.riverCompositionMu.Unlock()
 			return fmt.Errorf("runtime closed during River composition")
 		}
 		r.RiverClient = client
 		r.RiverProducer = client
 		r.DB.SetRiverJobInserter(client)
-		r.externalRiverClient = host
-		r.riverCompositionMu.Unlock()
 		return nil
 	}, func() error {
 		if !claimed {
 			return nil
 		}
 		r.riverCompositionMu.Lock()
+		defer r.riverCompositionMu.Unlock()
 		if r.riverClosed.Load() {
-			r.riverCompositionMu.Unlock()
 			return nil
 		}
 		r.riverCompositionFailed = true
@@ -113,9 +81,6 @@ func (r *Runtime) riverJobs(host bool) riverhelpers.Contribution {
 		} else {
 			r.DB.SetRiverJobInserter(nil)
 		}
-		r.externalRiverClient = false
-		r.riverCompositionMu.Unlock()
 		return nil
 	})
-	return riverhelpers.Group(append([]riverhelpers.Contribution{own}, components...)...)
 }

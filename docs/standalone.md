@@ -223,7 +223,7 @@ A return URL (a pay URL's `success_url` and `cancel_url`, a hosted payment's `re
 | `database.session_url` | none | the same database and role without the pooler (`DATABASE_SESSION_URL`), when `database.url` is PgBouncer in transaction mode: the engine's pool then prepares no statement, and its listeners, session locks, migrations, AuthKit's pool and one-off commands connect through `session_url` |
 | `database.schema` | `billing` | every OpenRails table, function and type; a plain identifier. River's jobs are in the schema plus `_river` |
 
-Boot migrates, replicas taking turns on a lock; `openrails migrate up` runs the same ahead of a deploy. A separate pool of 4 connections renews leases (idempotency claims, the billing pass, merchant pulls): count it in `max_connections`.
+Boot migrates, replicas taking turns on a lock; `openrails migrate up` runs the same ahead of a deploy. A separate pool of 4 connections renews idempotency and webhook claims: count it in `max_connections`.
 
 SQL is authored in `billing`; another schema is reached by one token-aware
 rewrite of schema qualifiers, never other strings. The server's AuthKit keeps its
@@ -642,11 +642,10 @@ The first boot with ClickHouse records the store's identity in PostgreSQL. A lat
 ## Scaling and Redis
 
 Any number of instances can serve one book: `openrails run-server` replicas,
-plus `run-worker` processes if you want workers apart. There is no instance
-count, primary or sticky session.
+plus `run-worker` processes if you want workers apart, and embedded engines in other hosts on the same database. Every one is a replica of one service, coordinated only through the database ([one replica set](embedded.md#one-replica-set-per-billing-database)). There is no instance count, primary or sticky session.
 
-- **Shared through PostgreSQL:** every record, River's queue and leader
-  election, idempotency claims, webhook deduplication and charge admission.
+- **Shared through PostgreSQL:** every record, OpenRails' River queue (`<schema>_river`) and its leader
+  election and unique jobs, idempotency claims, webhook deduplication and charge admission.
 - **Shared through Redis:** the abuse state above. A declared Redis that stops
   answering costs sharing, not service: each instance falls back to memory,
   logs, counts `openrails_abuse_state_fallbacks_total` and reports Redis
@@ -656,7 +655,7 @@ count, primary or sticky session.
   `rate_limits`, `captcha`, `trusted_proxies`
   (a route some instances lack is a 404 on them), the signing key and `totp.key`
   (generated development keys are one instance only), the captcha
-  secret, and the version outside a rolling upgrade.
+  secret, the Redis and the ClickHouse. Each replica reports its version, Redis, ClickHouse and merchant configuration in `replicas`; while live replicas disagree on Redis, ClickHouse or a merchant's configuration for 5 minutes, the provider writes that depend on it wait (readonly posture) and a critical `life.replica_set` finding names it, until they agree. Differing versions raise the finding and hold nothing: a replica takes only the job kinds it knows.
 - **Background work:** every instance with workers takes River jobs, each job on
   one instance. River's leader alone schedules periodic work; a crashed leader
   is replaced within about 20 seconds. Each instance works up to 20 billing
@@ -667,7 +666,7 @@ count, primary or sticky session.
 - **Caches:** catalog, merchants, merchant controls and access are
   read per request. Merchant configuration is cached per instance (see
   [Vault](#vault)). An FX rate published more than 48 hours ago is never quoted.
-- **Connections:** size PostgreSQL `max_connections` for every instance's two pools (the engine's and its AuthKit's, of the same size), its lease pool of 4, and one connection per instance for each listener: River's, unverified subscriptions, Solana Pay, customer messages, payment protection, MRR risk changes and, with Vault configuration, configuration edits. Behind PgBouncer in transaction mode set `database.session_url`: the engine's pool and lease pool go through the pooler, and the listeners, session locks, migrations and AuthKit's pool, which hold sessions, connect directly. Without it, a pooler in front of the database runs in session mode. The billing pass and merchant pulls hold lease rows, not sessions.
+- **Connections:** size PostgreSQL `max_connections` for every instance's two pools (the engine's and its AuthKit's, of the same size), its claim pool of 4, and one connection per instance for each listener: River's, unverified subscriptions, Solana Pay, customer messages, payment protection, MRR risk changes and, with Vault configuration, configuration edits. Behind PgBouncer in transaction mode set `database.session_url`: the engine's pool and claim pool go through the pooler, and the listeners, session locks, migrations and AuthKit's pool, which hold sessions, connect directly. Without it, a pooler in front of the database runs in session mode. AuthKit's jobs run on its own River in its own schema.
 
 A webhook takes effect once per provider event: a concurrent copy waits up to
 10 seconds, then answers 500 so the provider retries. An idempotent request runs
@@ -716,7 +715,7 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 | `openrails workers [--json]` | each job kind as River holds it: overrunning, retrying and discarded jobs, last completion and the newest error |
 | logs | to stderr at `logger.level`: JSON, or text on a terminal. Secrets, card data and SQL arguments are never logged |
 
-`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, credit expiry, invoice expiry, usage billing) due since before the start of yesterday (UTC). Fleets sharing a database each answer for the passes they queue (the fleet holding the pass's lease in `periodic_leases` queues it), and every fleet fails when none has queued one within a day.
+`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, credit expiry, invoice expiry, usage billing) due since before the start of yesterday (UTC). Every replica reads the same queue, so every replica answers the same. `openrails_replicas` fails while the replicas disagree on what they must share ([scaling](#scaling-and-redis)).
 
 On SIGTERM the server fails readiness at once, keeps serving for 5 seconds,
 then stops within 20 seconds; give it a grace period of at least 25 seconds
@@ -978,7 +977,6 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `consumptions` | a day after `window_ends_at`, when the row stops counting; a lifetime limit's with the customer |
 | `leases` (with their usage holds) | 61 days after the last sync |
 | `webhook_health_daily` | 13 months |
-| `run_leases` | 30 days after it expires |
 
 The event store's tables expire by their own TTLs: raw usage events 90 days after they occurred and a limit window's usage a day after it ends (a lifetime limit's stays). Usage history, by UTC quarter hour, event type and meter, has no TTL; a merchant purge deletes its rows.
 

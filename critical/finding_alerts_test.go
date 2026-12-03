@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/open-rails/authkit/authtest"
 	"net/http"
 	"net/textproto"
 	"slices"
@@ -14,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/open-rails/authkit/authtest"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -38,7 +39,7 @@ func TestFindingAlerts(t *testing.T) {
 		})
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		database := incidentDB(t, a.world)
 		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "subscription"})
@@ -59,7 +60,7 @@ func TestFindingAlerts(t *testing.T) {
 		a.restart(t)
 		fleet = hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		wakeJobs(t, fleet, alertjob.DeliveryKind)
 		require.Eventually(t, func() bool { return mail.count("life.due_pass.refused") == 1 }, 20*time.Second, 20*time.Millisecond,
@@ -193,7 +194,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.Zero(t, fleetFindingAlerts(t, fleet, page5))
 		require.Equal(t, 1, fleetFindingAlerts(t, fleet, page6))
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool { return mail.count("Payment page unreachable: 2 affected") == 1 }, 20*time.Second, 20*time.Millisecond)
 		alertsSettled(t, fleet)
@@ -214,7 +215,7 @@ func TestFindingAlerts(t *testing.T) {
 		})
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		database := incidentDB(t, a.world)
 		const kind = "life.due_pass.refused"
@@ -245,7 +246,7 @@ func TestFindingAlerts(t *testing.T) {
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 
 		// CCBill refunds more than the sale: nothing is booked, a person repairs it.
@@ -273,7 +274,7 @@ func TestFindingAlerts(t *testing.T) {
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 
 		// Two refunds of the sale with no time to tell them apart: each is its
@@ -479,7 +480,7 @@ func TestFindingAlerts(t *testing.T) {
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")

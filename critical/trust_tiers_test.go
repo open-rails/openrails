@@ -12,8 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	riverhelpers "github.com/open-rails/helpers/river"
-	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -493,16 +491,8 @@ func tierReplica(t *testing.T, w *world, tiers ...billing.TrustTier) *openrails.
 // startReplicaFleet runs engine's jobs on a fleet of its own.
 func startReplicaFleet(t *testing.T, w *world, engine *openrails.Engine) {
 	t.Helper()
-	fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Logger: w.deps.Logger,
-		Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}}}, engine.RiverJobs())
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		require.NoError(t, fleet.StopAndCancel(ctx))
-	})
-	require.NoError(t, engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-	require.NoError(t, fleet.Start(t.Context()))
+	engineRiver(t, engine, billingWorkers(2))
+	require.NoError(t, engine.Start(t.Context()))
 }
 
 // tierRefreshesQueued is how many tier refreshes wait to run.

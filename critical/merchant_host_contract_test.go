@@ -22,7 +22,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -531,7 +530,7 @@ products:
 		require.NotEmpty(t, documents(), "the cleanup waits for a worker")
 
 		fleet := hostFleet(t, a.world)
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		run := func() string {
 			var status string
@@ -586,7 +585,7 @@ products:
 		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage_away TO "+store+".limit_usage"))
 
 		fleet := hostFleet(t, a.world)
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool {
 			return rows("usage_events", "limit_usage", "usage_history") == 0

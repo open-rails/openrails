@@ -1943,24 +1943,19 @@ const reconcileExecutingOperations = `-- name: ReconcileExecutingOperations :man
 SELECT id FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
   AND id = ANY ($3::uuid[])
-  AND status = 'in_flight' AND lease_expires_at > $4::timestamptz
+  AND status = 'in_flight' AND lease_expires_at > now()
 `
 
 type ReconcileExecutingOperationsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 	Ids        []uuid.UUID
-	Now        time.Time
 }
 
-// Of ids, the PSP's provider operations executing at now.
+// Of ids, the PSP's provider operations executing, their leases live on the
+// database's clock.
 func (q *Queries) ReconcileExecutingOperations(ctx context.Context, arg ReconcileExecutingOperationsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, reconcileExecutingOperations,
-		arg.MerchantID,
-		arg.PspID,
-		arg.Ids,
-		arg.Now,
-	)
+	rows, err := q.db.Query(ctx, reconcileExecutingOperations, arg.MerchantID, arg.PspID, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -2543,19 +2538,18 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 const reconcilePSPHasExecutingOperations = `-- name: ReconcilePSPHasExecutingOperations :one
 SELECT EXISTS(SELECT 1 FROM billing.provider_intents
  WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-   AND status = 'in_flight' AND lease_expires_at > $3::timestamptz)::boolean
+   AND status = 'in_flight' AND lease_expires_at > now())::boolean
 `
 
 type ReconcilePSPHasExecutingOperationsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	Now        time.Time
 }
 
 // Whether one of the PSP's provider operations is executing: claimed, its
-// lease live at now.
+// lease live on the database's clock.
 func (q *Queries) ReconcilePSPHasExecutingOperations(ctx context.Context, arg ReconcilePSPHasExecutingOperationsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, reconcilePSPHasExecutingOperations, arg.MerchantID, arg.PspID, arg.Now)
+	row := q.db.QueryRow(ctx, reconcilePSPHasExecutingOperations, arg.MerchantID, arg.PspID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

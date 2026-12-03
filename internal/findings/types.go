@@ -56,6 +56,10 @@ var registry = []Spec{
 	{Type: "life.block.solana_plan_owner", Label: "Solana renewals wait for the key that owns their plan", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.block.rebills", Label: "Charges wait for the merchant's rebills", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.block.writes", Label: "Provider work waits for the merchant's writes", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
+	// The processes running OpenRails on the database disagree
+	// (replicaset): on what the merchant's provider writes depend on, which
+	// then wait and make it critical, or on their version.
+	{Type: "life.replica_set", Label: "Replicas disagree", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.cadence.unknown", Label: "Price without a billing cadence", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.catalog.conflicts", Label: "Catalog file conflicts with console edits", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "life.ccbill.reactivation_unapplied", Label: "CCBill reactivation not applied", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},

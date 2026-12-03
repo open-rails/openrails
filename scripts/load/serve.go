@@ -89,7 +89,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	srv, err := server.New(ctx, server.Config{
-		Engine: openrails.Config{Database: billing.DatabaseConfig{Schema: spec.Schema, RiverSchema: spec.Schema}, ClickHouse: billing.ClickHouseConfig{Database: spec.CHDatabase},
+		Engine: openrails.Config{Database: billing.DatabaseConfig{Schema: spec.Schema}, ClickHouse: billing.ClickHouseConfig{Database: spec.CHDatabase},
 			PublicURL: url, RateLimits: billing.RateLimitsConfig{}},
 		AuthKit: func(c *authkit.Config) {
 			c.AuthorizationServer = authkit.AuthorizationServerConfig{Resources: []authkit.ResourceServerConfig{{ID: url, Scopes: []string{billing.ScopeSelf}}},

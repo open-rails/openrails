@@ -131,7 +131,6 @@ func AuthKit(cfg *billing.Config, opts Options) (authkit.Config, error) {
 	}
 	a.Roles = Roles
 	a.APIKeyPrefix = APIKeyPrefix
-	a.Database.RiverSchema = config.RiverSchemaName(cfg)
 	// The billing scopes keep their fixed permission ceilings beside a
 	// hosted product's own; copies, so the globals never change.
 	scopes := make(map[string][]string, len(a.Resource.Scopes)+len(ResourceScopes))

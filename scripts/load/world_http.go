@@ -277,12 +277,12 @@ func (j registeredJob) Kind() string { return j.KindName }
 // posting and lot expiry run in it) and waits for it.
 func (e *env) billingPass(ctx context.Context, schema string) *PassResult {
 	out := &PassResult{EnqueuedAt: time.Now().UTC()}
-	client, err := river.NewClient(riverpgxv5.New(e.pool), &river.Config{Schema: schema})
+	client, err := river.NewClient(riverpgxv5.New(e.pool), &river.Config{Schema: schema + "_river"})
 	if err != nil {
 		out.Error = err.Error()
 		return out
 	}
-	job, err := client.Insert(ctx, registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling, MaxAttempts: 1})
+	job, err := client.Insert(ctx, registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: "billing", MaxAttempts: 1})
 	if err != nil {
 		out.Error = err.Error()
 		return out

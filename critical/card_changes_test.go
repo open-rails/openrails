@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -76,7 +75,7 @@ func startCardFleet(t *testing.T, a *authorityWorld) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, a.world)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
 }

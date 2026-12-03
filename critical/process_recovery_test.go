@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/keys"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
@@ -172,14 +171,10 @@ func TestWorkerProcess(t *testing.T) {
 		for _, id := range config.IgnoreIntents {
 			ignored[id] = true
 		}
-		fleet, err := riverhelpers.New(t.Context(), pool, &river.Config{
-			Schema: w.schema + "_river",
-			Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}},
-			Hooks:  []rivertype.Hook{&afterWorkBarrier{path: config.AfterWork, ignore: ignored}},
-		}, engine.RiverJobs())
-		require.NoError(t, err)
-		require.NoError(t, engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
+		engineRiver(t, engine, billingWorkers(2), func(c *river.Config) {
+			c.Hooks = []rivertype.Hook{&afterWorkBarrier{path: config.AfterWork, ignore: ignored}}
+		})
+		require.NoError(t, engine.Start(t.Context()))
 	}
 	require.NoError(t, os.WriteFile(config.Ready, []byte(ready), 0600))
 	// This control changes only the declared clock, never financial state.
@@ -318,7 +313,7 @@ func TestProcessRecovery(t *testing.T) {
 
 		var passes []int64
 		for range 3 {
-			job, err := queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			job, err := queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 			passes = append(passes, job.Job.ID)
 		}
@@ -355,7 +350,7 @@ func TestProcessRecovery(t *testing.T) {
 		child := startWorkerProcess(t, a.world, p, func(c *workerProcessConfig) {
 			c.AfterWork, c.IgnoreIntents = atCommit, ignored
 		})
-		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		var operation rivertype.JobRow
 		require.Eventually(t, func() bool {
@@ -368,7 +363,7 @@ func TestProcessRecovery(t *testing.T) {
 		require.Equal(t, rivertype.JobStateRunning, job.State, "local money committed before River acknowledgment")
 		child.kill(t)
 		startWorkerProcess(t, a.world, p)
-		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: operation.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: operation.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), replay.Job.ID)
@@ -411,7 +406,7 @@ func TestProcessRecovery(t *testing.T) {
 				priorIntents[args["intent_id"]] = true
 			}
 			child := startWorkerProcess(t, a.world, p)
-			_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 			select {
 			case <-arrived:
@@ -450,7 +445,7 @@ func TestProcessRecovery(t *testing.T) {
 			// substituted and no database state is repaired by the fixture.
 			var recoveredJobs []int64
 			for range 2 {
-				job, err := queue.Insert(t.Context(), replayedOperation{Payload: operation.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+				job, err := queue.Insert(t.Context(), replayedOperation{Payload: operation.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 				require.NoError(t, err)
 				recoveredJobs = append(recoveredJobs, job.Job.ID)
 			}

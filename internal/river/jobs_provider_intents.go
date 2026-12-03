@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/intents/wake"
@@ -109,13 +110,9 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 			// A request the cause held runs on its release, as that request.
 			ctx = intents.AsReleased(ctx, row.ID)
 		}
-		wake := row.NextAttemptAt
-		if row.LeaseExpiresAt != nil && (row.Status == intents.StatusInFlight || row.LeaseExpiresAt.After(wake)) {
-			wake = *row.LeaseExpiresAt
-		}
-		if wake.After(now) {
-			delay = wake.Sub(now)
-			return nil
+		// The next attempt is on business time, a lease on the database's.
+		if delay, err = operationWait(ctx, store, row, now); err != nil || delay > 0 {
+			return err
 		}
 		switch row.Status {
 		case intents.StatusPending, intents.StatusFailedRetryable:
@@ -143,11 +140,9 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 			done = true
 			return nil
 		}
-		wake = row.NextAttemptAt
-		if row.LeaseExpiresAt != nil && (row.Status == intents.StatusInFlight || row.LeaseExpiresAt.After(wake)) {
-			wake = *row.LeaseExpiresAt
+		if delay, err = operationWait(ctx, store, row, workerNow(w.Clock)); err != nil {
+			return err
 		}
-		delay = wake.Sub(workerNow(w.Clock))
 		if delay <= 0 && row.Status == intents.StatusPending && row.ExpiresAt != nil && !row.ExpiresAt.After(now) {
 			// Expiry preserved a held/submitted operation whose financial gates
 			// refused a claim. Keep its existing hold cadence, not a busy loop.
@@ -177,4 +172,22 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 		delay = time.Second
 	}
 	return river.JobSnooze(delay)
+}
+
+// operationWait is how long row's operation waits: until its next attempt,
+// on business time, and while a lease holds it (an executor's, or on a
+// pending one a producer's), on the database's clock.
+func operationWait(ctx context.Context, store *intents.Store, row gen.BillingProviderIntent, now time.Time) (time.Duration, error) {
+	wait := row.NextAttemptAt.Sub(now)
+	if row.Status == intents.StatusInFlight {
+		wait = 0
+	}
+	if row.LeaseExpiresAt == nil {
+		return max(wait, 0), nil
+	}
+	left, err := store.LeaseLeft(ctx, row.ID)
+	if err != nil {
+		return 0, err
+	}
+	return max(wait, left, 0), nil
 }

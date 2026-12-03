@@ -127,7 +127,6 @@ type CleanupResult struct {
 
 	Carts                  int64
 	IdempotencyKeys        int64
-	RunLeases              int64
 	WebhookEvents          int64
 	PaymentAttempts        int64
 	SubscriptionChanges    int64
@@ -246,7 +245,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "run_leases", result.RunLeases, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "leases", result.Leases, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "customer_messages", result.CustomerMessages, "kept_facts", result.KeptFacts})
+	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "leases", result.Leases, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "customer_messages", result.CustomerMessages, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -269,7 +268,6 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 		}
 	}
 
-	directory := w.DB.GenDirectory()
 	// Indexed, bounded deletes across merchants.
 	global := func(name string, total *int64, fn func(limit int32) (int64, error)) {
 		for range cleanupIndexedMaxBatches {
@@ -291,9 +289,6 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 	// Expiry is checked when a key is claimed; this only reclaims storage.
 	global("delete expired idempotency keys", &result.IdempotencyKeys, func(limit int32) (int64, error) {
 		return idempotency.DeleteExpired(ctx, w.DB, limit)
-	})
-	global("delete orphan run leases", &result.RunLeases, func(limit int32) (int64, error) {
-		return directory.DeleteOrphanRunLeases(ctx, gen.DeleteOrphanRunLeasesParams{RetentionDays: retention.Days(retention.OrphanState), RowLimit: limit})
 	})
 }
 

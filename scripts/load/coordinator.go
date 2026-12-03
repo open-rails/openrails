@@ -178,7 +178,7 @@ func coordinate(ctx context.Context, plan Plan, out string) error {
 // resetWorld drops and recreates nothing but the world's own schemas and
 // ClickHouse database: OpenRails creates them.
 func (e *env) resetWorld(ctx context.Context, schema string) error {
-	for _, s := range []string{schema, schema + "_auth"} {
+	for _, s := range []string{schema, schema + "_river", schema + "_auth"} {
 		if _, err := e.pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgx.Identifier{s}.Sanitize()+" CASCADE"); err != nil {
 			return err
 		}

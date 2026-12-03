@@ -659,7 +659,7 @@ func TestSolanaContracts(t *testing.T) {
 		s.clock.Advance(20 * time.Minute)
 		replacement := startWorkerProcess(t, s.world, nil)
 		for _, job := range jobs.Jobs {
-			_, err := queue.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			_, err := queue.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 		}
 		require.Eventually(t, func() bool { return s.wire.read(sig) }, 20*time.Second, 20*time.Millisecond, "replacement must know the exact signature written before the original send")
@@ -697,7 +697,7 @@ func TestSolanaContracts(t *testing.T) {
 		replacement.advance(t, s.clock.Now())
 		for _, job := range jobs.Jobs {
 			for range 2 {
-				_, err := queue.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+				_, err := queue.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 				require.NoError(t, err)
 			}
 		}
@@ -725,7 +725,7 @@ func TestSolanaContracts(t *testing.T) {
 		fleet := startFleet(t, s.world)
 		// Two wakes of the period's pull run at once.
 		for _, job := range operationJobs(t, fleet) {
-			_, err := fleet.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			_, err := fleet.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 		}
 		wakeOperations(t, fleet)

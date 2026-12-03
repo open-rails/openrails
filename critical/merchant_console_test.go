@@ -31,7 +31,6 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -184,7 +183,7 @@ func playwright(t *testing.T, directory, config string, env []string, cases ...s
 // consoleStart is the world's start as a fixture action.
 func consoleStart(t *testing.T, iw *importWorld) consoleAction {
 	return func(context.Context) (any, error) {
-		if err := iw.engine.Start(t.Context(), openrails.WithRiverClient(iw.fleet)); err != nil {
+		if err := iw.engine.Start(t.Context()); err != nil {
 			return nil, err
 		}
 		return nil, iw.fleet.Start(t.Context())

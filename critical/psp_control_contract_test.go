@@ -20,7 +20,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -574,7 +573,7 @@ func TestPSPControls(t *testing.T) {
 		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		_, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
 		require.NoError(t, err)
@@ -596,7 +595,7 @@ func TestPSPControls(t *testing.T) {
 		id := p.core.SeedWebhookEndpoint("acct_e2e", url, stripeapi.APIVersion, []string{"invoice.paid"})
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		// The daily backstop queues the PSP's pass.
 		runRegistered(t, fleet, "openrails.stripe_webhook_reconcile", 1)
@@ -638,15 +637,9 @@ func stripeWebhookPasses(t *testing.T, fleet *river.Client[pgx.Tx], states ...ri
 // engineFleet is a host fleet composed with engine's jobs in w's River schema.
 func engineFleet(t *testing.T, w *world, engine *openrails.Engine) *river.Client[pgx.Tx] {
 	t.Helper()
-	fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}}}, engine.RiverJobs())
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		require.NoError(t, fleet.StopAndCancel(ctx))
-	})
+	fleet := engineRiver(t, engine, billingWorkers(2))
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
 }
@@ -674,6 +667,9 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.Never(t, func() bool { return len(stripeWebhookPasses(t, fleet)) > settled }, 2*time.Second, 50*time.Millisecond,
 			"a restart at the configuration the endpoint was settled at reads nothing from Stripe")
 
+		// Every replica at the old URL stops: the next one starts at the new.
+		require.NoError(t, restarted.Close(t.Context()))
+		require.NoError(t, a.engine.Close(t.Context()))
 		cfg := a.cfg
 		cfg.PublicURL = "https://billing-moved.example.test"
 		moved, err := openrails.New(t.Context(), cfg, a.deps)
@@ -764,7 +760,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		w := undeclaredAccountWorld(t, mail)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool { return mail.count("undeclared_account") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the configuration load that finds the account alerts its operator")
@@ -784,7 +780,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		w := undeclaredAccountWorld(t, mail)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool { return mail.refusals() == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the alert's first delivery fails")

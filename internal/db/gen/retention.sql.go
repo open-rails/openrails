@@ -235,32 +235,6 @@ func (q *Queries) DeleteLimitWindowsBefore(ctx context.Context, arg DeleteLimitW
 	return result.RowsAffected(), nil
 }
 
-const deleteOrphanRunLeases = `-- name: DeleteOrphanRunLeases :execrows
-DELETE FROM billing.run_leases
-WHERE key IN (
-    SELECT l.key FROM billing.run_leases l
-    WHERE l.expires_at < now() - make_interval(days => $1::int)
-    ORDER BY l.key
-    LIMIT $2::int
-)
-`
-
-type DeleteOrphanRunLeasesParams struct {
-	RetentionDays int32
-	RowLimit      int32
-}
-
-// A lease nothing has claimed for the period: a periodic kind since removed,
-// a merchant gone. A lease that expired is free either way, so deleting one
-// never races a claim.
-func (q *Queries) DeleteOrphanRunLeases(ctx context.Context, arg DeleteOrphanRunLeasesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOrphanRunLeases, arg.RetentionDays, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteResolvedFindingsBefore = `-- name: DeleteResolvedFindingsBefore :execrows
 DELETE FROM billing.operator_findings
 WHERE merchant_id = $1::uuid

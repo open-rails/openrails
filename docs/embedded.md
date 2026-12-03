@@ -74,9 +74,9 @@ if err := bill.Start(ctx); err != nil {
 
 | Call | Does |
 |---|---|
-| `Engine.Start(ctx, opts...)` | runs OpenRails' River workers, or binds them to your fleet (`WithRiverClient`, [below](#river)). A second `Start` is refused. |
-| `Engine.Ready(ctx)` | nil once PostgreSQL, the merchant directory and River (OpenRails' own after `Start`, or your fleet bound with `WithRiverClient`) serve. Register it as your readiness check. |
-| `Engine.Probes()` | named checks of the optional parts, for your supervisor: `openrails_psp_posture`, `openrails_configuration`, `openrails_solana_crankers`, `openrails_job_progress` |
+| `Engine.Start(ctx)` | runs OpenRails' own River workers in its queue ([below](#river)). A second `Start` is refused. |
+| `Engine.Ready(ctx)` | nil once PostgreSQL, the merchant directory and OpenRails' River (after `Start`) serve. Register it as your readiness check. |
+| `Engine.Probes()` | named checks of the optional parts, for your supervisor: `openrails_psp_posture`, `openrails_configuration`, `openrails_solana_crankers`, `openrails_job_progress`, `openrails_replicas` |
 | `Engine.Close(ctx)` | stops what `Start` started. Close the engine before your pool; OpenRails never closes `Deps.Postgres`. |
 
 `New` fails only on what it cannot serve without: PostgreSQL and its migrations, an invalid River schema, a test seam beside a live PSP. Anything else is refused alone and the rest serves: an optional setting is turned off, a merchant whose document is invalid is not provisioned, a PSP that does not check is not armed. `openrails_configuration` names what is not served and why; Vault, PSP posture and Redis reconnect in the background.
@@ -98,7 +98,7 @@ for _, p := range bill.Probes() { // optional parts: report them, never fail on 
 }
 ```
 
-`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, credit expiry, invoice expiry, usage billing) due since before yesterday (UTC). Fleets sharing a database each answer for the passes they queue (the fleet holding the pass's lease in `periodic_leases` queues it), and every fleet fails when none has queued one within a day.
+`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, credit expiry, invoice expiry, usage billing) due since before yesterday (UTC). Every replica reads the same queue, so every replica answers the same. `openrails_replicas` fails while the replicas disagree on what they must share ([replica set](#one-replica-set-per-billing-database)).
 
 ## Config
 
@@ -110,7 +110,7 @@ an optional section is on once set.
 
 | Field | Meaning |
 |---|---|
-| `Database` | `billing.DatabaseConfig`: `Schema` (default `billing`) and `RiverSchema` (default the schema plus `_river`), plain identifiers ([migrations](#migrations)). |
+| `Database` | `billing.DatabaseConfig`: `Schema` (default `billing`), a plain identifier; OpenRails' River queue is in the schema plus `_river` ([migrations](#migrations), [River](#river)). |
 | `ClickHouse` | `billing.ClickHouseConfig`: `Database`, the event store's ClickHouse database (default `openrails`), a plain identifier ([event store](#event-store)). |
 | `Merchants` | The merchants this engine serves ([merchants](#merchants)); code only. |
 | `PublicURL` | The external billing prefix without `/v1` (`https://shop.example/billing`), for provider callbacks and billing links. |
@@ -127,7 +127,7 @@ How much OpenRails writes to a merchant's providers, whether the charges it init
 
 A return URL (a pay URL's `success_url` and `cancel_url`, a hosted payment's `return_url`, the Stripe billing portal's return) may name only the origin of `PublicURL`, of the merchant's `Issuer`, or one of its `checkout.embed_origins`. The event log keeps 90 days, and a rotated-out PSP webhook signing secret verifies for 24 hours. Every destructive action, a customer's own cancels and card removals included, counts against the destructive-action breaker's fixed quotas ([destructive holds](client.md#destructive-holds)).
 
-Several instances must agree on the schemas, `Merchants`, `RateLimits`, `Captcha`, `TrustedProxies` and the mounted `Routes` (a route some instances lack answers 404 there).
+Every process on one billing database is a replica of one service and must agree on the schema, `Merchants`, `RateLimits`, `Captcha`, `TrustedProxies` and the mounted `Routes` ([replica set](#one-replica-set-per-billing-database)).
 
 ## Deps
 
@@ -217,58 +217,27 @@ one instance migrates, the rest wait. To migrate as a deploy step instead, run
 
 ## River
 
-River is required. Jobs queue from `New` on; `Start` runs them, and `Ready`
-fails until it does. By default OpenRails runs its own client in
-`DatabaseConfig.RiverSchema`. A host with its own fleet registers OpenRails' jobs in it
-and passes it to `Start`:
+River is required, and OpenRails owns its queue: its jobs live in the billing schema plus `_river` (`billing_river`), apart from your own River and AuthKit's. Jobs queue from `New` on, in the same transactions as the billing writes; `Start` runs OpenRails' own client, and `Ready` fails until it does. Keep your own jobs in your own River schema. A process that only serves requests need not call `Start`: what it queues waits for the replicas that do.
 
-```go guide:embedded-fleet
-fleet, err := riverhelpers.New(ctx, pool, &river.Config{
-	Schema: "billing_river", // Config.Database.RiverSchema
-	Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 10}},
-}, bill.RiverJobs()) // and any other library's jobs, e.g. AuthKit's
-if err != nil {
-	return err
-}
-if err := fleet.Start(ctx); err != nil {
-	return err
-}
-defer func() { _ = fleet.StopAndCancel(context.WithoutCancel(ctx)) }()
-if err := bill.Start(ctx, openrails.WithRiverClient(fleet)); err != nil {
-	return err
-}
-```
+The client works the `billing` (20 workers), `psp_import` (2), `provider_refresh` (4) and `default` (10) queues and rescues a crashed job once it has run past its own timeout and 10 minutes; each worker declares its own timeout. Every kind, queue and schedule: [River jobs](river-jobs.md).
 
-`RiverJobs` adds the `billing` (20 workers), `psp_import` (2) and `provider_refresh` (4) queues when missing and sets `RescueStuckJobsAfter` to 10 minutes, or the fleet's `JobTimeout` if longer, when unset; each worker declares its own timeout. The fleet must be in `DatabaseConfig.RiverSchema`, run on every replica, and is yours to start and stop. `Start` without `WithRiverClient` after `RiverJobs` went to a fleet is refused. AuthKit joins the same fleet when its River schema matches. Every kind, queue and schedule: [River jobs](river-jobs.md).
+## One replica set per billing database
 
-## Several instances
+Every process running OpenRails against one billing database, embedded in any host or standalone, is a replica of one service. Replicas never talk to each other: they coordinate only through that database. There is no primary and no sticky session.
 
-Any number of instances can serve one billing database; there is no primary
-and no sticky session.
+- **One queue.** Every replica's River works the same `<schema>_river`: one leader schedules periodic work (a crashed leader is replaced within about 20 seconds), unique jobs coalesce across replicas, and each job runs on one. The billing pass is unique while it is unfinished; each merchant's due work and each pull are their own unique jobs.
+- **The database holds the claims**: River's job claims, row locks and unique indexes, the provider intents' claim, idempotency claims, webhook deduplication and charge admission. Every lease and claim runs on the database's clock, so a replica's own clock never decides whose claim is live. All replicas share one writable primary; keep clocks NTP-synchronized.
+- **Shared dependencies.** Every replica uses the same PostgreSQL database and schema, the same Redis (`Deps.Redis`: abuse state and the providers' request pacing) and the same ClickHouse (`Deps.ClickHouse`, or none on every replica), runs the same OpenRails version once deployed and declares the same merchant configuration (a Vault-served configuration agrees by construction; a declared document is compared by the digest of the document as declared, which `ParseMerchantDocument` records, so builds that decode one document differently agree). A Redis that stops answering costs sharing, not service: each replica counts in memory meanwhile.
+- **Checked, not trusted.** Each replica registers in `replicas` and reports these every 15 seconds; its Redis holds an id (`openrails:replica_set:redis`) every replica on it reads, which a flush replaces for all of them and another Redis never shares. While live replicas disagree on Redis, ClickHouse or a merchant's configuration, reported for 5 minutes or more, the provider writes that depend on it wait: the merchant's write posture is readonly (Redis or ClickHouse: every merchant; a merchant's configuration: that merchant), its pages and reads serve, and a critical `life.replica_set` finding, the `openrails_replicas` probe and the log name what differs. Once the replicas agree, what waited runs. A rolling deploy settles within the 5 minutes.
+- **Versions may differ while hosts deploy one after another.** It raises the `life.replica_set` finding (high) naming them and holds nothing: a replica takes only the job kinds it knows, so a kind only a newer build has waits, its attempts untouched, for a replica running it. River's leader still rescues and schedules from its own build: a job of a newer kind stuck in a crashed replica is discarded by an older leader, and a periodic pass only a newer build declares runs once one leads.
+- **Caches.** A configuration edit through OpenRails reaches every replica at once (`NOTIFY`); one made in Vault directly is reloaded, in the background, by the first use of that merchant 30 seconds or more after its last load, or on restart. A handle's cached catalog reads show another replica's edit within a minute ([caching](client.md#caching)).
+- **Another copy of the database** (a restore, a clone) is a separate book: it writes nothing to providers until `openrails book arm`, which states that every other copy is stopped. Two armed copies on the same PSP accounts would collect the same renewal twice.
+- **Settings.** Replicas also agree on `RateLimits`, `Captcha`, `TrustedProxies` and the mounted `Routes` (a route some replicas lack answers 404 there). `PublicURL` may differ per host: each replica reports its own, a Stripe PSP's webhook endpoint at any live replica's callback is kept, and the first replica to register one uses its own.
 
-- **PostgreSQL** holds every record, River's queue and leader election,
-  idempotency claims, webhook deduplication and charge admission. All
-  instances share one writable primary: independently writable copies using the
-  same PSP accounts would collect the same renewal twice. Keep clocks
-  NTP-synchronized.
-- **Redis** (`Deps.Redis`) holds the abuse state. A Redis that stops answering
-  costs sharing, not service: each instance counts in memory meanwhile.
-- **ClickHouse** (`Deps.ClickHouse`) is the event store: every instance uses the same database.
-- **Background work** runs on every instance with workers, each job on one.
-  River's leader schedules periodic work; a crashed leader is replaced within
-  about 20 seconds.
-- **Caches.** A configuration edit through OpenRails reaches every instance at once (`NOTIFY`); one made in Vault directly is reloaded, in the background, by the first use of that merchant 30 seconds or more after its last load, or on restart. A handle's cached catalog reads show another instance's edit within a minute ([caching](client.md#caching)).
-- **Several hosts, one database.** Hosts embedding OpenRails on one schema
-  declare the same merchants, each with its own `RiverSchema`, share one Redis
-  and clocks within five minutes, and share periodic passes through leases in
-  `run_leases`.
+Size PostgreSQL `max_connections` for every pool, plus the 4 connections of each replica's claim pool (idempotency and webhook claims), plus each replica's direct sessions:
 
-Size PostgreSQL `max_connections` for every pool, plus the 4 connections of each instance's lease pool (idempotency claims, the billing pass, merchant pulls), plus each instance's direct sessions:
-
-- **Listeners**, held while the instance runs: River's, and five on an instance running workers (unverified subscriptions, Solana Pay, customer messages, payment protection, MRR risk changes), and on every instance one for configuration edits with Vault configuration.
+- **Listeners**, held while the replica runs: River's, and five on a replica running workers (unverified subscriptions, Solana Pay, customer messages, payment protection, MRR risk changes), and on every replica one for configuration edits with Vault configuration.
 - **Short session locks**: one while a usage policy write runs, one while a billing import lands, and `New`'s migration pool while it migrates.
-
-The billing pass and a merchant's pulls hold no session: each holds a lease row, renewed on the lease pool while it runs and lapsing within two minutes of its holder dying.
 
 A notification only wakes a worker; its table is the record. Each listener reads what it missed on every (re)connect, pings its session every 30 seconds and redials one that died, and each worker's periodic pass covers whatever is still missed.
 
@@ -293,7 +262,7 @@ if err != nil {
 bill, err := openrails.New(ctx, cfg, openrails.Deps{Postgres: pool, PostgresSession: session})
 ```
 
-`New` refuses a `PostgresSession` beside a pool whose `DefaultQueryExecMode` is not `cache_describe`, `exec` or `simple_protocol`. Nothing OpenRails runs through the pool outlives its transaction: the merchant and every other `openrails.*` setting is set locally in the transaction that uses it, and its locks on the pool are transaction locks. What needs a session dials one from `PostgresSession`: the listeners and short session locks above, and `New`'s migrations. OpenRails' own River works through the pool and listens on a direct session; a host fleet does the same with `riverhelpers.NewWithSession(ctx, pool, session, cfg, bill.RiverJobs())`. `Migrate` and `MigrateClickHouse` hold session locks: give them a direct pool.
+`New` refuses a `PostgresSession` beside a pool whose `DefaultQueryExecMode` is not `cache_describe`, `exec` or `simple_protocol`. Nothing OpenRails runs through the pool outlives its transaction: the merchant and every other `openrails.*` setting is set locally in the transaction that uses it, and its locks on the pool are transaction locks. What needs a session dials one from `PostgresSession`: the listeners and short session locks above, and `New`'s migrations. OpenRails' River works through the pool and listens on a direct session. `Migrate` and `MigrateClickHouse` hold session locks: give them a direct pool.
 
 Without `PostgresSession`, `Postgres` reaches PostgreSQL directly or through a session-mode pooler.
 

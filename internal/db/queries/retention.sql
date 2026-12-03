@@ -251,18 +251,6 @@ WHERE ctid IN (
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- A lease nothing has claimed for the period: a periodic kind since removed,
--- a merchant gone. A lease that expired is free either way, so deleting one
--- never races a claim.
--- name: DeleteOrphanRunLeases :execrows
-DELETE FROM billing.run_leases
-WHERE key IN (
-    SELECT l.key FROM billing.run_leases l
-    WHERE l.expires_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY l.key
-    LIMIT sqlc.arg(row_limit)::int
-);
-
 -- name: ListExpiredKeptFacts :many
 -- The merchant's orphan records holding a kept body last seen before the
 -- cutoff, oldest first, a batch.

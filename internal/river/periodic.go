@@ -10,7 +10,7 @@ import (
 )
 
 // Periodic is one recurring pass, queued by its Args' InsertOpts. Its kind is
-// River's periodic id and the name of its lease.
+// River's periodic id.
 type Periodic struct {
 	Args  river.JobArgs
 	Every time.Duration
@@ -31,6 +31,8 @@ var Periodics = []Periodic{
 	{Args: FindingAlertsArgs{}, Every: FindingAlertsInterval},
 	// The causes work waits on: one that cleared by itself releases it.
 	{Args: BlockRecheckArgs{}, Every: BlockRecheckInterval},
+	// The replica set's finding, as its members' disagreement stands.
+	{Args: ReplicaSetArgs{}, Every: ReplicaSetInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.

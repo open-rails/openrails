@@ -15,10 +15,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -73,7 +71,7 @@ CREATE TRIGGER %s BEFORE INSERT ON %s FOR EACH ROW EXECUTE FUNCTION %s()`,
 func runRegisteredFails(t *testing.T, fleet *river.Client[pgx.Tx], kind string) {
 	t.Helper()
 	finished := finishPass(t, fleet, kind, func() []int64 {
-		job, err := fleet.Insert(t.Context(), registeredJob{KindName: kind}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		job, err := fleet.Insert(t.Context(), registeredJob{KindName: kind}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		return []int64{job.Job.ID}
 	})
@@ -81,62 +79,29 @@ func runRegisteredFails(t *testing.T, fleet *river.Client[pgx.Tx], kind string) 
 }
 
 func TestBackgroundJobs(t *testing.T) {
-	t.Run("OR-J04-S07/host-worker-on-the-composed-fleet-is-rescued-after-a-crash", func(t *testing.T) {
-		w := newWorld(t)
-		chores := &hostChoreWorker{ran: make(chan int64, 4)}
-		workers := river.NewWorkers()
-		river.AddWorker(workers, chores)
-		fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Workers: workers, RescueStuckJobsAfter: time.Minute,
-			Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}, "host": {MaxWorkers: 1}}}, w.engine.RiverJobs())
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			require.NoError(t, fleet.StopAndCancel(ctx))
-		})
-		job, err := fleet.Insert(t.Context(), hostChore{}, &river.InsertOpts{Queue: "host"})
-		require.NoError(t, err)
-		// The host's process died while it ran the job.
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
-			" SET state='running', attempt=1, attempted_at=now()-interval '10 minutes', attempted_by=ARRAY['crashed-host'] WHERE id=$1", job.Job.ID)
-		require.NoError(t, err)
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
-		select {
-		case id := <-chores.ran:
-			require.Equal(t, job.Job.ID, id)
-		case <-time.After(60 * time.Second):
-			t.Fatal("River's rescuer never returned the host's crashed job to work")
-		}
-	})
 	t.Run("OR-J04-S40/crashed-jobs-are-rescued-after-the-window-and-long-passes-after-their-timeout", func(t *testing.T) {
 		w := newWorld(t)
 		chores := &hostChoreWorker{ran: make(chan int64, 4)}
 		workers := river.NewWorkers()
 		river.AddWorker(workers, chores)
-		// The host sets no rescue window, so OpenRails' ten minutes applies.
-		fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", Workers: workers,
-			Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}, "host": {MaxWorkers: 1}}}, w.engine.RiverJobs())
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			require.NoError(t, fleet.StopAndCancel(ctx))
+		// No rescue window is set, so OpenRails' ten minutes applies; the
+		// chore is a job of River's default timeout.
+		fleet := engineRiver(t, w.engine, func(c *river.Config) {
+			c.Workers, c.Queues = workers, map[string]river.QueueConfig{queueBilling: {MaxWorkers: 2}, "host": {MaxWorkers: 1}}
 		})
 		fleet.PeriodicJobs().Clear()
 		host, err := fleet.Insert(t.Context(), hostChore{}, &river.InsertOpts{Queue: "host"})
 		require.NoError(t, err)
-		short, err := fleet.Insert(t.Context(), registeredJob{KindName: "openrails.usage_invoices"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		short, err := fleet.Insert(t.Context(), registeredJob{KindName: "openrails.usage_invoices"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
-		long, err := fleet.Insert(t.Context(), registeredJob{KindName: "openrails.cleanup_expired_data"}, &river.InsertOpts{Queue: openrails.QueueBilling})
+		long, err := fleet.Insert(t.Context(), registeredJob{KindName: "openrails.cleanup_expired_data"}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		// Their processes died eleven minutes into the runs.
 		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
 			" SET state='running', attempt=1, attempted_at=now()-interval '11 minutes', attempted_by=ARRAY['crashed'] WHERE id = ANY($1)",
 			[]int64{host.Job.ID, short.Job.ID, long.Job.ID})
 		require.NoError(t, err)
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
+		require.NoError(t, w.engine.Start(t.Context()))
 		select {
 		case id := <-chores.ran:
 			require.Equal(t, host.Job.ID, id)
@@ -155,14 +120,7 @@ func TestBackgroundJobs(t *testing.T) {
 	t.Run("OR-J04-S41/job-health-reads-overrunning-discarded-and-completed-jobs-from-river", func(t *testing.T) {
 		w := newWorld(t)
 		// A long rescue window keeps the overrunning job running.
-		fleet, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: w.schema + "_river", RescueStuckJobsAfter: 2 * time.Hour,
-			Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}}}, w.engine.RiverJobs())
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			require.NoError(t, fleet.StopAndCancel(ctx))
-		})
+		fleet := engineRiver(t, w.engine, billingWorkers(2), func(c *river.Config) { c.RescueStuckJobsAfter = 2 * time.Hour })
 		fleet.PeriodicJobs().Clear()
 		var progress func(context.Context) error
 		for _, p := range w.engine.Probes() {
@@ -175,7 +133,7 @@ func TestBackgroundJobs(t *testing.T) {
 
 		jobs := pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()
 		insert := func(kind, set string) {
-			job, err := fleet.Insert(t.Context(), registeredJob{KindName: kind}, &river.InsertOpts{Queue: openrails.QueueBilling})
+			job, err := fleet.Insert(t.Context(), registeredJob{KindName: kind}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 			_, err = w.pool.Exec(t.Context(), "UPDATE "+jobs+" SET attempt=1, "+set+" WHERE id=$1", job.Job.ID)
 			require.NoError(t, err)
@@ -210,123 +168,15 @@ func TestBackgroundJobs(t *testing.T) {
 		require.Nil(t, health["openrails.provider_operation"].PeriodSeconds, "an operation runs when queued")
 		require.Zero(t, health["openrails.cleanup_expired_data"].Overrunning)
 
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool {
 			err := progress(t.Context())
 			return err != nil && strings.Contains(err.Error(), "openrails.usage_invoices: 1 running past its 10m0s timeout")
 		}, 20*time.Second, 50*time.Millisecond, "the probe names the job running past its timeout")
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+jobs+" SET state='completed', finalized_at=now() WHERE kind='openrails.usage_invoices'")
+		_, err := w.pool.Exec(t.Context(), "UPDATE "+jobs+" SET state='completed', finalized_at=now() WHERE kind='openrails.usage_invoices'")
 		require.NoError(t, err)
 		require.NoError(t, progress(t.Context()), "a fresh leader and no overrunning job")
-	})
-	t.Run("OR-J04-S84/fleets-sharing-a-database-report-no-stall-while-another-queues-the-billing-pass", func(t *testing.T) {
-		w := newWorld(t)
-		window := riverjobs.CriticalOverdue + riverjobs.Timeout(riverjobs.KindBillingPass)
-		progress := func(e *openrails.Engine) func(context.Context) error {
-			for _, p := range e.Probes() {
-				if p.Name == "openrails_job_progress" {
-					return p.Check
-				}
-			}
-			t.Fatal("no openrails_job_progress probe")
-			return nil
-		}
-		// upFor checks a fleet's progress with its River leader elected a
-		// day and more ago, as a fleet that has run for days has.
-		upFor := func(e *openrails.Engine, schema string) error {
-			leader := pgx.Identifier{schema, "river_leader"}.Sanitize()
-			require.Eventually(t, func() bool {
-				var n int
-				err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+leader+" WHERE expires_at > now()").Scan(&n)
-				return err == nil && n == 1
-			}, 30*time.Second, 50*time.Millisecond, "%s has a River leader", schema)
-			_, err := w.pool.Exec(t.Context(), "UPDATE "+leader+" SET elected_at = now() - make_interval(secs => $1)", (window + time.Hour).Seconds())
-			require.NoError(t, err)
-			return progress(e)(t.Context())
-		}
-		passes := func(fleet *river.Client[pgx.Tx]) []*rivertype.JobRow {
-			list, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(riverjobs.KindBillingPass))
-			require.NoError(t, err)
-			return list.Jobs
-		}
-
-		// Fleet A, the world's, queues the billing pass on OpenRails' own
-		// schedule; from its first pass the test keeps the time.
-		aSchema := w.schema + "_river"
-		a := hostFleet(t, w)
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(a)))
-		require.NoError(t, a.Start(t.Context()))
-		require.Eventually(t, func() bool {
-			done, err := a.JobList(t.Context(), river.NewJobListParams().Kinds(riverjobs.KindBillingPass).States(rivertype.JobStateCompleted))
-			return err == nil && len(done.Jobs) > 0
-		}, 60*time.Second, 100*time.Millisecond, "A's leader queues the billing pass at once and it runs")
-		a.PeriodicJobs().Clear()
-
-		// Fleet B: another host's engine on the same database, with its River
-		// in its own schema.
-		bSchema := w.schema + "_rb"
-		t.Cleanup(func() {
-			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{bSchema}.Sanitize()+" CASCADE")
-			require.NoError(t, err)
-		})
-		cfg := w.cfg
-		cfg.Database.RiverSchema = bSchema
-		other, err := openrails.New(t.Context(), cfg, w.deps)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, other.Close(context.Background())) })
-		b, err := riverhelpers.New(t.Context(), w.pool, &river.Config{Schema: bSchema, Queues: map[string]river.QueueConfig{openrails.QueueBilling: {MaxWorkers: 2}}}, other.RiverJobs())
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			require.NoError(t, b.StopAndCancel(ctx))
-		})
-		require.NoError(t, other.Start(t.Context(), openrails.WithRiverClient(b)))
-		require.NoError(t, b.Start(t.Context()))
-		require.NoError(t, upFor(other, bSchema), "B's leader finds the pass's lease A's")
-		b.PeriodicJobs().Clear()
-		require.Empty(t, passes(b), "and queues none")
-		require.NoError(t, upFor(w.engine, aSchema))
-
-		// The lease lapses at four fifths of the hour; A's next claim is at the
-		// top of the next one.
-		leases := pgx.Identifier{w.schema, "run_leases"}.Sanitize()
-		aJobs := pgx.Identifier{aSchema, "river_job"}.Sanitize()
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+leases+" SET claimed_at = now() - interval '50 minutes', expires_at = now() - interval '2 minutes' WHERE key = $1", riverjobs.KindBillingPass)
-		require.NoError(t, err)
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+aJobs+" SET created_at = created_at - interval '50 minutes', attempted_at = attempted_at - interval '50 minutes', finalized_at = finalized_at - interval '50 minutes' WHERE kind = $1", riverjobs.KindBillingPass)
-		require.NoError(t, err)
-		require.NoError(t, upFor(other, bSchema), "a pass another fleet queued within the day is that fleet's, lease lapsed or not")
-		require.NoError(t, upFor(w.engine, aSchema))
-
-		// A keeps queueing, but a pass it queued a day ago never ran.
-		stuck, err := a.Insert(t.Context(), registeredJob{KindName: riverjobs.KindBillingPass}, &river.InsertOpts{Queue: "critical_unworked"})
-		require.NoError(t, err)
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+aJobs+" SET created_at = now() - make_interval(secs => $2), attempted_at = now() - make_interval(secs => $2), finalized_at = now() - make_interval(secs => $3) WHERE kind = $1 AND state = 'completed'",
-			riverjobs.KindBillingPass, (window + 2*time.Hour).Seconds(), (window + time.Hour).Seconds())
-		require.NoError(t, err)
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+aJobs+" SET created_at = now() - make_interval(secs => $2) WHERE id = $1", stuck.Job.ID, (window + time.Minute).Seconds())
-		require.NoError(t, err)
-		err = upFor(w.engine, aSchema)
-		require.ErrorContains(t, err, "openrails.billing_pass queued at", "the fleet that queued it reports its pass")
-		require.ErrorContains(t, err, "has not run to its end")
-		require.NoError(t, upFor(other, bSchema), "B queued none of it")
-
-		// A stops, and no fleet queues the pass for a day.
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		require.NoError(t, a.StopAndCancel(ctx))
-		cancel()
-		require.Eventually(t, func() bool {
-			err := progress(w.engine)(t.Context())
-			return err != nil && strings.Contains(err.Error(), "no River leader")
-		}, 30*time.Second, 100*time.Millisecond, "the stopped fleet's own probe says so")
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+leases+" SET claimed_at = now() - make_interval(secs => $2), expires_at = now() - make_interval(secs => $2) + interval '48 minutes' WHERE key = $1",
-			riverjobs.KindBillingPass, (window + time.Minute).Seconds())
-		require.NoError(t, err)
-		err = upFor(other, bSchema)
-		require.ErrorContains(t, err, "no fleet has queued openrails.billing_pass since", "every fleet reports a pass no fleet queues")
-		require.NotContains(t, err.Error(), "has not run to its end", "A's queued passes are A's to report")
 	})
 	t.Run("OR-J29-S07/one-merchants-failed-pass-fails-the-job-after-the-others-finish", func(t *testing.T) {
 		w := newWorld(t)
@@ -353,12 +203,12 @@ func TestBackgroundJobs(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 1000, alpha.ExpiredAmount)
 	})
-	t.Run("OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-leases-and-orphan-state", func(t *testing.T) {
+	t.Run("OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-leases", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		w := a.world
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		_, price := publicSale(t, a, "retained-invoice", 9_990_000, nil)
 		unpaid := openPurchase(t, a, price.ID, 1)
@@ -388,21 +238,11 @@ func TestBackgroundJobs(t *testing.T) {
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+leases+" WHERE merchant_id = $1", w.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
-		// The lease of a periodic kind no fleet runs any more.
-		orphans := func() int {
-			var n int
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "run_leases"}.Sanitize()+" WHERE key = 'openrails.retired'").Scan(&n))
-			return n
-		}
-		_, err = w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "run_leases"}.Sanitize()+" (key, holder, expires_at) VALUES ('openrails.retired', 'gone', now() - interval '31 days')")
-		require.NoError(t, err)
-		require.Equal(t, 1, orphans())
 
 		w.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		require.Equal(t, 1, leaseCount(), "a lease is kept through the replay horizon")
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt(), "only the checkout expiry closes a collection")
-		require.Zero(t, orphans())
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// The expired session's challenged sale is canceled at Stripe and
 		// closes unpaid: it no longer holds the session or the customer.
@@ -428,7 +268,7 @@ func TestBackgroundJobs(t *testing.T) {
 		w := newWorld(t)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		findings := pgx.Identifier{w.schema, "operator_findings"}.Sanitize()
 		// More merchants than one job's batch each hold a resolved finding

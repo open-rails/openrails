@@ -222,10 +222,10 @@ func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause, no
 		}
 		switch cause.Kind() {
 		case KindReadonly:
-			// A copy of the book writes nothing.
-			return !c.BookArmed || c.Writes == "readonly", nil
+			// A copy of the book writes nothing, nor do replicas that disagree.
+			return !c.BookArmed || c.ReplicasDisagree != "" || c.Writes == "readonly", nil
 		case KindLimited:
-			return !c.BookArmed || c.Writes != "full", nil
+			return !c.BookArmed || c.ReplicasDisagree != "" || c.Writes != "full", nil
 		case KindRebills:
 			return c.RebillsHeld, nil
 		}
