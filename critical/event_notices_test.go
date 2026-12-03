@@ -307,9 +307,14 @@ func TestEventNotices(t *testing.T) {
 		hostFact(t, database, mid, "held-1")
 		hostFact(t, database, mid, "held-2")
 		fleet := manualFleet(t, w)
+		// River gives a snooze back its attempt and counts it in metadata.
 		require.Eventually(t, func() bool {
 			jobs := eventNoticeJobs(t, fleet)
-			return len(jobs) == 1 && jobs[0].State == rivertype.JobStateScheduled && jobs[0].Attempt >= 1
+			var held struct {
+				Snoozes int `json:"snoozes"`
+			}
+			return len(jobs) == 1 && jobs[0].State == rivertype.JobStateScheduled &&
+				json.Unmarshal(jobs[0].Metadata, &held) == nil && held.Snoozes >= 1
 		}, 20*time.Second, 20*time.Millisecond, "the notice is held, not sent")
 		hostFact(t, database, mid, "held-3")
 		require.Len(t, eventNoticeJobs(t, fleet), 1, "a fact while held joins the held notice")
