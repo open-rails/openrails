@@ -476,8 +476,8 @@ func (s *CollectionService) BuildSolanaPayTransaction(ctx context.Context, sessi
 // offerSolanaTransaction returns the one transaction a collection may
 // be paid with. While its blockhash can still land, every request gets the
 // same transaction back, so a wallet cannot be handed a second payable one.
-// A new one is built only once the chain can no longer include the previous
-// one and nothing has landed on the reference.
+// A new one is built only once the finalized chain is past the previous
+// one's last valid block and nothing has landed on the reference.
 func (s *CollectionService) offerSolanaTransaction(ctx context.Context, collectionID uuid.UUID, req *solanamodule.PaymentTransactionBuildRequest) (string, error) {
 	w, err := s.solanaWatch(ctx, collectionID)
 	if err != nil {
@@ -487,7 +487,7 @@ func (s *CollectionService) offerSolanaTransaction(ctx context.Context, collecti
 		return "", ErrCollectionAlreadyCompleted
 	}
 	if w.Built != "" {
-		height, err := s.solanaTransactionService.BlockHeight(ctx)
+		height, err := s.solanaTransactionService.FinalizedBlockHeight(ctx)
 		if err != nil {
 			return "", err
 		}
