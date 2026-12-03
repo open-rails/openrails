@@ -197,7 +197,7 @@ func TestServerFixture(t *testing.T) {
 	if cfg.VaultMount != "" {
 		vaultCfg := vaultapi.DefaultConfig()
 		vaultCfg.Address = cfg.VaultAddr
-		vault, err = vaultapi.NewClient(vaultCfg) //openrails:connection test fixture
+		vault, err = vaultapi.NewClient(vaultCfg)
 		require.NoError(t, err)
 		vault.SetToken(cfg.VaultToken)
 		engineCfg.Vault = billing.VaultConfig{KVMount: cfg.VaultMount}
