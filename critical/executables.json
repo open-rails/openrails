@@ -3076,6 +3076,9 @@
     "OR-J47-S12": [
       "TestCheckoutFunnel/OR-J47-S12/an-erasure-clears-a-checkouts-attribution"
     ],
+    "OR-J47-S13": [
+      "TestCheckoutFunnel/OR-J47-S13/a-charges-captcha-subjects-keep-no-client-address"
+    ],
     "OR-J38-S95": [
       "TestPublicLifecycle/OR-J38-S95/customer-cancel-preserves-usage-and-merchant-invoices"
     ],

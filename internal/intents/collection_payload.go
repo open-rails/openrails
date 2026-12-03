@@ -26,7 +26,8 @@ const TypeInvoiceCollection = "invoice_collection"
 // payment_method_id also pins the method against custody remap while the
 // operation is unresolved.
 type InvoiceCollectionPayload struct {
-	// InvoiceCaptchaSubjects preserves the initiating HTTP address for worker completion.
+	// InvoiceCaptchaSubjects preserves the initiating request's captcha subjects
+	// (no address: a keyed hash of it) for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`
 
 	Initiator           charge.Initiator           `json:"initiator"`

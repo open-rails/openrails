@@ -4808,6 +4808,11 @@
       "name": "A customer's erasure clears every attribution field of its checkouts; the checkouts stand"
     },
     {
+      "id": "OR-J47-S13",
+      "journey": "J47",
+      "name": "A charge keeps its request's captcha subjects without the client address: the stored ip subject is a keyed hash, and challenging it refuses that address's next pay and no other's"
+    },
+    {
       "id": "OR-J38-S95",
       "journey": "J38",
       "name": "A customer cannot cancel a usage invoice or one the merchant created: both answer 409 invoice_not_cancelable and stay open, the usage stays owed to that invoice, and the merchant cancels its invoice"

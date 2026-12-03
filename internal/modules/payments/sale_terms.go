@@ -28,7 +28,8 @@ var saleRails = map[string]bool{"nmi": true, "stripe": true}
 // NMISalePayload is an invoice's accepted card sale: its money, instrument
 // and binding. Paying settles the invoice's own frozen lines.
 type NMISalePayload struct {
-	// InvoiceCaptchaSubjects preserves the initiating HTTP address for worker completion.
+	// InvoiceCaptchaSubjects preserves the initiating request's captcha subjects
+	// (no address: a keyed hash of it) for worker completion.
 	InvoiceCaptchaSubjects []string `json:"order_captcha_subjects,omitempty"`
 
 	RequestFingerprint string                  `json:"request_fingerprint"`
