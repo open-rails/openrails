@@ -478,7 +478,7 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		}
 		// Recount under the merchant lock so concurrent writes or usage
 		// posting cannot slip past inventory verification.
-		lockedCounts, lockedTotal, err := countMerchantOwnedRowsTx(ctx, txq, id, tables)
+		counts, lockedTotal, err := countMerchantOwnedRowsTx(ctx, txq, id, tables)
 		if err != nil {
 			return err
 		}
@@ -487,7 +487,7 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		}
 		// inventory-before-purge: an inventory for the merchant's CURRENT row
 		// count. A stale one proves nothing about what is about to be destroyed.
-		countsJSON, err := json.Marshal(lockedCounts)
+		countsJSON, err := json.Marshal(counts)
 		if err != nil {
 			return fmt.Errorf("merchants: marshal current purge counts: %w", err)
 		}
@@ -506,7 +506,7 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		proof := map[string]any{
 			"kind":       "merchant_purge",
 			"is_backup":  false,
-			"row_counts": lockedCounts,
+			"row_counts": counts,
 			"total_rows": lockedTotal,
 		}
 		if cleanupPlan != nil {
@@ -536,8 +536,8 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 			return fmt.Errorf("merchants: tombstone merchant: %w", err)
 		}
 
-		completionCounts := make(map[string]any, len(lockedCounts)+1)
-		for table, count := range lockedCounts {
+		completionCounts := make(map[string]any, len(counts)+1)
+		for table, count := range counts {
 			completionCounts[table] = count
 		}
 		completionCounts["database_purged"] = true
