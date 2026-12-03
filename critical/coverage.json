@@ -6543,6 +6543,16 @@
       "name": "A manifest apply converges an existing merchant's trusted application: added, changed and removed"
     },
     {
+      "id": "OR-J32-S19",
+      "journey": "J32",
+      "name": "A trusted application the manifest cannot declare (an issuer another merchant holds, a merchant without a permission group) is refused alone: the merchant's declaration serves, nothing is retried and the issuer stays with its merchant"
+    },
+    {
+      "id": "OR-J32-S20",
+      "journey": "J32",
+      "name": "A merchant entry whose remote_application is misspelled, far or near, or holds an unread field leaves the declared issuer enabled and reports it"
+    },
+    {
       "id": "OR-J07-S22",
       "journey": "J07",
       "name": "An application's retried EraseCustomer answers its waiting erasure: one erasure, the budget spent once"

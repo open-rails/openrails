@@ -50,15 +50,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 ### Boot merchants
 
-`serverboot.ReconcileBootMerchantManifest` runs on `run-server` and `run-worker`. It
-loads the manifest (`bootstrap.LoadMerchantConfigManifest`),
-creates each missing merchant with its AuthKit group, declares each bound
-merchant's `remote_application` (a trusted issuer; one the manifest no longer
-names is disabled), and puts file declarations in place
-(`merchantbootstrap.ProvisionMerchant`). Only PostgreSQL or an unreadable manifest
-fails boot. A merchant it cannot provision is refused alone, and `retry.Forever`
-re-runs the whole manifest in the background until every one is provisioned.
-Without the default manifest the server boots control-plane only.
+`serverboot.ReconcileBootMerchantManifest` runs on `run-server` and `run-worker`. It loads the manifest (`bootstrap.LoadMerchantConfigManifest`), creates each missing merchant with its AuthKit group and `remote_application` (a trusted issuer), puts file declarations in place (`merchantbootstrap.ProvisionMerchant`), then converges each bound merchant's `remote_application`. An entry without one disables the issuer it declared before; deleting the whole entry leaves that issuer enabled, and so does an entry with an unread field that is, resembles or sits under `remote_application`. An issuer that cannot be declared is refused alone (`merchants.<slug>.remote_application`) and the merchant's declaration still serves. Only PostgreSQL or an unreadable manifest fails boot. A merchant it cannot provision is refused alone, and `retry.Forever` re-runs the whole manifest in the background until every one is provisioned. Without the default manifest the server boots control-plane only.
 
 ### Control plane
 

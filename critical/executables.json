@@ -4192,6 +4192,12 @@
     "OR-J32-S18": [
       "TestMerchantHost/OR-J32-S18/a-manifest-apply-converges-an-existing-merchants-trusted-application-added-changed-and-removed"
     ],
+    "OR-J32-S19": [
+      "TestMerchantHost/OR-J32-S19/an-issuer-the-manifest-cannot-declare-is-refused-alone-and-the-merchants-declaration-serves"
+    ],
+    "OR-J32-S20": [
+      "TestMerchantHost/OR-J32-S20/a-misspelled-remote-application-leaves-the-declared-issuer-enabled"
+    ],
     "OR-J07-S22": [
       "TestDirectoryAuthority/OR-J07-S22/a-retried-erasure-answers-the-waiting-one"
     ],
