@@ -1,6 +1,6 @@
 name: Load qualification
 
-# The usage gate and usage path under load (scripts/load): the SDK gate over
+# The usage gate and usage path under load (tools/load): the SDK gate over
 # HTTP against the standalone server and against the embedded engine, on
 # PostgreSQL 18, Redis and ClickHouse 26.8, ramped until something saturates,
 # with the faults it must survive; the storage world measures ClickHouse's
@@ -71,7 +71,7 @@ jobs:
           timeout 90 bash -c 'until docker exec load-clickhouse clickhouse-client --query "SELECT 1"; do sleep 1; done'
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: scripts/load/go.mod
+          go-version-file: tools/go.mod
           cache: false
       - uses: ./.github/actions/go-remote-cache
         with:
@@ -80,7 +80,7 @@ jobs:
         with:
           family: critical
       - name: Build the driver
-        working-directory: scripts/load
+        working-directory: tools/load
         run: GOWORK=off go build -o "$RUNNER_TEMP/load" .
       - name: Run
         timeout-minutes: 45
