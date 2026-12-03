@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -198,9 +199,16 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 	require.NoError(t, err)
 	for _, id := range merchants {
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), id), func(ctx context.Context, tx pgx.Tx) error {
+			q := database.NewWithPgxTx(tx).Gen(ctx)
 			for _, control := range lifted {
-				if _, err := incidents.Resolve(ctx, database.NewWithPgxTx(tx).Gen(ctx), id.UUID(), incidents.HoldControls, nil, control); err != nil {
+				if _, err := incidents.Resolve(ctx, q, id.UUID(), incidents.HoldControls, nil, control); err != nil {
 					return err
+				}
+				// Notices wait on readonly writes with no incident of their own.
+				if control == incidents.ControlReadonly {
+					if err := controls.WakeNotices(ctx, q, id.UUID()); err != nil {
+						return err
+					}
 				}
 			}
 			return nil
