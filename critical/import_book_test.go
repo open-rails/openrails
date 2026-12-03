@@ -36,9 +36,9 @@ func newClaimWorld(t *testing.T) *claimWorld {
 	t.Helper()
 	a, p := newNMIWorld(t)
 	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
 	require.NoError(t, err)
 	return &claimWorld{a: a, p: p, price: price.ID, now: a.clock.Now()}
 }
@@ -85,7 +85,7 @@ func (c *claimWorld) post(t *testing.T, book billing.DeclaredBilling) *billing.B
 	t.Helper()
 	book.AsOf, book.DefaultPSP = c.now, billing.PSPRef{Key: "nmi"}
 	require.NoError(t, c.p.persist(t.Context()))
-	res, err := c.a.alpha.ImportBilling(t.Context(), book)
+	res, err := c.a.alpha.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	return res
 }
@@ -335,7 +335,7 @@ func TestImportBook(t *testing.T) {
 		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book never ends what its provider holds live")
 		require.Equal(t, before, c.stored(t, kept), "a row the book omits is not visited")
 		require.Equal(t, "conflict", c.scheduleRecord(t, live.schedule).State)
-		findings, err := c.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "import.subscription.conflict"})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.a.alpha, "ListFindings", billing.FindingListParams{Type: "import.subscription.conflict"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1, "an operator is told")
 		require.Eventually(t, func() bool {
@@ -616,7 +616,7 @@ func TestImportBook(t *testing.T) {
 		}
 		c.post(t, dated(ann, signup))
 		require.True(t, signup.Equal(created(ann)), "the customer is created when the source says, not at the import")
-		customer, err := c.a.alpha.GetCustomer(t.Context(), ann)
+		customer, err := c.a.alpha.Customers().Get(t.Context(), ann)
 		require.NoError(t, err)
 		require.True(t, signup.Equal(customer.CreatedAt.UTC()), "and shows so")
 		c.post(t, dated(ann, signup.Add(10*claimDay)))
@@ -706,7 +706,7 @@ func TestImportBook(t *testing.T) {
 
 		// Mapped, the plan's members are placed by their next read and the
 		// cause closes, to alert again should it return.
-		_, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product, Key: "nmi-monthly", PSP: "nmi", PlanID: "monthly", Currency: "USD"})
+		_, err := invoke[*billing.Price](t.Context(), c.a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product, Key: "nmi-monthly", PSP: "nmi", PlanID: "monthly", Currency: "USD"})
 		require.NoError(t, err)
 		c.post(t, book)
 		require.Eventually(t, func() bool { return len(open()) == 0 }, time.Minute, 100*time.Millisecond, "the cause closes once a read places its members: %v", open())
@@ -720,7 +720,7 @@ func TestImportBook(t *testing.T) {
 		c := newClaimWorld(t)
 		ann, bob := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		post := func(asOf time.Time, customers ...billing.DeclaredCustomer) *billing.BillingImportResult {
-			res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: customers})
+			res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: customers})
 			require.NoError(t, err)
 			return res
 		}
@@ -828,7 +828,7 @@ func TestImportBook(t *testing.T) {
 		require.Len(t, open, 1, "the import's window is superseded")
 		require.WithinDuration(t, *paid.CurrentPeriodEndsAt, open[0], time.Millisecond, "grace runs from the paid period's end")
 		for _, at := range []time.Time{*paid.CurrentPeriodStartsAt, paid.CurrentPeriodEndsAt.Add(-time.Minute), paid.CurrentPeriodEndsAt.Add(time.Hour)} {
-			got, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: paid.CustomerID, Entitlements: []string{"nmi:member"}, At: at})
+			got, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: paid.CustomerID, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled at %s", at)
 		}
@@ -932,9 +932,9 @@ func TestImportBook(t *testing.T) {
 		// A product of its own: a window derived from a start alone would
 		// grant it.
 		c.p.core.AddPlan(nmimock.Plan{ID: "forever", Name: "Forever", Amount: "10.00", Days: 7})
-		product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-forever", DisplayName: "NMI forever", Entitlements: []string{"nmi:forever"}})
+		product, err := invoke[*billing.Product](t.Context(), c.a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-forever", DisplayName: "NMI forever", Entitlements: []string{"nmi:forever"}})
 		require.NoError(t, err)
-		price, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-forever", PSP: "nmi", PlanID: "forever",
+		price, err := invoke[*billing.Price](t.Context(), c.a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-forever", PSP: "nmi", PlanID: "forever",
 			Currency: "USD"})
 		require.NoError(t, err)
 		member := func(start, next time.Time) claimed {
@@ -1051,7 +1051,7 @@ func TestImportBook(t *testing.T) {
 		sale := c.p.core.AddScheduleSale(ann.schedule, c.a.clock.Now())
 		sub := onlySubscription(t, c.a.alpha, ann.customer)
 		settle(t, fleet, "openrails.psp_reads")
-		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err, "request the schedule's next charge")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
@@ -1220,7 +1220,7 @@ func TestImportBook(t *testing.T) {
 		// A read lands after it.
 		before := c.stored(t, ann).Read
 		c.a.clock.Advance(time.Hour)
-		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err, "request a read after the chargeback")
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
@@ -1260,7 +1260,7 @@ func TestImportBook(t *testing.T) {
 		decided := now.Add(-5 * 24 * time.Hour)
 		lateRow.End = &billing.DeclaredEnd{At: lapsed, CancelType: billing.CancelTypeUser}
 		memberRow.End = &billing.DeclaredEnd{At: paid, CanceledAt: &decided, CancelType: billing.CancelTypeMerchant}
-		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
+		res, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
 			Subscriptions: []billing.DeclaredSubscription{lateRow, memberRow}})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
@@ -1341,7 +1341,7 @@ func (c *claimWorld) heldCancel(t *testing.T, n int) ([]claimed, []billing.Subsc
 	for _, m := range members {
 		c.p.core.DeleteSchedule(m.schedule)
 	}
-	_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: ids})
+	_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: ids})
 	require.NoError(t, err, "request the deleted schedules' reads")
 	require.Eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.psp_reads")
@@ -1363,7 +1363,7 @@ func (c *claimWorld) accessUntil(t *testing.T, m claimed, end time.Time) {
 		at   time.Time
 		want bool
 	}{{end.Add(-time.Minute), true}, {end.Add(time.Hour), false}} {
-		got, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.customer, Entitlements: []string{"nmi:member"}, At: check.at})
+		got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.customer, Entitlements: []string{"nmi:member"}, At: check.at})
 		require.NoError(t, err, "check access at %s", check.at)
 		require.Equal(t, check.want, got.Entitlements["nmi:member"], "access at %s ends at %s", check.at, end)
 	}
@@ -1423,7 +1423,7 @@ func priceKeyOf(t *testing.T, c *claimWorld, m claimed) string {
 // onlySubscriptionProduct is the world's membership product.
 func onlySubscriptionProduct(t *testing.T, c *claimWorld) billing.ProductID {
 	t.Helper()
-	products, err := c.a.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"nmi-membership"}})
+	products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), c.a.alpha, "ListProducts", billing.ProductListParams{Keys: []string{"nmi-membership"}})
 	require.NoError(t, err)
 	require.Len(t, products.Items, 1)
 	return products.Items[0].ID

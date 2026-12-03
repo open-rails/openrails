@@ -80,7 +80,7 @@ func cancelCountsAtItsEnd(t *testing.T) {
 
 	// A resume before the end removes it.
 	a.clock.Advance(time.Hour)
-	_, err := a.alpha.ResumeSubscription(t.Context(), sub.ID)
+	_, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 	require.NoError(t, err)
 	require.Empty(t, scheduledChurn())
 	require.EqualValues(t, dailyTenMRR, mrrThrough(t, a, "mrr", end.Add(2*time.Hour)))
@@ -152,7 +152,7 @@ func addOnTurnsChurnIntoContraction(t *testing.T) {
 
 func atRiskFollowsAPriceChange(t *testing.T) {
 	a, _, sub := purchasedMembershipWith(t, 7*24)
-	twenty, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "s36-twenty", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000,
+	twenty, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "s36-twenty", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000,
 		BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	require.NoError(t, err)
 	var twentyID string
@@ -224,7 +224,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 			mid, id.String()).Scan(&product, &price))
 		return product, price
 	}
-	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.NotEmpty(t, psps.Items)
 	psp := psps.Items[0].ID.UUID()
@@ -343,11 +343,11 @@ func cancelResumeCancelKeepsBoth(t *testing.T) {
 	began := a.clock.Now()
 	customerCancel(t, a, sub.ID)
 	a.clock.Advance(time.Hour)
-	_, err := a.alpha.ResumeSubscription(t.Context(), sub.ID)
+	_, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 	require.NoError(t, err)
 	a.clock.Advance(time.Hour)
 	const reason = "S60: account closed by support"
-	_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: reason})
+	_, err = a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: reason})
 	require.NoError(t, err)
 
 	decisions := cancelDecisions(t, a.world, mid, sub.ID.UUID())
@@ -411,7 +411,7 @@ func newRawMRR(t *testing.T, key string) rawMRR {
 	a, _ := newPaymentWorld(t)
 	w := a.world
 	r := rawMRR{w: w, ctx: merchant.WithID(t.Context(), w.alpha.MerchantID()), mid: w.alpha.MerchantID().UUID()}
-	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.NotEmpty(t, psps.Items)
 	r.psp = psps.Items[0].ID.UUID()

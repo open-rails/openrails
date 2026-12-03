@@ -164,7 +164,7 @@ func TestSubscriptions(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"unknown_field"`)
 		require.Contains(t, string(raw), `"param":"reason"`)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 

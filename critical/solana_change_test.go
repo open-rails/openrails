@@ -21,12 +21,12 @@ import (
 // more per hour than the 10 USD weekly plan, basic less.
 func (s *solanaWorld) planTier(t *testing.T, sub *billing.Subscription, key string, rank int, amount int64, hours int) *billing.Price {
 	t.Helper()
-	_, err := s.alpha.UpdateProduct(t.Context(), sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("chain-plans"), TierRank: catalog.Value(2)})
+	_, err := invoke[*billing.Product](t.Context(), s.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("chain-plans"), TierRank: catalog.Value(2)})
 	require.NoError(t, err)
-	product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "chain-" + key, DisplayName: "Chain " + key, Ownership: catalog.OwnershipUnique,
+	product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-" + key, DisplayName: "Chain " + key, Ownership: catalog.OwnershipUnique,
 		TierGroup: ptr("chain-plans"), TierRank: rank, Entitlements: []string{"chain:" + key}})
 	require.NoError(t, err)
-	price, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, SellVia: []catalog.SellVia{catalog.SellViaSolana},
+	price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, SellVia: []catalog.SellVia{catalog.SellViaSolana},
 		BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 	require.NoError(t, err)
 	return price
@@ -93,14 +93,14 @@ func (s *solanaWorld) changedTo(t *testing.T, from *billing.Subscription, price 
 	t.Helper()
 	var active *billing.Subscription
 	require.Eventually(t, func() bool {
-		subs, err := s.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: from.CustomerID, Status: billing.SubscriptionActive})
+		subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), s.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: from.CustomerID, Status: billing.SubscriptionActive})
 		if err != nil || len(subs.Items) != 1 || *subs.Items[0].PriceID != price.ID {
 			return false
 		}
-		active, err = s.alpha.GetSubscription(t.Context(), subs.Items[0].ID)
+		active, err = s.alpha.Subscriptions().Get(t.Context(), subs.Items[0].ID)
 		return err == nil
 	}, 20*time.Second, 20*time.Millisecond, "the landed change is recorded from the chain")
-	old, err := s.alpha.GetSubscription(t.Context(), from.ID)
+	old, err := s.alpha.Subscriptions().Get(t.Context(), from.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionCanceled, old.Status)
 	require.NotEqual(t, from.ID, active.ID)
@@ -110,7 +110,7 @@ func (s *solanaWorld) changedTo(t *testing.T, from *billing.Subscription, price 
 
 func (s *solanaWorld) entitled(t *testing.T, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
-	access, err := s.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
+	access, err := s.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
 	require.NoError(t, err)
 	return access.Entitlements[entitlement]
 }
@@ -119,7 +119,7 @@ func (s *solanaWorld) entitled(t *testing.T, customer billing.CustomerID, entitl
 // nothing that signature settled.
 func (s *solanaWorld) charges(t *testing.T, customer billing.CustomerID, signature string) []int64 {
 	t.Helper()
-	payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 	require.NoError(t, err)
 	var amounts []int64
 	for _, payment := range payments.Items {
@@ -133,7 +133,7 @@ func (s *solanaWorld) charges(t *testing.T, customer billing.CustomerID, signatu
 
 func (s *solanaWorld) unbooked(t *testing.T) []billing.Finding {
 	t.Helper()
-	page, err := s.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 	require.NoError(t, err)
 	return page.Items
 }
@@ -175,7 +175,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		due := *upgraded.CurrentPeriodEndsAt
 		s.look(t, fleet, due.Add(pullMargin).Sub(s.clock.Now()))
 		require.Eventually(t, func() bool {
-			current, err := s.alpha.GetSubscription(t.Context(), upgraded.ID)
+			current, err := s.alpha.Subscriptions().Get(t.Context(), upgraded.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the new plan renews")
 		require.EqualValues(t, 50_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
@@ -206,7 +206,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		sends := s.wire.sends()
 		s.look(t, fleet, due.Add(pullMargin).Sub(s.clock.Now()))
 		require.Eventually(t, func() bool {
-			current, err := s.alpha.GetSubscription(t.Context(), downgraded.ID)
+			current, err := s.alpha.Subscriptions().Get(t.Context(), downgraded.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the lower plan renews")
 		settleOperations(t, fleet)
@@ -235,7 +235,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 			states := s.changeOperations(t)
 			return len(states) == 1 && states[0] == "superseded"
 		}, 20*time.Second, 20*time.Millisecond, "a change proven never to have landed is released")
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 		require.Equal(t, sub.PriceID, current.PriceID)
@@ -295,7 +295,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		s.look(t, fleet, sub.CurrentPeriodEndsAt.Add(pullMargin).Sub(s.clock.Now()))
 		settleOperations(t, fleet)
 		require.Equal(t, sends, s.wire.sends(), "the old subscription's pull waits for the pending change")
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a pull waiting on a plan change is no cancellation")
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:paid"))
@@ -323,7 +323,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		wakeOperations(t, fleet)
 		s.renewed(t, sub, pulledAt.Add(168*time.Hour))
 		settleOperations(t, fleet)
-		renewed, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		renewed, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, pulledAt, *renewed.CurrentPeriodStartsAt)
 		lines := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "invoice_lines"}.Sanitize()+

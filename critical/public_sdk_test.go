@@ -249,7 +249,7 @@ func TestPublicSDK(t *testing.T) {
 	t.Run("OR-J04-S102/the-account-cancel-dialog-asks-no-reason-and-still-cancels", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		publicBrowser(t, a, p, "OR-UI-08")
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, current.Status, "the dialog's cancel is the customer's own")
 		decisions := cancelDecisions(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())

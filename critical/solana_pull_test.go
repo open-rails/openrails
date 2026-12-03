@@ -393,7 +393,7 @@ func TestSolanaPulls(t *testing.T) {
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT severity FROM "+pgx.Identifier{s.schema, "operator_findings"}.Sanitize()+
 			" WHERE finding_type = 'life.block.solana_plan_owner' AND cause_key = $1 AND resolved_at IS NULL", "solana.plan_owner:"+rotated).Scan(&severity))
 		require.Equal(t, "high", severity)
-		current, err := s.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a renewal no cranker can pull is no cancellation")
 		require.Equal(t, due, *current.CurrentPeriodEndsAt)

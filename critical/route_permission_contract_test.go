@@ -252,30 +252,30 @@ func TestRoutePermissions(t *testing.T) {
 		a := newAuthorityWorld(t)
 		refund := raiseRecommendation(t, a, "ownership:refund", recommend.CancelAndRefundRec(billing.SubscriptionID{}, billing.PaymentID(uuid.New())))
 		ack := raiseRecommendation(t, a, "ownership:acknowledge", recommend.Recommendation{Action: recommend.ActionAckResume})
-		before, err := a.alpha.GetFinding(t.Context(), refund)
+		before, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", refund)
 		require.NoError(t, err)
 
 		config := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "config-only", billing.MerchantConfigRead, billing.MerchantConfigManage))
-		_, err = config.ResolveFinding(t.Context(), refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund the later purchase"})
+		_, err = invoke[*billing.FindingResolution](t.Context(), config, "ResolveFinding", refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund the later purchase"})
 		requireCode(t, err, billing.CodePermissionRequired)
-		after, err := a.alpha.GetFinding(t.Context(), refund)
+		after, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", refund)
 		require.NoError(t, err)
 		require.Equal(t, before.Status, after.Status, "a refused approval leaves the finding as it was")
 		// A resolution that touches no customer stays the configuration's.
-		_, err = config.ResolveFinding(t.Context(), ack, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:acknowledge", Notes: "acknowledged"})
+		_, err = invoke[*billing.FindingResolution](t.Context(), config, "ResolveFinding", ack, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:acknowledge", Notes: "acknowledged"})
 		require.NoError(t, err)
 
 		// Holding customer support's manage permission too, the approval runs
 		// its action, which finds no such payment.
 		both := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "config-and-support", billing.MerchantConfigManage, billing.MerchantCustomerManage))
-		_, err = both.ResolveFinding(t.Context(), refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund the later purchase"})
+		_, err = invoke[*billing.FindingResolution](t.Context(), both, "ResolveFinding", refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund the later purchase"})
 		var refusal *billing.StatusError
 		require.ErrorAs(t, err, &refusal)
 		require.NotEqual(t, billing.CodePermissionRequired, refusal.Code, refusal.Error())
 	})
 	t.Run("OR-J01-S23/a-finding-approval-spends-its-actions-operation-limit", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "limited", DisplayName: "Limited"})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "limited", DisplayName: "Limited"})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		person := consoleStaff(t, a, "support-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
@@ -293,7 +293,7 @@ func TestRoutePermissions(t *testing.T) {
 		status, raw = a.request(t, "POST", "/v1/merchant/findings/"+grant.String()+"/resolve", person, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "legitimize"})
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
-		open, err := a.alpha.GetFinding(t.Context(), grant)
+		open, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", grant)
 		require.NoError(t, err)
 		require.Nil(t, open.Resolution, "a refused approval leaves the finding open")
 	})
@@ -326,7 +326,7 @@ func TestRoutePermissions(t *testing.T) {
 			}
 			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 			require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
-			f, err := a.alpha.GetFinding(t.Context(), id)
+			f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", id)
 			require.NoError(t, err)
 			require.Nil(t, f.Resolution, "a refused approval approves nothing")
 		}
@@ -359,7 +359,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.Equal(t, billing.ProposalFailed, out.Data[0].Outcome)
 		require.NotNil(t, out.Data[0].Error)
 		require.Equal(t, billing.CodePermissionRequired, out.Data[0].Error.Code, out.Data[0].Error.Message)
-		f, err := a.alpha.GetFinding(t.Context(), proposal)
+		f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", proposal)
 		require.NoError(t, err)
 		require.Nil(t, f.Resolution)
 	})
@@ -388,12 +388,12 @@ func TestRoutePermissions(t *testing.T) {
 		// anything runs.
 		for _, kind := range []billing.ChangeKind{billing.ChangeCancelSubscription, billing.ChangeCorrectSubscription} {
 			proposal := raiseProposal(t, a, kind)
-			before, err := a.alpha.GetFinding(t.Context(), proposal)
+			before, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", proposal)
 			require.NoError(t, err)
 			status, raw := approve(decider, proposal)
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", kind, raw)
 			require.Contains(t, string(raw), `"code":"permission_required"`)
-			after, err := a.alpha.GetFinding(t.Context(), proposal)
+			after, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", proposal)
 			require.NoError(t, err)
 			require.Equal(t, before.Status, after.Status, "a refused approval leaves the %s proposal open", kind)
 		}
@@ -422,12 +422,12 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Equal(t, billing.MessageSent, log[0].Status)
 		require.Equal(t, "kept@directory.invalid", deref(log[0].Recipient))
 		require.Len(t, mail.to("kept@directory.invalid"), 1)
-		before, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		before, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, before.Items, 1)
 		invoiceKept := func() {
 			t.Helper()
-			after, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			after, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			require.NoError(t, err)
 			require.Len(t, after.Items, 1)
 			require.Equal(t, before.Items[0].ID, after.Items[0].ID)
@@ -435,30 +435,30 @@ func TestDirectoryAuthority(t *testing.T) {
 		}
 		contactErased := func() {
 			t.Helper()
-			read, err := a.alpha.GetCustomer(t.Context(), customer)
+			read, err := a.alpha.Customers().Get(t.Context(), customer)
 			require.NoError(t, err)
 			require.Equal(t, customer, read.ID)
 			require.True(t, read.Contact == nil || read.Contact.Email == nil, "no contact: %+v", read.Contact)
 		}
 
-		require.NoError(t, a.alpha.EraseCustomer(t.Context(), customer))
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customer))
 		contactErased()
 		log, err = customerMessages(t, a.alpha, customer)
 		require.NoError(t, err)
 		require.Empty(t, log, "erasure removes the message log and its recipient")
 		invoiceKept()
 		// A customer the merchant has no record of has nothing to erase.
-		require.NoError(t, a.alpha.EraseCustomer(t.Context(), billing.CustomerID(uuid.New())))
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), billing.CustomerID(uuid.New())))
 
 		// Over HTTP, customer support's manage permission erases a customer;
 		// the configuration's alone is refused.
 		other := keptCustomer(t, a, "erased-over-http")
-		status, raw := a.request(t, "POST", "/v1/admin/customers/"+other.String()+"/erase", roleKey(t, a, "config-erasure", billing.MerchantConfigManage), nil)
+		status, raw := a.request(t, "DELETE", "/v1/admin/customers/"+other.String(), roleKey(t, a, "config-erasure", billing.MerchantConfigManage), nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
 		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
-		require.NoError(t, remote.EraseCustomer(t.Context(), other))
-		read, err := a.alpha.GetCustomer(t.Context(), other)
+		require.NoError(t, remote.Customers().Delete(t.Context(), other))
+		read, err := a.alpha.Customers().Get(t.Context(), other)
 		require.NoError(t, err)
 		require.Nil(t, read.Contact)
 	})
@@ -467,14 +467,14 @@ func TestDirectoryAuthority(t *testing.T) {
 		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
 		spent, waiting := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		for _, customer := range []billing.CustomerID{spent, waiting} {
-			_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+			_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 			require.NoError(t, err)
 		}
 		// The first spends the budget of one; the second waits, and the
 		// application's retries of it answer that erasure.
-		require.NoError(t, remote.EraseCustomer(t.Context(), spent))
+		require.NoError(t, remote.Customers().Delete(t.Context(), spent))
 		for range 3 {
-			require.NoError(t, remote.EraseCustomer(t.Context(), waiting))
+			require.NoError(t, remote.Customers().Delete(t.Context(), waiting))
 		}
 		var erasures int
 		var state string
@@ -498,14 +498,14 @@ func TestDirectoryAuthority(t *testing.T) {
 		}
 		contact := func(id billing.CustomerID) *billing.CustomerContact {
 			t.Helper()
-			read, err := a.alpha.GetCustomer(t.Context(), id)
+			read, err := a.alpha.Customers().Get(t.Context(), id)
 			require.NoError(t, err)
 			return read.Contact
 		}
 		// A bulk erasure past the budget of two: two run, the third trips the
 		// erasure hold and the fourth waits behind it.
 		for _, id := range customers {
-			require.NoError(t, support.EraseCustomer(t.Context(), id))
+			require.NoError(t, support.Customers().Delete(t.Context(), id))
 		}
 		for _, id := range customers[:2] {
 			require.Nil(t, contact(id), "an erasure within the budget runs")
@@ -516,13 +516,13 @@ func TestDirectoryAuthority(t *testing.T) {
 				name, kept := names[2+i], contact(id)
 				require.NotNil(t, kept, why)
 				require.Equal(t, name+"@directory.invalid", deref(kept.Email), why)
-				found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: name})
+				found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), a.alpha, "ListCustomers", billing.CustomerListParams{Search: name})
 				require.NoError(t, err)
 				require.Len(t, found.Items, 1, why)
 			}
 		}
 		kept("a held erasure erases nothing")
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
 		clear := "/v1/merchant/erasure-holds/" + holds.Items[0].ID.String() + "/clear"
@@ -570,7 +570,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		}
 		contact := func(id billing.CustomerID) *billing.CustomerContact {
 			t.Helper()
-			customer, err := a.alpha.GetCustomer(t.Context(), id)
+			customer, err := a.alpha.Customers().Get(t.Context(), id)
 			require.NoError(t, err, "an erasure keeps the customer's billing")
 			return customer.Contact
 		}
@@ -579,7 +579,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		// application that asked.
 		var issuer, actor string
 		for _, id := range users[:2] {
-			require.NoError(t, support.EraseCustomer(t.Context(), id))
+			require.NoError(t, support.Customers().Delete(t.Context(), id))
 			var state string
 			issuer, actor, state = erasure(id)
 			require.NotEmpty(t, issuer)
@@ -595,11 +595,11 @@ func TestDirectoryAuthority(t *testing.T) {
 
 		// The third waits, its contact kept, and the merchant's erasure hold
 		// opens.
-		require.NoError(t, support.EraseCustomer(t.Context(), users[2]))
+		require.NoError(t, support.Customers().Delete(t.Context(), users[2]))
 		_, _, state := erasure(users[2])
 		require.Equal(t, "reserved", state)
 		require.NotNil(t, contact(users[2]), "a waiting erasure erases nothing yet")
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
 		hold := holds.Items[0]
@@ -616,7 +616,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		// A merchant's keys are one principal; each erasure names the key
 		// that asked.
 		other := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "other-erasure", billing.MerchantCustomerManage))
-		require.NoError(t, other.EraseCustomer(t.Context(), users[3]))
+		require.NoError(t, other.Customers().Delete(t.Context(), users[3]))
 		_, otherActor, state := erasure(users[3])
 		require.Equal(t, "reserved", state)
 		require.Equal(t, actor, otherActor, "a merchant's keys are one principal")
@@ -628,14 +628,14 @@ func TestDirectoryAuthority(t *testing.T) {
 		grants := destructiveAccesses(t, a, 3, "erasure-scope-access")
 		for i, grant := range grants {
 			staff := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "support-"+strconv.Itoa(i), billing.MerchantCustomerManage))
-			err := staff.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			err := staff.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 			if i < 2 {
 				require.NoError(t, err)
 				continue
 			}
 			requireCode(t, err, billing.CodeRateLimitExceeded)
 		}
-		holds, err = a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		holds, err = invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 2)
 
@@ -660,15 +660,15 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Nil(t, contact(users[2]))
 		require.Nil(t, contact(users[3]))
 		require.Equal(t, otherKey, credential(users[3]), "the drained erasure keeps the key that asked")
-		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
+		stored, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
 		require.NoError(t, err)
 		require.NotNil(t, stored.Items[0].ClearedAt)
 
 		// The next erasure past the budget opens the hold again; a root
 		// operator holding root:admin-rate-limits:unlock clears it through the
 		// hold route.
-		require.NoError(t, support.EraseCustomer(t.Context(), users[4]))
-		holds, err = a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		require.NoError(t, support.Customers().Delete(t.Context(), users[4]))
+		holds, err = invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		var again billing.DestructiveHold
 		for _, h := range holds.Items {

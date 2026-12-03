@@ -976,7 +976,7 @@ func TestSolanaContracts(t *testing.T) {
 			return kept[short] == "underpaid" && kept[late] == "late"
 		}, 20*time.Second, 100*time.Millisecond, "each uncredited transfer is a record under it")
 		s.noAccess(t, invoice)
-		payments, err := s.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: invoice.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: invoice.CustomerID})
 		require.NoError(t, err)
 		require.Empty(t, payments.Items, "nothing is credited")
 
@@ -993,7 +993,7 @@ func TestSolanaContracts(t *testing.T) {
 		// A person refunds the short transfer and dismisses its record saying how.
 		findings := s.unbooked(t)
 		require.Len(t, findings, 1, "one finding holds every uncredited transfer")
-		_, err = s.alpha.ResolveFinding(t.Context(), findings[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "solana-pay:" + short, Notes: "refunded 9 USDC to the payer"})
+		_, err = invoke[*billing.FindingResolution](t.Context(), s.alpha, "ResolveFinding", findings[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "solana-pay:" + short, Notes: "refunded 9 USDC to the payer"})
 		require.NoError(t, err)
 
 		// Read again, neither transfer is raised again or credited.
@@ -1055,7 +1055,7 @@ func (s *solanaWorld) paidByPoll(t *testing.T, invoice billing.Invoice) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		s.advance(t, time.Second)
-		current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
+		current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 		return err == nil && current.Status == billing.InvoicePaid
 	}, 20*time.Second, 100*time.Millisecond, "the poller credits the transfer")
 }
