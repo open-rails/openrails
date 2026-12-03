@@ -34,7 +34,7 @@ A book never cancels anything at a provider, records no payment, invoice, ledger
 `internal/pspimport`. Each step (`StepPull`, `StepRelink`, `StepApply`) is an `openrails.import` River job on the `psp_import` queue.
 
 1. **Create** (`Importer.Create`): a person names the PSP and its rules; one roster import per PSP pulls or applies at a time (`409 psp_import_in_progress`). Solana has no import.
-2. **Pull**: list the PSP's catalog, read its roster read-only (an NMI roster under a tenth of the live book fails, `pull_roster_implausible`), stage its customers, subscriptions and history, then link.
+2. **Pull**: read its roster read-only (an NMI roster under a tenth of the live book fails, `pull_roster_implausible`), stage its customers, subscriptions (each with its plan's terms as it states them) and history, read again by id each plan or price its provider prices bind (`provider_retired_at`), then link. `ListPSPImportPlans` lists the plans the staged subscriptions name, from what was staged.
 3. **Link**: each rule (`email`, `mdf.<field>`, `metadata.<key>`, …) looked up `via` `directory` or `customer_id`, and manual links and CCBill price picks; customers link first, then their subscriptions. A record every rule does not agree on is a `conflict`.
 4. **Apply** (`Person: true`): the linked records land as one book: their cards, PSP customers and subscriptions, ended ones as the provider states.
 5. **Delete**: removes the import and its records; what landed stays.
@@ -47,8 +47,8 @@ Until a roster import is applied, fails or is deleted, the subscriptions it stag
 
 ## Interfaces
 
-- **Go** (`*Client`): `ImportBilling`, `PreviewBillingImport`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListProviderReads`, `CreateProviderRead`.
-- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import` and its `preview`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`, `GET` and `POST /v1/merchant/provider-reads`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
+- **Go** (`*Client`): `ImportBilling`, `PreviewBillingImport`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListPSPImportPlans`, `ListProviderCatalog`, `ListProviderReads`, `CreateProviderRead`.
+- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import` and its `preview`, `/v1/merchant/psp-imports` and its `records`, `plans`, `link` and `apply`, `GET /v1/merchant/provider-catalog` (read from the provider on each call), `GET` and `POST /v1/merchant/provider-reads`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
 - **Docs**: [imports](../client.md#imports-and-archives).
 
 ## Guarantees
@@ -103,7 +103,7 @@ Every route is `MerchantConfig` with a read or manage permission, and apply is `
 
 ### 6. Data lifecycle
 
-`imports` and `import_records` are state: a roster import's records go with it; the book's stay while the merchant does. `provider_catalog_objects` holds the latest observation.
+`imports` and `import_records` are state: a roster import's records go with it; the book's stay while the merchant does.
 
 ### 7. Abuse protection
 

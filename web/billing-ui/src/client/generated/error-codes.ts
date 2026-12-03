@@ -338,7 +338,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   product_tier_group_conflict: { status: 409, type: "invalid_request_error", meaning: "A customer holds live subscriptions to more than one product of the tier group." },
   product_tier_group_in_use: { status: 409, type: "invalid_request_error", meaning: "The tier group cannot change while a subscription has a plan change in flight." },
   provider_outcome_unknown: { status: 409, type: "api_error", meaning: "The provider did not confirm the outcome; read the resource before retrying." },
-  provider_price_unreadable: { status: 502, type: "api_error", meaning: "The provider did not answer for the provider price's terms; retry." },
+  provider_price_unreadable: { status: 502, type: "api_error", meaning: "The provider did not answer for its prices or a price's terms; retry." },
   provider_writes_disabled: { status: 503, type: "api_error", meaning: "Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture." },
   provider_writes_held: { status: 409, type: "invalid_request_error", meaning: "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open." },
   psp_claim_requires_proof: { status: 403, type: "authorization_error", meaning: "Claiming a provider account needs credentials that prove control of it." },

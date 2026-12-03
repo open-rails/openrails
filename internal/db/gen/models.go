@@ -1183,6 +1183,10 @@ type BillingPricePspBinding struct {
 	PlanPda                  *string
 	FlexID                   *string
 	Configuration            []byte
+	// When a read of the provider first saw the bound plan or price no longer sold (inactive, gone, or its Stripe product is); cleared when one sees it sold again. The price keeps resolving and billing.
+	ProviderRetiredAt *time.Time
+	// When the read that last set provider_retired_at began: an older read never overwrites a newer one.
+	ProviderSeenAt *time.Time
 }
 
 // The things a merchant sells (catalog products): name, tier group, ownership rule, entitlements and the credit a purchase grants; prices belong to a product. A product is archived or soft-deleted, never removed. Retention: permanent, never pruned.
@@ -1245,26 +1249,6 @@ type BillingProductAccess struct {
 	Note *string
 	// Grace a book supplied a provider-owned subscription, until a read settles it: one that dates the subscription's paid-through ends it there, or for a live subscription where its renewal grace would end (open-ended grace ends nothing); granted_ends_at keeps the book's end.
 	Provisional bool
-}
-
-// Products and prices as they exist at a PSP (Stripe products and prices, NMI plans), as OpenRails last saw them.
-type BillingProviderCatalogObject struct {
-	MerchantID            uuid.UUID
-	PspID                 uuid.UUID
-	Kind                  string
-	Ref                   string
-	ProductRef            *string
-	Name                  *string
-	Active                bool
-	DeletedAt             *time.Time
-	Amount                *string
-	Currency              *string
-	BillingIntervalHours  *int32
-	BillingIntervalMonths *int32
-	ObservedAt            time.Time
-	ObservedVia           string
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
 }
 
 // Queue of writes OpenRails must make at a PSP or card vault (cancel, refund, update a card...), each run once per idempotency key and tracked to a verified result; a row is the record of its write: what, where, who asked, when it ran and its outcome. Retention: finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent.

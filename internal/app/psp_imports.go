@@ -4,17 +4,17 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/pspimport"
 )
 
-// ProviderObjects observes the merchants' PSP catalogs with the runtime's
+// ProviderCatalogs reads the merchants' PSP catalogs with the runtime's
 // current merchants and clients.
-func (r *Runtime) ProviderObjects() *providerobjects.Observer {
+func (r *Runtime) ProviderCatalogs() *providercatalog.Catalogs {
 	if r == nil || r.DB == nil {
 		return nil
 	}
-	return &providerobjects.Observer{DB: r.DB, Merchants: r.Merchants, NMI: r.NMIClients, Stripe: r.StripeClients, Clock: r.Clock, Log: r.Log}
+	return &providercatalog.Catalogs{DB: r.DB, Merchants: r.Merchants, NMI: r.NMIClients, Stripe: r.StripeClients, Clock: r.Clock, Log: r.Log}
 }
 
 // PSPImporter runs PSP imports over the runtime's current merchants, NMI
@@ -23,7 +23,7 @@ func (r *Runtime) PSPImporter() *pspimport.Importer {
 	if r == nil || r.DB == nil {
 		return nil
 	}
-	im := &pspimport.Importer{DB: r.DB, Merchants: r.Merchants, NMI: r.NMIClients, Stripe: r.StripeClients, Objects: r.ProviderObjects(),
+	im := &pspimport.Importer{DB: r.DB, Merchants: r.Merchants, NMI: r.NMIClients, Stripe: r.StripeClients, Catalogs: r.ProviderCatalogs(),
 		CCBillDataLinkURL: r.ProviderEndpoints.CCBillDataLinkURL, DataLinkPacing: r.DataLinkPacing(), Directory: r.Contacts,
 		Clock: r.Clock, Log: r.Log}
 	if r.Disputes != nil {

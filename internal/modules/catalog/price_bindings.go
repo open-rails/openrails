@@ -31,9 +31,16 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 		if _, err := q.LockPriceForBindingUpdate(ctx, gen.LockPriceForBindingUpdateParams{MerchantID: mid.UUID(), PriceID: priceID}); err != nil {
 			return err
 		}
-		written, err := q.DeletePricePSPBindings(ctx, gen.DeletePricePSPBindingsParams{MerchantID: mid.UUID(), PriceID: priceID})
+		removed, err := q.DeletePricePSPBindings(ctx, gen.DeletePricePSPBindingsParams{MerchantID: mid.UUID(), PriceID: priceID})
 		if err != nil {
 			return err
+		}
+		written := int64(len(removed))
+		// A rewritten link to the same object keeps what its provider was
+		// last seen saying of it.
+		last := map[boundRef]gen.DeletePricePSPBindingsRow{}
+		for _, r := range removed {
+			last[boundRef{r.PspID, r.Ref}] = r
 		}
 		seen := map[uuid.UUID]bool{}
 		var bound []boundRef
@@ -81,6 +88,10 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 				RecurringBillingOptionID: pop(models.RailKeyCCBillRecurringBillingOption), PlanPda: pop("plan_pda"), FlexID: pop(models.RailKeyCCBillFlexID)}
 			delete(cfg, models.RailKeyPSPID)
 			delete(cfg, models.RailKeyRail)
+			if ref := cmp.Or(params.PlanID, params.PriceRef); ref != nil {
+				was := last[boundRef{account.ID, *ref}]
+				params.ProviderRetiredAt, params.ProviderSeenAt = was.ProviderRetiredAt, was.ProviderSeenAt
+			}
 			params.Configuration, err = models.ToJSONB(cfg)
 			if err != nil {
 				return err

@@ -382,24 +382,26 @@ func ImportHolds(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID,
 	return q.ImportStagedUnlanded(ctx, gen.ImportStagedUnlandedParams{MerchantID: merchantID, ImportID: latest.ID, PspID: psp, Rail: rail, SubscriptionRef: subscriptionRef})
 }
 
-// SyncPrice keeps an unmapped provider price's own record true to it, in the
-// transaction q runs in: one seen first live and unmapped (raise) is kept, a
-// retired one leaves. What bills it stays; a mapping releases it all.
-func SyncPrice(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, ref string, raise bool) error {
-	if ref == "" {
-		return nil
-	}
-	obj, err := q.GetProviderCatalogObject(ctx, gen.GetProviderCatalogObjectParams{MerchantID: merchantID, PspID: psp, Kind: "price", Ref: ref})
+// SyncPrice keeps an unmapped provider price's own record true to what a
+// read of the provider just saw, in the transaction q runs in: a retired one
+// leaves; one raised (seen first, live and unmapped) is kept with facts. What
+// bills it stays; a mapping releases it all.
+func SyncPrice(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, ref string, retired, raise bool, facts map[string]any) error {
 	switch {
-	case err == nil && obj.Retired:
+	case ref == "":
+		return nil
+	case retired:
 		_, err := ClearOrphan(ctx, q, merchantID, psp, OrphanSubject(OrphanPrice, ref), uuid.Nil)
-		return err
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return err
 	case !raise:
 		return nil
 	}
-	err = Keep(ctx, q, merchantID, Orphan{Cause: PriceUnmapped(psp, ref), Kind: OrphanPrice, Ref: ref, Facts: map[string]any{"price": ref}})
+	facts = maps.Clone(facts)
+	if facts == nil {
+		facts = map[string]any{}
+	}
+	facts["price"] = ref
+	err := Keep(ctx, q, merchantID, Orphan{Cause: PriceUnmapped(psp, ref), Kind: OrphanPrice, Ref: ref, Facts: facts})
 	if errors.Is(err, ErrCauseFixed) {
 		return nil
 	}

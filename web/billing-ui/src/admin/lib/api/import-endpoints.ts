@@ -9,9 +9,10 @@ import type {
   LinkPSPImportParams,
   ListPage,
   PSPImport,
+  PSPImportPlan,
   PSPImportRecord,
   Price,
-  ProviderCatalogObject,
+  ProviderCatalogPrice,
   ProviderRead,
   ProviderReadRequest,
   CreateProviderReadParams,
@@ -27,17 +28,13 @@ export interface PSPImportRecordFilters {
   kind?: PSPImportRecord["kind"]
 }
 
-// One PSP's observed catalog. import keeps the prices that import's staged
-// subscriptions name, each with their count.
+// One PSP's prices, read from the provider on each call.
 export interface ProviderCatalogFilters {
   psp: string
-  kind?: ProviderCatalogObject["kind"]
   mapped?: boolean
-  retired?: boolean
-  import?: string
 }
 
-// PSP imports and the observed provider catalog: the pull and its mapping.
+// PSP imports and the PSPs' own prices: the pull and its mapping.
 export function createImportEndpoints(client: AdminClient) {
   const { api } = client
 
@@ -97,12 +94,25 @@ export function createImportEndpoints(client: AdminClient) {
       method: "POST",
     })
 
+  // listPSPImportPlans is the plans an import's subscriptions name, from
+  // what it staged.
+  const listPSPImportPlans = (
+    id: string,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<PSPImportPlan>>(
+      `/merchant/psp-imports/${encodeURIComponent(id)}/plans`,
+      { query: { ...page }, signal }
+    )
+
+  // listProviderCatalog reads the PSP's prices from its provider now.
   const listProviderCatalog = (
     filters: ProviderCatalogFilters,
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<ProviderCatalogObject>>("/merchant/provider-catalog", {
+    api<ListPage<ProviderCatalogPrice>>("/merchant/provider-catalog", {
       query: { ...filters, ...page },
       signal,
     })
@@ -138,6 +148,7 @@ export function createImportEndpoints(client: AdminClient) {
     listPSPImportRecords,
     linkPSPImport,
     applyPSPImport,
+    listPSPImportPlans,
     listProviderCatalog,
     createProviderPrice,
     listProviderReads,

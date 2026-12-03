@@ -111,6 +111,7 @@ pkg openrails, method (*Client) ListFindings(context.Context, billing.FindingLis
 pkg openrails, method (*Client) ListInvoices(context.Context, billing.InvoiceListParams) (*billing.ListPage[billing.Invoice], error)
 pkg openrails, method (*Client) ListLimits(context.Context, billing.PageRequest) (*billing.ListPage[billing.Limit], error)
 pkg openrails, method (*Client) ListMeters(context.Context, billing.PageRequest) (*billing.ListPage[billing.Meter], error)
+pkg openrails, method (*Client) ListPSPImportPlans(context.Context, billing.PSPImportID, billing.PSPImportPlanListParams) (*billing.ListPage[billing.PSPImportPlan], error)
 pkg openrails, method (*Client) ListPSPImportRecords(context.Context, billing.PSPImportID, billing.PSPImportRecordListParams) (*billing.ListPage[billing.PSPImportRecord], error)
 pkg openrails, method (*Client) ListPSPImports(context.Context, billing.PSPImportListParams) (*billing.ListPage[billing.PSPImport], error)
 pkg openrails, method (*Client) ListPSPs(context.Context, billing.PSPListParams) (*billing.ListPage[billing.PSP], error)
@@ -124,7 +125,7 @@ pkg openrails, method (*Client) ListPrices(context.Context, billing.PriceListPar
 pkg openrails, method (*Client) ListProductAccess(context.Context, billing.ProductAccessListParams) (*billing.ListPage[billing.ProductAccessGrant], error)
 pkg openrails, method (*Client) ListProducts(context.Context, billing.ProductListParams) (*billing.ListPage[billing.Product], error)
 pkg openrails, method (*Client) ListProposals(context.Context, billing.ProposalListParams) (*billing.ListPage[billing.Finding], error)
-pkg openrails, method (*Client) ListProviderCatalog(context.Context, billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogObject], error)
+pkg openrails, method (*Client) ListProviderCatalog(context.Context, billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogPrice], error)
 pkg openrails, method (*Client) ListProviderReads(context.Context) (*billing.ListPage[billing.ProviderRead], error)
 pkg openrails, method (*Client) ListProvisioningTokens(context.Context, billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error)
 pkg openrails, method (*Client) ListRenewals(context.Context, billing.RenewalListParams) (*billing.ListPage[billing.Renewal], error)
@@ -1037,8 +1038,6 @@ pkg openrails/billing, const ProposalHeld ProposalOutcome = "held"
 pkg openrails/billing, const ProposalSourcePull ProposalSource = "pull"
 pkg openrails/billing, const ProposalSourceVerification ProposalSource = "verification"
 pkg openrails/billing, const ProposalSuperseded ProposalOutcome = "superseded"
-pkg openrails/billing, const ProviderCatalogPrice ProviderCatalogKind = "price"
-pkg openrails/billing, const ProviderCatalogProduct ProviderCatalogKind = "product"
 pkg openrails/billing, const ProviderIntentExpired ProviderIntentStatus = "expired"
 pkg openrails/billing, const ProviderIntentFailed ProviderIntentStatus = "failed_terminal"
 pkg openrails/billing, const ProviderIntentFailedRetryable ProviderIntentStatus = "failed_retryable"
@@ -3365,6 +3364,15 @@ pkg openrails/billing, type PSPImportListParams struct
 pkg openrails/billing, type PSPImportListParams struct, IDs []PSPImportID `form:"ids,comma"`
 pkg openrails/billing, type PSPImportListParams struct, PSP string `form:"psp"`
 pkg openrails/billing, type PSPImportListParams struct, embedded PageRequest
+pkg openrails/billing, type PSPImportPlan struct
+pkg openrails/billing, type PSPImportPlan struct, Name *string `json:"name"`
+pkg openrails/billing, type PSPImportPlan struct, Price *PriceID `json:"price"`
+pkg openrails/billing, type PSPImportPlan struct, Ref string `json:"ref"`
+pkg openrails/billing, type PSPImportPlan struct, Subscriptions int `json:"subscriptions"`
+pkg openrails/billing, type PSPImportPlan struct, Terms *ProviderCatalogTerms `json:"terms"`
+pkg openrails/billing, type PSPImportPlanListParams struct
+pkg openrails/billing, type PSPImportPlanListParams struct, Mapped *bool `form:"mapped"`
+pkg openrails/billing, type PSPImportPlanListParams struct, embedded PageRequest
 pkg openrails/billing, type PSPImportPriceLink struct
 pkg openrails/billing, type PSPImportPriceLink struct, Price *PriceID `json:"price"`
 pkg openrails/billing, type PSPImportPriceLink struct, Record PSPImportRecordID `json:"record"`
@@ -3869,29 +3877,19 @@ pkg openrails/billing, type ProposalResults struct
 pkg openrails/billing, type ProposalResults struct, Data []ProposalResult `json:"data"`
 pkg openrails/billing, type ProposalResults struct, RunID *RunID `json:"run_id"`
 pkg openrails/billing, type ProposalSource string
-pkg openrails/billing, type ProviderCatalogKind string
 pkg openrails/billing, type ProviderCatalogListParams struct
-pkg openrails/billing, type ProviderCatalogListParams struct, Import *PSPImportID `form:"import"`
-pkg openrails/billing, type ProviderCatalogListParams struct, Kind ProviderCatalogKind `form:"kind"`
 pkg openrails/billing, type ProviderCatalogListParams struct, Mapped *bool `form:"mapped"`
 pkg openrails/billing, type ProviderCatalogListParams struct, PSP string `form:"psp"`
-pkg openrails/billing, type ProviderCatalogListParams struct, Retired *bool `form:"retired"`
 pkg openrails/billing, type ProviderCatalogListParams struct, embedded PageRequest
-pkg openrails/billing, type ProviderCatalogObject struct
-pkg openrails/billing, type ProviderCatalogObject struct, Active bool `json:"active"`
-pkg openrails/billing, type ProviderCatalogObject struct, DeletedAt *time.Time `json:"deleted_at"`
-pkg openrails/billing, type ProviderCatalogObject struct, Finding *FindingID `json:"finding"`
-pkg openrails/billing, type ProviderCatalogObject struct, Kind ProviderCatalogKind `json:"kind"`
-pkg openrails/billing, type ProviderCatalogObject struct, Name *string `json:"name"`
-pkg openrails/billing, type ProviderCatalogObject struct, ObservedAt time.Time `json:"observed_at"`
-pkg openrails/billing, type ProviderCatalogObject struct, ObservedVia string `json:"observed_via"`
-pkg openrails/billing, type ProviderCatalogObject struct, Price *PriceID `json:"price"`
-pkg openrails/billing, type ProviderCatalogObject struct, ProductRef *string `json:"product_ref"`
-pkg openrails/billing, type ProviderCatalogObject struct, Ref string `json:"ref"`
-pkg openrails/billing, type ProviderCatalogObject struct, Retired bool `json:"retired"`
-pkg openrails/billing, type ProviderCatalogObject struct, Subscriptions *int `json:"subscriptions"`
-pkg openrails/billing, type ProviderCatalogObject struct, Terms *ProviderCatalogTerms `json:"terms"`
-pkg openrails/billing, type ProviderCatalogObject struct, Waiting *int `json:"waiting"`
+pkg openrails/billing, type ProviderCatalogPrice struct
+pkg openrails/billing, type ProviderCatalogPrice struct, Finding *FindingID `json:"finding"`
+pkg openrails/billing, type ProviderCatalogPrice struct, Name *string `json:"name"`
+pkg openrails/billing, type ProviderCatalogPrice struct, Price *PriceID `json:"price"`
+pkg openrails/billing, type ProviderCatalogPrice struct, ProductRef *string `json:"product_ref"`
+pkg openrails/billing, type ProviderCatalogPrice struct, Ref string `json:"ref"`
+pkg openrails/billing, type ProviderCatalogPrice struct, Retired bool `json:"retired"`
+pkg openrails/billing, type ProviderCatalogPrice struct, Terms *ProviderCatalogTerms `json:"terms"`
+pkg openrails/billing, type ProviderCatalogPrice struct, Waiting int `json:"waiting"`
 pkg openrails/billing, type ProviderCatalogTerms struct
 pkg openrails/billing, type ProviderCatalogTerms struct, BillingIntervalHours *int `json:"billing_interval_hours"`
 pkg openrails/billing, type ProviderCatalogTerms struct, BillingIntervalMonths *int `json:"billing_interval_months"`

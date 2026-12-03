@@ -67,6 +67,9 @@ func (im *Importer) handOne(ctx context.Context, d *db.DB, q *gen.Queries, row g
 	}
 	o := blocks.Orphan{Kind: blocks.OrphanSubscription, Ref: rails.SubscriptionKey(rail, ref), Rail: rail,
 		Facts: map[string]any{"subscription": ref, "price": data.Plan, "customer": customer, "import": row.ID}}
+	if data.PlanTerms != nil {
+		o.Facts["terms"] = data.PlanTerms
+	}
 	switch billing.PSPImportRecordState(r.State) {
 	case billing.PSPImportBlocked, billing.PSPImportUnmatched:
 	default:

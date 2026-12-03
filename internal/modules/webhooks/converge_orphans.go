@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
@@ -163,31 +162,4 @@ func heldByImport(ctx context.Context, database *db.DB, psp uuid.UUID, rail, ref
 		return forgetIn(ctx, q, mid.UUID(), psp, blocks.OrphanSubject(blocks.OrphanSubscription, rails.SubscriptionKey(rail, ref)))
 	})
 	return held, err
-}
-
-// observePrice records the provider price an unmapped subscription bills
-// when it was never observed, so its finding's price is listed with its
-// terms. stated is the copy a subscription carries (NMI), recorded when the
-// provider no longer has the price.
-func observePrice(ctx context.Context, objects *providerobjects.Observer, ref string, stated *providerobjects.Object) error {
-	if objects == nil || objects.Merchants == nil || ref == "" {
-		return nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	pspID, err := db.RequirePSPID(ctx)
-	if err != nil {
-		return err
-	}
-	scope, found, err := objects.Merchants.PSPScopeByID(ctx, mid, pspID)
-	if err != nil || !found {
-		return err
-	}
-	if obj, err := objects.Get(ctx, scope, providerobjects.Price, ref); err != nil || obj != nil {
-		return err
-	}
-	_, err = objects.ObserveByID(ctx, scope, providerobjects.Price, ref, stated, providerobjects.ViaRead)
-	return err
 }

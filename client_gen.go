@@ -1187,12 +1187,12 @@ func (c *Client) PreviewBillingImport(ctx context.Context, params billing.Declar
 	return &out, nil
 }
 
-// CreatePSPImport pulls a PSP: OpenRails observes its catalog, pulls its
-// customers, saved cards, live subscriptions and transaction history (reads
-// only), and links them to customers by the import's rules. One import per
-// PSP pulls or applies at a time. The pull runs in the background;
-// GetPSPImport reports it. ListProviderCatalog with Import then lists the
-// plans to map.
+// CreatePSPImport pulls a PSP: OpenRails pulls its customers, saved cards,
+// live subscriptions and transaction history (reads only), reads again each
+// plan or price its provider prices bind, and links what it pulled to
+// customers by the import's rules. One import per PSP pulls or applies at a
+// time. The pull runs in the background; GetPSPImport reports it.
+// ListPSPImportPlans then lists the plans to map.
 func (c *Client) CreatePSPImport(ctx context.Context, params billing.CreatePSPImportParams) (*billing.PSPImport, error) {
 	var out billing.PSPImport
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/psp-imports", body: params}, &out); err != nil {
@@ -1245,6 +1245,18 @@ func (c *Client) ListPSPImportRecords(ctx context.Context, id billing.PSPImportI
 	return &out, nil
 }
 
+// ListPSPImportPlans lists the plans an import's subscriptions name, from
+// what it staged: each with the terms they state, how many name it and the
+// provider price mapping it. Map each unmapped one by creating a provider
+// price; a plan its provider no longer has maps on these terms.
+func (c *Client) ListPSPImportPlans(ctx context.Context, id billing.PSPImportID, params billing.PSPImportPlanListParams) (*billing.ListPage[billing.PSPImportPlan], error) {
+	var out billing.ListPage[billing.PSPImportPlan]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/psp-imports/{id}/plans", args: []string{id.String()}, query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // LinkPSPImport stores manual links and price picks, then relinks the import
 // in the background: every staged record not yet landed is linked again by
 // the import's rules. The import is pulling until it has; GetPSPImport
@@ -1272,12 +1284,12 @@ func (c *Client) ApplyPSPImport(ctx context.Context, id billing.PSPImportID) (*b
 	return &out, nil
 }
 
-// ListProviderCatalog lists one PSP's own catalog (Stripe products and
-// prices, NMI plans) as OpenRails last observed it, each price with the
-// provider price mapping it. With Import it lists the plans that import's
-// subscriptions name: map each by creating a provider price.
-func (c *Client) ListProviderCatalog(ctx context.Context, params billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogObject], error) {
-	var out billing.ListPage[billing.ProviderCatalogObject]
+// ListProviderCatalog reads one PSP's prices (Stripe prices, NMI plans) from
+// the provider on each call, each with the provider price mapping it: map
+// one by creating a provider price. A provider that does not answer is
+// provider_price_unreadable; retry.
+func (c *Client) ListProviderCatalog(ctx context.Context, params billing.ProviderCatalogListParams) (*billing.ListPage[billing.ProviderCatalogPrice], error) {
+	var out billing.ListPage[billing.ProviderCatalogPrice]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/provider-catalog", query: params}, &out); err != nil {
 		return nil, err
 	}

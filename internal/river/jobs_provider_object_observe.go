@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/wakejobs"
 )
@@ -38,35 +39,34 @@ func (e ProviderObjectObserveEnqueuer) EnqueueProviderObjectObserve(ctx context.
 	}, 0)
 }
 
-// ProviderObjectObserveWorker reads one catalog object a webhook announced,
-// read-only, records what the provider says now and keeps the price's
-// unmapped finding true. Provider errors retry; a lost read is caught by the
-// next event or a manual reconcile.
+// ProviderObjectObserveWorker reads one catalog object a Stripe event
+// announced, read-only: a price flags its binding and keeps its own unmapped
+// record true to it; a product re-reads each bound price under it. Provider
+// errors retry; a lost read is caught by the next event, a pull or a verify.
 type ProviderObjectObserveWorker struct {
 	WorkerDefaults[wakejobs.ProviderObjectObserveArgs]
-	Objects func() *providerobjects.Observer
-	Log     *slog.Logger
+	Catalogs func() *providercatalog.Catalogs
+	Log      *slog.Logger
 }
 
 func (ProviderObjectObserveWorker) Kind() string { return KindProviderObjectObserve }
 
 func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[wakejobs.ProviderObjectObserveArgs]) error {
 	args := job.Args
-	kind := providerobjects.Kind(args.ObjectKind)
-	if args.MerchantID == uuid.Nil || args.PSPID == uuid.Nil || args.Ref == "" || (kind != providerobjects.Product && kind != providerobjects.Price) {
+	if args.MerchantID == uuid.Nil || args.PSPID == uuid.Nil || args.Ref == "" || (args.ObjectKind != "product" && args.ObjectKind != "price") {
 		w.Log.WarnContext(ctx, "provider object observe: incomplete identity; dropping job", "kind", args.ObjectKind, "ref", args.Ref)
 		return nil
 	}
 	if args.After != 0 && predecessorRunning(ctx, args.After) {
 		return river.JobSnooze(wakejobs.Debounce)
 	}
-	objects := w.Objects()
-	if objects == nil || objects.Merchants == nil {
-		return errors.New("provider object observe: observer not wired")
+	catalogs := w.Catalogs()
+	if catalogs == nil || catalogs.Merchants == nil {
+		return errors.New("provider object observe: catalogs not wired")
 	}
 	mid := billing.MerchantID(args.MerchantID)
-	return objects.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		psp, found, err := objects.Merchants.PSPScopeByID(ctx, mid, args.PSPID)
+	return catalogs.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		psp, found, err := catalogs.Merchants.PSPScopeByID(ctx, mid, args.PSPID)
 		if err != nil {
 			return err
 		}
@@ -74,22 +74,43 @@ func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[w
 			w.Log.InfoContext(ctx, "provider object observe: PSP no longer declared; dropping job", "psp_id", args.PSPID)
 			return nil
 		}
-		before, err := objects.Get(ctx, psp, kind, args.Ref)
+		reader, err := catalogs.Reader(ctx, psp)
 		if err != nil {
-			return err
+			return fmt.Errorf("observe %s %s: %w", args.ObjectKind, args.Ref, err)
 		}
-		obj, err := objects.ObserveByID(ctx, psp, kind, args.Ref, nil, providerobjects.ViaWebhook)
-		if err != nil {
-			return fmt.Errorf("observe %s %s: %w", kind, args.Ref, err)
-		}
-		if kind != providerobjects.Price {
+		if args.ObjectKind == "product" {
+			refs, err := catalogs.DB.Gen(ctx).ListPSPBoundPricesOfProduct(ctx, gen.ListPSPBoundPricesOfProductParams{MerchantID: args.MerchantID, PspID: psp.ID, Product: args.Ref})
+			if err != nil {
+				return err
+			}
+			for _, ref := range refs {
+				if _, _, err := catalogs.Read(ctx, reader, psp, ref); err != nil {
+					return fmt.Errorf("observe price %s of product %s: %w", ref, args.Ref, err)
+				}
+			}
 			return nil
 		}
-		// A price an event first shows us, live and unmapped, is new since
-		// the last pull: raise it. A pulled one is the import's to list.
-		raise := before == nil && obj != nil && !obj.Retired
-		return objects.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return blocks.SyncPrice(ctx, gen.New(tx), args.MerchantID, args.PSPID, args.Ref, raise)
+		at := catalogs.Now()
+		price, found, err := reader.Price(ctx, args.Ref)
+		if err != nil {
+			return fmt.Errorf("observe price %s: %w", args.Ref, err)
+		}
+		if !found {
+			price = providercatalog.Price{Ref: args.Ref, Retired: true}
+		}
+		return catalogs.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			if err := providercatalog.Flag(ctx, q, args.MerchantID, psp.ID, providercatalog.Sighting{Price: price, At: at}); err != nil {
+				return err
+			}
+			// A live price made since the PSP's last roster read is new to
+			// the merchant: raise it. One the pull saw is the import's to list.
+			pulled, err := q.GetPSPLastPulledAt(ctx, gen.GetPSPLastPulledAtParams{MerchantID: args.MerchantID, PspID: psp.ID})
+			if err != nil {
+				return err
+			}
+			raise := found && !price.Retired && !price.CreatedAt.IsZero() && !price.CreatedAt.Before(pulled.Truncate(time.Second))
+			return blocks.SyncPrice(ctx, q, args.MerchantID, psp.ID, args.Ref, price.Retired, raise, map[string]any{"terms": price})
 		})
 	})
 }

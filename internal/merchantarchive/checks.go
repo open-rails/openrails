@@ -51,9 +51,8 @@ var excludedTables = map[string]string{
 	"solana_pay_references":    "transient Solana Pay watch state; pending references refuse the archive",
 	"solana_pay_receipts":      "Solana transfer receipts; credited transfers are archived as payments, unresolved reviews refuse the archive",
 
-	"imports":                  "import working state: the destination imports its book and pulls its PSPs again",
-	"import_records":           "import working state: what each source id landed as; the destination imports again",
-	"provider_catalog_objects": "provider observations; the destination observes again",
+	"imports":        "import working state: the destination imports its book and pulls its PSPs again",
+	"import_records": "import working state: what each source id landed as; the destination imports again",
 }
 
 // Explicit exclusions cover only these reviewed columns. A later column is
@@ -87,8 +86,6 @@ var excludedColumns = map[string]string{
 	"solana_pay_receipts":      "merchant_id reference signature collection_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
 	"operator_findings":        "id merchant_id finding_type rail psp_id cause_key severity requires_review recommended_action last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id episode opened_at previous_resolved_at alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by",
 	"operator_finding_records": "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
-
-	"provider_catalog_objects": "merchant_id psp_id kind ref product_ref name active deleted_at amount currency billing_interval_hours billing_interval_months observed_at observed_via created_at updated_at",
 }
 
 // Omitted columns are either reconstructed by PostgreSQL, deployment
@@ -113,6 +110,9 @@ var omittedColumns = map[string]string{
 	// canceled row's reason still names it): the destination's decides anew.
 	// A cause is the source's: the destination's gates decide.
 	"provider_intents": "destructive_action_id sent_attempt approved_at approved_by approval_reason canceled_at canceled_by cancel_reason admitted_at blocked_by",
+	// What a read of the provider last saw of a bound plan or price: the
+	// destination's reads see it again.
+	"price_psp_bindings": "provider_retired_at provider_seen_at",
 	// The earned tier is evaluated from the payments restored
 	// (paymentlog.Rebuild); the destination checks and tells its own alerts.
 	"money_accounts": "earned_tier tier_next_at tier_rules_generation low_alerted_at depleted_alerted_at",

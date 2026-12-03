@@ -236,7 +236,7 @@ UPDATE billing.import_records r SET state = 'landed', object_id = r.customer_id,
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(import_id)::uuid AND r.id = ANY(sqlc.arg(ids)::uuid[])
   AND r.state = 'linked';
 
--- name: ListPSPImportPlans :many
+-- name: ListPSPImportLinkedPlans :many
 -- The provider plans the linked subscriptions name.
 SELECT DISTINCT data->>'plan' AS plan FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid AND kind = 'subscription' AND state = 'linked'

@@ -1075,10 +1075,10 @@ return nil
 | Method | Use it to |
 |---|---|
 | `CreatePSPImport` | pull a PSP's customers, cards, subscriptions and charges, read-only, into staging |
-| `ListPSPImports`, `GetPSPImport`, `ListPSPImportRecords` | follow it and review the staged records |
+| `ListPSPImports`, `GetPSPImport`, `ListPSPImportRecords`, `ListPSPImportPlans` | follow it, review the staged records and the plans they name |
 | `LinkPSPImport` | link records to customers (and set a CCBill subscription's price) |
 | `UpdatePSPImport`, `ApplyPSPImport`, `DeletePSPImport` | change its rules, land the linked records (a person or the in-process host), or discard it |
-| `ListProviderCatalog` | the provider prices OpenRails observed |
+| `ListProviderCatalog` | a PSP's own prices, read from the provider on each call |
 | `ListProviderReads`, `CreateProviderRead` | how far each PSP is read at its provider; read named subscriptions, customers or a window of transactions now |
 | `ImportBilling` | post a legacy book as facts at one `AsOf`; a re-post reports `skipped` |
 | `PreviewBillingImport` | report what `ImportBilling` would do with a book, writing nothing |

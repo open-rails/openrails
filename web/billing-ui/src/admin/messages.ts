@@ -277,16 +277,16 @@ export const billingAdminMessages = {
   "New-card authorization rate": "New-card authorization rate",
   "New-card authorization rate by week": "New-card authorization rate by week",
   "No PSP has been pulled yet.": "No PSP has been pulled yet.",
-  "No PSP here has a catalog OpenRails observes.":
-    "No PSP here has a catalog OpenRails observes.",
+  "No PSP here has a catalog OpenRails reads.":
+    "No PSP here has a catalog OpenRails reads.",
   "No proposals are open.": "No proposals are open.",
   "No provider prices match.": "No provider prices match.",
   "No records in this state.": "No records in this state.",
   "No rule or link names its customer.": "No rule or link names its customer.",
   "No staged subscription names a plan.":
     "No staged subscription names a plan.",
-  "Not observed yet: read from the provider when mapped":
-    "Not observed yet: read from the provider when mapped",
+  "Not listed by the provider: read when mapped":
+    "Not listed by the provider: read when mapped",
   "Notes (optional)": "Notes (optional)",
   "Notes (required)": "Notes (required)",
   Object: "Object",
@@ -299,8 +299,6 @@ export const billingAdminMessages = {
   "Price key": "Price key",
   "Price mapped": "Price mapped",
   "Price saved: re-linking": "Price saved: re-linking",
-  "Prices each PSP's own catalog holds, as OpenRails last observed them. A subscription on an unmapped price cannot land: map it to a product, or dismiss it as not yours.":
-    "Prices each PSP's own catalog holds, as OpenRails last observed them. A subscription on an unmapped price cannot land: map it to a product, or dismiss it as not yours.",
   Progress: "Progress",
   Proposals: "Proposals",
   "Provider price": "Provider price",
@@ -311,9 +309,7 @@ export const billingAdminMessages = {
   "Re-link": "Re-link",
   "Re-link requested": "Re-link requested",
   "Reached ": "Reached ",
-  "Reading catalog and roster": "Reading catalog and roster",
-  "Reads the PSP's catalog, customers, subscriptions and history, read-only. Nothing lands before you apply it.":
-    "Reads the PSP's catalog, customers, subscriptions and history, read-only. Nothing lands before you apply it.",
+  "Reading roster": "Reading roster",
   "Pull PSP": "Pull PSP",
   "Pull a PSP": "Pull a PSP",
   "Pull started": "Pull started",
@@ -685,6 +681,8 @@ export const billingAdminMessages = {
   "The provider refused this PSP's credentials. Correct them in ":
     "The provider refused this PSP's credentials. Correct them in ",
   ", then pull again.": ", then pull again.",
+  "The provider did not answer: its terms are read when mapped":
+    "The provider did not answer: its terms are read when mapped",
   "The provider retired it: it keeps billing its subscriptions and is never sold.":
     "The provider retired it: it keeps billing its subscriptions and is never sold.",
   "This PSP cannot be read: it is gone, or a credential the pull needs is not declared.":

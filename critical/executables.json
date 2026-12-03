@@ -1158,12 +1158,6 @@
     "OR-J38-S03": [
       "TestPSPImport/OR-J38-S03/plan-less-ccbill-lands-on-one-exact-match-or-a-persons-pick"
     ],
-    "OR-J38-S04": [
-      "TestPSPImport/OR-J38-S04/pull-observes-the-whole-catalog-read-only"
-    ],
-    "OR-J38-S05": [
-      "TestPSPImport/OR-J38-S05/stripe-catalog-keeps-the-newest-truth-and-skips-what-it-cannot-read"
-    ],
     "OR-J38-S06": [
       "TestPSPImport/OR-J38-S06/a-person-pulls-each-rail"
     ],
@@ -4264,6 +4258,27 @@
     ],
     "OR-J06-S160": [
       "TestTakesNewPayments/OR-J06-S160/a-psp-keyed-like-its-rail-yields-the-rail-while-it-takes-no-new-payments"
+    ],
+    "OR-J38-S131": [
+      "TestPSPImport/OR-J38-S131/the-mapping-lists-read-the-provider-live-and-an-import-what-it-staged"
+    ],
+    "OR-J38-S132": [
+      "TestPSPImport/OR-J38-S132/a-bound-plan-the-provider-retires-flags-its-binding"
+    ],
+    "OR-J15-S130": [
+      "TestProviderTrailing/OR-J15-S130/stripe-catalog-events-keep-bindings-and-an-unmapped-price-true-from-a-live-read"
+    ],
+    "OR-J38-S133": [
+      "TestPSPImport/OR-J38-S133/a-catalog-apply-keeps-a-provider-price-whose-plan-is-gone"
+    ],
+    "OR-J38-S134": [
+      "TestPSPImport/OR-J38-S134/a-lone-nmi-not-found-flags-nothing"
+    ],
+    "OR-J15-S131": [
+      "TestProviderTrailing/OR-J15-S131/an-orphan-on-a-deleted-nmi-plan-maps-on-its-records-terms"
+    ],
+    "OR-J15-S132": [
+      "TestProviderTrailing/OR-J15-S132/a-stripe-price-made-since-the-pull-is-raised-whichever-event-its-read-follows"
     ]
   }
 }
