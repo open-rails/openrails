@@ -35,8 +35,6 @@ type MerchantDocument struct {
 	// EventNotices is where the merchant's host is told its event log has new
 	// facts. Nil tells no one; the host polls.
 	EventNotices *EventNoticesConfig `yaml:"event_notices,omitempty"`
-	// Secrets are the merchant's own credentials.
-	Secrets MerchantSecrets `yaml:"secrets,omitempty"`
 }
 
 // MerchantDeclaration declares one merchant of an engine's Config.Merchants:
@@ -102,19 +100,6 @@ type EventNoticesConfig struct {
 	URL string `yaml:"url" json:"url"`
 	// Secrets are the destination's credentials.
 	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
-}
-
-// MerchantSecrets are a merchant's own credentials, kept out of version
-// control like a PSP's.
-type MerchantSecrets struct {
-	// SCIMToken is a provisioning token (at least 32 characters) the
-	// merchant's directory presents at /v1/app/scim/v2, served only to an
-	// embedded host without Deps.UserInfo. A deployment that reads its host's
-	// directory refuses the declaration. OpenRails keeps its hash as
-	// the merchant's declared token, replaced when this changes and removed
-	// when it is removed. A token another merchant holds refuses this
-	// merchant's document.
-	SCIMToken string `yaml:"scim_token,omitempty"`
 }
 
 // PSPs are a merchant's declared PSPs by key.

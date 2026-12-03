@@ -46,7 +46,6 @@ var routeWildcard = regexp.MustCompile(`\{[^}]+\}`)
 
 // probeRoute sends route's request with credential, each path wildcard a
 // UUID and a write's body an empty object, and answers its status and code.
-// A SCIM refusal carries no code: SCIM's error body has none.
 func probeRoute(t *testing.T, a *authorityWorld, route httproutes.Route, credential string) (int, string) {
 	t.Helper()
 	var body any
@@ -173,7 +172,7 @@ func (p *catalogProbe) probe(t *testing.T) (int, []string) {
 	for _, route := range httproutes.Catalog() {
 		pair := route.Needs()
 		switch route.Auth {
-		case httproutes.AuthMerchant, httproutes.AuthApplication, httproutes.AuthProvisioning:
+		case httproutes.AuthMerchant, httproutes.AuthApplication:
 			require.Len(t, pair.Names(), 2, "%s names its merchant: and root: permission", route.Key())
 		default:
 			require.Empty(t, pair.Names(), "%s's tier checks no permission", route.Key())
@@ -412,16 +411,6 @@ func TestRoutePermissions(t *testing.T) {
 	})
 }
 
-const scimUsers = "/v1/app/scim/v2/Users"
-
-func scimUser(id, name string) map[string]any {
-	return map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": name, "displayName": name}
-}
-
-func scimBulk(operations ...map[string]any) map[string]any {
-	return map[string]any{"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:BulkRequest"}, "Operations": operations}
-}
-
 func TestDirectoryAuthority(t *testing.T) {
 	t.Run("OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -465,12 +454,12 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.NoError(t, a.alpha.EraseCustomer(t.Context(), billing.CustomerID(uuid.New())))
 
 		// Over HTTP, customer support's manage permission erases a contact
-		// that came back; the provisioning permission alone is refused.
+		// that came back; the configuration's alone is refused.
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
 			" SET contact_email = 'again@directory.invalid', contact_directory_updated_at = NULL, contact_updated_at = now() WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
-		status, raw := a.request(t, "POST", "/v1/admin/customers/"+customer.String()+"/erase", roleKey(t, a, "provisioning-erasure", billing.MerchantProvisioningManage), nil)
+		status, raw := a.request(t, "POST", "/v1/admin/customers/"+customer.String()+"/erase", roleKey(t, a, "config-erasure", billing.MerchantConfigManage), nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
 		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
@@ -478,7 +467,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		contactErased()
 		invoiceKept()
 	})
-	t.Run("OR-J07-S22/a-retried-erasure-of-a-customer-never-provisioned-answers-the-waiting-one", func(t *testing.T) {
+	t.Run("OR-J07-S22/a-retried-erasure-answers-the-waiting-one", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 } })
 		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
 		spent, waiting := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
@@ -499,142 +488,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Equal(t, 1, erasures, "a retry is the same erasure and spends no more of the budget")
 		require.Equal(t, "reserved", state)
 	})
-	t.Run("OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again", func(t *testing.T) {
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		status, raw := a.request(t, "POST", scimUsers, token.Token, scimUser(id, "first"))
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		created := func(raw []byte) time.Time {
-			t.Helper()
-			var v struct {
-				Meta struct {
-					Created      time.Time `json:"created"`
-					LastModified time.Time `json:"lastModified"`
-				} `json:"meta"`
-			}
-			require.NoError(t, json.Unmarshal(raw, &v))
-			require.False(t, v.Meta.Created.IsZero())
-			require.False(t, v.Meta.LastModified.IsZero())
-			return v.Meta.Created
-		}
-		first := created(raw)
-		pinned := scimUser(id, "pinned")
-		pinned["meta"] = map[string]any{"lastModified": "9999-01-01T00:00:00Z"}
-		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, pinned)
-		require.Equal(t, http.StatusOK, status, string(raw))
-		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, scimUser(id, "renamed"))
-		require.Equal(t, http.StatusOK, status, string(raw))
-		status, raw = a.request(t, "GET", scimUsers+"/"+id, token.Token, nil)
-		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Contains(t, string(raw), `"userName":"renamed"`)
-		require.Equal(t, first, created(raw), "a directory update preserves SCIM creation time")
-		status, raw = a.request(t, "DELETE", scimUsers+"/"+id, token.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
-		a.clock.Advance(time.Minute)
-		status, raw = a.request(t, "POST", scimUsers, token.Token, scimUser(id, "again"))
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		require.True(t, created(raw).After(first), "reprovisioning has its own SCIM creation time")
-		older := scimUser(id, "older-put")
-		older["meta"] = map[string]any{"lastModified": "2020-01-01T00:00:00Z"}
-		status, raw = a.request(t, "PUT", scimUsers+"/"+id, token.Token, older)
-		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Contains(t, string(raw), `"userName":"older-put"`)
-		older = scimUser(uuid.NewString(), "older-post")
-		older["meta"] = map[string]any{"lastModified": "2020-01-01T00:00:00Z"}
-		status, raw = a.request(t, "POST", scimUsers, token.Token, older)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		require.Contains(t, string(raw), `"userName":"older-post"`)
-	})
-	t.Run("OR-J07-S21/a-patch-of-name-parts-and-attributes-not-kept-applies-the-rest", func(t *testing.T) {
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		status, raw := a.request(t, "POST", scimUsers, token.Token, scimUser(id, "ada"))
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		// An identity provider's default mapping sends a surname change as
-		// name.familyName, beside attributes this service does not keep.
-		patch := map[string]any{"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"}, "Operations": []any{
-			map[string]any{"op": "Replace", "path": "name.familyName", "value": "Byron"},
-			map[string]any{"op": "Add", "path": "name.givenName", "value": "Ada"},
-			map[string]any{"op": "Add", "path": `phoneNumbers[type eq "work"].value`, "value": "+1 555 0100"},
-			map[string]any{"op": "Replace", "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", "value": "Analytics"},
-			map[string]any{"op": "Replace", "path": "displayName", "value": "Ada Byron"},
-		}}
-		status, raw = a.request(t, "PATCH", scimUsers+"/"+id, token.Token, patch)
-		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Contains(t, string(raw), `"displayName":"Ada Byron"`)
-		customer, err := a.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
-		require.NoError(t, err)
-		require.NotNil(t, customer.Contact)
-		require.Equal(t, "Ada Byron", deref(customer.Contact.Name))
-	})
-	t.Run("OR-J07-S07/an-application-without-the-provisioning-permission-is-refused", func(t *testing.T) {
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		without := roleKey(t, a, "no-provisioning", merchantPermissions(billing.MerchantProvisioningRead, billing.MerchantProvisioningManage)...)
-		reader := roleKey(t, a, "provisioning-reader", billing.MerchantProvisioningRead)
-		writer := roleKey(t, a, "provisioning-writer", billing.MerchantProvisioningManage)
-		refused := uuid.NewString()
-		for _, credential := range []string{without, reader, a.aliceToken} {
-			for _, request := range []struct {
-				method, path string
-				body         any
-			}{
-				{"POST", scimUsers, scimUser(refused, "refused")},
-				{"PUT", scimUsers + "/" + refused, scimUser(refused, "refused")},
-				{"DELETE", scimUsers + "/" + refused, nil},
-				{"POST", "/v1/app/scim/v2/Bulk", scimBulk(map[string]any{"method": "POST", "path": "/Users", "bulkId": "b", "data": scimUser(refused, "refused")})},
-			} {
-				status, raw := a.request(t, request.method, request.path, credential, request.body)
-				require.Equal(t, http.StatusForbidden, status, request.method+" "+request.path+": "+string(raw))
-			}
-		}
-		for _, credential := range []string{without, writer, a.aliceToken} {
-			status, raw := a.request(t, "GET", scimUsers, credential, nil)
-			require.Equal(t, http.StatusForbidden, status, string(raw))
-		}
-		status, raw := a.request(t, "GET", scimUsers+"/"+refused, reader, nil)
-		require.Equal(t, http.StatusNotFound, status, "a refused write provisions no User: "+string(raw))
-
-		admitted := uuid.NewString()
-		// A create answers the User it made, as SCIM says, though the writer
-		// cannot read it back.
-		status, raw = a.request(t, "POST", scimUsers, writer, scimUser(admitted, "admitted"))
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		require.Contains(t, string(raw), admitted)
-		status, raw = a.request(t, "GET", scimUsers+"/"+admitted, reader, nil)
-		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Contains(t, string(raw), "admitted")
-		// A token grants SCIM's routes, so minting, listing or revoking one
-		// takes the provisioning pair, not merely the configuration's.
-		for _, request := range []struct{ method, path string }{{"POST", "/v1/merchant/provisioning-tokens"}, {"GET", "/v1/merchant/provisioning-tokens"}} {
-			status, raw := a.request(t, request.method, request.path, without, billing.CreateProvisioningTokenParams{Name: "escalation"})
-			require.Equal(t, http.StatusForbidden, status, string(raw))
-			require.Contains(t, string(raw), `"code":"permission_required"`)
-		}
-		tokens := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "token-minter", billing.MerchantProvisioningManage))
-		token, err := tokens.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
-		require.NoError(t, err)
-		// The provisioning token is the explicit exception: it is its own
-		// grant, bound to its merchant, and honors the expected-merchant check.
-		status, raw = a.request(t, "GET", scimUsers+"/"+admitted, token.Token, nil)
-		require.Equal(t, http.StatusOK, status, string(raw))
-		status, raw = a.request(t, "GET", scimUsers+"/"+admitted, token.Token, nil, map[string]string{"OpenRails-Expected-Merchant": a.beta.MerchantID().String()})
-		require.Equal(t, http.StatusPreconditionFailed, status, string(raw))
-		// An application's access read names the provisioning permissions it
-		// holds.
-		access, err := a.remote(t, a.alpha.MerchantID(), writer).GetAdminAccess(t.Context())
-		require.NoError(t, err)
-		require.Contains(t, access.ApplicationPermissions, billing.MerchantProvisioningManage)
-		require.NotContains(t, access.ApplicationPermissions, billing.MerchantProvisioningRead)
-		customer, err := a.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(admitted)))
-		require.NoError(t, err)
-		require.NotNil(t, customer.Contact)
-		require.Equal(t, "admitted", *customer.Contact.Name)
-	})
-	t.Run("OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-the-directory-can-provision-the-user-again", func(t *testing.T) {
+	t.Run("OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
 			w.deps.UserInfo = nil
@@ -642,52 +496,27 @@ func TestDirectoryAuthority(t *testing.T) {
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
 		})
 		startFleet(t, a.world)
-		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
-		require.NoError(t, err)
-		provision := func(name string, meta map[string]any) (string, int, []byte) {
-			id := uuid.NewString()
-			user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": name, "displayName": name,
-				"emails": []any{map[string]any{"value": name + "@directory.invalid", "primary": true}}}
-			if meta != nil {
-				user["meta"] = meta
-			}
-			status, raw := a.request(t, "POST", scimUsers, token.Token, user)
-			return id, status, raw
-		}
-		spent, status, raw := provision("spent", nil)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		held, status, raw := provision("held", nil)
-		require.Equal(t, http.StatusCreated, status, string(raw))
+		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		spent, held := keptCustomer(t, a, "spent"), keptCustomer(t, a, "held")
 		// The first erasure spends the budget of one; the second waits under
 		// the erasure hold, and its contact is gone at once.
-		for _, id := range []string{spent, held} {
-			status, raw := a.request(t, "DELETE", scimUsers+"/"+id, token.Token, nil)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
+		for _, id := range []billing.CustomerID{spent, held} {
+			require.NoError(t, support.EraseCustomer(t.Context(), id))
 		}
-		customer := billing.CustomerID(uuid.MustParse(held))
-		read, err := a.alpha.GetCustomer(t.Context(), customer)
+		read, err := a.alpha.GetCustomer(t.Context(), held)
 		require.NoError(t, err)
-		require.True(t, read.Contact == nil || read.Contact.Email == nil && read.Contact.Name == nil, "no contact: %+v", read.Contact)
+		require.Nil(t, read.Contact, "a waiting erasure takes the contact at once")
 		found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: "held"})
 		require.NoError(t, err)
 		require.Empty(t, found.Items)
-		paidExternally(t, a, customer, messageSale(t, a), "held-receipt")
-		log := settledMessages(t, a.world, customer, 1)
+		paidExternally(t, a, held, messageSale(t, a), "held-receipt")
+		log := settledMessages(t, a.world, held, 1)
 		require.Equal(t, billing.MessageNoContact, log[0].Status, "the message has no recipient")
 		require.Empty(t, mail.to("held@directory.invalid"))
-
-		// The server dates a directory write, whatever date its meta carries.
-		status, raw = a.request(t, "POST", scimUsers, token.Token, map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": held, "userName": "held",
-			"emails": []any{map[string]any{"value": "held@directory.invalid", "primary": true}}, "meta": map[string]any{"lastModified": "2020-01-01T00:00:00Z"}})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		read, err = a.alpha.GetCustomer(t.Context(), customer)
-		require.NoError(t, err)
-		require.NotNil(t, read.Contact)
-		require.Equal(t, "held@directory.invalid", deref(read.Contact.Email))
 	})
 	t.Run("OR-J07-S08/erasures-keep-their-own-budget-and-are-never-lost", func(t *testing.T) {
 		// A root operator holding the unlock and the configuration's root
-		// name, and nothing of the provisioning.
+		// name, and nothing of customer support.
 		var operator iam.Role
 		a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
 			operator = c.Roles.Root.Role("hold-operator", mustPermission(t, string(billing.RootConfigManage)), mustPermission(t, string(billing.RootAdminRateLimitsUnlock)))
@@ -696,45 +525,36 @@ func TestDirectoryAuthority(t *testing.T) {
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour, l.Merchant.Hour = 2, flat(2) }
 		})
 		fleet := quietFleet(t, a.world)
-		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
-		require.NoError(t, err)
-		users := make([]string, 5)
+		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		users, names := make([]billing.CustomerID, 5), make([]string, 5)
 		for i := range users {
-			users[i] = uuid.NewString()
-			status, raw := a.request(t, "POST", scimUsers, token.Token, scimUser(users[i], "user-"+users[i][:8]))
-			require.Equal(t, http.StatusCreated, status, string(raw))
+			names[i] = "user-" + uuid.NewString()[:8]
+			users[i] = keptCustomer(t, a, names[i])
 		}
-		erasure := func(target string) (issuer, actor, state string) {
+		erasure := func(target billing.CustomerID) (issuer, actor, state string) {
 			t.Helper()
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT actor_issuer, actor_id, state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2 ORDER BY admission_sequence DESC LIMIT 1",
-				a.alpha.MerchantID().UUID(), target).Scan(&issuer, &actor, &state))
+				a.alpha.MerchantID().UUID(), target.String()).Scan(&issuer, &actor, &state))
 			return issuer, actor, state
 		}
-		present := func(id string, want int) {
+		contact := func(id billing.CustomerID) *billing.CustomerContact {
 			t.Helper()
-			status, raw := a.request(t, "GET", scimUsers+"/"+id, token.Token, nil)
-			require.Equal(t, want, status, string(raw))
-		}
-		contactName := func(id string) *string {
-			t.Helper()
-			customer, err := a.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+			customer, err := a.alpha.GetCustomer(t.Context(), id)
 			require.NoError(t, err, "an erasure keeps the customer's billing")
-			if customer.Contact == nil {
-				return nil
-			}
-			return customer.Contact.Name
+			return customer.Contact
 		}
 
-		// Two erasures fit the budget: each runs at once and names the token.
+		// Two erasures fit the budget: each runs at once and names the
+		// application that asked.
+		var issuer, actor string
 		for _, id := range users[:2] {
-			status, raw := a.request(t, "DELETE", scimUsers+"/"+id, token.Token, nil)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
-			present(id, http.StatusNotFound)
-			issuer, actor, state := erasure(id)
-			require.Equal(t, httproutes.ProvisioningIssuer, issuer)
-			require.Equal(t, token.ID.String(), actor)
+			require.NoError(t, support.EraseCustomer(t.Context(), id))
+			var state string
+			issuer, actor, state = erasure(id)
+			require.NotEmpty(t, issuer)
+			require.NotEmpty(t, actor)
 			require.Equal(t, "succeeded", state)
-			require.Nil(t, contactName(id))
+			require.Nil(t, contact(id))
 		}
 		// Each erasure that ran at once left its own drain queued, to run it
 		// again had the run not finished.
@@ -742,15 +562,13 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, drains.Jobs, 2, "each started erasure queues its own drain")
 
-		// The third waits: the User is gone from the directory at once, its
-		// values stay, and the merchant's erasure hold opens.
-		status, raw := a.request(t, "DELETE", scimUsers+"/"+users[2], token.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
-		present(users[2], http.StatusNotFound)
+		// The third waits: its contact goes at once, and the merchant's
+		// erasure hold opens.
+		require.NoError(t, support.EraseCustomer(t.Context(), users[2]))
 		_, _, state := erasure(users[2])
 		require.Equal(t, "reserved", state)
-		require.Nil(t, contactName(users[2]), "a waiting erasure takes the contact at once")
-		found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: "user-" + users[2][:8]})
+		require.Nil(t, contact(users[2]), "a waiting erasure takes the contact at once")
+		found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: names[2]})
 		require.NoError(t, err)
 		require.Empty(t, found.Items, "a waiting erasure's contact is found by no search")
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
@@ -763,16 +581,16 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.EqualValues(t, 1, hold.Requested)
 		require.EqualValues(t, 2, hold.Ceiling)
 		trigger, target, _ := holdEvidence(t, a, hold)
-		require.Equal(t, httproutes.ProvisioningIssuer, trigger.Issuer)
-		require.Equal(t, token.ID.String(), trigger.ID)
-		require.Equal(t, users[2], target)
-		// A new token is under the same merchant hold: its erasure waits too.
-		rotated, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "rotated"})
-		require.NoError(t, err)
-		status, raw = a.request(t, "DELETE", scimUsers+"/"+users[3], rotated.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
-		_, _, state = erasure(users[3])
+		require.Equal(t, issuer, trigger.Issuer)
+		require.Equal(t, actor, trigger.ID)
+		require.Equal(t, users[2].String(), target)
+		// Another application is under the same merchant hold: its erasure
+		// waits too.
+		other := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "other-erasure", billing.MerchantCustomerManage))
+		require.NoError(t, other.EraseCustomer(t.Context(), users[3]))
+		_, otherActor, state := erasure(users[3])
 		require.Equal(t, "reserved", state)
+		require.NotEqual(t, actor, otherActor)
 
 		// Two actors' access revocations fit the merchant's quota, which
 		// erasures do not spend. The third trips its breaker.
@@ -790,26 +608,25 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 2)
 
-		// A person holding merchant:provisioning:manage alone clears the
-		// erasure hold, and a configuration-only one cannot; the waiting
-		// erasures then run, though the merchant's trip stays open.
+		// A person holding merchant:customer:manage alone clears the erasure
+		// hold, and a configuration-only one cannot; the waiting erasures then
+		// run, though the merchant's trip stays open.
 		clear := "/v1/merchant/erasure-holds/" + hold.ID.String() + "/clear"
 		configOnly := consoleStaff(t, a, "config-person", billing.MerchantConfigManage)
-		status, raw = a.request(t, "POST", clear, configOnly, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+		status, raw := a.request(t, "POST", clear, configOnly, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		provisioner := consoleStaff(t, a, "directory-person", billing.MerchantProvisioningManage)
-		status, raw = a.request(t, "POST", clear, provisioner, billing.ClearDestructiveHoldParams{Reason: "the directory removed them"})
+		supportPerson := consoleStaff(t, a, "support-person", billing.MerchantCustomerManage)
+		status, raw = a.request(t, "POST", clear, supportPerson, billing.ClearDestructiveHoldParams{Reason: "the customers asked"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Eventually(t, func() bool {
 			_, _, second := erasure(users[2])
 			_, _, third := erasure(users[3])
 			return second == "succeeded" && third == "succeeded"
 		}, 30*time.Second, 100*time.Millisecond, "the queue drains once the hold is cleared")
-		require.Nil(t, contactName(users[2]))
-		issuer, actor, _ := erasure(users[3])
-		require.Equal(t, httproutes.ProvisioningIssuer, issuer)
-		require.Equal(t, rotated.ID.String(), actor)
+		require.Nil(t, contact(users[2]))
+		_, ranAs, _ := erasure(users[3])
+		require.Equal(t, otherActor, ranAs)
 		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
 		require.NoError(t, err)
 		require.NotNil(t, stored.Items[0].ClearedAt)
@@ -817,8 +634,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		// The next erasure past the budget opens the hold again; a root
 		// operator holding root:admin-rate-limits:unlock clears it through the
 		// hold route.
-		status, raw = a.request(t, "DELETE", scimUsers+"/"+users[4], token.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, support.EraseCustomer(t.Context(), users[4]))
 		holds, err = a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		var again billing.DestructiveHold
@@ -837,6 +653,17 @@ func TestDirectoryAuthority(t *testing.T) {
 			return state == "succeeded"
 		}, 30*time.Second, 100*time.Millisecond, "the queue drains once the operator clears the hold")
 	})
+}
+
+// keptCustomer is a new customer of alpha's whose kept contact a book
+// declared: name as its username and name@directory.invalid as its email.
+func keptCustomer(t *testing.T, a *authorityWorld, name string) billing.CustomerID {
+	t.Helper()
+	id := billing.CustomerID(uuid.New())
+	_, err := a.alpha.UpdateCustomer(t.Context(), id, billing.UpdateCustomerParams{})
+	require.NoError(t, err)
+	declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), id, name, name+"@directory.invalid")
+	return id
 }
 
 // raiseRecommendation records subject on alpha's duplicate-ownership finding,

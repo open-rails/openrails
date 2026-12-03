@@ -1983,7 +1983,7 @@ test("console-refund-still-processing-keeps-its-key", async ({ page }) => {
 test("console-erasure-hold-says-what-clearing-it-erases-and-who-may", async ({
   page,
 }) => {
-  // The directory's second contact erasure waits under the erasure hold.
+  // The second contact erasure waits under the erasure hold.
   await open(page, "/ops")
   await expect(page.getByText("Holds", { exact: true })).toBeVisible()
   const hold = page.locator('[data-hold-scope="erasure"]')
@@ -1991,22 +1991,21 @@ test("console-erasure-hold-says-what-clearing-it-erases-and-who-may", async ({
     "Contact erasures reached the limit of 1 in an hour. The rest wait until someone clears the hold."
   )
   await expect(hold).not.toContainText("refunds")
-  // Clearing runs the waiting erasures, for whoever also manages the
-  // customer directory.
+  // Clearing runs the waiting erasures, for whoever also manages customers.
   await hold.getByRole("button", { name: "Clear hold" }).click()
   const clear = page.getByRole("dialog")
   await expect(clear).toContainText(
-    "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and the customer directory."
+    "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and customers."
   )
   await expect(clear).not.toContainText("Refunds, revokes and cancels")
   await clear.getByLabel("Reason (required)").fill("Reviewed the erasures")
   await clear.getByRole("button", { name: "Clear hold" }).click()
   await expect(clear.getByRole("alert")).toHaveText(
-    "Clearing a contact-erasure hold also needs permission to manage the customer directory."
+    "Clearing a contact-erasure hold also needs permission to manage customers."
   )
   await clear.getByRole("button", { name: "Cancel" }).click()
 
-  await open(page, "/ops", "directory")
+  await open(page, "/ops", "support")
   await hold.getByRole("button", { name: "Clear hold" }).click()
   await clear.getByLabel("Reason (required)").fill("Reviewed the erasures")
   await clear.getByRole("button", { name: "Clear hold" }).click()

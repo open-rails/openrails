@@ -351,78 +351,6 @@
     },
     {
       "method": "POST",
-      "path": "/v1/app/scim/v2/Bulk",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/ResourceTypes",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/ResourceTypes/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/Schemas",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/Schemas/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/ServiceProviderConfig",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/Users",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/app/scim/v2/Users",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "DELETE",
-      "path": "/v1/app/scim/v2/Users/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/scim/v2/Users/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/app/scim/v2/Users/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "PUT",
-      "path": "/v1/app/scim/v2/Users/{id}",
-      "auth": "provisioning",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "POST",
       "path": "/v1/catalog/apply",
       "auth": "merchant",
       "feature": ""
@@ -978,24 +906,6 @@
       "path": "/v1/merchant/findings/{id}/subjects",
       "auth": "merchant",
       "feature": ""
-    },
-    {
-      "method": "GET",
-      "path": "/v1/merchant/provisioning-tokens",
-      "auth": "merchant",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/merchant/provisioning-tokens",
-      "auth": "merchant",
-      "feature": "customer_provisioning"
-    },
-    {
-      "method": "DELETE",
-      "path": "/v1/merchant/provisioning-tokens/{id}",
-      "auth": "merchant",
-      "feature": "customer_provisioning"
     },
     {
       "method": "GET",

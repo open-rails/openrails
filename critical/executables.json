@@ -166,10 +166,7 @@
       "TestCustomerDirectory/OR-J07-S03/revocation-and-wrong-authority-stop-directory-writes"
     ],
     "OR-J07-S04": [
-      "TestCustomerDirectory/OR-J07-S04/live-host-directory-exposes-no-copied-write-authority"
-    ],
-    "OR-J07-S06": [
-      "TestProvisioningTokenDeclaration/OR-J07-S06/a-shared-scim-token-provisions-only-its-holder"
+      "TestCustomerDirectory/OR-J07-S04/an-embedded-host-serves-no-scim-of-its-own"
     ],
     "OR-J08-S01": [
       "TestPublicCart/OR-J08-S01/cart-preview-and-consumption-have-exact-totals"
@@ -868,7 +865,7 @@
       "TestMerchantHost/OR-J32-S05/cli-purge-queues-its-vault-cleanup"
     ],
     "OR-J32-S06": [
-      "TestMerchantHost/OR-J32-S06/purge-removes-the-directory-copy-and-its-tokens"
+      "TestMerchantHost/OR-J32-S06/purge-removes-the-kept-contacts"
     ],
     "OR-J32-S07": [
       "TestMerchantHost/OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job"
@@ -2413,9 +2410,6 @@
     "OR-J01-S20": [
       "TestRoutePermissions/OR-J01-S20/every-route-refuses-a-credential-without-its-permission"
     ],
-    "OR-J07-S07": [
-      "TestDirectoryAuthority/OR-J07-S07/an-application-without-the-provisioning-permission-is-refused"
-    ],
     "OR-J07-S08": [
       "TestDirectoryAuthority/OR-J07-S08/erasures-keep-their-own-budget-and-are-never-lost"
     ],
@@ -2432,7 +2426,7 @@
       "TestRoutePermissions/OR-J01-S23/a-finding-approval-spends-its-actions-operation-limit"
     ],
     "OR-J07-S09": [
-      "TestDirectoryAuthority/OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-the-directory-can-provision-the-user-again"
+      "TestDirectoryAuthority/OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once"
     ],
     "OR-J34-S33": [
       "TestDestructiveReservations/OR-J34-S33/a-reservation-started-past-its-life-is-admitted-again"
@@ -4042,12 +4036,6 @@
     "OR-J07-S18": [
       "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"
     ],
-    "OR-J07-S19": [
-      "TestDirectoryAuthority/OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again"
-    ],
-    "OR-J07-S21": [
-      "TestDirectoryAuthority/OR-J07-S21/a-patch-of-name-parts-and-attributes-not-kept-applies-the-rest"
-    ],
     "OR-J61-S30": [
       "TestBookAccess/OR-J61-S30/an-imported-cancels-far-book-end-ends-at-nmis-paid-through"
     ],
@@ -4210,7 +4198,7 @@
       "TestMerchantHost/OR-J32-S17/claims-hold-no-pooled-connection-and-an-unverified-email-takes-no-lock"
     ],
     "OR-J07-S22": [
-      "TestDirectoryAuthority/OR-J07-S22/a-retried-erasure-of-a-customer-never-provisioned-answers-the-waiting-one"
+      "TestDirectoryAuthority/OR-J07-S22/a-retried-erasure-answers-the-waiting-one"
     ],
     "OR-J07-S23": [
       "TestCustomerDirectory/OR-J07-S23/the-hosted-portal-lists-only-merchants-where-the-account-signed-in"

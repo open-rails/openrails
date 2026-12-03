@@ -151,17 +151,6 @@ func (q *Queries) CountMerchantRowsProviderIntents(ctx context.Context, merchant
 	return count, err
 }
 
-const countMerchantRowsProvisioningTokens = `-- name: CountMerchantRowsProvisioningTokens :one
-SELECT count(*) FROM billing.provisioning_tokens WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsProvisioningTokens(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsProvisioningTokens, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsRailCustomers = `-- name: CountMerchantRowsRailCustomers :one
 SELECT count(*) FROM billing.psp_customers WHERE merchant_id = $1
 `
@@ -229,7 +218,7 @@ func (q *Queries) PurgeMerchantRowsConsumptions(ctx context.Context, merchantID 
 
 const purgeMerchantRowsCustomerContacts = `-- name: PurgeMerchantRowsCustomerContacts :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_active = NULL, contact_provisioned_at = NULL, contact_directory_updated_at = NULL, contact_updated_at = NULL
+    contact_directory_updated_at = NULL, contact_updated_at = NULL
 WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
 `
 
@@ -310,15 +299,6 @@ DELETE FROM billing.provider_intents WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsProviderIntents(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsProviderIntents, merchantID)
-	return err
-}
-
-const purgeMerchantRowsProvisioningTokens = `-- name: PurgeMerchantRowsProvisioningTokens :exec
-DELETE FROM billing.provisioning_tokens WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsProvisioningTokens(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsProvisioningTokens, merchantID)
 	return err
 }
 

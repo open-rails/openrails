@@ -725,14 +725,7 @@ func TestCheckoutFunnel(t *testing.T) {
 	})
 	t.Run("OR-J47-S12/an-erasure-clears-a-checkouts-attribution", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased-buyer", "displayName": "Erased Buyer",
-			"emails": []any{map[string]any{"value": "erased-buyer@directory.invalid", "primary": true}}, "active": true}
-		status, raw := a.request(t, http.MethodPost, "/v1/app/scim/v2/Users", provisioner.Token, user)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		customer := billing.CustomerID(uuid.MustParse(id))
+		customer := keptCustomer(t, a, "erased-buyer")
 		_, price := publicSale(t, a, "funnel-erased", 9_990_000, nil)
 		given := billing.Attribution{Source: ptr("newsletter"), Medium: ptr("email"), Campaign: ptr("spring"), Term: ptr("recipient-4711"),
 			Content: ptr("variant-b"), Referrer: ptr("news.example.org"), Affiliate: ptr("partner-7")}
@@ -740,8 +733,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "recipient-4711", *made.Facts.Attribution.Term)
 
-		status, raw = a.request(t, http.MethodDelete, "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), customer))
 		facts := checkoutOf(t, a, made.ID)
 		require.Equal(t, billing.Attribution{}, facts.Attribution, "an erasure leaves nothing attribution said of the customer")
 		require.Equal(t, 1, facts.PurchaseNumber, "the checkout itself stands")

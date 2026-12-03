@@ -42,7 +42,6 @@ var excludedTables = map[string]string{
 	"idempotency_keys":         "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":        "presentation",
 	delivery.Table:             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
-	"provisioning_tokens":      "credentials; the destination mints its own",
 	"carts":                    "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
 	"operator_findings":        "operator observations",
 	"operator_finding_records": "operator observations: the records a finding affects",
@@ -77,7 +76,6 @@ var excludedColumns = map[string]string{
 	"carts":                    "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":        "merchant_id layout updated_at updated_by",
 	delivery.Table:             "scope_id id subject_id source_id category channel status attempts last_error_code address sent_at created_at updated_at",
-	"provisioning_tokens":      "merchant_id id name declared token_sha256 last_used_at created_at",
 	"stored_card_checks":       "merchant_id payment_method_id due_at",
 	"psp_reads":                "merchant_id subscription_id psp_id reasons due_at attempts last_read_at last_error blocked_by created_at updated_at",
 	"imports":                  "merchant_id id kind psp_id rail status as_of imported updated skipped blocked rules history_since history_through applied_at apply_requested_by error error_code created_at updated_at",
@@ -94,7 +92,7 @@ var excludedColumns = map[string]string{
 var omittedColumns = map[string]string{
 	// Sign-ins and the directory's copy belong to the source deployment.
 	// The customer signs in and the directory provisions again at the destination.
-	"customers": "signed_in_at contact_email contact_display_name contact_user_name contact_active contact_provisioned_at contact_directory_updated_at contact_updated_at",
+	"customers": "signed_in_at contact_email contact_display_name contact_user_name contact_directory_updated_at contact_updated_at",
 	// How many transactions a daily read answered is the source's own read;
 	// the destination's first daily read counts its own.
 	"psp_refresh_watermarks": "rows_read",

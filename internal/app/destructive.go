@@ -64,7 +64,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 		}
 		action := "Review the destructive actions that tripped the breaker: a compromised route, credential or job, or a real wave. New ones are refused and irreversible provider writes held for a day from the trip, unless an authorized operator resets it sooner."
 		if hold.Scope == destructive.ScopeErasure {
-			action = "Review the directory's contact erasures: they wait, the Users already gone from it, until a person holding merchant:provisioning:manage clears this hold."
+			action = "Review the waiting contact erasures: their contacts are already gone, and the rest waits until a person holding merchant:customer:manage clears this hold."
 		}
 		if _, err = findings.Raise(ctx, q, findings.Observation{MerchantID: hold.MerchantID, FindingType: cause.FindingType(), CauseKey: string(cause), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 			return fmt.Errorf("project destructive finding: %w", err)

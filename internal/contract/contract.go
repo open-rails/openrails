@@ -29,19 +29,7 @@ const (
 // error-code registry, by repository path. fsys is the repository: enum
 // values are read from the source that declares them.
 func Files(fsys fs.FS) (map[string][]byte, error) {
-	listed, err := newModel(fsys, routes.Catalog())
-	if err != nil {
-		return nil, err
-	}
-	// SCIM's messages are the standard's, described by its own discovery
-	// routes: the route table lists them, the wire contract does not.
-	var api []routes.Route
-	for _, r := range routes.Catalog() {
-		if r.Auth != routes.AuthProvisioning {
-			api = append(api, r)
-		}
-	}
-	all, err := newModel(fsys, api)
+	all, err := newModel(fsys, routes.Catalog())
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +44,7 @@ func Files(fsys fs.FS) (map[string][]byte, error) {
 	return map[string][]byte{
 		ClientFile:                      client,
 		OpenAPIFile:                     openapi,
-		RoutesDoc:                       listed.routesMD(),
+		RoutesDoc:                       all.routesMD(),
 		CodesDoc:                        errorCodesMD(),
 		billingUIDir + "wire.ts":        all.wireTS(),
 		billingUIDir + "routes.ts":      all.routesTS(),

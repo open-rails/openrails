@@ -21,7 +21,7 @@ type TeamRole struct {
 // TeamRoles are the preset roles, most access first: Admin (everything but
 // ownership), Billing manager (catalog, customers, invoices and the
 // decisions), Support (customers), Analyst (every read) and Developer (the
-// integration: API keys, events, usage and provisioning).
+// integration: API keys, events and usage).
 func TeamRoles() []TeamRole {
 	var every []Permission
 	for _, p := range Permissions() {
@@ -41,7 +41,7 @@ func TeamRoles() []TeamRole {
 			MerchantCustomerRead, MerchantCatalogRead, MerchantConfigRead, MerchantMetricsRead, MerchantPendingActionsRead, MerchantUsageRead}},
 		{Name: "developer", Title: "Developer", Permissions: []Permission{
 			MerchantConfigRead, MerchantCatalogRead, MerchantCustomerRead, MerchantMetricsRead, MerchantPendingActionsRead,
-			MerchantEntitlementsRead, MerchantUsageRead, MerchantUsageManage, MerchantEventsRead, MerchantProvisioningRead, MerchantProvisioningManage},
+			MerchantEntitlementsRead, MerchantUsageRead, MerchantUsageManage, MerchantEventsRead},
 			Team: []string{"credentials:read", "credentials:manage", "roles:read", "roles:manage"}},
 	}
 }

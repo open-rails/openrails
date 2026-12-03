@@ -376,8 +376,8 @@ func actionOf(r gen.BillingDestructiveAction) Action {
 
 // Clear is a person's reset of a breaker trip or an erasure hold, called only
 // after the boundary proves their authority over its scope: the merchant's
-// configuration manager for a merchant trip, provisioning for an erasure
-// hold, root for any. It refuses the triggering principal. A reset restarts
+// configuration manager for a merchant trip, its customer manager for an
+// erasure hold, root for any. It refuses the triggering principal. A reset restarts
 // the scope's windows. The deployment's open trip is reset from any merchant.
 func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, reason string) (Hold, error) {
 	if err := by.validate(); err != nil {

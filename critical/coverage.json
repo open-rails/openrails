@@ -275,12 +275,12 @@
     {
       "id": "OR-J07-S03",
       "journey": "J07",
-      "name": "Deleted provisioning token and wrong scope cannot update directory"
+      "name": "A revoked directory key and the wrong authority cannot update the directory"
     },
     {
       "id": "OR-J07-S04",
       "journey": "J07",
-      "name": "Host UserInfo mode exposes no copied SCIM write authority"
+      "name": "An embedded host serves no SCIM or provisioning tokens of its own, with or without its directory"
     },
     {
       "id": "OR-J08-S01",
@@ -1030,7 +1030,7 @@
     {
       "id": "OR-J24-S53",
       "journey": "J24",
-      "name": "A SCIM erasure clears invoker and metadata from delivered and pending usage, including a late replay, and preserves billing history and amounts"
+      "name": "A customer's erasure clears invoker and metadata from delivered and pending usage, including a late replay, and preserves billing history and amounts"
     },
     {
       "id": "OR-J24-S54",
@@ -1315,7 +1315,7 @@
     {
       "id": "OR-J32-S06",
       "journey": "J32",
-      "name": "Merchant purge removes the directory's contacts and provisioning tokens"
+      "name": "Merchant purge removes the kept contacts"
     },
     {
       "id": "OR-J32-S07",
@@ -1433,16 +1433,6 @@
       "name": "Merchant customer reads retain billing state without hosted account-link storage"
     },
     {
-      "id": "OR-J07-S06",
-      "journey": "J07",
-      "name": "A provisioning token declared by a second merchant is refused and provisions only its holder"
-    },
-    {
-      "id": "OR-J07-S07",
-      "journey": "J07",
-      "name": "An application without the provisioning permission neither reads nor writes the directory"
-    },
-    {
       "id": "OR-J07-S08",
       "journey": "J07",
       "name": "Contact erasures keep a budget and holds of their own, and an erasure past it waits rather than fails"
@@ -1450,7 +1440,7 @@
     {
       "id": "OR-J07-S09",
       "journey": "J07",
-      "name": "A waiting erasure takes the contact at once, and the directory can provision the User again"
+      "name": "A waiting erasure takes the contact at once: no read, search or message names it"
     },
     {
       "id": "OR-J01-S12",
@@ -3505,7 +3495,7 @@
     {
       "id": "OR-J39-S06",
       "journey": "J39",
-      "name": "Erasing a customer over SCIM deletes its message log"
+      "name": "Erasing a customer deletes its message log"
     },
     {
       "id": "OR-J39-S07",
@@ -4570,7 +4560,7 @@
     {
       "id": "OR-J07-S13",
       "journey": "J07",
-      "name": "Token claims keep no unverified email, replace only undated claims, and never undo a directory's dated push or an erasure"
+      "name": "Token claims keep no unverified email, replace only undated claims, and never undo an import's dated report or an erasure"
     },
     {
       "id": "OR-J07-S14",
@@ -5505,7 +5495,7 @@
     {
       "id": "OR-J39-S30",
       "journey": "J39",
-      "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
+      "name": "Erasing a customer clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
     },
     {
       "id": "OR-J39-S32",
@@ -6333,16 +6323,6 @@
       "name": "A host's EraseCustomer erases its contact and message log and keeps its billing"
     },
     {
-      "id": "OR-J07-S19",
-      "journey": "J07",
-      "name": "A directory's dates pin nothing and a deleted User is provisioned again"
-    },
-    {
-      "id": "OR-J07-S21",
-      "journey": "J07",
-      "name": "A directory's PATCH of name parts and attributes not kept succeeds and applies the rest"
-    },
-    {
       "id": "OR-J61-S30",
       "journey": "J61",
       "name": "An imported cancel whose book ends far past NMI's paid-through ends there at its first read: its access and its own end move to the paid-through and its churn is dated there, the window keeps the book's end beside the read's, the subscription's change log records it, and one informational finding of the read batch lists it, with no alert and no destructive action spent; a later read changes nothing"
@@ -6565,7 +6545,7 @@
     {
       "id": "OR-J07-S22",
       "journey": "J07",
-      "name": "An application's retried EraseCustomer of a customer never provisioned answers its waiting erasure: one erasure, the budget spent once"
+      "name": "An application's retried EraseCustomer answers its waiting erasure: one erasure, the budget spent once"
     },
     {
       "id": "OR-J07-S23",

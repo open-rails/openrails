@@ -110,7 +110,6 @@ its role's permissions. On a standalone server, a person signed in to the consol
 | read the event log | `merchant:events:read` |
 | read or act on customers | `merchant:customer:read`, `merchant:customer:manage` |
 | read metrics | `merchant:metrics:read` |
-| push the customer directory over SCIM, or mint its provisioning tokens | `merchant:provisioning:read`, `merchant:provisioning:manage` |
 
 Each permission also has a `root:` name, held in your auth's root scope for
 every merchant; `billing.Permissions()` lists them and roles should be built
@@ -166,7 +165,6 @@ An issuer of your own can mint RFC 9068 tokens (`typ: at+jwt`) for the billing r
 | `ListPaymentMethods`, `DeletePaymentMethod` | its saved cards; remove one |
 | `ListSharedCards` | cards two or more customers hold, each with a live subscription (by fingerprint, else brand, last four and expiry); `CustomerID` keeps one customer's; a view, never a finding |
 | `GetAccessTenure` | how long it has held access (`GetAccessTenureParams`), for loyalty rules |
-| `CreateProvisioningToken`, `ListProvisioningTokens`, `DeleteProvisioningToken` | SCIM tokens for a directory that cannot use your issuer |
 
 `UpdateCustomer` creates a customer not billed yet; a credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
 
@@ -181,7 +179,7 @@ _, err = shop.UpdateCustomer(ctx, c.ID, billing.UpdateCustomerParams{
 return err
 ```
 
-**Contacts.** OpenRails holds each customer's contact (email, username, name), from your directory, and emails its billing messages there. Embedded, `Deps.UserInfo` answers each read (AuthKit's `ak.UserInfo()`, or your own `Get` and `Search`); a customer it does not name is read from the contact your import declared. Without it, your directory pushes users over SCIM 2.0 to `{Prefix}/v1/app/scim/v2` with a provisioning token, or an application credential holding `merchant:provisioning:read` for reads and `merchant:provisioning:manage` for writes; `externalId` is the user's UUID at the host. OpenRails dates each SCIM write by its own clock and ignores `meta`. A deleted User can be provisioned again. A PATCH of an attribute not kept (`name.givenName`, `name.familyName`, `phoneNumbers` or another schema's attributes) is accepted and changes nothing. A declared `secrets.scim_token` is refused with `Deps.UserInfo`. A `DELETE` erases the contact within the merchant's own erasure budget (100 an hour and 1000 a day, floors that rise with the directory), which no refund or cancellation shares. The User leaves the directory and its contact's values go at once either way; the customer's message log, notifications (in the event log too) and checkouts' attribution, which cannot be restored, are erased within the budget. Past the budget the answer is still `204`, the rest waits, and the merchant's erasure [hold](#destructive-holds) opens until a person holding `merchant:provisioning:manage` clears it (`ClearErasureHold`), or a root operator holding `root:admin-rate-limits:unlock`. A Bulk or DELETE erasure that finds the drains busy answers `503`; retry later. Without `Deps.UserInfo`, a customer's own credential also fills its contact as it is used: the verified email and username your Authenticator reports for it are kept, undated, so they fill a contact your directory never pushed and never replace one it did, nor an erasure. On a standalone server or the hosted platform, your issuer pushes to the server's directory (`/directory/scim/v2`), and verified contact claims in customer tokens fill in as they are used, including the email your backend asserts in `CreateCustomerToken`. OpenRails emails a customer only at an address that was verified.
+**Contacts.** OpenRails holds each customer's contact (email, username, name), from your directory, and emails its billing messages there. Embedded, `Deps.UserInfo` answers each read (AuthKit's `ak.UserInfo()`, or your own `Get` and `Search`); a customer it does not name is read from the contact your import declared. OpenRails serves no SCIM of its own: a host without a directory implements `userinfo.Lookup` or runs AuthKit's, whose SCIM endpoint other systems push to. Without `Deps.UserInfo`, a customer's own credential fills its contact as it is used: the verified email and username your Authenticator reports for it are kept, undated, so they fill a contact your import never declared and never replace one it did, nor an erasure. `EraseCustomer` erases a contact within the merchant's own erasure budget (100 an hour and 1000 a day), which no refund or cancellation shares. The contact's values go at once either way; the customer's message log, notifications (in the event log too), checkouts' attribution and usage's invoker and metadata, which cannot be restored, are erased within the budget. Past it the call still succeeds, the rest waits, and the merchant's erasure [hold](#destructive-holds) opens until a person holding `merchant:customer:manage` clears it (`ClearErasureHold`), or a root operator holding `root:admin-rate-limits:unlock`. An erasure that finds the drains busy answers `503`; retry later. On a standalone server or the hosted platform, your issuer pushes to the server's directory (`/directory/scim/v2`), and verified contact claims in customer tokens fill in as they are used, including the email your backend asserts in `CreateCustomerToken`. OpenRails emails a customer only at an address that was verified.
 
 ## Merchant configuration and PSPs
 
@@ -1200,13 +1198,13 @@ return err
 
 ## Destructive holds
 
-Every destructive action, whoever asks, spends one unit per item it affects against one breaker: refunds, cancellations (a customer's own included), card removals, access and credit revocations, write-offs, substantive catalog or configuration changes and irreversible provider writes, the in-process host's own calls included. Its quotas are per rolling hour and day, per merchant and per deployment, and grow with active customers ([quotas](standalone.md#destructive-action-breaker)). Past one the action is denied `429` with `Retry-After` and the scope trips (a **hold**): staff are alerted, new destructive actions in the scope are refused and queued irreversible provider writes held, for 24 hours from the trip, or until a person resets it sooner. An admitted action that never starts stops counting after 15 minutes. SCIM contact erasures keep their own per-merchant budget and hold ([contacts](#customers)).
+Every destructive action, whoever asks, spends one unit per item it affects against one breaker: refunds, cancellations (a customer's own included), card removals, access and credit revocations, write-offs, substantive catalog or configuration changes and irreversible provider writes, the in-process host's own calls included. Its quotas are per rolling hour and day, per merchant and per deployment, and grow with active customers ([quotas](standalone.md#destructive-action-breaker)). Past one the action is denied `429` with `Retry-After` and the scope trips (a **hold**): staff are alerted, new destructive actions in the scope are refused and queued irreversible provider writes held, for 24 hours from the trip, or until a person resets it sooner. An admitted action that never starts stops counting after 15 minutes. Contact erasures keep their own per-merchant budget and hold ([contacts](#customers)).
 
 | Method | Use it to |
 |---|---|
 | `ListDestructiveHolds` | the merchant's trips and erasure holds, and the deployment's open trip wherever it opened; an open trip's `EndsAt` is a day after it tripped; an erasure hold's is nil, until a person clears it |
 | `ClearDestructiveHold` | reset a trip after review, with a reason: a merchant trip with `merchant:config:manage`, a deployment trip with `root:admin-rate-limits:unlock` |
-| `ClearErasureHold` | clear the merchant's contact-erasure hold, with `merchant:provisioning:manage` alone |
+| `ClearErasureHold` | clear the merchant's contact-erasure hold, with `merchant:customer:manage` alone |
 
 ```go guide:destructive-holds
 page, err := reviewer.ListDestructiveHolds(ctx, billing.DestructiveHoldListParams{})

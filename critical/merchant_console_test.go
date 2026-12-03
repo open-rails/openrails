@@ -768,29 +768,22 @@ products:
 	})
 
 	t.Run("OR-J38-S128/console-erasure-hold-says-what-clearing-it-erases-and-who-may", func(t *testing.T) {
-		// An erasure budget of one an hour: the directory's second erasure
-		// waits under the merchant's erasure hold.
+		// An erasure budget of one an hour: the second erasure waits under the
+		// merchant's erasure hold.
 		a := newAuthorityWorld(t, func(w *world) {
 			w.deps.UserInfo = nil
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
 		})
 		quietFleet(t, a.world)
-		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
-		require.NoError(t, err)
-		users := []string{uuid.NewString(), uuid.NewString()}
+		users := []billing.CustomerID{keptCustomer(t, a, "first-erased"), keptCustomer(t, a, "second-erased")}
 		for _, id := range users {
-			status, raw := a.request(t, http.MethodPost, scimUsers, token.Token, scimUser(id, "user-"+id[:8]))
-			require.Equal(t, http.StatusCreated, status, string(raw))
+			require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), id))
 		}
-		for _, id := range users {
-			status, raw := a.request(t, http.MethodDelete, scimUsers+"/"+id, token.Token, nil)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
-		}
-		state := func(target string) string {
+		state := func(target billing.CustomerID) string {
 			t.Helper()
 			var state string
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
-				" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2 ORDER BY admission_sequence DESC LIMIT 1", a.alpha.MerchantID().UUID(), target).Scan(&state))
+				" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2 ORDER BY admission_sequence DESC LIMIT 1", a.alpha.MerchantID().UUID(), target.String()).Scan(&state))
 			return state
 		}
 		require.Equal(t, "reserved", state(users[1]), "the second erasure waits")
@@ -803,10 +796,10 @@ products:
 		require.EqualValues(t, 1, hold.Ceiling)
 
 		// Configuration's manage shows Clear hold; the hold route also needs
-		// the directory's manage for an erasure hold.
+		// customer support's manage for an erasure hold.
 		config := consoleStaff(t, a, "console-config", billing.MerchantConfigRead, billing.MerchantConfigManage)
-		directory := consoleStaff(t, a, "console-directory", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantProvisioningManage)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "directory": directory}}, nil,
+		support := consoleStaff(t, a, "console-support", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "support": support}}, nil,
 			"console-erasure-hold-says-what-clearing-it-erases-and-who-may")
 		require.Equal(t, 2, counts["POST /v1/merchant/destructive-holds/"+hold.ID.String()+"/clear"], "refused, then cleared")
 		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})

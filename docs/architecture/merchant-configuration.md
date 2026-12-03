@@ -80,8 +80,8 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   refused, and drops a refusal of a document the source no longer holds
   (`stillRefused`).
 - **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, lease syncs, prices and credit grants take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). A unit's first credit lot records the scale its document in the file or Vault declares then (`credit_lots.unit_scale`), under the lock every catalog write and settings edit takes, taken before any customer lock (`balance.UnitsLock`); its later lots are written at that scale. An edit that removes or rescales a unit something counts (`UnitsInUse`: a balance, a price, a product's credit or a rate card) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its lots' scale (`CountedScales`), or else its previous declaration, with a finding (`KeepCountedUnits`). A unit only prices name, with no lot yet, takes the document's new scale. Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: its lots supply it, and a unit the document dropped keeps serving at it, named by its code.
-- **Follow-ups.** `syncMerchantConfig` normalizes settings (`merchantconfig.Normalize`)
-  and applies `secrets.scim_token` (`scim.Declare`); `followPSPPosture`,
+- **Follow-ups.** `syncMerchantConfig` normalizes settings (`merchantconfig.Normalize`);
+  `followPSPPosture`,
   `followStripeWebhooks` and others react to the change.
 - **Edits** (Vault only). `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write with
   check-and-set (`expected_revision`, `409 revision_mismatch`). A change to a billable,
@@ -139,7 +139,7 @@ answers `503`, so the provider retries.
   merchant left `readonly` and disarmed (`landReadonly`), the receipt finished. The guard refuses a destination already armed or pulled. The same archive
   again is a no-op (`AlreadyImported`); another is `billing_archive_not_empty`.
 - **Source deployment data** stays with the source: configuration and credentials,
-  kept directory contacts, and `provisioning_tokens` (`internal/merchantarchive/checks.go`). The
+  and kept directory contacts (`internal/merchantarchive/checks.go`). The
   destination identity is prepared first (`ProvisionForRestore`, `RegisterForRestore`,
   `openrails billing prepare-target`); `openrails merchant writes full` restores writes.
 
@@ -252,7 +252,7 @@ Checks:
 Configuration edits are admitted destructive actions with an actor. A purge needs its
 phrase, row count, inventory, the destructive gate and an actor; an unused
 merchant's deletion refuses any activity; archives fence provider writes until an operator arms (`set_by`). Gaps:
-`SoftDelete`, `Restore` and `Rename` record no actor, and purge clears the customer contact fields and deletes provisioning tokens.
+`SoftDelete`, `Restore` and `Rename` record no actor, and purge clears the customer contact fields.
 
 Checks:
 - `Cache.admittedWrite` admits `destructive.ConfigurationChange`, one unit per changed

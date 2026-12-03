@@ -282,17 +282,13 @@ type BillingCustomer struct {
 	InvoiceMemo             *string
 	// Low-balance notice thresholds by currency. A missing currency inherits the merchant's setting, and zero disables the notice.
 	LowBalanceAmounts []byte
-	// The email from the merchant directory, its import or the customer's sign-in.
+	// The email from the merchant's import or the customer's sign-in.
 	ContactEmail       *string
 	ContactDisplayName *string
 	ContactUserName    *string
-	// SCIM active, shown but never enforced.
-	ContactActive *bool
-	// The User's SCIM meta.created. NULL when no SCIM client holds it.
-	ContactProvisionedAt *time.Time
-	// The last directory report, dated by the OpenRails clock for SCIM and erasure, by as_of for imports, or by the sign-in claims. Undated claims leave this NULL.
+	// The date of the last report: an import's as_of, the sign-in claims' or an erasure's arrival. Undated claims leave this NULL.
 	ContactDirectoryUpdatedAt *time.Time
-	// The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.
+	// The last write to the kept contact. NULL until a contact is kept.
 	ContactUpdatedAt *time.Time
 	// Collects the customer's usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.
 	DefaultPaymentMethodID *uuid.UUID
@@ -1297,18 +1293,6 @@ type BillingProviderIntent struct {
 	TransactionID *string
 	// A payment page or wallet collection's state: its return URL, the page and its URL, a FlexForm's terms, a Solana quote and payer.
 	RailState []byte
-}
-
-// Tokens a merchant's user directory uses to push customer contacts to /scim/v2; only each token's SHA-256 is stored, and revoking deletes the row.
-type BillingProvisioningToken struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	Name       string
-	// Declared as the merchant's secrets.scim_token; at most one per merchant.
-	Declared    bool
-	TokenSha256 []byte
-	LastUsedAt  *time.Time
-	CreatedAt   time.Time
 }
 
 // A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.

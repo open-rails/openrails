@@ -14145,7 +14145,7 @@
           "merchant_config"
         ],
         "operationId": "ClearDestructiveHold",
-        "description": "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:provisioning:manage, for any root:admin-rate-limits:unlock, which alone resets a deployment trip, from any merchant while it is open. Over HTTP a self-acting human's own credential; in process the handle ActingFor names them, once the host has authenticated them.",
+        "description": "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage, for any root:admin-rate-limits:unlock, which alone resets a deployment trip, from any merchant while it is open. Over HTTP a self-acting human's own credential; in process the handle ActingFor names them, once the host has authenticated them.",
         "parameters": [
           {
             "name": "id",
@@ -14218,7 +14218,7 @@
           "merchant_config"
         ],
         "operationId": "ClearErasureHold",
-        "description": "ClearErasureHold clears the merchant's contact-erasure hold after review, recording who and why; its waiting erasures then run. It needs a person holding merchant:provisioning:manage: over HTTP a self-acting human's own credential; in process the handle ActingFor names them.",
+        "description": "ClearErasureHold clears the merchant's contact-erasure hold after review, recording who and why; its waiting erasures then run. It needs a person holding merchant:customer:manage: over HTTP a self-acting human's own credential; in process the handle ActingFor names them.",
         "parameters": [
           {
             "name": "id",
@@ -14269,8 +14269,8 @@
         ],
         "x-openrails-auth": "merchant",
         "x-openrails-permission": {
-          "merchant": "merchant:provisioning:manage",
-          "root": "root:provisioning:manage"
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
         },
         "x-openrails-person": true,
         "x-openrails-errors": [
@@ -16035,203 +16035,6 @@
           "request"
         ]
       }
-    },
-    "/v1/merchant/provisioning-tokens": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListProvisioningTokens",
-        "description": "ListProvisioningTokens lists the merchant's provisioning tokens, oldest first; their secrets are never read back.",
-        "parameters": [
-          {
-            "name": "ids",
-            "in": "query",
-            "style": "form",
-            "explode": false,
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 100
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/ProvisioningToken"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:provisioning:read",
-          "root": "root:provisioning:read"
-        },
-        "x-openrails-mounted-when": "customer_provisioning",
-        "x-openrails-errors": null,
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      },
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "CreateProvisioningToken",
-        "description": "CreateProvisioningToken mints a token the merchant's directory presents at /v1/app/scim/v2 as its bearer. The answer holds the token, which is never shown again.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateProvisioningTokenParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CreatedProvisioningToken"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:provisioning:manage",
-          "root": "root:provisioning:manage"
-        },
-        "x-openrails-mounted-when": "customer_provisioning",
-        "x-openrails-errors": [
-          "invalid_param"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/provisioning-tokens/{id}": {
-      "delete": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "DeleteProvisioningToken",
-        "description": "DeleteProvisioningToken revokes a provisioning token: the next request presenting it is refused.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:provisioning:manage",
-          "root": "root:provisioning:manage"
-        },
-        "x-openrails-mounted-when": "customer_provisioning",
-        "x-openrails-errors": [
-          "invalid_param",
-          "resource_not_found"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
-        ]
-      }
     }
   },
   "components": {
@@ -16347,8 +16150,6 @@
                 "merchant:metrics:read",
                 "merchant:pending-actions:manage",
                 "merchant:pending-actions:read",
-                "merchant:provisioning:manage",
-                "merchant:provisioning:read",
                 "merchant:usage:manage",
                 "merchant:usage:read",
                 "root:admin-rate-limits:unlock",
@@ -16369,8 +16170,6 @@
                 "root:metrics:read",
                 "root:pending-actions:manage",
                 "root:pending-actions:read",
-                "root:provisioning:manage",
-                "root:provisioning:read",
                 "root:usage:manage",
                 "root:usage:read",
                 "root:worker-health:read"
@@ -19701,14 +19500,6 @@
           }
         }
       },
-      "CreateProvisioningTokenParams": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string"
-          }
-        }
-      },
       "CreateTestMessageParams": {
         "type": "object",
         "properties": {
@@ -19729,46 +19520,6 @@
             ]
           }
         }
-      },
-      "CreatedProvisioningToken": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "declared": {
-            "type": "boolean"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "last_used_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "token": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "declared",
-          "created_at",
-          "last_used_at",
-          "token"
-        ]
       },
       "CreditGrant": {
         "type": "object",
@@ -20259,16 +20010,6 @@
               }
             ]
           },
-          "active": {
-            "oneOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "synced_at": {
             "oneOf": [
               {
@@ -20285,7 +20026,6 @@
           "email",
           "name",
           "username",
-          "active",
           "synced_at"
         ]
       },
@@ -29526,42 +29266,6 @@
           "subscriptions",
           "from",
           "to"
-        ]
-      },
-      "ProvisioningToken": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "declared": {
-            "type": "boolean"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "last_used_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "declared",
-          "created_at",
-          "last_used_at"
         ]
       },
       "PublicConfig": {

@@ -27,7 +27,7 @@ export type AdminAccess = {
   pending_actions: "none" | "read" | "update"
   metrics: boolean
   scope_id: string
-  application_permissions: ("merchant:catalog:manage" | "merchant:catalog:read" | "merchant:checkout-sessions:manage" | "merchant:config:manage" | "merchant:config:read" | "merchant:customer:manage" | "merchant:customer:read" | "merchant:entitlements:read" | "merchant:events:read" | "merchant:invoices:manage" | "merchant:metrics:read" | "merchant:pending-actions:manage" | "merchant:pending-actions:read" | "merchant:provisioning:manage" | "merchant:provisioning:read" | "merchant:usage:manage" | "merchant:usage:read" | "root:admin-rate-limits:unlock" | "root:catalog:manage" | "root:catalog:read" | "root:checkout-sessions:manage" | "root:config:manage" | "root:config:read" | "root:customer:manage" | "root:customer:read" | "root:entitlements:read" | "root:events:read" | "root:invoices:manage" | "root:merchants:create" | "root:merchants:delete" | "root:merchants:read" | "root:merchants:restore" | "root:metrics:read" | "root:pending-actions:manage" | "root:pending-actions:read" | "root:provisioning:manage" | "root:provisioning:read" | "root:usage:manage" | "root:usage:read" | "root:worker-health:read")[]
+  application_permissions: ("merchant:catalog:manage" | "merchant:catalog:read" | "merchant:checkout-sessions:manage" | "merchant:config:manage" | "merchant:config:read" | "merchant:customer:manage" | "merchant:customer:read" | "merchant:entitlements:read" | "merchant:events:read" | "merchant:invoices:manage" | "merchant:metrics:read" | "merchant:pending-actions:manage" | "merchant:pending-actions:read" | "merchant:usage:manage" | "merchant:usage:read" | "root:admin-rate-limits:unlock" | "root:catalog:manage" | "root:catalog:read" | "root:checkout-sessions:manage" | "root:config:manage" | "root:config:read" | "root:customer:manage" | "root:customer:read" | "root:entitlements:read" | "root:events:read" | "root:invoices:manage" | "root:merchants:create" | "root:merchants:delete" | "root:merchants:read" | "root:merchants:restore" | "root:metrics:read" | "root:pending-actions:manage" | "root:pending-actions:read" | "root:usage:manage" | "root:usage:read" | "root:worker-health:read")[]
 }
 
 export type Agreement = {
@@ -685,23 +685,10 @@ export type CreateProviderReadParams = {
   to?: string
 }
 
-export type CreateProvisioningTokenParams = {
-  name?: string
-}
-
 export type CreateTestMessageParams = {
   event_type?: string
   language?: string
   template?: MessageTemplate | null
-}
-
-export type CreatedProvisioningToken = {
-  id: string
-  name: string
-  declared: boolean
-  created_at: string
-  last_used_at: string | null
-  token: string
 }
 
 export type CreditGrant = {
@@ -806,7 +793,6 @@ export type CustomerContact = {
   email: string | null
   name: string | null
   username: string | null
-  active: boolean | null
   synced_at: string | null
 }
 
@@ -2443,14 +2429,6 @@ export type ProviderReadRequest = {
   subscriptions: number
   from: string | null
   to: string | null
-}
-
-export type ProvisioningToken = {
-  id: string
-  name: string
-  declared: boolean
-  created_at: string
-  last_used_at: string | null
 }
 
 export type PublicConfig = {

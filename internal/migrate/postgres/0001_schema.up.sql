@@ -176,23 +176,6 @@ CREATE TRIGGER immutable_merchant_config_changes BEFORE DELETE OR UPDATE ON bill
 CREATE TRIGGER immutable_merchant_config_changes_truncate BEFORE TRUNCATE ON billing.merchant_config_changes
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
-CREATE TABLE billing.provisioning_tokens (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    name text NOT NULL CHECK (name = btrim(name) AND name <> '' AND octet_length(name) <= 128),
-    declared boolean NOT NULL,
-    token_sha256 bytea NOT NULL CHECK (octet_length(token_sha256) = 32),
-    last_used_at timestamptz,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id)
-);
-COMMENT ON TABLE billing.provisioning_tokens IS 'Tokens a merchant''s user directory uses to push customer contacts to /scim/v2; only each token''s SHA-256 is stored, and revoking deletes the row.';
-COMMENT ON COLUMN billing.provisioning_tokens.declared IS 'Declared as the merchant''s secrets.scim_token; at most one per merchant.';
-
-CREATE UNIQUE INDEX provisioning_tokens_declared_key ON billing.provisioning_tokens (merchant_id)
-    WHERE declared;
-CREATE UNIQUE INDEX provisioning_tokens_token_sha256_key ON billing.provisioning_tokens (token_sha256);
-
 CREATE TABLE billing.dashboard_configs (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     layout jsonb NOT NULL,
@@ -623,8 +606,6 @@ CREATE TABLE billing.customers (
     contact_email text CHECK (contact_email = btrim(contact_email) AND contact_email <> '' AND octet_length(contact_email) <= 320),
     contact_display_name text CHECK (contact_display_name = btrim(contact_display_name) AND contact_display_name <> '' AND octet_length(contact_display_name) <= 256),
     contact_user_name text CHECK (contact_user_name = btrim(contact_user_name) AND contact_user_name <> '' AND octet_length(contact_user_name) <= 256),
-    contact_active boolean,
-    contact_provisioned_at timestamptz,
     contact_directory_updated_at timestamptz,
     contact_updated_at timestamptz,
     default_payment_method_id uuid,
@@ -643,7 +624,7 @@ CREATE TABLE billing.customers (
     CONSTRAINT customers_contact_presence_check CHECK (
         contact_updated_at IS NOT NULL
         OR (contact_email IS NULL AND contact_display_name IS NULL AND contact_user_name IS NULL
-            AND contact_active IS NULL AND contact_provisioned_at IS NULL AND contact_directory_updated_at IS NULL)
+            AND contact_directory_updated_at IS NULL)
     )
 );
 COMMENT ON TABLE billing.customers IS 'A merchant''s customers, one row each: its id is the subject id its sign-in issuer gives it (issuer NULL for the host''s own users).';
@@ -652,11 +633,9 @@ COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billin
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';
 COMMENT ON COLUMN billing.customers.low_balance_amounts IS 'Low-balance notice thresholds by currency. A missing currency inherits the merchant''s setting, and zero disables the notice.';
-COMMENT ON COLUMN billing.customers.contact_email IS 'The email from the merchant directory, its import or the customer''s sign-in.';
-COMMENT ON COLUMN billing.customers.contact_active IS 'SCIM active, shown but never enforced.';
-COMMENT ON COLUMN billing.customers.contact_provisioned_at IS 'The User''s SCIM meta.created. NULL when no SCIM client holds it.';
-COMMENT ON COLUMN billing.customers.contact_directory_updated_at IS 'The last directory report, dated by the OpenRails clock for SCIM and erasure, by as_of for imports, or by the sign-in claims. Undated claims leave this NULL.';
-COMMENT ON COLUMN billing.customers.contact_updated_at IS 'The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.';
+COMMENT ON COLUMN billing.customers.contact_email IS 'The email from the merchant''s import or the customer''s sign-in.';
+COMMENT ON COLUMN billing.customers.contact_directory_updated_at IS 'The date of the last report: an import''s as_of, the sign-in claims'' or an erasure''s arrival. Undated claims leave this NULL.';
+COMMENT ON COLUMN billing.customers.contact_updated_at IS 'The last write to the kept contact. NULL until a contact is kept.';
 COMMENT ON COLUMN billing.customers.default_payment_method_id IS 'Collects the customer''s usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.';
 COMMENT ON COLUMN billing.customers.collection_revoked_at IS 'When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.';
 
@@ -666,10 +645,6 @@ CREATE INDEX customers_id_idx ON billing.customers (id, merchant_id);
 
 CREATE INDEX customers_contact_email_idx ON billing.customers (merchant_id, lower(contact_email))
     WHERE contact_email IS NOT NULL;
-CREATE INDEX customers_contact_provisioned_idx ON billing.customers (merchant_id, contact_provisioned_at, id)
-    WHERE contact_provisioned_at IS NOT NULL;
-CREATE UNIQUE INDEX customers_contact_user_name_key ON billing.customers (merchant_id, lower(contact_user_name))
-    WHERE contact_provisioned_at IS NOT NULL;
 
 CREATE TABLE billing.psp_customers (
     id uuid NOT NULL DEFAULT uuidv7(),

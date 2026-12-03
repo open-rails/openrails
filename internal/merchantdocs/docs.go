@@ -31,13 +31,6 @@ type Merchant struct {
 	// EventNotices is where its host is told its event log moved; its signing
 	// secret is a credential.
 	EventNotices *billing.EventNoticesConfig `json:"event_notices,omitempty"`
-	Secrets      MerchantSecrets             `json:"secrets,omitzero"`
-}
-
-// MerchantSecrets are the merchant's own credentials.
-type MerchantSecrets struct {
-	// SCIMToken is the provisioning token the merchant's directory presents.
-	SCIMToken string `json:"scim_token,omitempty"`
 }
 
 // AlertWebhook is a destination for the merchant's operational alerts. Its

@@ -76,7 +76,6 @@ var Tables = map[string]Table{
 	"dashboard_configs":      {Class: State},
 	"imports":                {Class: State},
 	"import_records":         {Class: State},
-	"provisioning_tokens":    {Class: State},
 	"customers":              {Class: State},
 	"custodians":             {Class: State},
 	"psps":                   {Class: State},

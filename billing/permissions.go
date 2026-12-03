@@ -82,12 +82,6 @@ const (
 	RootCheckoutSessionsManage     Permission = "root:checkout-sessions:manage"
 	MerchantInvoicesManage         Permission = "merchant:invoices:manage"
 	RootInvoicesManage             Permission = "root:invoices:manage"
-	// SCIM provisioning (/v1/app/scim/v2): a merchant's directory reading
-	// and pushing its users, its customers' contacts.
-	MerchantProvisioningRead   Permission = "merchant:provisioning:read"
-	RootProvisioningRead       Permission = "root:provisioning:read"
-	MerchantProvisioningManage Permission = "merchant:provisioning:manage"
-	RootProvisioningManage     Permission = "root:provisioning:manage"
 )
 
 // Permissions is every permission a route checks, in both personas but for
@@ -102,7 +96,6 @@ func Permissions() []Permission {
 		MerchantEntitlementsRead, RootEntitlementsRead, MerchantCatalogRead, RootCatalogRead,
 		MerchantUsageRead, RootUsageRead, MerchantUsageManage, RootUsageManage,
 		MerchantEventsRead, RootEventsRead, MerchantInvoicesManage, RootInvoicesManage, MerchantCheckoutSessionsManage, RootCheckoutSessionsManage,
-		MerchantProvisioningRead, RootProvisioningRead, MerchantProvisioningManage, RootProvisioningManage,
 		RootAdminRateLimitsUnlock,
 	}
 }

@@ -17,8 +17,8 @@ import (
 )
 
 // Erasures (EraseContact) keep a budget and holds of their own: the
-// merchant's erasure scope (erasureKey), which counts and holds only erasures
-// and is sized to its directory. No other command counts toward it or is held
+// merchant's erasure scope (erasureKey), which counts and holds only erasures.
+// No other command counts toward it or is held
 // by it, and erasures count toward and are held by nothing else. An erasure is
 // never refused: behind an earlier one, under a hold or over the budget it
 // waits reserved, and the first over the budget opens the scope's hold. The
@@ -30,14 +30,6 @@ const ScopeErasure Scope = "erasure"
 // StuckErasure is how long a started erasure may run before the drain runs it
 // again: an erasure is safe to repeat.
 const StuckErasure = 5 * time.Minute
-
-// The erasure budget rises above its configured floors with the merchant's
-// directory: one an hour per erasureHourShare provisioned contacts, one a day
-// per erasureDayShare.
-const (
-	erasureHourShare = 50
-	erasureDayShare  = 10
-)
 
 func erasureKey(mid uuid.UUID) string { return "erasure:" + mid.String() }
 
@@ -155,8 +147,7 @@ func openHold(ctx context.Context, q *gen.Queries, key string) (bool, error) {
 }
 
 // erasureBudget is what the merchant's erasure scope has left: the tighter of
-// its hour and day, each the configured floor or the directory's share,
-// whichever is larger.
+// its hour and day limits.
 type erasureBudget struct {
 	room, count, limit int64
 	window             string
@@ -173,23 +164,6 @@ func (a *Admissions) erasureBudget(ctx context.Context, q *gen.Queries, mid uuid
 	}
 	p := a.limitsNow()
 	hourLimit, dayLimit := p.ErasurePerHour, p.ErasurePerDay
-	// Within its floors a scope reads no directory. Past one it counts only
-	// the provisioned contacts that would lift the exceeded window by one,
-	// an index-only read (customers_contact_provisioned_idx) that stops there.
-	var required int64
-	if n.Hourly >= hourLimit {
-		required = n.Hourly*erasureHourShare + 1
-	}
-	if n.Daily >= dayLimit {
-		required = max(required, n.Daily*erasureDayShare+1)
-	}
-	if required > 0 {
-		contacts, err := q.ProvisionedContactsAtLeast(ctx, gen.ProvisionedContactsAtLeastParams{MerchantID: mid, Required: required})
-		if err != nil {
-			return erasureBudget{}, err
-		}
-		hourLimit, dayLimit = max(hourLimit, ceil(contacts, erasureHourShare)), max(dayLimit, ceil(contacts, erasureDayShare))
-	}
 	if hourLimit-n.Hourly <= dayLimit-n.Daily {
 		return erasureBudget{room: max(hourLimit-n.Hourly, 0), count: n.Hourly, limit: hourLimit, window: "hour"}, nil
 	}

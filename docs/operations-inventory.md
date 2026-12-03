@@ -90,7 +90,7 @@ The PostgreSQL examples use the default `billing` and `billing_river` schemas. A
 
 | Surface | What OpenRails changes locally | Sources |
 | --- | --- | --- |
-| Merchants and customers | Creates and binds merchants, changes display names and slugs, deletes or restores merchants and deletes a deleted merchant's permission group, and creates customer identities and contacts. Sets invoice profiles, low-balance lines, account tiers and collection preferences. Provisions and revokes service tokens. | [Merchants](../internal/db/queries/merchants.sql) · [Merchant binding](../internal/db/queries/merchant_binding.sql) · [Customers](../internal/db/queries/customers.sql) · [Contacts](../internal/db/queries/customer_contacts.sql) · [Money settings](../internal/db/queries/money_accounts.sql) · [Provisioning tokens](../internal/db/queries/provisioning_tokens.sql) |
+| Merchants and customers | Creates and binds merchants, changes display names and slugs, deletes or restores merchants and deletes a deleted merchant's permission group, and creates customer identities and contacts. Sets invoice profiles, low-balance lines, account tiers and collection preferences. Erases customer contacts. | [Merchants](../internal/db/queries/merchants.sql) · [Merchant binding](../internal/db/queries/merchant_binding.sql) · [Customers](../internal/db/queries/customers.sql) · [Contacts](../internal/db/queries/customer_contacts.sql) · [Money settings](../internal/db/queries/money_accounts.sql) |
 | Catalog and checkout setup | Creates, revises, archives, or revives products and prices. Records PSP bindings, entitlement definitions, meters, rate cards, catalog revisions, import receipts, and scheduled price moves. Creates carts and checkout links. | [Catalog contract](client.md#catalog) · [Products](../internal/db/queries/products.sql) · [Prices](../internal/db/queries/prices.sql) · [Catalog applications](../internal/db/queries/catalog_applications.sql) · [Catalog state](../internal/db/queries/catalog_state.sql) · [Carts](../internal/db/queries/carts.sql) · [Invoice pay URLs](../internal/db/queries/invoice_pay_url.sql) |
 | Subscriptions and renewals | Creates or imports subscriptions, records their collector and accepted terms, updates cycle boundaries and stored instruments, schedules or resolves price changes, defers retries, parks unresolved subscriptions as `unverified`, and applies verified renewals, cancellations and resumptions. Tracks status transitions, billing changes, missed NMI renewals, scheduled changes and verification attempts. Each write appends the subscription's MRR facts (its level, cancel decisions and risk reason) to `mrr_log`; movements, churn and at-risk MRR are computed from it when read. | [Dunning](client.md) · [Provider-managed invoices](client.md) · [Subscriptions](../internal/db/queries/subscriptions.sql) · [MRR](../internal/db/queries/mrr.sql) · [Subscription history](../internal/db/queries/subscription_history.sql) · [Terms](../internal/db/queries/terms.sql) · [Renewals](../internal/db/queries/renewals.sql) |
 | Access and entitlements | Grants customer access windows, one row a grant. Writes new or future access, bounds imported access, ends or revokes existing windows and removes invalid future windows. Purchases, verified renewals, refunds, operator grants, cancellations and reconciliation can all affect access. Effective access comes from the entitlement timeline at a specific time. | [Access model](client.md) · [Access changes](../internal/db/queries/product_access.sql) · [Refund access](../internal/db/queries/refund_access.sql) |
@@ -199,7 +199,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | `operator_findings` |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 17 | `consumptions`, `customers`, `disputes`, `mandates`, `money_accounts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `provisioning_tokens`, `psp_customers`, `solana_pay_receipts`, `solana_pay_references`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 16 | `consumptions`, `customers`, `disputes`, `mandates`, `money_accounts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `solana_pay_receipts`, `solana_pay_references`, `subscriptions` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
@@ -222,7 +222,6 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [provider_intents.sql](../internal/db/queries/provider_intents.sql) | 35 | `provider_intents` |
 | [provider_reads.sql](../internal/db/queries/provider_reads.sql) | 1 | `psp_refresh_watermarks` |
 | [provider_recovery.sql](../internal/db/queries/provider_recovery.sql) | 1 | `psp_refresh_watermarks` |
-| [provisioning_tokens.sql](../internal/db/queries/provisioning_tokens.sql) | 5 | `provisioning_tokens` |
 | [psp_customers.sql](../internal/db/queries/psp_customers.sql) | 2 | `psp_customers` |
 | [psp_reads.sql](../internal/db/queries/psp_reads.sql) | 3 | `psp_reads` |
 | [psp_sync_state.sql](../internal/db/queries/psp_sync_state.sql) | 6 | `psp_sync_state`, `subscriptions` |
@@ -261,7 +260,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `merchants`, `money_accounts`, `mrr_log`
 - `payment_attempts`, `payment_methods`, `payments`
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
-- `provider_intents`, `provisioning_tokens`
+- `provider_intents`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`, `operator_findings`
 - `run_leases`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
 - `stored_card_checks`, `subscription_changes`

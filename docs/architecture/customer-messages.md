@@ -71,7 +71,7 @@ Checks:
 
 Checks:
 - `CleanupExpiredDataWorker` deletes messages past 731 days in bounded batches through `DeleteBefore`.
-- SCIM erasure removes the subject’s receipts and merchant purge removes that scope’s receipts.
+- A customer's erasure removes the subject’s receipts and merchant purge removes that scope’s receipts.
 - `merchantarchive` excludes User Intelligence's `delivery_receipts` (`excludedTables`: a restore sends nothing again). A restore records no fact, so it queues no notice (OR-J31-S01), and the destination's log resumes past the source's sequences by its clock.
 
 ### 7. Work scales with activity

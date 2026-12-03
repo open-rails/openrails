@@ -98,14 +98,10 @@ type RouteGroups struct {
 	Metrics bool
 	// Programmatic is the routes the host's backend calls over HTTP at
 	// /v1/app: entitlement checks, usage and admissions, provider
-	// operations, host events and SCIM provisioning. They take an
-	// application Auth says a request is (its Identity's SubjectKind) and
-	// refuse a person. Each route needs its own permission (entitlements,
-	// usage, costs, events, invoices, customers), so a program's role
-	// grants only what its task needs. SCIM takes the merchant's provisioning
-	// token or an application holding merchant:provisioning:read /
-	// merchant:provisioning:manage, and is not mounted with
-	// Deps.UserInfo, which reads the directory instead. Embedded, the Client
-	// calls the same operations in process without it.
+	// operations and host events. They take an application Auth says a
+	// request is (its Identity's SubjectKind) and refuse a person. Each route
+	// needs its own permission (entitlements, usage, costs, events, invoices,
+	// customers), so a program's role grants only what its task needs.
+	// Embedded, the Client calls the same operations in process without it.
 	Programmatic bool
 }

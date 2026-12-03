@@ -240,9 +240,6 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 	if m.EventNotices != nil {
 		out = append(out, "event_notices")
 	}
-	if strings.TrimSpace(m.Secrets.SCIMToken) != "" {
-		out = append(out, "secrets")
-	}
 	return out
 }
 

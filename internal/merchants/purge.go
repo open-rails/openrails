@@ -46,9 +46,8 @@ var merchantOwnedTables = []string{
 	"product_access", "consumptions", "disputes", "payments", "subscriptions",
 	// money_accounts: its settings and earned tier; the balance stays.
 	"money_accounts", "payment_methods", "psp_customers",
-	// The directory's copy of the merchant's customers and the tokens it
-	// pushes them with.
-	"customer_contacts", "provisioning_tokens",
+	// The kept copy of the merchant's customers' contacts.
+	"customer_contacts",
 	// The provider events and charges orphan records keep (their bodies;
 	// the records stay with their findings).
 	"kept_provider_facts",
@@ -101,8 +100,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.CountMerchantRowsCustomerContacts(ctx, id)
-	case "provisioning_tokens":
-		return q.CountMerchantRowsProvisioningTokens(ctx, id)
 	case "kept_provider_facts":
 		return q.CountMerchantKeptProviderFacts(ctx, id)
 	default:
@@ -153,8 +150,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.PurgeMerchantRowsCustomerContacts(ctx, id)
-	case "provisioning_tokens":
-		return q.PurgeMerchantRowsProvisioningTokens(ctx, id)
 	case "kept_provider_facts":
 		return q.PurgeMerchantKeptProviderFacts(ctx, id)
 	default:

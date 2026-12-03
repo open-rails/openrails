@@ -22,7 +22,6 @@ func Declared(id billing.MerchantID, m billing.MerchantDocument, loaded time.Tim
 	merchant := Merchant{
 		DisplayName:      strings.TrimSpace(m.DisplayName),
 		MerchantSettings: m.MerchantSettings,
-		Secrets:          MerchantSecrets{SCIMToken: strings.TrimSpace(m.Secrets.SCIMToken)},
 	}
 	for i, w := range m.AlertWebhooks {
 		format := billing.AlertWebhookFormat(strings.ToLower(strings.TrimSpace(string(w.Format))))

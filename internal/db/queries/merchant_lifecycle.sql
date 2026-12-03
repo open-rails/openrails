@@ -99,14 +99,8 @@ SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_update
 
 -- name: PurgeMerchantRowsCustomerContacts :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_active = NULL, contact_provisioned_at = NULL, contact_directory_updated_at = NULL, contact_updated_at = NULL
+    contact_directory_updated_at = NULL, contact_updated_at = NULL
 WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL;
-
--- name: CountMerchantRowsProvisioningTokens :one
-SELECT count(*) FROM billing.provisioning_tokens WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsProvisioningTokens :exec
-DELETE FROM billing.provisioning_tokens WHERE merchant_id = $1;
 
 -- name: CountMerchantKeptProviderFacts :one
 SELECT count(*) FROM billing.operator_finding_records WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction');

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	vaultapi "github.com/hashicorp/vault/api"
@@ -28,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/retry"
-	"github.com/open-rails/openrails/internal/scim"
 	"github.com/open-rails/openrails/internal/vaultconn"
 )
 
@@ -188,8 +186,7 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 }
 
 // syncMerchantConfig is the cache's reconciliation: identities first, then the
-// merchant document, whose settings must validate and whose SCIM token is
-// declared.
+// merchant document, whose settings must validate.
 func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID, previous, loaded merchantdocs.Set) (merchantdocs.Set, error) {
 	set, err := r.Merchants.SyncConfig(ctx, id, previous, loaded)
 	if err != nil {
@@ -237,15 +234,9 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	if err != nil {
 		return reject("settings: " + err.Error()), nil
 	}
-	if r.HostUserInfo && strings.TrimSpace(doc.Secrets.SCIMToken) != "" {
-		return reject("secrets.scim_token: this deployment serves no SCIM: it reads its customers from the host's directory (Deps.UserInfo)"), nil
-	}
 	zoneKnown := true
 	err = r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if err := scim.Declare(ctx, q, id, doc.Secrets.SCIMToken); err != nil {
-			return err
-		}
 		if err := recordDanglingPolicies(ctx, r.Log, q, id, settings); err != nil {
 			return err
 		}
@@ -257,9 +248,6 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 		return settings.PublishTierRules(ctx, q, id.UUID(), set.Merchant.Revision)
 	})
 	if err != nil {
-		if errors.Is(err, scim.ErrTokenTooShort) || errors.Is(err, scim.ErrTokenInUse) {
-			return reject("secrets.scim_token: " + err.Error()), nil
-		}
 		return previous, err
 	}
 	if !zoneKnown {

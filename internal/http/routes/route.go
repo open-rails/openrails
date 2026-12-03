@@ -64,7 +64,7 @@ const (
 	// App is the host backend's programmatic routes (/v1/app), mounted with
 	// Routes.Programmatic: an application's credential, never a person's,
 	// each route behind its own permission (Route.Permission). Each write
-	// takes an Idempotency-Key. SCIM provisioning is here too.
+	// takes an Idempotency-Key.
 	App Group = "app"
 	// Webhooks is inbound provider callbacks.
 	Webhooks Group = "webhooks"
@@ -91,10 +91,6 @@ const (
 	AuthApplication Tier = "application"
 	// AuthProvider: the payment provider's own signature on the payload.
 	AuthProvider Tier = "provider_signature"
-	// AuthProvisioning: the merchant's provisioning token, which opens only
-	// these routes and is their grant, or an application holding the
-	// route's permission, as AuthApplication.
-	AuthProvisioning Tier = "provisioning"
 )
 
 // Feature is the configuration a route needs to be mounted.
@@ -113,8 +109,6 @@ const (
 	// FeatureMerchantConfigManages: Vault holds merchant configuration, so it
 	// can change; a file is read-only.
 	FeatureMerchantConfigManages Feature = "merchant_config_edits"
-	// FeatureCustomerProvisioning: OpenRails keeps the pushed customer directory.
-	FeatureCustomerProvisioning Feature = "customer_provisioning"
 )
 
 // Level is a customer-support, catalog or merchant-config route's: a read, or an update. A
@@ -214,7 +208,7 @@ type Route struct {
 	Client ClientSource
 	// Level is an admin route's: read or write.
 	Level Level
-	// Permission is an application or provisioning route's: the pair its
+	// Permission is an application route's: the pair its
 	// caller holds one of. A staff route's follows from its Group and Level
 	// (Needs) unless it names its own. A tier that checks one never goes
 	// without (authority).
@@ -349,7 +343,7 @@ var allRoutes, index = func() ([]Route, map[string]Route) {
 	for _, resource := range [][]Route{
 		metaRoutes, configRoutes, invoicesRoutes, checkoutSessionRoutes, cartsRoutes, catalogRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes,
 		creditsRoutes, meteringRoutes, limitsRoutes, paymentsRoutes, paymentMethodsRoutes, agreementsRoutes, pspsRoutes,
-		merchantRoutes, messagesRoutes, opsRoutes, pendingActionsRoutes, provisioningRoutes,
+		merchantRoutes, messagesRoutes, opsRoutes, pendingActionsRoutes,
 	} {
 		all = append(all, resource...)
 	}
@@ -378,18 +372,18 @@ var permissionFree = []Tier{AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn
 // its tier never checks.
 func (r Route) authority() error {
 	switch r.Auth {
-	case AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn, AuthMerchant, AuthApplication, AuthProvisioning:
+	case AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn, AuthMerchant, AuthApplication:
 	default:
 		return fmt.Errorf("unknown auth tier %q", r.Auth)
 	}
 	free := slices.Contains(permissionFree, r.Auth)
 	switch needs := r.Needs(); {
 	case !free && needs == (Pair{}):
-		return fmt.Errorf("a %s route checks a permission: a merchant route's is its staff group's, an application or provisioning route names its own", r.Auth)
+		return fmt.Errorf("a %s route checks a permission: a merchant route's is its staff group's, an application route names its own", r.Auth)
 	case free && (needs != (Pair{}) || r.Permission != (Pair{})):
 		return fmt.Errorf("a %s route checks no permission, so it cannot name one", r.Auth)
 	}
-	programmatic := r.Auth == AuthApplication || r.Auth == AuthProvisioning
+	programmatic := r.Auth == AuthApplication
 	switch {
 	case programmatic && r.Permission == (Pair{}):
 		return fmt.Errorf("a programmatic route names its permission")
@@ -446,8 +440,8 @@ func (r Route) validate() error {
 	if (r.Group == Access) != (r.Auth == AuthSignedIn) {
 		return fmt.Errorf("the access route, and only it, takes any signed-in caller")
 	}
-	if (r.Group == App) != (r.Auth == AuthApplication || r.Auth == AuthProvisioning) {
-		return fmt.Errorf("a programmatic route, and only one, takes an application or a provisioning token")
+	if (r.Group == App) != (r.Auth == AuthApplication) {
+		return fmt.Errorf("a programmatic route, and only one, takes an application")
 	}
 	if r.Person && r.Auth != AuthMerchant {
 		return fmt.Errorf("only a merchant route asks for a person")
@@ -513,7 +507,7 @@ func TierErrors(tier Tier) []billing.ErrorCode {
 		own = append(staff, authenticated...)
 	case AuthSignedIn:
 		own = append(slices.Clone(staff), authenticated...)
-	case AuthApplication, AuthProvisioning:
+	case AuthApplication:
 		own = append(append([]billing.ErrorCode{billing.CodeApplicationRequired}, staff...), authenticated...)
 	default:
 		// No credential: a public route names its own merchant, a provider's

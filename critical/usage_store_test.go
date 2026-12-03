@@ -654,13 +654,7 @@ products:
 			w.deps.ClickHouse = conn
 		})
 		usageMeter(t, a.alpha, 100)
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "erasure"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased", "displayName": "Erased", "active": true}
-		status, raw := a.request(t, "POST", "/v1/app/scim/v2/Users", provisioner.Token, user)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		customer := billing.CustomerID(uuid.MustParse(id))
+		customer := keptCustomer(t, a, "erased")
 		fund(t, a.alpha, customer, "erased-funds", 1000)
 		settleUsage(t, a.alpha, newLease(), numbered(1, usageInput(customer, "personal", 2))...)
 		balance(t, a.alpha, customer, 800, 200, 1000)
@@ -671,7 +665,7 @@ products:
 		queued := numbered(1, usageInput(customer, "queued-personal", 1))
 		conn.refuse.Store(1 << 20)
 		failAfterCommit(t, lease)
-		_, err = a.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: queued})
+		_, err := a.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: lease, Usage: queued})
 		require.Error(t, err)
 		balance(t, a.alpha, customer, 700, 300, 1000)
 		var payload []byte
@@ -683,8 +677,7 @@ products:
 
 		// The store's part is a job River retries until the store answers.
 		events := erasureEvents(t, w)
-		status, raw = a.request(t, "DELETE", "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), customer))
 		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events))
 		conn.refuse.Store(0)
 		settleUsage(t, a.alpha, lease, queued...)

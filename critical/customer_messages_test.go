@@ -825,22 +825,14 @@ func TestCustomerMessages(t *testing.T) {
 			w.deps.UserInfo = nil
 			w.deps.Email = mail
 		})
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased-customer", "displayName": "Erased Customer",
-			"emails": []any{map[string]any{"value": "erased@directory.invalid", "primary": true}}, "active": true}
-		status, raw := a.request(t, http.MethodPost, "/v1/app/scim/v2/Users", provisioner.Token, user)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		customer := billing.CustomerID(uuid.MustParse(id))
+		customer := keptCustomer(t, a, "erased")
 		paidExternally(t, a, customer, messageSale(t, a), "erased-receipt")
 		startFleet(t, a.world)
 		log := settledMessages(t, a.world, customer, 1)
 		require.Equal(t, billing.MessageSent, log[0].Status)
 		require.Len(t, mail.to("erased@directory.invalid"), 1)
-		status, raw = a.request(t, http.MethodDelete, "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
-		log, err = customerMessages(t, a.alpha, customer)
+		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), customer))
+		log, err := customerMessages(t, a.alpha, customer)
 		require.NoError(t, err)
 		require.Empty(t, log, "erasure deletes the customer's message log")
 	})
@@ -1538,14 +1530,7 @@ func TestCustomerMessages(t *testing.T) {
 			w.deps.UserInfo = nil
 			w.deps.Email = &alertMailbox{}
 		})
-		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
-		require.NoError(t, err)
-		id := uuid.NewString()
-		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased-facts", "displayName": "Erased Facts",
-			"emails": []any{map[string]any{"value": "erased-facts@directory.invalid", "primary": true}}, "active": true}
-		status, raw := a.request(t, http.MethodPost, "/v1/app/scim/v2/Users", provisioner.Token, user)
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		erased, alice := billing.CustomerID(uuid.MustParse(id)), customerOf(a.alice)
+		erased, alice := keptCustomer(t, a, "erased-facts"), customerOf(a.alice)
 		paidExternally(t, a, erased, messageSale(t, a), "erased-facts")
 		paidExternally(t, a, alice, messageSale(t, a), "kept-facts")
 		receipts := billing.EventListParams{Types: []string{receiptEvent}, Limit: 1}
@@ -1555,8 +1540,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, erased.String(), page.Events[0].Subject.ID)
 		require.True(t, page.HasMore, "the reader's cursor rests on the erased customer's fact")
 		require.True(t, invoiceCompletedFor(t, a.alpha, erased))
-		status, raw = a.request(t, http.MethodDelete, "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), erased))
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "erasure clears the customer's notification facts from the log")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice), "another customer's facts stay")
 		require.True(t, invoiceCompletedFor(t, a.alpha, erased), "its billing facts stay")

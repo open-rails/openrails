@@ -1358,7 +1358,7 @@ func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.Destru
 // after review, recording who and why; a reset restarts the scope's windows.
 // It needs a person other than the one whose action opened it: for the
 // merchant's trip one holding merchant:config:manage, for its
-// contact-erasure hold merchant:provisioning:manage, for any
+// contact-erasure hold merchant:customer:manage, for any
 // root:admin-rate-limits:unlock, which alone resets a deployment trip, from
 // any merchant while it is open. Over HTTP a self-acting human's own
 // credential; in process the handle ActingFor names them, once the host has
@@ -1373,7 +1373,7 @@ func (c *Client) ClearDestructiveHold(ctx context.Context, id billing.Destructiv
 
 // ClearErasureHold clears the merchant's contact-erasure hold after review,
 // recording who and why; its waiting erasures then run. It needs a person
-// holding merchant:provisioning:manage: over HTTP a self-acting human's own
+// holding merchant:customer:manage: over HTTP a self-acting human's own
 // credential; in process the handle ActingFor names them.
 func (c *Client) ClearErasureHold(ctx context.Context, id billing.DestructiveHoldID, params billing.ClearDestructiveHoldParams) (*billing.DestructiveHold, error) {
 	var out billing.DestructiveHold
@@ -1639,31 +1639,4 @@ func (c *Client) DismissProposals(ctx context.Context, params billing.DismissPro
 		return nil, err
 	}
 	return &out, nil
-}
-
-// ListProvisioningTokens lists the merchant's provisioning tokens, oldest
-// first; their secrets are never read back.
-func (c *Client) ListProvisioningTokens(ctx context.Context, params billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error) {
-	var out billing.ListPage[billing.ProvisioningToken]
-	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/provisioning-tokens", query: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// CreateProvisioningToken mints a token the merchant's directory presents at
-// /v1/app/scim/v2 as its bearer. The answer holds the token, which is never
-// shown again.
-func (c *Client) CreateProvisioningToken(ctx context.Context, params billing.CreateProvisioningTokenParams) (*billing.CreatedProvisioningToken, error) {
-	var out billing.CreatedProvisioningToken
-	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/provisioning-tokens", body: params}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// DeleteProvisioningToken revokes a provisioning token: the next request
-// presenting it is refused.
-func (c *Client) DeleteProvisioningToken(ctx context.Context, id billing.ProvisioningTokenID) error {
-	return c.send(ctx, routeCall{method: http.MethodDelete, path: "/v1/merchant/provisioning-tokens/{id}", args: []string{id.String()}}, nil)
 }

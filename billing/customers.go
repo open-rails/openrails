@@ -29,16 +29,12 @@ type Customer struct {
 // CustomerContact is how to reach a customer, as the merchant's directory
 // holds it: read live from the host's directory (Deps.UserInfo) and, for a
 // customer it does not name, from the copy OpenRails keeps: what the merchant
-// declared in its import, and without a live directory what its SCIM
-// provisioning and verified access tokens keep. Active and SyncedAt describe
-// that copy and are null for a live read.
+// declared in its import, and without a live directory what verified access
+// tokens claimed. SyncedAt describes that copy and is null for a live read.
 type CustomerContact struct {
 	Email    *string `json:"email"`
 	Name     *string `json:"name"`
 	Username *string `json:"username"`
-	// Active is the directory's SCIM active flag, shown and never enforced:
-	// the host's auth decides who signs in.
-	Active *bool `json:"active"`
 	// SyncedAt is when the copy last changed.
 	SyncedAt *time.Time `json:"synced_at"`
 }

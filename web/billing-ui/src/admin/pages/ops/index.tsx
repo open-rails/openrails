@@ -769,9 +769,8 @@ function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
             </div>
             {/* Every hold clears through the hold route, whose gate needs
                 configuration's manage even for an erasure hold (the erasure
-                route needs provisioning's alone): only the hold route also
-                takes the root unlock, and AdminAccess shows no person's
-                provisioning permission. */}
+                route needs customer support's manage alone): only the hold
+                route also takes the root unlock. */}
             {canUpdate && (
               <Button variant="outline" onClick={() => setClearing(hold)}>
                 <AdminMessage id={"Clear hold"} />
@@ -796,7 +795,7 @@ function clearRefusal(error: unknown, hold: DestructiveHold): string {
       return /trigger/i.test(error.message)
         ? "A different person must clear this hold."
         : hold.scope === "erasure"
-          ? "Clearing a contact-erasure hold also needs permission to manage the customer directory."
+          ? "Clearing a contact-erasure hold also needs permission to manage customers."
           : "You don't have permission to clear holds."
     if (error.code === "authorization_unavailable")
       return "Billing couldn't check your permission to clear holds. Try again in a moment."
@@ -830,7 +829,7 @@ function ClearHoldDialog({
             <AdminMessage
               id={
                 hold.scope === "erasure"
-                  ? "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and the customer directory."
+                  ? "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and customers."
                   : "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it."
               }
             />

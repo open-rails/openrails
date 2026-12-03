@@ -399,7 +399,6 @@ export const billingAdminMessages = {
   "Description (optional)": "Description (optional)",
   Dimension: "Dimension",
   Dimensions: "Dimensions",
-  Directory: "Directory",
   Discord: "Discord",
   "Display name": "Display name",
   "Displays the mobile sidebar.": "Displays the mobile sidebar.",
@@ -1077,8 +1076,8 @@ export const billingAdminMessages = {
   "Clear this hold?": "Clear this hold?",
   "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.":
     "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.",
-  "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and the customer directory.":
-    "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and the customer directory.",
+  "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and customers.":
+    "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and customers.",
   "Reason (required)": "Reason (required)",
   "Hold cleared": "Hold cleared",
   "Clearing…": "Clearing…",
@@ -1086,8 +1085,8 @@ export const billingAdminMessages = {
     "A different person must clear this hold.",
   "You don't have permission to clear holds.":
     "You don't have permission to clear holds.",
-  "Clearing a contact-erasure hold also needs permission to manage the customer directory.":
-    "Clearing a contact-erasure hold also needs permission to manage the customer directory.",
+  "Clearing a contact-erasure hold also needs permission to manage customers.":
+    "Clearing a contact-erasure hold also needs permission to manage customers.",
   "Billing couldn't check your permission to clear holds. Try again in a moment.":
     "Billing couldn't check your permission to clear holds. Try again in a moment.",
   "This hold was already cleared or no longer exists.":

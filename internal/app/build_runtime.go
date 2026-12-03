@@ -265,8 +265,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// behind it for the customers it does not name; else the kept copy alone.
 	kept := identity.Kept{DB: database}
 	var directory identity.Directory = kept
-	hostUserInfo := overrides != nil && overrides.UserInfo != nil
-	if hostUserInfo {
+	if overrides != nil && overrides.UserInfo != nil {
 		directory = identity.Layered{Live: identity.Live{Lookup: overrides.UserInfo, DB: database}, Kept: kept}
 	}
 	customers := &identity.Customers{Directory: directory}
@@ -539,7 +538,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// nmi_payment_source_update intent (ambiguity ⇒ pending_verify, never a
 	// silent local↔remote split).
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
-	runtime.Contacts, runtime.HostUserInfo = directory, hostUserInfo
+	runtime.Contacts = directory
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Renderer: renderer, Abuse: abuseState, Clock: clock, Log: logger}
 

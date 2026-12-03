@@ -117,11 +117,10 @@ type Runtime struct {
 	TrustedProxies *iputil.TrustedProxies
 
 	Clock clockwork.Clock
-	// Contacts is who customers are: the host's directory when HostUserInfo
-	// is set (embedded Deps.UserInfo), else the kept copy SCIM and verified
-	// token claims fill.
-	Contacts     identity.Directory
-	HostUserInfo bool
+	// Contacts is who customers are: the host's directory (embedded
+	// Deps.UserInfo) with the kept copy behind it, else the kept copy that
+	// imports and verified token claims fill.
+	Contacts identity.Directory
 	// RiverProducer inserts jobs: the bound fleet, OpenRails' own or the
 	// host's, else the insert-only client New binds in the same schema.
 	RiverProducer  *river.Client[pgx.Tx]

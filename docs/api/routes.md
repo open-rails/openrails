@@ -2,9 +2,9 @@
 
 # Routes
 
-Every route of the HTTP API (223), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (208), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
-**Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`, `provisioning` (the merchant's provisioning token, or an application holding the route's permission, as `application`). Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
+**Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
 **Permission** is, for a staff or programmatic route, what its caller holds (`billing.Permissions`): the `merchant:` name in the scope of the merchant the request acts on, or the `root:` name in the Auth's root scope.
 
@@ -215,7 +215,7 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/merchant/messages/test` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateTestMessageParams` | 200 `TestMessage` |  |
 | GET | `/v1/merchant/destructive-holds` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<DestructiveHold>` |  |
 | POST | `/v1/merchant/destructive-holds/{id}/clear` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` |  |
-| POST | `/v1/merchant/erasure-holds/{id}/clear` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
+| POST | `/v1/merchant/erasure-holds/{id}/clear` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
 | PUT | `/v1/merchant/dashboard` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetDashboardParams` | 200 `Dashboard` |  |
 | GET | `/v1/merchant/findings` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Finding>` |  |
 | GET | `/v1/merchant/findings/summary` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `FindingSummary` |  |
@@ -232,9 +232,6 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/merchant/pending-actions/proposals` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<Finding>` |  |
 | POST | `/v1/merchant/pending-actions/proposals/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `ApproveProposalsParams` | 200 `ProposalResults` | person; `Idempotency-Key` |
 | POST | `/v1/merchant/pending-actions/proposals/dismiss` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `DismissProposalsParams` | 200 `ProposalResults` | person |
-| GET | `/v1/merchant/provisioning-tokens` | merchant | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `ListPage<ProvisioningToken>` | when `customer_provisioning` |
-| POST | `/v1/merchant/provisioning-tokens` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `CreateProvisioningTokenParams` | 201 `CreatedProvisioningToken` | when `customer_provisioning` |
-| DELETE | `/v1/merchant/provisioning-tokens/{id}` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | — | 204 — | when `customer_provisioning` |
 
 ## Business metrics
 
@@ -259,7 +256,7 @@ The caller's none/read/update access to staff areas and effective application pe
 
 ## Programmatic (`/v1/app`)
 
-The host backend's own calls, with `RouteGroups.Programmatic`: an application the host's Auth admits, never a person, holding the route's permission. Each operation owns its durable replay: invoices use `Idempotency-Key`, lease syncs use the lease's item numbers and running charges use `reference`. The SCIM 2.0 routes (RFC 7643, RFC 7644) also take the merchant's provisioning token, which opens nothing else; their bodies are `application/scim+json`, described by the standard and the discovery routes, so `api/openapi.json` leaves them out, and they and their provisioning-token management routes are not mounted with `Deps.UserInfo` or without the programmatic group. An application needs `merchant:provisioning:read` for their reads and `merchant:provisioning:manage` for their writes; a provisioning token is its own grant. An erasure (`DELETE /Users/{id}`, alone or in a Bulk) takes the User out of the directory and empties its contact at once; the erasure of its message log and notifications is admitted to the merchant's own erasure budget, past which it waits rather than fails until a person holding `merchant:provisioning:manage` (or a root operator holding the unlock) clears the erasure hold. OpenRails dates each SCIM write by its own clock and ignores `meta`. A deleted User can be provisioned again. A PATCH of an attribute not kept (`name.givenName`, `name.familyName`, `phoneNumbers` or another schema's attributes) is accepted and changes nothing. A declared `secrets.scim_token` is refused with `Deps.UserInfo`. A Bulk or DELETE erasure that finds the drains busy answers `503`; retry later.
+The host backend's own calls, with `RouteGroups.Programmatic`: an application the host's Auth admits, never a person, holding the route's permission. Each operation owns its durable replay: invoices use `Idempotency-Key`, lease syncs use the lease's item numbers and running charges use `reference`.
 
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|
@@ -281,18 +278,6 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | POST | `/v1/app/consumptions/{id}/release` | application | `merchant:usage:manage`<br>`root:usage:manage` | — | 200 `Consumption` |  |
 | POST | `/v1/app/leases/sync` | application | `merchant:usage:manage`<br>`root:usage:manage` | `SyncLeasesParams` | 200 `SyncLeasesResult` | event store |
 | GET | `/v1/app/events` | application | `merchant:events:read`<br>`root:events:read` | — | 200 `EventPage` |  |
-| GET | `/v1/app/scim/v2/ServiceProviderConfig` | provisioning | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `application/scim+json` | when `customer_provisioning` |
-| GET | `/v1/app/scim/v2/ResourceTypes` | provisioning | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `application/scim+json` | when `customer_provisioning` |
-| GET | `/v1/app/scim/v2/ResourceTypes/{id}` | provisioning | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `application/scim+json` | when `customer_provisioning` |
-| GET | `/v1/app/scim/v2/Schemas` | provisioning | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `application/scim+json` | when `customer_provisioning` |
-| GET | `/v1/app/scim/v2/Schemas/{id}` | provisioning | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `application/scim+json` | when `customer_provisioning` |
-| POST | `/v1/app/scim/v2/Users` | provisioning | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `application/scim+json` | 201 `application/scim+json` | when `customer_provisioning` |
-| GET | `/v1/app/scim/v2/Users` | provisioning | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `application/scim+json` | when `customer_provisioning` |
-| GET | `/v1/app/scim/v2/Users/{id}` | provisioning | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `application/scim+json` | when `customer_provisioning` |
-| PUT | `/v1/app/scim/v2/Users/{id}` | provisioning | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `application/scim+json` | 200 `application/scim+json` | when `customer_provisioning` |
-| PATCH | `/v1/app/scim/v2/Users/{id}` | provisioning | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `application/scim+json` | 200 `application/scim+json` | when `customer_provisioning` |
-| DELETE | `/v1/app/scim/v2/Users/{id}` | provisioning | `merchant:provisioning:manage`<br>`root:provisioning:manage` | — | 204 — | when `customer_provisioning` |
-| POST | `/v1/app/scim/v2/Bulk` | provisioning | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `application/scim+json` | 200 `application/scim+json` | when `customer_provisioning` |
 
 ## Provider webhooks
 

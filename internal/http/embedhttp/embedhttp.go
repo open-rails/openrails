@@ -23,8 +23,7 @@ import (
 // Options is what the handler mounts beside the public and webhook routes.
 type Options struct {
 	// Groups are the staff groups that are on and, with Programmatic, the
-	// programmatic routes (/v1/app) and SCIM, unless the runtime reads the
-	// host's directory.
+	// programmatic routes (/v1/app).
 	Groups         config.RouteGroups
 	ProviderRoutes *routesurface.ProviderRoutes
 	// Capabilities is what GET /v1/config reports; nil derives it.
