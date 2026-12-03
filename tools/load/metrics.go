@@ -59,6 +59,9 @@ type StepLoad struct {
 	// CHViewRows are rows each materialized view read.
 	CHViewRows map[string]float64 `json:"ch_view_read_rows"`
 
+	// RedisCommands are the commands Redis processed, every client's.
+	RedisCommands float64 `json:"redis_commands"`
+
 	Errors []string `json:"errors,omitempty"`
 }
 
@@ -75,6 +78,7 @@ type meter struct {
 	database string
 	from     pgCounters
 	stored   int64
+	redis    int64
 	load     *StepLoad
 	cpErr    error
 }
@@ -100,6 +104,9 @@ func (m *meter) begin(ctx context.Context) {
 	}
 	if m.stored, err = m.e.countEvents(ctx, m.database); err != nil {
 		m.load.note("stored events: %v", err)
+	}
+	if m.redis, err = m.e.redisCommands(ctx); err != nil {
+		m.load.note("redis commands: %v", err)
 	}
 }
 
@@ -137,7 +144,30 @@ func (m *meter) end(ctx context.Context, el float64) *StepLoad {
 	} else {
 		l.Stored = float64(stored-m.stored) / el
 	}
+	if n, err := m.e.redisCommands(ctx); err != nil {
+		l.note("redis commands: %v", err)
+	} else {
+		l.RedisCommands = float64(n-m.redis) / el
+	}
 	return l
+}
+
+// redisCommands is the commands Redis has processed since it started; 0
+// without a Redis.
+func (e *env) redisCommands(ctx context.Context) (int64, error) {
+	if e.rdb == nil {
+		return 0, nil
+	}
+	info, err := e.rdb.Info(ctx, "stats").Result()
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.SplitSeq(info, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "total_commands_processed:"); ok {
+			return strconv.ParseInt(v, 10, 64)
+		}
+	}
+	return 0, fmt.Errorf("no total_commands_processed in INFO stats")
 }
 
 // pgCounters reads the database's cumulative work: its transactions and

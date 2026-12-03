@@ -142,6 +142,7 @@ func (e *env) runScale(ctx context.Context) *WorldResult {
 	for i := range w.Steps {
 		h := warmDecisions(w, stepPhase(w.Steps[i].Rate))
 		w.Steps[i].WarmP99US, w.Steps[i].Warm = h.Q(0.99), h.N
+		w.Steps[i].DecisionP99US = hotDecisions(w, stepPhase(w.Steps[i].Rate), "").Q(0.99)
 	}
 	e.stepLogs(ctx, w, schema, lockWaits)
 	e.checkWorld(ctx, w, schema, seeds, srv.admin)

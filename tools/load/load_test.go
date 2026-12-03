@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -168,7 +169,7 @@ func TestScaleGateHoldsWritesToTheReferenceStep(t *testing.T) {
 	}
 	r := &Results{Plan: defaultPlan(), Worlds: map[string]*WorldResult{"scale": w}}
 	out := summarize(r)
-	for _, want := range []string{"Gate: **FAIL**", "### Postgres at each step", "| 40000 | 1000 (0) | 0.04 | 44.0 |", "### ClickHouse at each step"} {
+	for _, want := range []string{"Gate: **FAIL**", "### Postgres at each step", "| 40000 | 1000 (0) | 0.04 | 0.00 | 44.0 |", "### ClickHouse and Redis at each step"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q:\n%s", want, out)
 		}
@@ -199,5 +200,62 @@ func TestUnsentAtCloseReadsTheGatesCount(t *testing.T) {
 	}
 	if n := unsentAtClose(errors.New("context deadline exceeded")); n != 0 {
 		t.Fatalf("%d unsent", n)
+	}
+}
+
+func TestWorldPlansPinTheBenchmarkWorlds(t *testing.T) {
+	for _, c := range []struct {
+		file                       string
+		customers, procs, ref, top int
+		normal                     int
+	}{{"a", 2500, 4, 1000, 16_000, 3}, {"b", 30_000, 30, 10_000, 150_000, 4}} {
+		plan := defaultPlan()
+		if err := readJSON(filepath.Join("worlds", c.file+".json"), &plan); err != nil {
+			t.Fatal(err)
+		}
+		plan.DSN, plan.ClickHouse = "postgres://x", "x:9000"
+		if err := plan.validate(); err != nil {
+			t.Fatalf("%s: %v", c.file, err)
+		}
+		sp := plan.Scale
+		if !slices.Equal(plan.Worlds, []string{"scale"}) || sp.Hot.Customers != c.customers || sp.hotProcesses() != c.procs || len(sp.Normal) != c.normal ||
+			!slices.Contains(sp.Ramp, sp.Reference) || sp.Reference != c.ref || slices.Max(sp.Ramp) != c.top {
+			t.Errorf("world %s: %+v", c.file, sp)
+		}
+	}
+	for _, f := range []string{"faults", "storage"} {
+		plan := defaultPlan()
+		if err := readJSON(filepath.Join("worlds", f+".json"), &plan); err != nil || len(plan.Worlds) == 0 {
+			t.Errorf("world %s: %v %v", f, plan.Worlds, err)
+		}
+	}
+}
+
+func TestCompareNamesWhatStoppedEachSide(t *testing.T) {
+	h := newHist()
+	h.AddUS(40)
+	slow := newHist()
+	slow.AddUS(2_000_000)
+	old := &WorldResult{Name: "scale",
+		Decisions: map[string]*Hist{"ramp-4000|hot|local|allowed": h, "ramp-4000|hot|cold|unavailable": slow},
+		Steps:     []Step{{Rate: 4000, Customers: 2000, Achieved: 4000, Seconds: 30, HotStored: 500, Unavailable: 1200, Load: &StepLoad{PGWriteXacts: 92, PGLockWaits: 941, PGLockWaitMaxMS: 1990}}},
+		Checks: []Check{{Name: "step-4000/settles", Detail: "backlog grew"}, {Name: "step-4000/warm-p99", OK: true}, {Name: "stored-once/hot", OK: true},
+			{Name: "ramp-complete", Detail: "steps 150000 did not run"}}}
+	nw := &WorldResult{Name: "scale", Decisions: map[string]*Hist{"ramp-4000|hot|local|allowed": h},
+		Steps:  []Step{{Rate: 4000, Achieved: 4000, Seconds: 30, HotStored: 3990, Load: &StepLoad{PGWriteXacts: 30, RedisCommands: 4100}}, {Rate: 150_000, HotStored: 149_000, Load: &StepLoad{}}},
+		Checks: []Check{{Name: "step-4000/settles", OK: true}, {Name: "step-150000/settles", OK: true}, {Name: "stored-once/hot", OK: true}, {Name: "ramp-complete", OK: true}}}
+	var b strings.Builder
+	compare(&b, "b", []side{{"e38cf4275", old}, {"rc", nw}})
+	out := b.String()
+	for _, want := range []string{
+		"| 4000 | e38cf4275 | 2000 | 4000 | 500 | 1998.85 | 0.00 | 1.0% | 92.0 |", "| 941 (1990) |", "| settles |",
+		"| 4000 | rc | 0 | 4000 | 3990 | 0.04 |", "| 4100 | none |", "| 150000 | e38cf4275 | did not run |",
+		"| stopped by: the first step failing a criterion | 4000 events/s: settles: backlog grew | none |",
+		"| sustained: hot stored at the highest step meeting every step criterion | no step | 150000 events/s step: 149000/s |",
+		"| every step ran | no: ramp-complete: steps 150000 did not run | yes |",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("comparison lacks %q:\n%s", want, out)
+		}
 	}
 }
