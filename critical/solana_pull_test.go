@@ -52,7 +52,8 @@ func settleOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 // runHeldWakes does at the worst moment what River's leader scheduler does on
 // its own tick: it runs each wake River holds scheduled although due on its
 // clock. Each run reads the clock and then waits at its first write until
-// release, so a clock moved meanwhile is news to it.
+// release, so a clock moved meanwhile is news to it. Only writes wait: the
+// periodic jobs a clock move makes due read the table on the same workers.
 func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release func()) {
 	t.Helper()
 	var held []*rivertype.JobRow
@@ -69,7 +70,7 @@ func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release 
 	require.NoError(t, err)
 	release = func() { _ = tx.Rollback(context.Background()) }
 	t.Cleanup(release)
-	_, err = tx.Exec(t.Context(), "LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE")
+	_, err = tx.Exec(t.Context(), "LOCK TABLE "+table+" IN SHARE MODE")
 	require.NoError(t, err)
 	for _, job := range held {
 		_, err := fleet.JobRetry(t.Context(), job.ID)
