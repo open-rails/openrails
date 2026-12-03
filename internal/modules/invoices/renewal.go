@@ -47,9 +47,21 @@ type Renewal struct {
 	BillingIntervalMonths *int
 	AccessDurationHours   *int
 	CreditGrant           *models.CreditGrantSnapshot
+	// CollectionMethod is how the renewal is collected: charge_automatically
+	// (the default) when its card can be charged, send_invoice when the
+	// customer must pay it by its case's end.
+	CollectionMethod string
 }
 
 // OpenRenewal is the invoice of r's period, created the first time.
+// method is r's collection method, charge_automatically unless set.
+func (r Renewal) method() string {
+	if r.CollectionMethod == "" {
+		return string(billing.CollectChargeAutomatically)
+	}
+	return r.CollectionMethod
+}
+
 func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Renewal, now time.Time) (gen.BillingInvoice, error) {
 	if r.SubscriptionID == uuid.Nil || r.CustomerID == uuid.Nil || r.PriceID == uuid.Nil || !r.PeriodEnd.After(r.PeriodStart) || r.Amount < 0 {
 		return gen.BillingInvoice{}, errors.New("a renewal invoice needs its subscription, customer, price and period")
@@ -60,7 +72,7 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 	id := uuidutil.NewV7()
 	start := r.PeriodStart.UTC()
 	n, err := q.CreateRenewalInvoice(ctx, gen.CreateRenewalInvoiceParams{MerchantID: merchantID, ID: id, CustomerID: r.CustomerID, Currency: r.Currency, Total: r.Amount,
-		SubscriptionID: r.SubscriptionID, PeriodStartsAt: start, PeriodEndsAt: r.PeriodEnd.UTC(), DueAt: start, Now: now})
+		SubscriptionID: r.SubscriptionID, PeriodStartsAt: start, PeriodEndsAt: r.PeriodEnd.UTC(), DueAt: start, Now: now, CollectionMethod: r.method()})
 	if err != nil {
 		return gen.BillingInvoice{}, err
 	}

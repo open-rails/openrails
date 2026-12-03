@@ -23,6 +23,10 @@ type Case struct {
 	// renewal its end is the next renewal, past which no case runs.
 	PeriodStart, PeriodEnd time.Time
 	Renewal                bool
+	// Method is how the bill is collected: charge_automatically (charged
+	// when due, then retried) or send_invoice (the customer pays it by the
+	// case's end; nothing is charged automatically).
+	Method string
 	// NextAttemptAt is the next scheduled charge, nil while none is.
 	NextAttemptAt *time.Time
 	// Declines counts declines charged against the retry budget; only
@@ -42,6 +46,12 @@ type Case struct {
 	// ResumedAt is a resumed case's window start: its first own attempt.
 	ResumedAt *time.Time
 }
+
+// The collection methods (invoices.collection_method).
+const (
+	MethodChargeAutomatically = "charge_automatically"
+	MethodSendInvoice         = "send_invoice"
+)
 
 // Wait is why a case schedules no retry.
 type Wait string
@@ -64,7 +74,7 @@ func CaseOf(inv gen.BillingInvoice) (Case, bool) {
 	if inv.DunningDeclines == nil {
 		return Case{}, false
 	}
-	c := Case{InvoiceID: inv.ID, Renewal: inv.Origin == "subscription", NextAttemptAt: inv.NextCollectionAttemptAt,
+	c := Case{InvoiceID: inv.ID, Renewal: inv.Origin == "subscription", Method: inv.CollectionMethod, NextAttemptAt: inv.NextCollectionAttemptAt,
 		Declines: int(*inv.DunningDeclines), DeclinedAt: inv.DunningDeclinedAt, AdvisedAt: inv.DunningAdvisedAt,
 		EndsAt: inv.DunningEndsAt, ResumedAt: inv.DunningResumedAt}
 	if inv.DunningTransientDeclines != nil {
@@ -84,7 +94,11 @@ func CaseOf(inv gen.BillingInvoice) (Case, bool) {
 
 // Save is the write that stores c on its bill.
 func (c Case) Save(merchantID uuid.UUID, now time.Time) gen.SaveDunningCaseParams {
-	p := gen.SaveDunningCaseParams{MerchantID: merchantID, ID: c.InvoiceID, NextAttemptAt: c.NextAttemptAt,
+	method := c.Method
+	if method == "" {
+		method = MethodChargeAutomatically
+	}
+	p := gen.SaveDunningCaseParams{MerchantID: merchantID, ID: c.InvoiceID, CollectionMethod: method, NextAttemptAt: c.NextAttemptAt,
 		Declines: int32(min(c.Declines, 1<<30)), TransientDeclines: int32(min(c.TransientDeclines, 1<<30)), // #nosec G115 -- clamped
 		DeclinedAt: c.DeclinedAt, AdvisedAt: c.AdvisedAt, EndsAt: c.EndsAt, ResumedAt: c.ResumedAt, Now: now}
 	if c.Wait != WaitNone {

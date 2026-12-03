@@ -31,7 +31,8 @@ func ReplaceMethod(ctx context.Context, d *db.DB, sub *models.Subscription, now 
 	}
 	forgetAdvice(&c)
 	if sub.Status == models.StatusPastDue {
-		c.Wait, c.EndsAt, c.NextAttemptAt = collection.WaitNone, nil, &now
+		// A card to charge: a send_invoice renewal is charged from now on.
+		c.Method, c.Wait, c.EndsAt, c.NextAttemptAt = collection.MethodChargeAutomatically, collection.WaitNone, nil, &now
 		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.MethodReplaced{}))
 	}
 	return SaveCase(ctx, d, sub.MerchantID, c, now)

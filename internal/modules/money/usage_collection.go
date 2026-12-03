@@ -175,7 +175,7 @@ func scheduledUsageCollectionKey(invoiceID uuid.UUID, ordinal int64) string {
 }
 
 func scheduledUsageCollectionEligible(invoice gen.BillingInvoice, now time.Time) bool {
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CollectionMethod == nil || *invoice.CollectionMethod != CollectionChargeAutomatically ||
+	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CollectionMethod != CollectionChargeAutomatically ||
 		usage.Due(invoice) <= 0 {
 		return false
 	}

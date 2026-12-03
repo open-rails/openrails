@@ -299,19 +299,21 @@ func (q *Queries) LockSubscriptionCase(ctx context.Context, arg LockSubscription
 
 const saveDunningCase = `-- name: SaveDunningCase :execrows
 UPDATE billing.invoices
-SET next_collection_attempt_at = $1::timestamptz,
-    dunning_declines = $2::int,
-    dunning_transient_declines = $3::int,
-    dunning_declined_at = $4::timestamptz,
-    dunning_advised_at = $5::timestamptz,
-    dunning_wait = $6::text,
-    dunning_ends_at = $7::timestamptz,
-    dunning_resumed_at = $8::timestamptz,
-    updated_at = $9::timestamptz
-WHERE merchant_id = $10::uuid AND id = $11::uuid AND dunning_declines IS NOT NULL
+SET collection_method = $1::text,
+    next_collection_attempt_at = $2::timestamptz,
+    dunning_declines = $3::int,
+    dunning_transient_declines = $4::int,
+    dunning_declined_at = $5::timestamptz,
+    dunning_advised_at = $6::timestamptz,
+    dunning_wait = $7::text,
+    dunning_ends_at = $8::timestamptz,
+    dunning_resumed_at = $9::timestamptz,
+    updated_at = $10::timestamptz
+WHERE merchant_id = $11::uuid AND id = $12::uuid AND dunning_declines IS NOT NULL
 `
 
 type SaveDunningCaseParams struct {
+	CollectionMethod  string
 	NextAttemptAt     *time.Time
 	Declines          int32
 	TransientDeclines int32
@@ -328,6 +330,7 @@ type SaveDunningCaseParams struct {
 // Writes a bill's dunning case as the dunning decision left it.
 func (q *Queries) SaveDunningCase(ctx context.Context, arg SaveDunningCaseParams) (int64, error) {
 	result, err := q.db.Exec(ctx, saveDunningCase,
+		arg.CollectionMethod,
 		arg.NextAttemptAt,
 		arg.Declines,
 		arg.TransientDeclines,

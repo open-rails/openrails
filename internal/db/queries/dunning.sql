@@ -27,7 +27,8 @@ ORDER BY i.subscription_id, i.created_at, i.id;
 -- name: SaveDunningCase :execrows
 -- Writes a bill's dunning case as the dunning decision left it.
 UPDATE billing.invoices
-SET next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz,
+SET collection_method = sqlc.arg(collection_method)::text,
+    next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz,
     dunning_declines = sqlc.arg(declines)::int,
     dunning_transient_declines = sqlc.arg(transient_declines)::int,
     dunning_declined_at = sqlc.narg(declined_at)::timestamptz,

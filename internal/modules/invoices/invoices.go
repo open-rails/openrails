@@ -240,9 +240,7 @@ func usageView(o gen.BillingInvoice) *billing.InvoiceUsage {
 	if o.Status == string(billing.InvoiceVoid) {
 		out.AmountDue = 0
 	}
-	if o.CollectionMethod != nil {
-		out.CollectionMethod = billing.InvoiceCollectionMethod(*o.CollectionMethod)
-	}
+	out.CollectionMethod = billing.InvoiceCollectionMethod(o.CollectionMethod)
 	if len(o.Tax) > 0 {
 		_ = json.Unmarshal(o.Tax, &out.Tax)
 	}

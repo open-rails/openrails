@@ -21,7 +21,7 @@ ORDER BY period_starts_at DESC LIMIT 1;
 -- names the checkout that bought it.
 INSERT INTO billing.invoices (merchant_id, id, customer_id, origin, status, payment_status, currency, total,
     psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at,
-    source_kind, source_key, checkout_session_id, dunning_declines, dunning_transient_declines)
+    source_kind, source_key, checkout_session_id, dunning_declines, dunning_transient_declines, collection_method)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint, sqlc.arg(psp_id)::uuid,
     sqlc.arg(collection_owner)::text, sqlc.narg(subscription_bill_kind)::text, sqlc.narg(subscription_id)::uuid,
@@ -31,7 +31,9 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::
      WHERE sqlc.arg(origin)::text = 'subscription' AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.narg(subscription_id)::uuid),
     -- A renewal OpenRails duns carries a dunning case.
     CASE WHEN sqlc.arg(origin)::text = 'subscription' AND sqlc.narg(subscription_bill_kind)::text = 'renewal' AND sqlc.arg(collection_owner)::text IN ('engine', 'nmi_schedule') THEN 0 END,
-    CASE WHEN sqlc.arg(origin)::text = 'subscription' AND sqlc.narg(subscription_bill_kind)::text = 'renewal' AND sqlc.arg(collection_owner)::text IN ('engine', 'nmi_schedule') THEN 0 END)
+    CASE WHEN sqlc.arg(origin)::text = 'subscription' AND sqlc.narg(subscription_bill_kind)::text = 'renewal' AND sqlc.arg(collection_owner)::text IN ('engine', 'nmi_schedule') THEN 0 END,
+    -- A provider's or a schedule's bill is charged automatically.
+    'charge_automatically')
 RETURNING *;
 
 -- name: BindObservedInvoiceOwner :execrows

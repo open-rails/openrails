@@ -16,24 +16,26 @@ const createInvoice = `-- name: CreateInvoice :exec
 
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    idempotency_key, request_digest, created_at, updated_at
+    idempotency_key, request_digest, created_at, updated_at, collection_method
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::text,
     'open', 'requires_payment_method', $5::text, $6::bigint,
-    $7::text, $8::bytea, $9::timestamptz, $9::timestamptz
+    $7::text, $8::bytea, $9::timestamptz, $9::timestamptz,
+    $10::text
 )
 `
 
 type CreateInvoiceParams struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	CustomerID     uuid.UUID
-	Origin         string
-	Currency       string
-	Total          int64
-	IdempotencyKey *string
-	RequestDigest  []byte
-	Now            time.Time
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
+	CustomerID       uuid.UUID
+	Origin           string
+	Currency         string
+	Total            int64
+	IdempotencyKey   *string
+	RequestDigest    []byte
+	Now              time.Time
+	CollectionMethod string
 }
 
 // Invoices: bills, their lines, what a customer holds and numbers.
@@ -48,6 +50,7 @@ func (q *Queries) CreateInvoice(ctx context.Context, arg CreateInvoiceParams) er
 		arg.IdempotencyKey,
 		arg.RequestDigest,
 		arg.Now,
+		arg.CollectionMethod,
 	)
 	return err
 }
@@ -117,7 +120,7 @@ const createRenewalInvoice = `-- name: CreateRenewalInvoice :execrows
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
     subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_session_id,
-    dunning_declines, dunning_transient_declines
+    dunning_declines, dunning_transient_declines, collection_method
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, 'subscription',
     'open', 'requires_payment_method', $4::text, $5::bigint,
@@ -125,22 +128,23 @@ INSERT INTO billing.invoices (
     $9::timestamptz, $10::timestamptz, $10::timestamptz, 'renewal',
     (SELECT s.checkout_session_id FROM billing.subscriptions s
      WHERE s.merchant_id = $1::uuid AND s.id = $6::uuid),
-    0, 0
+    0, 0, $11::text
 )
 ON CONFLICT (merchant_id, subscription_id, period_starts_at) WHERE origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal' DO NOTHING
 `
 
 type CreateRenewalInvoiceParams struct {
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	CustomerID     uuid.UUID
-	Currency       string
-	Total          int64
-	SubscriptionID uuid.UUID
-	PeriodStartsAt time.Time
-	PeriodEndsAt   time.Time
-	DueAt          time.Time
-	Now            time.Time
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
+	CustomerID       uuid.UUID
+	Currency         string
+	Total            int64
+	SubscriptionID   uuid.UUID
+	PeriodStartsAt   time.Time
+	PeriodEndsAt     time.Time
+	DueAt            time.Time
+	Now              time.Time
+	CollectionMethod string
 }
 
 // A renewal's invoice, once per subscription and period: zero rows when it
@@ -157,6 +161,7 @@ func (q *Queries) CreateRenewalInvoice(ctx context.Context, arg CreateRenewalInv
 		arg.PeriodEndsAt,
 		arg.DueAt,
 		arg.Now,
+		arg.CollectionMethod,
 	)
 	if err != nil {
 		return 0, err
