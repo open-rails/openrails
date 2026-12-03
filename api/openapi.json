@@ -14443,7 +14443,8 @@
         "x-openrails-errors": [
           "event_store_required",
           "metrics_query_invalid",
-          "service_unavailable"
+          "service_unavailable",
+          "usage_events_expired"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -34492,7 +34493,7 @@
     "usage_events_expired": {
       "status": 400,
       "type": "invalid_request_error",
-      "meaning": "Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start."
+      "meaning": "Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start."
     },
     "usage_meter_invalid": {
       "status": 400,

@@ -390,6 +390,7 @@ type pricedItem struct {
 
 type itemCharge struct {
 	meter, cell, print string
+	version            uuid.UUID
 	model              catalog.Model
 	quantity, stated   int64
 	amount, discount   int64
@@ -568,7 +569,7 @@ func (s *MoneyService) priceItems(ctx context.Context, q *gen.Queries, b *UsageI
 		position[g.account][g.key] = addSat(before, g.total)
 		for j, m := range g.members {
 			p := &priced[m.item]
-			p.charges = append(p.charges, itemCharge{meter: g.key.meter, cell: g.key.cell, print: g.print, model: g.card.Price.Model,
+			p.charges = append(p.charges, itemCharge{meter: g.key.meter, cell: g.key.cell, print: g.print, version: g.card.Version, model: g.card.Price.Model,
 				quantity: m.quantity, stated: m.stated, amount: shares[j], discount: discounts[j]})
 		}
 	}
@@ -984,7 +985,7 @@ func (b *UsageIntake) event(i int, it UsageItem, p pricedItem) *eventstore.Usage
 		Dimensions: it.Dimensions, Metadata: it.metadata, Stated: it.Amount,
 		Charged: charged, Forgiven: forgiven, Limits: p.limits}
 	for _, c := range p.charges {
-		e.Charges = append(e.Charges, eventstore.UsageCharge{Meter: c.meter, Cell: c.cell, Print: c.print, Quantity: c.quantity, Stated: c.stated,
+		e.Charges = append(e.Charges, eventstore.UsageCharge{Meter: c.meter, Cell: c.cell, PriceID: c.version, Quantity: c.quantity, Stated: c.stated,
 			Amount: c.amount, Discount: c.discount})
 	}
 	return e

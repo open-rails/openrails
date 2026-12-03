@@ -82,6 +82,7 @@ SELECT cm.key AS meter_key,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
        cm.group_by,
        price.public_id AS price_id,
+       price.id AS price_version,
        price.currency,
        price.metered_terms
 FROM billing.catalog_meters cm
@@ -104,6 +105,7 @@ type ListUsageRatingCardsRow struct {
 	Aggregation   string
 	GroupBy       []byte
 	PriceID       string
+	PriceVersion  uuid.UUID
 	Currency      *string
 	MeteredTerms  []byte
 }
@@ -126,6 +128,7 @@ func (q *Queries) ListUsageRatingCards(ctx context.Context, arg ListUsageRatingC
 			&i.Aggregation,
 			&i.GroupBy,
 			&i.PriceID,
+			&i.PriceVersion,
 			&i.Currency,
 			&i.MeteredTerms,
 		); err != nil {

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
@@ -382,21 +381,6 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 		From: from, To: to, Zone: zone, Buckets: buckets, Filters: filters,
 		Order: q.Order, Limit: limit, Compare: q.Compare,
 		ImplicitCurrency: implicitCurrency, AsOf: now.UTC(),
-	}
-	// History names no invoker: by invoker, usage is read from raw events.
-	if plan.ReadsUsage() && plan.byInvoker() && !from.IsZero() {
-		earliest := from
-		switch q.Compare {
-		case "previous_year":
-			earliest = yearBefore(from, zone)
-		case "previous_period":
-			earliest = from.Add(-to.Sub(from))
-		}
-		if kept := now.Add(-eventstore.EventsKept); earliest.Before(kept) {
-			add(FieldError{Code: "range_before_usage_events", Param: "range",
-				Message: fmt.Sprintf("usage by invoker reads raw usage events, kept %d days: the range (and its comparison) must start at %s or later; drop invoker to read history",
-					int(eventstore.EventsKept.Hours()/24), kept.UTC().Format(time.RFC3339))})
-		}
 	}
 	if len(errs) > 0 {
 		return nil, &ValidationError{Errors: errs}

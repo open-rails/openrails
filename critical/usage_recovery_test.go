@@ -239,7 +239,7 @@ func TestUsageRecovery(t *testing.T) {
 
 		// The erasure's job stops at the events' update; River runs it again.
 		history := func() [3]uint64 {
-			return [3]uint64{storeCount(t, w, "SELECT count() FROM {db}.usage_history WHERE merchant_id = {m}"),
+			return [3]uint64{storeCount(t, w, "SELECT toUInt64(sum(amount)) FROM {db}.usage_history WHERE merchant_id = {m}"),
 				storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"),
 				storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}")}
 		}
@@ -253,7 +253,7 @@ func TestUsageRecovery(t *testing.T) {
 
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR metadata != '')"))
 		require.Equal(t, before, history(), "history names no invoker: erasure leaves it as it was")
-		require.EqualValues(t, [3]uint64{before[0], 2, 5}, before, "each event once, quantities once")
+		require.EqualValues(t, [3]uint64{500, 2, 5}, before, "each event once, quantities and amounts once")
 		balance(t, a.alpha, customer, 500, 500, 1000)
 	})
 
@@ -297,6 +297,8 @@ func TestUsageRecovery(t *testing.T) {
 		require.EqualValues(t, usagestreams.UsageChunkItems+1, out.Usage.ThroughN)
 		require.EqualValues(t, usagestreams.UsageChunkItems+1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.EqualValues(t, usagestreams.UsageChunkItems+1, storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"))
+		require.EqualValues(t, usagestreams.UsageChunkItems+1, storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = ''"))
+		require.EqualValues(t, usagestreams.UsageChunkItems+1, storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = 'compute'"))
 		balance(t, w.alpha, customer, 649, 351, 1000)
 		fleet := startFleet(t, w)
 		nextDay(w)
@@ -324,9 +326,15 @@ func TestUsageRecovery(t *testing.T) {
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 990, 0, 990)
 
-		// The resend settles it: pending once, then posted once.
+		// The resend settles it: pending once, then posted once, and each table
+		// of the store counts it once.
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 739, 251, 990)
+		for _, q := range []string{"SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}",
+			"SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''",
+			"SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = ''"} {
+			require.EqualValues(t, usagestreams.UsageChunkItems+2, storeCount(t, w, q), q)
+		}
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 739, 0, 739)

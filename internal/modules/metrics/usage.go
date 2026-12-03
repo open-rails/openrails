@@ -16,8 +16,8 @@ import (
 // merchant's accounting zone, at the prices intake took (less a volume
 // tier's discount), so the days and the months they fold into sum to what
 // posts. History names no invoker: a plan grouped or filtered by invoker
-// reads raw usage events, kept eventstore.EventsKept (ValidateIn refuses a
-// range that starts before them).
+// reads raw usage events, and one whose range starts before what the store
+// keeps is refused (usage_events_expired).
 // They compile to no SQL; their groups are folded here.
 
 func storeFamily(f Family) bool { return f == FamUsage || f == FamUsageCharged }
@@ -71,6 +71,14 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 	var err error
 	storeCtx, cancel := context.WithTimeout(ctx, usageReadTimeout)
 	if plan.byInvoker() {
+		// History names no invoker: raw events do, for as long as the store
+		// keeps them.
+		if store := s.db.EventStore(); store != nil && !plan.From.IsZero() {
+			if err := store.RequireEventsKept(plan.AsOf, plan.From); err != nil {
+				cancel()
+				return err
+			}
+		}
 		rows, err = svc.UsageEvents(storeCtx, eventstore.HistoryFilter{From: plan.From, To: plan.To, Zone: plan.zone()})
 	} else {
 		rows, err = svc.UsageHistory(storeCtx, eventstore.HistoryFilter{From: plan.From, To: plan.To})

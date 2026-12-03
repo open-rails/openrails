@@ -131,8 +131,9 @@ func TestUsageSeries(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S78/usage-older-than-its-raw-events-stays-in-the-series-and-by-invoker-is-refused", func(t *testing.T) {
-		// The world runs 120 days behind the event store's clock, so the
-		// raw events' 90-day TTL has passed when the world catches up.
+		// The world runs 120 days behind the event store's clock, so the raw
+		// events' TTL, 7 days from ingestion, has passed when the world
+		// catches up.
 		w := newWorld(t, func(w *world) {
 			w.clock = clockwork.NewFakeClockAt(time.Now().UTC().Add(-120 * 24 * time.Hour))
 			w.deps.Clock = w.clock
@@ -165,7 +166,11 @@ func TestUsageSeries(t *testing.T) {
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker, From: params.From, To: params.To})
 		code, _ = billing.ErrorCodeFrom(err)
 		require.Equal(t, billing.CodeUsageEventsExpired, code, "the report too")
-		params.From = w.clock.Now().Add(-30 * 24 * time.Hour)
+		_, err = invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay,
+			GroupBy: billing.UsageByInvoker, From: w.clock.Now().Add(-8 * 24 * time.Hour), To: w.clock.Now()})
+		code, _ = billing.ErrorCodeFrom(err)
+		require.Equal(t, billing.CodeUsageEventsExpired, code, "by invoker reaches back 7 days")
+		params.From = w.clock.Now().Add(-6 * 24 * time.Hour)
 		recent, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, params)
 		require.NoError(t, err)
 		require.Empty(t, nonEmpty(recent))

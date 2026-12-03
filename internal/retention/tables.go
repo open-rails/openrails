@@ -95,7 +95,8 @@ var Tables = map[string]Table{
 // EventStoreTTLs are how long the event store keeps each usage table, as its
 // migrations' TTLs state them.
 var EventStoreTTLs = map[string]string{
-	"usage_events":  "90 days after occurred_at",
+	"usage_events":  "Config.ClickHouse.EventsKeptDays (7) after ingested_at, by whole days",
+	"usage_periods": "kept: no TTL, per pricing period, meter cell and price version; a merchant purge deletes its rows",
 	"limit_usage":   "a day after the window ends; a window without an end is kept",
 	"usage_history": "kept: no TTL, by UTC quarter hour; a merchant purge deletes its rows",
 }

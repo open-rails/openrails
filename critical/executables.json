@@ -3363,6 +3363,24 @@
     "OR-J24-S93": [
       "TestUsageStreamVersions/OR-J24-S93/the-usage-sync-names-its-usage-stream-on-the-wire"
     ],
+    "OR-J24-S94": [
+      "TestUsageExactlyOnce/OR-J24-S94/an-envelope-whose-acknowledgment-was-lost-is-delivered-again-and-counts-once-in-every-table"
+    ],
+    "OR-J24-S95": [
+      "TestUsageExactlyOnce/OR-J24-S95/a-delivery-that-failed-in-one-view-target-counts-once-in-each-when-retried"
+    ],
+    "OR-J24-S96": [
+      "TestUsageExactlyOnce/OR-J24-S96/two-workers-delivering-one-envelope-at-once-count-it-once"
+    ],
+    "OR-J24-S97": [
+      "TestUsageExactlyOnce/OR-J24-S97/after-a-fault-run-every-rollup-equals-the-raw-events-sums"
+    ],
+    "OR-J24-S98": [
+      "TestEventStore/OR-J24-S98/a-store-whose-table-keeps-no-insert-deduplication-window-is-refused"
+    ],
+    "OR-J24-S99": [
+      "TestEventStore/OR-J24-S99/raw-usage-events-are-kept-the-deployments-days-from-ingestion"
+    ],
     "OR-J25-S47": [
       "TestLowBalanceAmounts/OR-J25-S47/usage-that-leaves-the-amount-is-low"
     ],

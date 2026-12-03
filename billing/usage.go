@@ -84,7 +84,8 @@ const (
 // GetUsageParams selects a usage report: one currency over the days of
 // Timezone (an IANA zone; the merchant's accounting zone when empty)
 // overlapping [From, To), grouped by GroupBy (event_type when empty; by
-// invoker the window reaches back 90 days, CodeUsageEventsExpired), a page
+// invoker the window reaches back as far as the deployment keeps raw
+// events, 7 days by default, CodeUsageEventsExpired), a page
 // of at most Limit groups (DefaultUsagePageLimit when zero) after Cursor. A
 // zero From or To is the cursor's, or without a cursor the month before now.
 // A cursor reads only the report it came from: the same currency, zone,

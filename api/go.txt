@@ -1669,6 +1669,7 @@ pkg openrails/billing, type ClearDestructiveHoldParams struct
 pkg openrails/billing, type ClearDestructiveHoldParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type ClickHouseConfig struct
 pkg openrails/billing, type ClickHouseConfig struct, Database string `yaml:"-"`
+pkg openrails/billing, type ClickHouseConfig struct, EventsKeptDays int `yaml:"-"`
 pkg openrails/billing, type Collection struct
 pkg openrails/billing, type Collection struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type Collection struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id"`

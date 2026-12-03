@@ -1010,7 +1010,7 @@
     {
       "id": "OR-J24-S47",
       "journey": "J24",
-      "name": "A sync that commits before the writer crashes retains its accepted usage. A worker recovers it once across different ClickHouse batch boundaries, and a separate stream never reads incomplete quotas"
+      "name": "A sync that commits before the writer crashes retains its accepted usage. A worker delivers it once after an attempt that reached ClickHouse, and a separate stream never reads incomplete quotas"
     },
     {
       "id": "OR-J24-S48",
@@ -5090,7 +5090,7 @@
     {
       "id": "OR-J24-S78",
       "journey": "J24",
-      "name": "Usage whose raw events expired after 90 days stays in the usage series from history; read by invoker, the series and the report refuse a window before the raw events with usage_events_expired, and answer within them"
+      "name": "Usage whose raw events expired 7 days after ingestion stays in the usage series from history; read by invoker, the series and the report refuse a window before the raw events with usage_events_expired, and answer within them"
     },
     {
       "id": "OR-J24-S79",
@@ -5130,7 +5130,7 @@
     {
       "id": "OR-J24-S86",
       "journey": "J24",
-      "name": "A lost ClickHouse acknowledgment and a prolonged insert refusal both recover. Each settled item contributes once to money, raw usage, history and limits"
+      "name": "A lost ClickHouse acknowledgment and a prolonged insert refusal both recover. Each settled item counts once in money, raw usage, history, the periods and limits, read without FINAL"
     },
     {
       "id": "OR-J24-S87",
@@ -5296,6 +5296,36 @@
       "id": "OR-J24-S93",
       "journey": "J24",
       "name": "The usage sync names its usage stream on the wire: POST /v1/app/usage/sync takes stream_id (ust_) and answers stream.id; the lease route, lease_id and an lse_ id are refused"
+    },
+    {
+      "id": "OR-J24-S94",
+      "journey": "J24",
+      "name": "An envelope whose ClickHouse acknowledgment is lost is delivered again under its token and counts once in every table"
+    },
+    {
+      "id": "OR-J24-S95",
+      "journey": "J24",
+      "name": "A delivery that failed in one view target, each table in turn, counts once in each table when retried"
+    },
+    {
+      "id": "OR-J24-S96",
+      "journey": "J24",
+      "name": "Two workers delivering one envelope at once, and two inserts of it with no lock between them, count it once"
+    },
+    {
+      "id": "OR-J24-S97",
+      "journey": "J24",
+      "name": "After a fault run (lost acknowledgments, refused inserts, a failed view target, workers at once) every rollup equals the raw events' FINAL sums, keyed by the price version intake stamped"
+    },
+    {
+      "id": "OR-J24-S98",
+      "journey": "J24",
+      "name": "New and MigrateClickHouse refuse an event store whose table keeps less than the insert deduplication window, and start once it keeps it"
+    },
+    {
+      "id": "OR-J24-S99",
+      "journey": "J24",
+      "name": "Raw usage events are kept the deployment's days from ingestion (7 by default): another setting moves the TTL, and reads by invoker reach back as far"
     },
     {
       "id": "OR-J25-S47",
