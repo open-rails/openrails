@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -29,7 +27,6 @@ import (
 // catalog transaction: the Solana plans its recurring prices sell on, its
 // provider prices' terms read from their providers, and what it could not do.
 type catalogApplicationPreparation struct {
-	replay   *billing.CatalogApplicationReceipt
 	revision int64
 	plan     catalogPlan
 	// links are our prices' bindings: Solana plans, and those of superseded
@@ -66,62 +63,28 @@ func (p *catalogApplicationPreparation) warn(productKey, key string, refused boo
 	}
 }
 
-// catalogApplicationGate runs under the merchant lock. An already committed
-// content hash replays forever, even after other catalog writes.
-func (s *Service) catalogApplicationGate(ctx context.Context, digest [32]byte) (int64, *billing.CatalogApplicationReceipt, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return 0, nil, err
-	}
-	q := s.catalogDatabase().Gen(ctx)
-	revision, err := q.GetCatalogRevision(ctx, mid.UUID())
-	if err != nil {
-		return 0, nil, err
-	}
-	previous, err := q.GetCatalogApplicationByHash(ctx, gen.GetCatalogApplicationByHashParams{MerchantID: mid.UUID(), RequestSha256: digest[:]})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return revision, nil, nil
-	}
-	if err != nil {
-		return 0, nil, err
-	}
-	var receipt billing.CatalogApplicationReceipt
-	if err := json.Unmarshal(previous.Result, &receipt); err != nil {
-		return 0, nil, err
-	}
-	receipt.ApplicationID = previous.ApplicationID
-	receipt.BaseRevision = previous.BaseRevision
-	receipt.AppliedRevision = previous.AppliedRevision
-	receipt.Replayed = true
-	receipt.EntitlementChanges = []billing.EntitlementChange{}
-	return revision, &receipt, nil
-}
-
 // prepareCatalogApplication reads what the document needs from outside the
 // catalog: its provider prices' terms, and the Solana plans of its recurring
 // prices, published when missing. Snapshot collection and the final commit
 // each fence the merchant, but no transaction spans provider I/O, so a failed
-// read or publish leaves the catalog untouched. A committed retry returns
-// before contacting a provider.
-func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogwire.Application, digest [32]byte) (*catalogApplicationPreparation, error) {
+// read or publish leaves the catalog untouched.
+func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogwire.Application) (*catalogApplicationPreparation, error) {
 	var solanaChecks []solanaPlanCheck
 	var providerChecks []providerPriceCheck
 	var accounts []merchants.PSPScope
 	prepared, err := catalogReadLocked(ctx, s, func(ctx context.Context, scoped *Service) (*catalogApplicationPreparation, error) {
-		revision, replay, err := scoped.catalogApplicationGate(ctx, digest)
-		if err != nil {
-			return nil, err
-		}
-		out := &catalogApplicationPreparation{replay: replay, revision: revision, links: map[[2]string]map[string]map[string]string{},
-			providers: map[[2]string]*providerPrice{}, accounts: map[uuid.UUID]merchants.PSPScope{}, warnings: []billing.CatalogWarning{}, refused: map[[2]string]bool{}}
-		if replay != nil {
-			return out, nil
-		}
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
 		}
-		live, err := readCatalogState(ctx, scoped.catalogDatabase().Gen(ctx), mid.UUID())
+		q := scoped.catalogDatabase().Gen(ctx)
+		revision, err := q.GetCatalogRevision(ctx, mid.UUID())
+		if err != nil {
+			return nil, err
+		}
+		out := &catalogApplicationPreparation{revision: revision, links: map[[2]string]map[string]map[string]string{},
+			providers: map[[2]string]*providerPrice{}, accounts: map[uuid.UUID]merchants.PSPScope{}, warnings: []billing.CatalogWarning{}, refused: map[[2]string]bool{}}
+		live, err := readCatalogState(ctx, q, mid.UUID())
 		if err != nil {
 			return nil, err
 		}
@@ -256,8 +219,8 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		}
 		return out, nil
 	})
-	if err != nil || prepared.replay != nil {
-		return prepared, err
+	if err != nil {
+		return nil, err
 	}
 	// A pinned connection carries scope only; it does not hold a transaction or
 	// authored merchant lock while these provider calls run.

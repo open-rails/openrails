@@ -67,18 +67,6 @@ type BillingCart struct {
 	CreatedAt     time.Time
 }
 
-// Receipts of catalog documents applied to a merchant, one per application id, so a resent apply replays its result. Retention: permanent, never pruned.
-type BillingCatalogApplication struct {
-	MerchantID      uuid.UUID
-	ApplicationID   string
-	SchemaVersion   int64
-	RequestSha256   []byte
-	BaseRevision    int64
-	AppliedRevision int64
-	Result          []byte
-	AppliedAt       time.Time
-}
-
 // Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.
 type BillingCatalogGrant struct {
 	MerchantID uuid.UUID

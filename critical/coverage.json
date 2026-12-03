@@ -210,7 +210,7 @@
     {
       "id": "OR-J05-S17",
       "journey": "J05",
-      "name": "Catalog reapply preserves unchanged field owners; equal-state documents store no receipt or revision, no-op edits write no rows, product edits advance once per merchant and transaction, and unchanged conflicts only refresh the finding"
+      "name": "Catalog reapply preserves unchanged field owners; equal-state documents advance no revision, no-op edits write no rows, product edits advance once per merchant and transaction, and unchanged conflicts only refresh the finding"
     },
     {
       "id": "OR-J05-S18",
@@ -231,6 +231,16 @@
       "id": "OR-J05-S21",
       "journey": "J05",
       "name": "A PSP link states its PSP's rail, kept in agreement by a composite foreign key, and carries only its rail's ids: a CCBill link with an NMI, Stripe or Solana id, or with neither CCBill id, is refused by the database"
+    },
+    {
+      "id": "OR-J05-S22",
+      "journey": "J05",
+      "name": "Applying a document again reconciles it with the catalog as it is then: unchanged, it changes and reports nothing and keeps its revision; after the console deletes one of its products, the product and its price are created again under the key's id and the receipt reports both"
+    },
+    {
+      "id": "OR-J05-S23",
+      "journey": "J05",
+      "name": "A retried HTTP catalog apply under the first request's Idempotency-Key answers its receipt and applies nothing, even after the console deleted its product; the key with another document is idempotency_key_reused, and without a key the document applies again"
     },
     {
       "id": "OR-J06-S01",

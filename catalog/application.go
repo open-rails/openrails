@@ -91,8 +91,9 @@ func (f *Field[T]) UnmarshalJSON(raw []byte) error {
 }
 
 // Application is one atomic merchant catalog batch. Products, prices,
-// meters and limits are maps keyed by their key. Its canonical content hash is its
-// permanent replay identity; omitted records and fields are preserved.
+// meters and limits are maps keyed by their key. Its canonical content hash
+// identifies it in the receipt and history; omitted records and fields are
+// preserved.
 type Application struct {
 	SchemaVersion           int    `json:"schema_version"`
 	ExpectedCatalogRevision *int64 `json:"expected_catalog_revision,omitempty"`
@@ -216,7 +217,7 @@ type ApplyFixedPrice struct {
 }
 
 // Validate checks the bounded syntax only; row-dependent validation happens
-// after replay lookup inside the engine's transaction.
+// inside the engine's transaction.
 func (a Application) Validate() error {
 	if a.SchemaVersion != ApplicationSchemaVersion {
 		return fmt.Errorf("unsupported catalog application schema_version %d", a.SchemaVersion)

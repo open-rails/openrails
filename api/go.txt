@@ -1555,7 +1555,6 @@ pkg openrails/billing, type CatalogApplicationReceipt struct, Conflicts []Catalo
 pkg openrails/billing, type CatalogApplicationReceipt struct, EntitlementChanges []EntitlementChange `json:"entitlement_changes"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, PricesChanged int `json:"prices_changed"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, ProductsChanged int `json:"products_changed"`
-pkg openrails/billing, type CatalogApplicationReceipt struct, Replayed bool `json:"replayed"`
 pkg openrails/billing, type CatalogApplicationReceipt struct, Warnings []CatalogWarning `json:"warnings"`
 pkg openrails/billing, type CatalogChange struct
 pkg openrails/billing, type CatalogChange struct, Fields []string `json:"fields"`

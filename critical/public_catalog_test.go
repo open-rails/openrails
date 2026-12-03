@@ -224,7 +224,6 @@ products:
 
 		again, err := api.Catalog().Apply(ctx, exported)
 		require.NoError(t, err)
-		require.False(t, again.Replayed)
 		require.Empty(t, again.Changes, "applying the document changes nothing")
 		require.Empty(t, again.Conflicts, "it agrees with every edit")
 		require.Empty(t, again.Warnings)
@@ -266,7 +265,7 @@ products:
 		require.Equal(t, first.AppliedRevision+1, changed.AppliedRevision)
 		require.Len(t, changed.Changes, 1)
 		require.Equal(t, []string{"display_name"}, changed.Changes[0].Fields)
-		beforeRevision, receipts := revision(), snapshot("catalog_applications")
+		beforeRevision := revision()
 		decl.Archived = catalog.Value(false)
 		document.Products["measured"] = decl
 		equal := apply()
@@ -277,8 +276,6 @@ products:
 		require.Zero(t, equal.ProductsChanged)
 		require.Zero(t, equal.PricesChanged)
 		require.Equal(t, beforeRevision, revision())
-		require.Equal(t, receipts, snapshot("catalog_applications"))
-		require.False(t, apply().Replayed)
 
 		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"measured"}})
 		require.NoError(t, err)
@@ -649,7 +646,8 @@ products:
 		require.ErrorIs(t, err, billing.ErrConflict, "there is one active price per meter")
 		equal, err := a.alphaRemote.Catalog().Apply(t.Context(), references)
 		require.NoError(t, err)
-		require.True(t, equal.Replayed)
+		require.Empty(t, equal.Changes, "an unchanged document changes nothing")
+		require.Empty(t, equal.Conflicts)
 
 		for _, key := range []string{"jobs", "Jobs"} {
 			read, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", key)
@@ -896,7 +894,6 @@ products:
 
 		exactRetry, err := a.alphaRemote.Catalog().Apply(ctx, stale)
 		require.NoError(t, err)
-		require.False(t, exactRetry.Replayed)
 		require.Equal(t, conflict.Conflicts, exactRetry.Conflicts)
 		require.Empty(t, exactRetry.Changes)
 		require.Equal(t, conflict.AppliedRevision, exactRetry.AppliedRevision)
@@ -907,16 +904,18 @@ products:
 		stale.Products["declared"] = alreadyDone
 		partialRetry, err := a.alphaRemote.Catalog().Apply(ctx, stale)
 		require.NoError(t, err)
-		require.False(t, partialRetry.Replayed)
 		require.Empty(t, partialRetry.Changes)
 		require.Len(t, partialRetry.Conflicts, 3)
 		require.Equal(t, partialRetry.BaseRevision, partialRetry.AppliedRevision)
 
-		replay, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		// The first document again reconciles with today's catalog: each object
+		// it names has moved on, so each is a conflict and nothing changes.
+		again, err := a.alphaRemote.Catalog().Apply(ctx, document)
 		require.NoError(t, err)
-		require.True(t, replay.Replayed)
-		require.Equal(t, first.ApplicationID, replay.ApplicationID)
-		require.Equal(t, first.AppliedRevision, replay.AppliedRevision)
+		require.Equal(t, first.ApplicationID, again.ApplicationID)
+		require.Empty(t, again.Changes)
+		require.Len(t, again.Conflicts, 5)
+		require.Equal(t, again.BaseRevision, again.AppliedRevision)
 
 		// Clients can address a price key without editing its product. If the
 		// product disappeared, the stale price still leaves its peers eligible.
@@ -1042,8 +1041,107 @@ products:
 		other, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", omitted.Items[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, omitted.Items[0], *other)
-		var recorded bool
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{a.schema, "catalog_applications"}.Sanitize()+" WHERE merchant_id = $1 AND application_id = $2)", a.alpha.MerchantID().UUID(), receipt.ApplicationID).Scan(&recorded))
-		require.False(t, recorded)
+	})
+
+	t.Run("OR-J05-S22/a-reapplied-document-reconciles-with-the-catalog", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx := t.Context()
+		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+products:
+  starter:
+    display_name: Starter
+    entitlements: [starter]
+    prices:
+      once: {kind: fixed, fixed: {amount: 5 USD}}
+  extra:
+    display_name: Extra
+`))
+		require.NoError(t, err)
+		first, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		require.Len(t, first.Changes, 3)
+
+		// Unchanged, the catalog takes nothing from the document again.
+		again, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		require.Equal(t, first.ApplicationID, again.ApplicationID, "one document, one id")
+		require.Equal(t, first.AppliedRevision, again.BaseRevision)
+		require.Equal(t, again.BaseRevision, again.AppliedRevision)
+		require.Empty(t, again.Changes)
+		require.Empty(t, again.Conflicts)
+		require.Zero(t, again.ProductsChanged)
+		require.Zero(t, again.PricesChanged)
+
+		// The console deletes one of its products: applying the same file
+		// again creates it, under its key's id, and the receipt says so.
+		starter := collect(t, a.alphaRemote.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"starter"}}))
+		require.Len(t, starter, 1)
+		deleted := starter[0]
+		require.NoError(t, invokeErr(ctx, a.alphaRemote, "DeleteProduct", deleted.ID, billing.DeleteProductParams{ExpectedRevision: &deleted.Revision}))
+		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", deleted.ID)
+		require.ErrorIs(t, err, billing.ErrNotFound)
+		restored, err := a.alphaRemote.Catalog().Apply(ctx, document)
+		require.NoError(t, err)
+		require.Empty(t, restored.Conflicts)
+		require.Greater(t, restored.AppliedRevision, restored.BaseRevision)
+		changed := make([]string, len(restored.Changes))
+		for i, c := range restored.Changes {
+			changed[i] = string(c.Object) + " " + c.Key
+		}
+		require.ElementsMatch(t, []string{"product starter", "price once"}, changed)
+		require.Equal(t, 1, restored.ProductsChanged)
+		require.Equal(t, 1, restored.PricesChanged)
+		back, err := invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", deleted.ID)
+		require.NoError(t, err)
+		require.Equal(t, "Starter", back.DisplayName)
+		require.Equal(t, []string{"starter"}, back.Entitlements)
+		require.False(t, back.Archived)
+		require.Greater(t, back.Revision, deleted.Revision)
+		require.Len(t, back.Prices, 1)
+		require.EqualValues(t, 5_000_000, back.Prices[0].UnitAmount)
+		require.False(t, back.Prices[0].Archived)
+	})
+
+	t.Run("OR-J05-S23/a-retried-http-apply-answers-its-first-receipt", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx := t.Context()
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"keyed":{"display_name":"Keyed","prices":{"once":{"kind":"fixed","fixed":{"amount":"2 USD"}}}}}}`))
+		require.NoError(t, err)
+		key := map[string]string{"Idempotency-Key": "catalog-" + uuid.NewString()}
+		status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, key)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var first billing.CatalogApplicationReceipt
+		require.NoError(t, json.Unmarshal(raw, &first))
+		require.Len(t, first.Changes, 2)
+
+		// The console deletes the product. A retry under the key answers the
+		// first receipt and applies nothing: the product stays deleted.
+		products := collect(t, a.alphaRemote.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"keyed"}}))
+		require.Len(t, products, 1)
+		keyed := products[0].ID
+		require.NoError(t, invokeErr(ctx, a.alphaRemote, "DeleteProduct", keyed, billing.DeleteProductParams{}))
+		recorded := historyOf(t, a.alphaRemote, billing.LogListParams{})
+		status, retried := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document, key)
+		require.Equal(t, http.StatusOK, status, string(retried))
+		require.JSONEq(t, string(raw), string(retried))
+		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", keyed)
+		require.ErrorIs(t, err, billing.ErrNotFound)
+		require.Len(t, historyOf(t, a.alphaRemote, billing.LogListParams{}), len(recorded), "the retry records nothing")
+
+		// The key names that document only.
+		other := *document
+		other.Products = map[string]catalog.ApplyProduct{"other": {DisplayName: catalog.Value("Other")}}
+		status, raw = a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, &other, key)
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"idempotency_key_reused"`)
+
+		// Without a key the document applies again: the product is back.
+		status, raw = a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, document)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var reapplied billing.CatalogApplicationReceipt
+		require.NoError(t, json.Unmarshal(raw, &reapplied))
+		require.Len(t, reapplied.Changes, 2)
+		_, err = invoke[*billing.Product](ctx, a.alphaRemote, "GetProduct", keyed)
+		require.NoError(t, err)
 	})
 }

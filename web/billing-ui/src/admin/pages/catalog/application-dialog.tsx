@@ -29,7 +29,11 @@ export function CatalogApplicationDialog() {
   const [open, setOpen] = React.useState(false)
   const [document, setDocument] = React.useState("")
   const [reviewed, setReviewed] = React.useState(false)
-  const [submitted, setSubmitted] = React.useState<string>()
+  // submitted is the document sent, with the key its retries reuse.
+  const [submitted, setSubmitted] = React.useState<{
+    document: string
+    key: string
+  }>()
   const [receipt, setReceipt] = React.useState<CatalogApplicationReceipt>()
   const [message, setMessage] = React.useState("")
   const [canEdit, setCanEdit] = React.useState(false)
@@ -62,30 +66,27 @@ export function CatalogApplicationDialog() {
       )
       return
     }
-    const exactDocument = submitted ?? document
-    setSubmitted(exactDocument)
+    const exact = submitted ?? { document, key: crypto.randomUUID() }
+    setSubmitted(exact)
     setCanEdit(false)
     setMessage("")
     try {
-      const result = await apply.mutateAsync(exactDocument)
+      const result = await apply.mutateAsync({
+        document: exact.document,
+        idempotencyKey: exact.key,
+      })
       setReceipt(result)
       const skipped = result.conflicts?.length ?? 0
       setMessage(
-        result.replayed
-          ? "This batch was already applied. No changes were repeated, and later catalog edits were preserved."
-          : skipped > 0
-            ? `${skipped} ${skipped === 1 ? "declaration was" : "declarations were"} skipped. Read the current catalog before reapplying those changes.`
-            : "Batch applied. Review the current catalog before preparing another batch."
+        skipped > 0
+          ? `${skipped} ${skipped === 1 ? "declaration was" : "declarations were"} skipped. Read the current catalog before reapplying those changes.`
+          : "Batch applied. Review the current catalog before preparing another batch."
       )
       if (skipped > 0) {
         setCanEdit(true)
         toast.warning(`Catalog batch applied; ${skipped} skipped`)
       } else {
-        toast.success(
-          result.replayed
-            ? "Original batch receipt returned"
-            : "Catalog batch applied"
-        )
+        toast.success("Catalog batch applied")
       }
     } catch (err) {
       const refused =

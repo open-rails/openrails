@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -170,16 +169,13 @@ products:
 			"price basic:monthly create": 1, "meter tokens create": 1, "limit daily create": 1,
 		}, seen)
 
-		replay, err := a.alphaRemote.Catalog().Apply(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
+		again, err := a.alphaRemote.Catalog().Apply(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
 		require.NoError(t, err)
-		require.True(t, replay.Replayed)
-		require.Equal(t, first.ApplicationID, replay.ApplicationID)
-		require.Equal(t, first.BaseRevision, replay.BaseRevision)
-		require.Equal(t, first.AppliedRevision, replay.AppliedRevision)
-		var duplicated bool
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT result ?| ARRAY['application_id', 'base_revision', 'applied_revision'] FROM "+pgx.Identifier{a.schema, "catalog_applications"}.Sanitize()+" WHERE merchant_id = $1 AND application_id = $2", a.alpha.MerchantID().UUID(), first.ApplicationID).Scan(&duplicated))
-		require.False(t, duplicated)
-		require.Len(t, historyOf(t, a.alphaRemote, billing.LogListParams{}), len(entries), "a replay records nothing")
+		require.Equal(t, first.ApplicationID, again.ApplicationID)
+		require.Equal(t, first.AppliedRevision, again.BaseRevision)
+		require.Equal(t, again.BaseRevision, again.AppliedRevision)
+		require.Empty(t, again.Changes)
+		require.Len(t, historyOf(t, a.alphaRemote, billing.LogListParams{}), len(entries), "an unchanged apply records nothing")
 
 		next, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)

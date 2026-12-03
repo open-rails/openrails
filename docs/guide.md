@@ -176,7 +176,7 @@ products:
           billing_interval: 365 days
 ```
 
-Applying is an operator step, like a deploy: run your app's own command, which prints what changed. Reapplying a file that applied whole, even an older one, replays its receipt and changes nothing.
+Applying is an operator step, like a deploy: run your app's own command, which prints what changed. Reapplying a file reconciles it with the catalog as it is then: an equal declaration changes nothing, what the file declares and the catalog lacks is created again, and one that differs without naming the object's current `expected_revision` is reported as a conflict.
 
 ```go guide:catalog-apply
 products, err := catalog.ReadFile(path)

@@ -38,9 +38,9 @@ func TestCatalogApplicationReceiptString(t *testing.T) {
 	if got := receipt.String(); got != want {
 		t.Fatalf("receipt =\n%s\nwant\n%s", got, want)
 	}
-	replayed := &billing.CatalogApplicationReceipt{ApplicationID: "cap_2", Replayed: true}
-	if got, want := replayed.String(), "cap_2 was already applied; nothing changed\n"; got != want {
-		t.Fatalf("replayed receipt = %q, want %q", got, want)
+	unchanged := &billing.CatalogApplicationReceipt{ApplicationID: "cap_2", BaseRevision: 5, AppliedRevision: 5}
+	if got, want := unchanged.String(), "cap_2: catalog revision 5, nothing changed\n"; got != want {
+		t.Fatalf("unchanged receipt = %q, want %q", got, want)
 	}
 	warned := &billing.CatalogApplicationReceipt{
 		ApplicationID: "cap_3", BaseRevision: 5, AppliedRevision: 6,
