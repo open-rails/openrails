@@ -236,7 +236,6 @@ func TestOrphans(t *testing.T) {
 		customer := nmiMembers(t, c, 1)[0]
 		sub := onlySubscription(t, c.a.alpha, customer)
 		psp := pspIDOf(t, c.a.alpha, "nmi")
-		cause := "psp.credentials:" + psp.UUID().String()
 
 		// The key leaves Vault; a person asks to read the member anyway.
 		h.putPSP(t, false)
@@ -246,9 +245,9 @@ func TestOrphans(t *testing.T) {
 		traffic, scheduleReads := nmiTraffic(c.p.core), c.p.core.Reads()["v5:subscriptions/{id}"]
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alphaRemote, "CreateProviderRead", billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
-		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
+		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, psp) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
 		f := onlyIncident(t, c.a.world, incidents.HoldPSPCredentials)
-		require.Equal(t, cause, f.Subject)
+		require.Equal(t, psp, *f.PSPID)
 		require.EqualValues(t, 1, f.Evidence["reads"], "its incident counts the read")
 
 		// Nothing polls it: hours on, the billing pass's read retry scan and
@@ -257,14 +256,14 @@ func TestOrphans(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		holds(t, func() bool { return nmiTraffic(c.p.core) == traffic }, 2*time.Second, 100*time.Millisecond, "nothing reaches NMI")
-		require.Equal(t, 1, blockedReads(t, c.a.world, cause))
+		require.Equal(t, 1, blockedReads(t, c.a.world, psp))
 		require.Empty(t, recoveryJobs(t, fleet), "no job waits to poll it")
 
 		// The key comes back: its release reads the member once.
 		h.putPSP(t, true)
 		h.announce(t)
 		eventually(t, func() bool {
-			return blockedReads(t, c.a.world, cause) == 0 && c.count(t, "psp_reads", "'requested' = ANY(reasons)") == 0
+			return blockedReads(t, c.a.world, psp) == 0 && c.count(t, "psp_reads", "'requested' = ANY(reasons)") == 0
 		}, 30*time.Second, 50*time.Millisecond, "the release reads it")
 		require.Greater(t, c.p.core.Reads()["v5:subscriptions/{id}"], scheduleReads, "the read reached NMI")
 		require.True(t, incidentClosed(t, c.a.alpha, f.ID), "the release resolves the cause's incident")
@@ -436,7 +435,7 @@ func TestOrphansKept(t *testing.T) {
 		// Nothing tries it again: the recheck of the open causes queues no
 		// placement of it.
 		placed := lastJob(t, tw.fleet, kindPlace)
-		runRegistered(t, tw.fleet, "openrails.block_recheck", 1)
+		runRegistered(t, tw.fleet, "openrails.hold_recheck", 1)
 		require.Equal(t, placed, lastJob(t, tw.fleet, kindPlace))
 		require.Contains(t, tw.orphan(t, dispute).Evidence["placement_error"], "no such kept event", "it waits for a person")
 	})

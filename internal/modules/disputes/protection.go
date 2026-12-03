@@ -278,7 +278,7 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 	action, err := s.Admissions.AdmitAutonomous(ctx, command, destructive.PaymentProtectionSource)
 	var held *destructive.HeldError
 	if errors.As(err, &held) {
-		return &waitError{Reason: "held by destructive hold " + held.Hold.ID.String()}
+		return &waitError{Reason: "held by incident " + billing.IncidentID(held.Trip.Incident).String()}
 	}
 	if err != nil {
 		return fmt.Errorf("admit payment protection: %w", err)
@@ -286,7 +286,7 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 	if action.State != destructive.StateSucceeded {
 		if action, err = s.Admissions.Start(ctx, command.MerchantID, action.ID); err != nil {
 			if errors.As(err, &held) {
-				return &waitError{Reason: "held by destructive hold " + held.Hold.ID.String()}
+				return &waitError{Reason: "held by incident " + billing.IncidentID(held.Trip.Incident).String()}
 			}
 			return fmt.Errorf("start payment protection: %w", err)
 		}
@@ -311,7 +311,7 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 // raiseWaiting records the merchant's held protection steps and alerts once.
 func (s *Service) raiseWaiting(ctx context.Context, reason string) error {
 	evidence, _ := json.Marshal(map[string]any{"reason": reason})
-	err := incidents.RaiseOn(ctx, s.DB, incidents.Incident{Type: incidents.Disputes, Subject: ProtectionWaiting, Evidence: evidence,
+	err := incidents.RaiseOn(ctx, s.DB, incidents.Incident{Type: incidents.DisputesReview, Subject: ProtectionWaiting, Evidence: evidence,
 		Action: "Payment protection is waiting: " + reason + ". Pending steps run when this condition changes."})
 	if err != nil {
 		return fmt.Errorf("record waiting payment protection: %w", err)
@@ -329,6 +329,6 @@ func (s *Service) resolveWaiting(ctx context.Context) error {
 	if err != nil || waiting {
 		return err
 	}
-	_, err = incidents.Resolve(ctx, s.DB.Gen(ctx), mid.UUID(), incidents.Disputes, nil, ProtectionWaiting)
+	_, err = incidents.Resolve(ctx, s.DB.Gen(ctx), mid.UUID(), incidents.DisputesReview, nil, ProtectionWaiting)
 	return err
 }

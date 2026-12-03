@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/holds"
 )
 
 // staffDestructiveIntent is the durable portion of a protected staff command.
@@ -118,6 +119,16 @@ func cancelIntent(kind string) bool {
 	return kind == TypeNMIDeleteSubscription || kind == TypeCCBillCancelSubscription || kind == TypeStripeCancelSubscription
 }
 func parkedBeforeEffect(reason string) Outcome { return beforeEffect(Parked(reason)) }
+
+// unprovenBeforeEffect is a write its PSP's unproven credentials refused
+// before the wire (providerposture.ErrDisarmed): it waits on the PSP's
+// hold.psp_credentials incident, which proving them resolves.
+func unprovenBeforeEffect(in gen.BillingProviderIntent, reason string) Outcome {
+	if in.PspID == nil {
+		return parkedBeforeEffect(reason)
+	}
+	return beforeEffect(Blocked(holds.PSPCredentials(in.MerchantID, *in.PspID, reason)))
+}
 
 // beforeEffect marks a park of a destructive write that sent nothing.
 func beforeEffect(out Outcome) Outcome {

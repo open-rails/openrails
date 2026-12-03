@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -69,7 +70,7 @@ type heldDelete struct {
 	Attempts      int
 	NextAttemptAt time.Time
 	Reason        *string
-	BlockedBy     *string
+	BlockedBy     *uuid.UUID
 	UpdatedAt     time.Time
 }
 
@@ -93,7 +94,10 @@ func heldByWrites(t *testing.T, w *world, n int, reason string) bool {
 		return false
 	}
 	for _, d := range held {
-		if d.Status != "pending" || d.BlockedBy == nil || *d.BlockedBy != "merchant.readonly" || d.Reason == nil || !strings.HasPrefix(*d.Reason, "write posture readonly") || !strings.Contains(*d.Reason, reason) {
+		if d.Status != "pending" || d.BlockedBy == nil || d.Reason == nil || !strings.HasPrefix(*d.Reason, "write posture readonly") || !strings.Contains(*d.Reason, reason) {
+			return false
+		}
+		if typ, subject := holdKind(t, w, *d.BlockedBy); typ != incidents.HoldControls || subject != incidents.ControlReadonly {
 			return false
 		}
 	}
@@ -365,7 +369,7 @@ func TestMerchantControls(t *testing.T) {
 		require.Empty(t, p.effects(t), "nothing reaches the provider")
 	})
 	t.Run("OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it", func(t *testing.T) {
-		const waiting = "provider operations wait on a cause; its release runs them"
+		const waiting = "provider operations wait on a holding incident; it closing runs them"
 		for _, c := range []struct{ name, raise, held string }{
 			{"full", "full", "(processor review)"},
 			{"limited", "limited", "(processor review)"},
@@ -406,7 +410,7 @@ func TestMerchantControls(t *testing.T) {
 				waits := logged(t, logs, waiting)
 				require.Len(t, waits, 1, "the merchant's held operations log once: %s", logs.text())
 				require.Equal(t, a.alpha.MerchantID().String(), waits[0]["merchant_id"])
-				require.Equal(t, "merchant.readonly", waits[0]["cause"])
+				require.Equal(t, incidents.HoldControls, waits[0]["type"])
 				for _, record := range logged(t, logs, "intent parked (stays pending)") {
 					require.NotEqual(t, "nmi_delete_subscription", record["intent_type"], "a held delete logs no park of its own")
 				}
@@ -530,7 +534,7 @@ func TestMerchantControls(t *testing.T) {
 		n.a.clock.Advance(8 * 24 * time.Hour)
 		wakeOperations(t, fleet)
 		eventually(t, func() bool {
-			return allBlocked(t, n.a.world, "nmi_delete_subscription", 1, "merchant.destructive")
+			return allHeld(t, n.a.world, n.a.alpha, "nmi_delete_subscription", 1, incidents.HoldControls, incidents.ControlDisarmed)
 		}, 20*time.Second, 50*time.Millisecond,
 			"the delete waits on the arming, not a retry")
 		// Woken before the arming, it stays held.

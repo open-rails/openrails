@@ -184,13 +184,14 @@ func TestIncidentScopes(t *testing.T) {
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), reader)
 		root := signIn(t, a.auth, user).AccessToken
 		staff := consoleStaff(t, a, "incident-reader", billing.MerchantConfigRead)
+		// ids reads named records and takes no other parameter.
 		list := func(token, query string) (int, []byte) {
-			return a.request(t, http.MethodGet, incidentListURL(query), token, nil)
+			return a.request(t, http.MethodGet, "/v1/merchant/incidents?"+query, token, nil)
 		}
 
 		// The route's root: permission in the root scope reads the
 		// deployment's incidents, and one by its id.
-		status, raw := list(root, "&scope=deployment")
+		status, raw := list(root, "limit=100&scope=deployment")
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var page billing.ListPage[billing.Incident]
 		require.NoError(t, json.Unmarshal(raw, &page))
@@ -199,15 +200,15 @@ func TestIncidentScopes(t *testing.T) {
 		require.True(t, page.Items[0].Deployment)
 		status, raw = a.request(t, http.MethodGet, "/v1/merchant/incidents/"+id.String(), root, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		status, raw = list(root, "")
+		status, raw = list(root, "limit=100")
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NotContains(t, string(raw), id.String(), "the merchant's list holds only the merchant's")
 
 		// The merchant: permission alone reaches none of it.
-		status, raw = list(staff, "&scope=deployment")
+		status, raw = list(staff, "limit=100&scope=deployment")
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		for _, query := range []string{"", "&state=resolved", "&include_snoozed=true", "&type=" + incidents.ReplicasDisagree, "&ids=" + id.String()} {
+		for _, query := range []string{"limit=100", "limit=100&state=resolved", "limit=100&include_snoozed=true", "limit=100&type=" + incidents.ReplicasDisagree, "ids=" + id.String()} {
 			status, raw = list(staff, query)
 			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
 			require.NotContains(t, string(raw), id.String(), "a merchant's list never names the deployment's: %s", query)
@@ -253,8 +254,9 @@ func TestIncidentScopes(t *testing.T) {
 			require.Equal(t, http.StatusNotFound, status, "%s %s: %s", call.method, call.path, raw)
 			require.Contains(t, string(raw), `"code":"resource_not_found"`)
 		}
-		for _, query := range []string{"", "&state=resolved", "&state=dismissed", "&include_snoozed=true", "&type=" + incidents.OperationUnsettled, "&ids=" + incident.ID.String()} {
-			status, raw := a.request(t, http.MethodGet, incidentListURL(query), betaStaff, nil)
+		// ids reads named records and takes no other parameter.
+		for _, query := range []string{"limit=100", "limit=100&state=resolved", "limit=100&state=dismissed", "limit=100&include_snoozed=true", "limit=100&type=" + incidents.OperationUnsettled, "ids=" + incident.ID.String()} {
+			status, raw := a.request(t, http.MethodGet, "/v1/merchant/incidents?"+query, betaStaff, nil)
 			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
 			require.NotContains(t, string(raw), incident.ID.String(), "beta's list never names alpha's incident: %s", query)
 		}
@@ -368,13 +370,4 @@ func TestRefundApprovals(t *testing.T) {
 			require.EqualValues(t, 1000, p.refundedTotal(t))
 		})
 	})
-}
-
-// incidentListURL pages the incident list; ids names records and takes no
-// other parameter, limit included.
-func incidentListURL(query string) string {
-	if ids, ok := strings.CutPrefix(query, "&ids="); ok {
-		return "/v1/merchant/incidents?ids=" + ids
-	}
-	return "/v1/merchant/incidents?limit=100" + query
 }

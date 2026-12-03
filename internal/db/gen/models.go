@@ -315,30 +315,6 @@ type BillingDestructiveAction struct {
 	Result             *string
 }
 
-// Trips of the destructive-action breaker (merchant and deployment quotas) and erasure holds, with how each ended. Retention: permanent, never pruned.
-type BillingDestructiveHold struct {
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-	Scope       string
-	ScopeKey    string
-	ActorIssuer string
-	ActorID     string
-	Credential  *string
-	ActionKind  string
-	Target      string
-	WindowName  string
-	Observed    int64
-	Requested   int64
-	Ceiling     int64
-	OpenedAt    time.Time
-	// When it ended: a person's reset (cleared_by_*), or a breaker trip's release a day after it opened (no cleared_by).
-	ClearedAt            *time.Time
-	ClearThroughSequence *int64
-	ClearedByIssuer      *string
-	ClearedByID          *string
-	ClearReason          *string
-}
-
 // What a processor reports about a charge, one row per provider case: an inquiry, a chargeback, a dispute resolved before it was filed, or an issuer's fraud warning; with its status, the payments that moved its money and the response OpenRails took. Retention: permanent, never pruned.
 type BillingDispute struct {
 	MerchantID uuid.UUID
@@ -518,7 +494,9 @@ type BillingIncident struct {
 	// Who resolved or dismissed it; NULL when OpenRails did.
 	ResolvedBy *string
 	// Why a person resolved or dismissed it; a failed approval's error.
-	Reason         *string
+	Reason *string
+	// When an episode its type resolves by timeout ends by itself (a breaker trip, a day after it tripped), unless a person resolves it sooner.
+	ExpiresAt      *time.Time
 	AcknowledgedAt *time.Time
 	AcknowledgedBy *string
 	// Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.
@@ -1244,8 +1222,8 @@ type BillingProviderIntent struct {
 	CancelReason *string
 	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
 	AdmittedAt *time.Time
-	// The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause's release wakes it.
-	BlockedBy *string
+	// The holding incident the operation waits on (a merchant control, a breaker trip, a PSP's credentials...), the merchant's or the deployment's: it has no next attempt of its own until the incident closes and wakes it.
+	BlockedBy *uuid.UUID
 	// The customer whose invoice or checkout session a collection pays.
 	CustomerID        *uuid.UUID
 	InvoiceID         *uuid.UUID
@@ -1316,8 +1294,8 @@ type BillingPspRead struct {
 	Attempts   int32
 	LastReadAt *time.Time
 	LastError  *string
-	// The cause the read waits on (blocks.Cause: psp.credentials:<psp>): it is not read, and nothing polls it, until the cause's release.
-	BlockedBy *string
+	// The holding incident the read waits on (a PSP's credentials): it is not read, and nothing polls it, until the incident closes.
+	BlockedBy *uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

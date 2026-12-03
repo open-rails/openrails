@@ -557,7 +557,7 @@ func TestProviderTrailing(t *testing.T) {
 			tw.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		require.Equal(t, "price.unmapped", tw.orphan(t, bobSub).Kind, "nothing released it")
-		runRegistered(t, tw.fleet, "openrails.block_recheck", 1)
+		runRegistered(t, tw.fleet, "openrails.hold_recheck", 1)
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		require.Len(t, tw.subscriptions(t, customerOf(tw.bob)), 1)
 		require.Empty(t, tw.orphans(t), "no orphan is stranded")

@@ -33,11 +33,9 @@ import {
   TableRow,
 } from "#orck/admin/components/ui/table"
 import { Textarea } from "#orck/admin/components/ui/textarea"
-import type { DestructiveHold, Incident } from "#orck/client/generated/wire"
-import { ApiError } from "#orck/admin/lib/api/client"
+import type { Incident } from "#orck/client/generated/wire"
 import type { IncidentFilter } from "#orck/admin/lib/api/endpoints"
-import { DIALOG_CONFIRM, DIALOG_FORM } from "#orck/admin/lib/dialog-width"
-import { errorText } from "#orck/admin/lib/error-text"
+import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import { formatDate } from "#orck/admin/lib/format"
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import { CursorPager } from "#orck/admin/components/cursor-pager"
@@ -139,7 +137,6 @@ function IncidentsTab({
       <h1 className="text-2xl font-semibold tracking-tight">
         <AdminMessage id={"Incidents"} />
       </h1>
-      <DestructiveHolds canUpdate={canUpdate} />
       {metrics && gauges && (
         <div className={STAT_TILES_4}>
           {/* Each gauge says what is wrong with the MONEY, not what the check
@@ -529,13 +526,22 @@ function IncidentActions({
           <AdminMessage id={"Review"} />
         </Button>
       )
-    if (f.type === "hold.breaker")
+    // A hold lifts when its cause clears; a breaker trip or an erasure hold
+    // is resolved by a person, saying why.
+    const reset = f.type === "hold.breaker" || f.type === "hold.erasures"
+    if (f.hold && !reset)
       return (
         <span className="text-xs text-muted-foreground">
-          <AdminMessage id={"Clears with its hold"} />
+          <AdminMessage id={"Lifts when its cause clears"} />
         </span>
       )
     if (!canUpdate) return null
+    if (reset)
+      return (
+        <Button variant="outline" size="sm" onClick={onResolve}>
+          <AdminMessage id={"Resolve"} />
+        </Button>
+      )
     return (
       <>
         {open && (
@@ -722,6 +728,8 @@ function ResolveIncidentDialog({
   const queryClient = useQueryClient()
   const resolution = useMutation(adminMutations.resolveIncident(queryClient))
   const [reason, setReason] = React.useState("")
+  // Resolving a hold releases what it held: it says why.
+  const needsReason = Boolean(incident.hold) && !reason.trim()
   // Every recommendation but a plain resume revokes, grants, cancels or
   // refunds, which also needs customer support's manage.
   const customerWrites = useAdminUpdates()
@@ -799,7 +807,7 @@ function ResolveIncidentDialog({
           </Button>
           <Button
             variant="outline"
-            disabled={resolution.isPending}
+            disabled={resolution.isPending || needsReason}
             onClick={() => resolve(false)}
           >
             <AdminMessage id={"Mark resolved"} />
@@ -820,195 +828,3 @@ function ResolveIncidentDialog({
   )
 }
 
-// DestructiveHolds lists the open holds: the destructive-action limit's on
-// refunds, revokes and cancels, the deployment's wherever it tripped, each
-// with when it ends by itself, a day after the trip; and the erasure hold on
-// the directory's contact erasures, which waits for a person. Someone other
-// than the one a hold stopped clears it.
-function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
-  const { text: adminText } = useAdminUI()
-  const { adminQueries } = useAdminServices()
-  const { data } = useQuery(adminQueries.destructiveHolds())
-  const [clearing, setClearing] = React.useState<DestructiveHold | null>(null)
-  const open = data?.data.filter((hold) => !hold.cleared_at) ?? []
-  if (!open.length) return null
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Holds"} />
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-3">
-        {open.map((hold) => (
-          <div
-            key={hold.id}
-            className="flex flex-wrap items-center justify-between gap-3"
-            data-hold-scope={hold.scope}
-          >
-            <div className="min-w-0 text-sm">
-              {hold.scope === "erasure" ? (
-                <p>
-                  {adminText("Contact erasures reached the limit of")}{" "}
-                  {hold.ceiling}{" "}
-                  {adminText(
-                    hold.window === "hour" ? "in an hour." : "in a day."
-                  )}{" "}
-                  {adminText("The rest wait until someone clears the hold.")}
-                </p>
-              ) : (
-                <p>
-                  {adminText(
-                    hold.scope === "deployment"
-                      ? "All merchants together reached the deployment's limit of"
-                      : hold.scope === "actor"
-                        ? "A staff member reached the limit of"
-                        : "Staff reached the limit of"
-                  )}{" "}
-                  {hold.ceiling}{" "}
-                  {adminText(
-                    hold.window === "hour"
-                      ? "refunds, revokes or cancels in an hour."
-                      : "refunds, revokes or cancels in a day."
-                  )}{" "}
-                  {adminText(
-                    hold.scope === "deployment"
-                      ? "They are paused at every merchant"
-                      : "These are paused"
-                  )}{" "}
-                  {hold.ends_at ? (
-                    <>
-                      {adminText("until about")}{" "}
-                      <time dateTime={hold.ends_at} data-testid="hold-ends-at">
-                        {formatDate(hold.ends_at)}
-                      </time>
-                      {adminText(", or until someone clears the hold.")}
-                    </>
-                  ) : (
-                    adminText("until someone clears the hold.")
-                  )}
-                </p>
-              )}
-              <p className="text-xs text-muted-foreground">
-                <AdminMessage id={"Held since"} /> {formatDate(hold.opened_at)}
-              </p>
-            </div>
-            {/* Every hold clears through the hold route, which also takes
-                the root unlock; an erasure hold needs customer support's
-                manage beside configuration's, on either route. */}
-            {canUpdate && (
-              <Button variant="outline" onClick={() => setClearing(hold)}>
-                <AdminMessage id={"Clear hold"} />
-              </Button>
-            )}
-          </div>
-        ))}
-      </CardContent>
-      {clearing && (
-        <ClearHoldDialog hold={clearing} onClose={() => setClearing(null)} />
-      )}
-    </Card>
-  )
-}
-
-// clearRefusal says why a clear was refused. The server answers 403 both to
-// the person the hold stopped and to one without the unlock permission; only
-// its message tells them apart.
-function clearRefusal(error: unknown, hold: DestructiveHold): string {
-  if (error instanceof ApiError) {
-    if (error.status === 403)
-      return /trigger/i.test(error.message)
-        ? "A different person must clear this hold."
-        : hold.scope === "erasure"
-          ? "Clearing a contact-erasure hold also needs permission to manage customers."
-          : "You don't have permission to clear holds."
-    if (error.code === "authorization_unavailable")
-      return "Billing couldn't check your permission to clear holds. Try again in a moment."
-    if (error.status === 404 || error.code === "resource_conflict")
-      return "This hold was already cleared or no longer exists."
-  }
-  return errorText(error).text
-}
-
-function ClearHoldDialog({
-  hold,
-  onClose,
-}: {
-  hold: DestructiveHold
-  onClose: () => void
-}) {
-  const { toast, adminMutations } = useAdminServices()
-  const { id: adminId, text: adminText } = useAdminUI()
-  const queryClient = useQueryClient()
-  const clear = useMutation(adminMutations.clearDestructiveHold(queryClient))
-  const [reason, setReason] = React.useState("")
-  const trimmed = reason.trim()
-  return (
-    <Dialog open onOpenChange={(o) => !o && !clear.isPending && onClose()}>
-      <DialogContent className={DIALOG_CONFIRM}>
-        <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Clear this hold?"} />
-          </DialogTitle>
-          <DialogDescription>
-            <AdminMessage
-              id={
-                hold.scope === "erasure"
-                  ? "The waiting contact erasures run: each permanently deletes its customer's contact, message log and notification history. Clearing it needs permission to manage both the configuration and customers."
-                  : "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it."
-              }
-            />
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          id={adminId("clear-hold")}
-          className="grid gap-1.5"
-          onSubmit={async (event) => {
-            event.preventDefault()
-            if (!trimmed) return
-            // Awaited, not a mutate callback: the refreshed list drops the
-            // hold and this dialog with it before such a callback would run.
-            try {
-              await clear.mutateAsync({ id: hold.id, reason: trimmed })
-            } catch {
-              return // shown from clear.error
-            }
-            toast.success(adminText("Hold cleared"))
-            onClose()
-          }}
-        >
-          <Label htmlFor={adminId("clear-hold-reason")}>
-            <AdminMessage id={"Reason (required)"} />
-          </Label>
-          <Textarea
-            id={adminId("clear-hold-reason")}
-            value={reason}
-            maxLength={2000}
-            onChange={(event) => setReason(event.target.value)}
-          />
-        </form>
-        {clear.error && (
-          <p role="alert" className="text-sm text-destructive">
-            {adminText(clearRefusal(clear.error, hold))}
-          </p>
-        )}
-        <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={clear.isPending}
-            onClick={onClose}
-          >
-            <AdminMessage id={"Cancel"} />
-          </Button>
-          <Button
-            type="submit"
-            form={adminId("clear-hold")}
-            disabled={!trimmed || clear.isPending}
-          >
-            {adminText(clear.isPending ? "Clearing…" : "Clear hold")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}

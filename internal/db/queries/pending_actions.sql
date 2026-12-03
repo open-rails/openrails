@@ -32,7 +32,8 @@ SET approved_at = sqlc.arg(now)::timestamptz,
     approval_reason = sqlc.arg(approval_reason)::text,
     next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
                            THEN LEAST(next_attempt_at, sqlc.arg(now)::timestamptz) ELSE next_attempt_at END,
-    blocked_by = CASE WHEN blocked_by IN ('merchant.limited', 'merchant.rebills') THEN NULL ELSE blocked_by END,
+    blocked_by = CASE WHEN blocked_by IN (SELECT h.id FROM billing.incidents h WHERE h.merchant_id = sqlc.arg(merchant_id)::uuid
+                          AND h.type = 'hold.controls' AND h.subject IN ('limited', 'rebills')) THEN NULL ELSE blocked_by END,
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = ANY(sqlc.arg(ids)::uuid[])

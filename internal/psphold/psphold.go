@@ -1,9 +1,10 @@
 // Package psphold is a PSP OpenRails cannot use until its configuration
 // changes: its credentials are missing. That is a known state, not a
-// failure: its cause is blocks.PSPCredentials. Work that needs such a PSP
-// waits (a provider operation blocks on the cause; a job parks with Park),
-// the process logs once per PSP (Note), and a change of the PSP's
-// configuration wakes what waited (Wake, blocks.Release).
+// failure: its hold is a hold.psp_credentials incident (internal/holds).
+// Work that needs such a PSP waits (a provider operation and the PSP's reads
+// park on the incident; a job parks with Park), the process logs once per
+// PSP (Note), and a change of the PSP's configuration wakes what waited
+// (Wake, and the incident resolving).
 package psphold
 
 import (
@@ -21,7 +22,6 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
@@ -40,9 +40,6 @@ type Held struct {
 	// Detail names what is missing (a secret's name).
 	Detail string
 }
-
-// Cause is what holds the work that needs the PSP.
-func (h *Held) Cause() blocks.Cause { return blocks.PSPCredentials(h.PSPID) }
 
 func (h *Held) Error() string {
 	s := fmt.Sprintf("psp %s (%s) held: credentials missing", h.Key, h.Rail)

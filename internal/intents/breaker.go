@@ -108,13 +108,6 @@ func approverOf(in gen.BillingProviderIntent) (destructive.Actor, bool) {
 	return destructive.Actor{Issuer: destructive.UnqualifiedActorIssuer, ID: key}, true
 }
 
-// breakerTripKeys are the breaker scopes whose open trip keeps a merchant's
-// irreversible writes from expiring while held.
-func breakerTripKeys(merchantID uuid.UUID) []string {
-	m := "merchant:" + merchantID.String()
-	return []string{m, "deployment", "cleanup:" + m, "cleanup:deployment"}
-}
-
 // isChargebackStop is the NMI delete of a schedule whose charge a provider's
 // notice charged back (payment protection, NMIDeletePayload.Chargeback).
 func isChargebackStop(in gen.BillingProviderIntent) bool {

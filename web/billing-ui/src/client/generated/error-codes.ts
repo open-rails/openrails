@@ -257,7 +257,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   idempotency_key_reused: { status: 422, type: "invalid_request_error", meaning: "The idempotency key already committed with different terms." },
   incident_action_failed: { status: 502, type: "api_error", meaning: "Running the incident's recommendation failed; the incident stays open with the error as its reason." },
   incident_is_proposal: { status: 409, type: "invalid_request_error", meaning: "The incident is a pull.* proposal: it is approved or dismissed as a proposal." },
-  incident_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The incident carries no recommendation to approve, or holds kept provider facts that only fixing their cause places; dismiss one with why." },
+  incident_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The incident carries no recommendation to approve, holds kept provider facts that only fixing their cause places (dismiss one with why), or holds work that its cause clearing releases." },
   insufficient_credits: { status: 402, type: "card_error", meaning: "The customer's credit balance does not cover the operation." },
   insufficient_funds: { status: 402, type: "card_error", meaning: "The payment instrument lacks funds." },
   internal_error: { status: 500, type: "api_error", meaning: "OpenRails failed; request_id identifies the failure in its logs." },

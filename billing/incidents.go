@@ -90,6 +90,14 @@ type Incident struct {
 	// Reason is why a person resolved or dismissed it, or why an approval
 	// failed.
 	Reason *string `json:"reason"`
+	// Hold is the class of work an open incident of its type holds (writes,
+	// psp, destructive, erasures, control, solana_plan): what it holds waits
+	// on it and runs when it closes, and its evidence counts it (operations,
+	// by_type, reads). Null for a type that holds nothing.
+	Hold *string `json:"hold"`
+	// ExpiresAt is when an episode its type resolves by timeout ends by
+	// itself (a breaker trip, a day after it tripped).
+	ExpiresAt *time.Time `json:"expires_at"`
 	// Source, Change and ApprovalRunID are a pull.* proposal's: what raised
 	// it, the change approving it applies (nil when only dismissing resolves
 	// it), and the approval run that applied it. Import is the import that

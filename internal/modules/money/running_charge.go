@@ -254,7 +254,7 @@ func (s *MoneyService) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, r
 		return nil, err
 	}
 	customer := billing.CustomerID(row.CustomerID)
-	if _, err := txSvc.lockBalance(ctx, q, customer, customer.UUID().String(), row.Currency); err != nil {
+	if _, err := txSvc.lockAccount(ctx, q, customer, row.Currency); err != nil {
 		return nil, err
 	}
 	// State is read again under the customer lock.

@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -42,7 +41,7 @@ func TestUnarmedCancels(t *testing.T) {
 	// A customer's own cancel never waits on the arming.
 	noHeldCancel := func(t *testing.T, a *authorityWorld) {
 		t.Helper()
-		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, string(blocks.MerchantDestructive), ""))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 	}
 
 	t.Run("OR-J17-S13/a-customers-own-cancel-stops-the-provider-on-an-unarmed-merchant", func(t *testing.T) {
@@ -132,9 +131,7 @@ func TestUnarmedCancels(t *testing.T) {
 		require.Equal(t, 1, operations, "the sixth cancel queues its provider stop")
 		// Six cancels an hour are well under the merchant's quota.
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldBreaker, "", ""))
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Empty(t, holds.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldBreaker, "", billing.IncidentResolved))
 	}
 
 	t.Run("OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-tripping-the-breaker", func(t *testing.T) {

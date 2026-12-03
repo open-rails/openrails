@@ -225,7 +225,7 @@ func raiseCustomerReview(ctx context.Context, d *db.DB, dispute gen.BillingDispu
 	if err != nil {
 		return err
 	}
-	err = incidents.RaiseOn(ctx, d, incidents.Incident{Type: incidents.Disputes, Subject: CustomerReview, Severity: incidents.Medium, Action: action, Evidence: evidence},
+	err = incidents.RaiseOn(ctx, d, incidents.Incident{Type: incidents.DisputesReview, Subject: CustomerReview, Severity: incidents.Medium, Action: action, Evidence: evidence},
 		incidents.Item{Key: id, Body: evidence})
 	if err != nil {
 		return fmt.Errorf("raise customer review: %w", err)

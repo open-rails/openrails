@@ -183,7 +183,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	require.NoError(t, err)
 	w.clock.Advance(10 * time.Minute)
 	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "evening-work", 2))...)
-	require.True(t, usagePendingDue(t, w, customer).Equal(end), "due at the period's end")
+	require.True(t, usagePendingDue(t, w, customer).Equal(end.Add(UsageGrace)), "due the grace after the period's end")
 	fleet := startFleet(t, w)
 
 	// Neither UTC's midnight nor New York's ends the period: nothing posts.
@@ -222,10 +222,10 @@ func chargeAtPeriodEnd(t *testing.T) {
 	require.Equal(t, charged, running.PostedAmount)
 	b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
-	require.Equal(t, [3]int64{1000 - 200 - charged, 1, 1000 - 200 - charged - 1}, [3]int64{b.BalanceAmount, b.AccruedAmount, b.AvailableAmount},
-		"the minutes since the period's end accrue")
-	// It runs on: due at the next period's end.
-	next := end.AddDate(0, 1, 0)
+	require.Equal(t, [3]int64{1000 - 200 - charged, 21, 1000 - 200 - charged - 21}, [3]int64{b.BalanceAmount, b.AccruedAmount, b.AvailableAmount},
+		"the grace hour and three minutes since the period's end accrue: 63 minutes at 20 an hour")
+	// It runs on: due the grace after the next period's end.
+	next := end.AddDate(0, 1, 0).Add(UsageGrace)
 	require.True(t, usagePendingDue(t, w, customer).Equal(next), "due at %s", next)
 }
 
@@ -251,7 +251,7 @@ func stopPostsNothing(t *testing.T) {
 	accrued(1000, 900, 100)
 	require.Equal(t, []int64{1000}, ledgerAmounts(t, w.alpha, customer))
 	require.Empty(t, periodUsageInvoices(t, w.alpha, customer))
-	require.True(t, usagePendingDue(t, w, customer).Equal(end), "due at its period's end")
+	require.True(t, usagePendingDue(t, w, customer).Equal(end.Add(UsageGrace)), "due the grace after its period's end")
 
 	// The accrual stopped with the charge, and a day's end posts nothing.
 	w.clock.Advance(2 * time.Hour)

@@ -147,7 +147,7 @@ func (h *StripeCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
 		return parkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
 	case errors.Is(err, providerposture.ErrDisarmed):
-		return parkedBeforeEffect("stripe cancel held by sandbox posture gate: " + err.Error())
+		return unprovenBeforeEffect(intent, "stripe cancel held by sandbox posture gate: "+err.Error())
 	case err != nil:
 		return Ambiguous("stripe cancel outcome unknown: " + err.Error())
 	case status < 300 || status == http.StatusNotFound && code == "resource_missing":

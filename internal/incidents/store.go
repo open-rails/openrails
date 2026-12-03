@@ -41,6 +41,9 @@ type Incident struct {
 	// object).
 	Action   string
 	Evidence []byte
+	// Expires is when a new episode of a type resolved by timeout ends by
+	// itself.
+	Expires *time.Time
 	// Run is the PSP read that raised a proposal.
 	Run *uuid.UUID
 	// A pull.* proposal's change, what raised it and its evidence digest.
@@ -70,9 +73,9 @@ func scope(merchant uuid.UUID) *uuid.UUID {
 	return &merchant
 }
 
-// defaultKey is the item a raise naming none is about: its subject, else its
+// DefaultKey is the item a raise naming none is about: its subject, else its
 // PSP, else its scope.
-func defaultKey(in Incident) string {
+func DefaultKey(in Incident) string {
 	switch {
 	case in.Subject != "":
 		return in.Subject
@@ -103,7 +106,7 @@ func Raise(ctx context.Context, q *gen.Queries, in Incident, items ...Item) (row
 		return row, fmt.Errorf("incident type %s: a proposal, and only a proposal, names its source", in.Type)
 	}
 	if len(items) == 0 {
-		items = []Item{{Key: defaultKey(in), Body: in.Evidence}}
+		items = []Item{{Key: DefaultKey(in), Body: in.Evidence}}
 	}
 	keys := make([]string, 0, len(items))
 	for i := range items {
@@ -168,7 +171,7 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 	var after gen.BillingIncident
 	if !exists {
 		after, err = q.InsertIncident(ctx, gen.InsertIncidentParams{MerchantID: m, Type: t.Name, PspID: in.PSP, Subject: in.Subject,
-			Severity: string(severity), NeedsPerson: !in.Repairing, Action: text(in.Action), Evidence: Redact(in.Evidence),
+			Severity: string(severity), NeedsPerson: !in.Repairing, Action: text(in.Action), Evidence: Redact(in.Evidence), ExpiresAt: in.Expires,
 			LastSeenRun: in.Run, Change: in.Change, Source: text(in.Source), EvidenceDigest: text(in.EvidenceDigest), ImportID: in.Import})
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A racing raise inserted it: see it again, locked.
@@ -249,7 +252,7 @@ func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident
 		severity, needs, graver = Severity(f.Severity), f.NeedsPerson && !reopen, false
 	}
 	row, err := q.SeeIncident(ctx, gen.SeeIncidentParams{ID: f.ID, Reopen: reopen, Graver: graver, Severity: string(severity), NeedsPerson: needs,
-		Keep: keep, Action: text(in.Action), Evidence: Redact(in.Evidence), Change: in.Change, EvidenceDigest: text(in.EvidenceDigest),
+		Keep: keep, Action: text(in.Action), Evidence: Redact(in.Evidence), ExpiresAt: in.Expires, Change: in.Change, EvidenceDigest: text(in.EvidenceDigest),
 		Source: text(in.Source), ImportID: in.Import, LastSeenRun: in.Run})
 	if err != nil {
 		return row, fmt.Errorf("see %s incident: %w", f.Type, err)
@@ -497,7 +500,17 @@ func Closing(ctx context.Context, q *gen.Queries, rows []Closed) error {
 // incident as actor's, with why; an empty actor is OpenRails'. A dismissed
 // incident keeps its items, and resolves when they clear. It answers the
 // incident, or pgx.ErrNoRows when it was not open (or, to resolve, dismissed).
-func Close(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, state, actor, reason string) (row gen.BillingIncident, err error) {
+func Close(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, state, actor, reason string) (gen.BillingIncident, error) {
+	return CloseAt(ctx, q, merchant, id, state, actor, reason, time.Time{})
+}
+
+// CloseAt is Close at at, on its caller's clock (a breaker's); zero is now.
+func CloseAt(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, state, actor, reason string, at time.Time) (row gen.BillingIncident, err error) {
+	var when *time.Time
+	if !at.IsZero() {
+		at = at.UTC()
+		when = &at
+	}
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
 		m := scope(merchant)
 		if err := q.LockIncidents(ctx, gen.LockIncidentsParams{Ids: []uuid.UUID{id}, MerchantID: m}); err != nil {
@@ -507,7 +520,7 @@ func Close(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, state, a
 		if err != nil {
 			return err
 		}
-		row, err = q.CloseIncident(ctx, gen.CloseIncidentParams{ID: id, MerchantID: m, State: state, ResolvedBy: text(actor), Reason: text(reason)})
+		row, err = q.CloseIncident(ctx, gen.CloseIncidentParams{ID: id, MerchantID: m, State: state, ResolvedBy: text(actor), Reason: text(reason), At: when})
 		if err != nil {
 			return err
 		}

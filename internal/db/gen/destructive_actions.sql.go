@@ -12,59 +12,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const clearDestructiveHold = `-- name: ClearDestructiveHold :one
-UPDATE billing.destructive_holds SET cleared_at=$1::timestamptz,clear_through_sequence=greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions)),cleared_by_issuer=$2::text,cleared_by_id=$3::text,clear_reason=$4::text
-WHERE merchant_id=$5::uuid AND id=$6::uuid AND cleared_at IS NULL RETURNING merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason
-`
-
-type ClearDestructiveHoldParams struct {
-	Now        time.Time
-	Issuer     string
-	ActorID    string
-	Reason     string
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) ClearDestructiveHold(ctx context.Context, arg ClearDestructiveHoldParams) (BillingDestructiveHold, error) {
-	row := q.db.QueryRow(ctx, clearDestructiveHold,
-		arg.Now,
-		arg.Issuer,
-		arg.ActorID,
-		arg.Reason,
-		arg.MerchantID,
-		arg.ID,
-	)
-	var i BillingDestructiveHold
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.Scope,
-		&i.ScopeKey,
-		&i.ActorIssuer,
-		&i.ActorID,
-		&i.Credential,
-		&i.ActionKind,
-		&i.Target,
-		&i.WindowName,
-		&i.Observed,
-		&i.Requested,
-		&i.Ceiling,
-		&i.OpenedAt,
-		&i.ClearedAt,
-		&i.ClearThroughSequence,
-		&i.ClearedByIssuer,
-		&i.ClearedByID,
-		&i.ClearReason,
-	)
-	return i, err
-}
-
 const countErasureUnits = `-- name: CountErasureUnits :one
 WITH counted AS (
  SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND state IN ('started','uncertain')
  UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>$3::bigint AND greatest(admitted_at,finished_at)>=$4::timestamptz
+ SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=$2::uuid AND kind='erase_contact' AND state='succeeded' AND greatest(admitted_at,finished_at)>$3::timestamptz AND greatest(admitted_at,finished_at)>=$4::timestamptz
 )
 SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=$1::timestamptz),0)::bigint AS hourly,
  coalesce(sum(units),0)::bigint AS daily FROM counted
@@ -73,7 +25,7 @@ SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=$1::timestamptz)
 type CountErasureUnitsParams struct {
 	HourSince  time.Time
 	MerchantID uuid.UUID
-	ClearAfter int64
+	ResetAt    time.Time
 	DaySince   time.Time
 }
 
@@ -83,12 +35,13 @@ type CountErasureUnitsRow struct {
 }
 
 // A merchant's contact erasures, apart from every other budget: those
-// running, and those done since the day began after the scope's last clear.
+// running, and those done since the day began after a person last resolved
+// its erasure hold (reset_at).
 func (q *Queries) CountErasureUnits(ctx context.Context, arg CountErasureUnitsParams) (CountErasureUnitsRow, error) {
 	row := q.db.QueryRow(ctx, countErasureUnits,
 		arg.HourSince,
 		arg.MerchantID,
-		arg.ClearAfter,
+		arg.ResetAt,
 		arg.DaySince,
 	)
 	var i CountErasureUnitsRow
@@ -158,70 +111,6 @@ func (q *Queries) CreateDestructiveAction(ctx context.Context, arg CreateDestruc
 	return i, err
 }
 
-const createDestructiveHold = `-- name: CreateDestructiveHold :one
-INSERT INTO billing.destructive_holds(merchant_id,id,scope,scope_key,actor_issuer,actor_id,credential,action_kind,target,window_name,observed,requested,ceiling,opened_at)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason
-`
-
-type CreateDestructiveHoldParams struct {
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-	Scope       string
-	ScopeKey    string
-	ActorIssuer string
-	ActorID     string
-	Credential  *string
-	ActionKind  string
-	Target      string
-	WindowName  string
-	Observed    int64
-	Requested   int64
-	Ceiling     int64
-	OpenedAt    time.Time
-}
-
-func (q *Queries) CreateDestructiveHold(ctx context.Context, arg CreateDestructiveHoldParams) (BillingDestructiveHold, error) {
-	row := q.db.QueryRow(ctx, createDestructiveHold,
-		arg.MerchantID,
-		arg.ID,
-		arg.Scope,
-		arg.ScopeKey,
-		arg.ActorIssuer,
-		arg.ActorID,
-		arg.Credential,
-		arg.ActionKind,
-		arg.Target,
-		arg.WindowName,
-		arg.Observed,
-		arg.Requested,
-		arg.Ceiling,
-		arg.OpenedAt,
-	)
-	var i BillingDestructiveHold
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.Scope,
-		&i.ScopeKey,
-		&i.ActorIssuer,
-		&i.ActorID,
-		&i.Credential,
-		&i.ActionKind,
-		&i.Target,
-		&i.WindowName,
-		&i.Observed,
-		&i.Requested,
-		&i.Ceiling,
-		&i.OpenedAt,
-		&i.ClearedAt,
-		&i.ClearThroughSequence,
-		&i.ClearedByIssuer,
-		&i.ClearedByID,
-		&i.ClearReason,
-	)
-	return i, err
-}
-
 const destructiveActionProviderState = `-- name: DestructiveActionProviderState :one
 SELECT EXISTS(SELECT 1 WHERE EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=$1::uuid AND destructive_action_id=$2::uuid AND status NOT IN ('succeeded','failed_terminal','superseded','expired'))
 )::boolean AS pending,
@@ -249,7 +138,7 @@ const destructiveArchiveBarrier = `-- name: DestructiveArchiveBarrier :one
 SELECT COALESCE(CASE
  WHEN EXISTS(SELECT 1 FROM billing.destructive_actions WHERE merchant_id=$1::uuid AND state IN ('reserved','started','uncertain')
    AND NOT (kind='configuration_change' OR kind='catalog_change' AND action_key LIKE 'catalog:%')) THEN 'destructive_actions'
- WHEN EXISTS(SELECT 1 FROM billing.destructive_holds WHERE cleared_at IS NULL AND (scope='deployment' OR merchant_id=$1::uuid OR scope_key IN (SELECT 'actor:'||actor_key FROM billing.destructive_actions WHERE merchant_id=$1::uuid))) THEN 'destructive_holds'
+ WHEN EXISTS(SELECT 1 FROM billing.incidents WHERE state='open' AND type IN ('hold.breaker','hold.erasures') AND (merchant_id=$1::uuid OR merchant_id IS NULL)) THEN 'incidents'
 END,'')::text AS barrier
 `
 
@@ -330,17 +219,6 @@ func (q *Queries) DestructiveMerchantActivityAtLeast(ctx context.Context, arg De
 	return active, err
 }
 
-const destructiveScopeClearEpoch = `-- name: DestructiveScopeClearEpoch :one
-SELECT coalesce(max(clear_through_sequence),0)::bigint AS clear_through_sequence FROM billing.destructive_holds WHERE scope_key=$1::text AND cleared_at IS NOT NULL
-`
-
-func (q *Queries) DestructiveScopeClearEpoch(ctx context.Context, scopeKey string) (int64, error) {
-	row := q.db.QueryRow(ctx, destructiveScopeClearEpoch, scopeKey)
-	var clear_through_sequence int64
-	err := row.Scan(&clear_through_sequence)
-	return clear_through_sequence, err
-}
-
 const erasureQueuedBefore = `-- name: ErasureQueuedBefore :one
 SELECT EXISTS(SELECT 1 FROM billing.destructive_actions WHERE merchant_id=$1::uuid AND kind='erase_contact'
  AND state='reserved' AND admission_sequence<$2::bigint)::boolean AS queued
@@ -356,39 +234,6 @@ func (q *Queries) ErasureQueuedBefore(ctx context.Context, arg ErasureQueuedBefo
 	var queued bool
 	err := row.Scan(&queued)
 	return queued, err
-}
-
-const findOpenDestructiveHold = `-- name: FindOpenDestructiveHold :one
-SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds WHERE scope_key=ANY($1::text[]) AND cleared_at IS NULL
-ORDER BY opened_at,id LIMIT 1
-`
-
-// Directory scope is deliberate: an actor and a deployment cross merchants.
-func (q *Queries) FindOpenDestructiveHold(ctx context.Context, scopeKeys []string) (BillingDestructiveHold, error) {
-	row := q.db.QueryRow(ctx, findOpenDestructiveHold, scopeKeys)
-	var i BillingDestructiveHold
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.Scope,
-		&i.ScopeKey,
-		&i.ActorIssuer,
-		&i.ActorID,
-		&i.Credential,
-		&i.ActionKind,
-		&i.Target,
-		&i.WindowName,
-		&i.Observed,
-		&i.Requested,
-		&i.Ceiling,
-		&i.OpenedAt,
-		&i.ClearedAt,
-		&i.ClearThroughSequence,
-		&i.ClearedByIssuer,
-		&i.ClearedByID,
-		&i.ClearReason,
-	)
-	return i, err
 }
 
 const findPendingDestructiveAction = `-- name: FindPendingDestructiveAction :one
@@ -549,168 +394,6 @@ func (q *Queries) GetDestructiveActionByKey(ctx context.Context, arg GetDestruct
 	return i, err
 }
 
-const getDestructiveHold = `-- name: GetDestructiveHold :one
-SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds WHERE merchant_id=$1::uuid AND id=$2::uuid
-`
-
-type GetDestructiveHoldParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) GetDestructiveHold(ctx context.Context, arg GetDestructiveHoldParams) (BillingDestructiveHold, error) {
-	row := q.db.QueryRow(ctx, getDestructiveHold, arg.MerchantID, arg.ID)
-	var i BillingDestructiveHold
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.Scope,
-		&i.ScopeKey,
-		&i.ActorIssuer,
-		&i.ActorID,
-		&i.Credential,
-		&i.ActionKind,
-		&i.Target,
-		&i.WindowName,
-		&i.Observed,
-		&i.Requested,
-		&i.Ceiling,
-		&i.OpenedAt,
-		&i.ClearedAt,
-		&i.ClearThroughSequence,
-		&i.ClearedByIssuer,
-		&i.ClearedByID,
-		&i.ClearReason,
-	)
-	return i, err
-}
-
-const getDestructiveHoldHome = `-- name: GetDestructiveHoldHome :one
-SELECT merchant_id FROM billing.destructive_holds
-WHERE id=$1::uuid AND (merchant_id=$2::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
-ORDER BY merchant_id=$2::uuid DESC LIMIT 1
-`
-
-type GetDestructiveHoldHomeParams struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-}
-
-// The merchant whose hold a merchant reads as id: its own, or where the
-// deployment's open trip opened.
-func (q *Queries) GetDestructiveHoldHome(ctx context.Context, arg GetDestructiveHoldHomeParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getDestructiveHoldHome, arg.ID, arg.MerchantID)
-	var merchant_id uuid.UUID
-	err := row.Scan(&merchant_id)
-	return merchant_id, err
-}
-
-const listDestructiveHolds = `-- name: ListDestructiveHolds :many
-SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds
-WHERE (merchant_id=$1::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
-  AND ($2::uuid IS NULL OR id>$2::uuid)
-ORDER BY id LIMIT $3::int
-`
-
-type ListDestructiveHoldsParams struct {
-	MerchantID uuid.UUID
-	AfterID    *uuid.UUID
-	RowLimit   int32
-}
-
-// A merchant's holds are its own and the deployment's open trip, wherever it
-// opened: that trip refuses every merchant's destructive actions.
-func (q *Queries) ListDestructiveHolds(ctx context.Context, arg ListDestructiveHoldsParams) ([]BillingDestructiveHold, error) {
-	rows, err := q.db.Query(ctx, listDestructiveHolds, arg.MerchantID, arg.AfterID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingDestructiveHold
-	for rows.Next() {
-		var i BillingDestructiveHold
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.Scope,
-			&i.ScopeKey,
-			&i.ActorIssuer,
-			&i.ActorID,
-			&i.Credential,
-			&i.ActionKind,
-			&i.Target,
-			&i.WindowName,
-			&i.Observed,
-			&i.Requested,
-			&i.Ceiling,
-			&i.OpenedAt,
-			&i.ClearedAt,
-			&i.ClearThroughSequence,
-			&i.ClearedByIssuer,
-			&i.ClearedByID,
-			&i.ClearReason,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listDestructiveHoldsByIDs = `-- name: ListDestructiveHoldsByIDs :many
-SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds
-WHERE (merchant_id=$1::uuid OR (scope_key='deployment' AND cleared_at IS NULL)) AND id=ANY($2::uuid[])
-ORDER BY id
-`
-
-type ListDestructiveHoldsByIDsParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-func (q *Queries) ListDestructiveHoldsByIDs(ctx context.Context, arg ListDestructiveHoldsByIDsParams) ([]BillingDestructiveHold, error) {
-	rows, err := q.db.Query(ctx, listDestructiveHoldsByIDs, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingDestructiveHold
-	for rows.Next() {
-		var i BillingDestructiveHold
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.Scope,
-			&i.ScopeKey,
-			&i.ActorIssuer,
-			&i.ActorID,
-			&i.Credential,
-			&i.ActionKind,
-			&i.Target,
-			&i.WindowName,
-			&i.Observed,
-			&i.Requested,
-			&i.Ceiling,
-			&i.OpenedAt,
-			&i.ClearedAt,
-			&i.ClearThroughSequence,
-			&i.ClearedByIssuer,
-			&i.ClearedByID,
-			&i.ClearReason,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listErasureQueue = `-- name: ListErasureQueue :many
 SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result FROM billing.destructive_actions
 WHERE merchant_id=$1::uuid AND kind='erase_contact'
@@ -756,42 +439,6 @@ func (q *Queries) ListErasureQueue(ctx context.Context, arg ListErasureQueuePara
 			&i.CompletionSequence,
 			&i.Result,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOpenDestructiveHoldAddresses = `-- name: ListOpenDestructiveHoldAddresses :many
-SELECT merchant_id,id FROM billing.destructive_holds WHERE cleared_at IS NULL
-AND ($1::uuid IS NULL OR id>$1::uuid) ORDER BY id LIMIT $2::int
-`
-
-type ListOpenDestructiveHoldAddressesParams struct {
-	AfterID  *uuid.UUID
-	RowLimit int32
-}
-
-type ListOpenDestructiveHoldAddressesRow struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// Operator discovery returns only incident addresses; tenant details use a scoped read.
-func (q *Queries) ListOpenDestructiveHoldAddresses(ctx context.Context, arg ListOpenDestructiveHoldAddressesParams) ([]ListOpenDestructiveHoldAddressesRow, error) {
-	rows, err := q.db.Query(ctx, listOpenDestructiveHoldAddresses, arg.AfterID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListOpenDestructiveHoldAddressesRow
-	for rows.Next() {
-		var i ListOpenDestructiveHoldAddressesRow
-		if err := rows.Scan(&i.MerchantID, &i.ID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

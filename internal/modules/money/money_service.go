@@ -430,7 +430,7 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 		return nil, err
 	}
 	customerID := customer.UUID()
-	bal, err := s.lockBalance(ctx, q, customer, params.Invoker, cur)
+	bal, err := s.lockAccount(ctx, q, customer, cur)
 	if err != nil {
 		return nil, err
 	}
@@ -568,7 +568,7 @@ func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Quer
 	tenantID := tid.UUID()
 	customerID := customer.UUID()
 	// Lock + serialize, then derive the balance under the lock.
-	bal, err := s.lockBalance(ctx, q, customer, invokerID, cur)
+	bal, err := s.lockAccount(ctx, q, customer, cur)
 	if err != nil {
 		return 0, false, err
 	}
@@ -599,22 +599,42 @@ func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Quer
 // Every spend, deposit and expiry path calls it first, so mutations on one
 // customer never interleave (no overdraft).
 func (s *MoneyService) lockBalance(ctx context.Context, q *gen.Queries, customer billing.CustomerID, invokerID, currency string) (*models.MoneyBalance, error) {
-	cur := normalizeCurrency(currency)
-	tid, err := merchant.Require(ctx)
+	tenantID, err := lockCustomer(ctx, q, customer)
 	if err != nil {
 		return nil, err
 	}
-	tenantID := tid.UUID()
-	customerID := customer.UUID()
-	if err := ensureCustomer(ctx, q, tenantID, customerID); err != nil {
+	return s.deriveBalance(ctx, q, tenantID, customer.UUID(), normalizeCurrency(currency))
+}
+
+// lockAccount is lockBalance for a write that moves the balance by what it
+// holds, never by what is pending (a deposit, a withdrawal, a stop): the lock
+// and the account balance, without pending usage, so it needs no event store.
+func (s *MoneyService) lockAccount(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string) (*models.MoneyBalance, error) {
+	tenantID, err := lockCustomer(ctx, q, customer)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
-		ID: customerID, MerchantID: tenantID,
-	}); err != nil {
-		return nil, err
+	cur := normalizeCurrency(currency)
+	out := &models.MoneyBalance{MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur, AsOf: s.now()}
+	row, found, err := s.balances(q, tenantID).Get(ctx, customer.UUID(), cur)
+	if err != nil || !found {
+		return out, err
 	}
-	return s.deriveBalance(ctx, q, tenantID, customerID, cur)
+	out.Balance = row.Balance
+	return out, nil
+}
+
+// lockCustomer ensures the customer's row and FOR UPDATE-locks it.
+func lockCustomer(ctx context.Context, q *gen.Queries, customer billing.CustomerID) (uuid.UUID, error) {
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := ensureCustomer(ctx, q, tid.UUID(), customer.UUID()); err != nil {
+		return uuid.Nil, err
+	}
+	_, err = q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: customer.UUID(), MerchantID: tid.UUID()})
+	return tid.UUID(), err
 }
 
 // deriveBalance reads a balance: the customer's account balance, its pending

@@ -90,10 +90,10 @@ var ErrCauseFixed = errors.New("orphan: its cause no longer holds; place it agai
 // stores what it is seen with (incidents.Type.Kept).
 func Keep(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, o Orphan) error {
 	psp, ok := o.Cause.PSP()
-	if !o.Cause.Orphans() || !ok || o.Kind == "" || o.Ref == "" {
+	if !ok || o.Kind == "" || o.Ref == "" {
 		return fmt.Errorf("keep %s %q of %s: incomplete orphan", o.Kind, o.Ref, o.Cause)
 	}
-	if in, err := InForce(ctx, q, merchantID, o.Cause, time.Time{}, true); err != nil {
+	if in, err := InForce(ctx, q, merchantID, o.Cause); err != nil {
 		return err
 	} else if !in {
 		return ErrCauseFixed

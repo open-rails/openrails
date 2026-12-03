@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -159,7 +158,7 @@ func (w *DunningWorker) due(ctx context.Context) error {
 	// across every replica: one already queued or running takes it.
 	return w.DB.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for _, mid := range merchantIDs {
-			if _, err := w.DB.InsertRiverJobTx(ctx, tx, blocks.DueArgs{MerchantID: mid}, nil); err != nil {
+			if _, err := w.DB.InsertRiverJobTx(ctx, tx, controls.DueArgs{MerchantID: mid}, nil); err != nil {
 				return fmt.Errorf("queue merchant %s's due work: %w", mid, err)
 			}
 		}
@@ -522,7 +521,7 @@ type DueStep struct {
 	// below full, its destructive actions disarmed).
 	End    subscriptions.DueEnd
 	Held   string
-	HeldBy blocks.Cause
+	HeldBy string
 	// Reason says why a DueSkip step leaves the row; Info marks one the pass
 	// expects (a provider bills it itself).
 	Reason string
@@ -544,13 +543,13 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 	end := func(e subscriptions.DueEnd) DueStep {
 		step := DueStep{Kind: DueEnd, End: e}
 		if limited {
-			step.HeldBy, step.Held = blocks.MerchantLimited, "a limited write posture holds local terminal cancellations"
+			step.HeldBy, step.Held = incidents.ControlLimited, "a limited write posture holds local terminal cancellations"
 			return step
 		}
 		if gate := destructive.New(d).Check(ctx, sub.MerchantID); !gate.Allowed {
 			step.Held = gate.Reason
 			if c, err := controls.Load(ctx, d.Gen(ctx), sub.MerchantID); err == nil && !c.DestructiveArmed {
-				step.HeldBy = blocks.MerchantDestructive
+				step.HeldBy = incidents.ControlDisarmed
 			}
 		}
 		return step

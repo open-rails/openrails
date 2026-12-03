@@ -441,9 +441,7 @@ products:
 			require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		}
 		require.Error(t, a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke trips the merchant's breaker")
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 1)
+		trip := onlyTrip(t, a.alpha)
 		// An open incident with a long action, as an undeclared PSP account
 		// raises.
 		raise(t, a.world, incidentDB(t, a.world), incidents.Incident{Type: incidents.ConfigInvalid, Subject: merchantdocs.UndeclaredAccountSubject + "accounts/nmi/0000000",
@@ -457,15 +455,13 @@ products:
 			nil, "console-cancel-says-what-ends-and-a-cleared-hold-confirms")
 		require.NotZero(t, counts["GET /v1/admin/subscriptions/"+sub.ID.String()+"/change/options"])
 		require.Equal(t, 1, counts["POST /v1/admin/subscriptions/"+sub.ID.String()+"/cancel"])
-		require.Equal(t, 1, counts["POST /v1/merchant/destructive-holds/"+holds.Items[0].ID.String()+"/clear"])
+		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+trip.ID.String()+"/resolve"])
 		ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
 		require.NotNil(t, ended.EndedAt)
 		require.False(t, ended.EndedAt.After(a.clock.Now()), "End access now ended it")
-		cleared, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{holds.Items[0].ID}})
-		require.NoError(t, err)
-		require.NotNil(t, cleared.Items[0].ClearedAt)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).State)
 	})
 
 	t.Run("OR-J38-S85/console-dashboard-shows-merchant-units-at-their-scale", func(t *testing.T) {
@@ -621,32 +617,6 @@ products:
 		require.Empty(t, writes(counts), "looking writes nothing")
 	})
 
-	t.Run("OR-J38-S124/console-holds-show-the-deployments-trip-and-when-it-ends", func(t *testing.T) {
-		// Two an hour per merchant, four for the deployment: alpha's one,
-		// beta's two and gamma's first fill it, and gamma's second, under its
-		// own quota, trips the deployment at gamma.
-		a := newAuthorityWorld(t, withGamma, func(w *world) {
-			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
-		})
-		gamma, err := declaredMerchant(a.engine, "gamma")
-		require.NoError(t, err)
-		require.NoError(t, revokeAccess(t.Context(), a.alpha, accessGrants(t, a.alpha, 1, "alpha-access")[0]))
-		for _, g := range accessGrants(t, a.beta, 2, "beta-access") {
-			require.NoError(t, revokeAccess(t.Context(), a.beta, g))
-		}
-		gammas := accessGrants(t, gamma, 2, "gamma-access")
-		require.NoError(t, revokeAccess(t.Context(), gamma, gammas[0]))
-		requireCode(t, revokeAccess(t.Context(), gamma, gammas[1]), billing.CodeRateLimitExceeded)
-		trip := onlyTrip(t, a.alpha)
-		require.Equal(t, gamma.MerchantID(), trip.MerchantID, "alpha lists gamma's deployment trip")
-
-		staff := consoleStaff(t, a, "console-config-reader", billing.MerchantConfigRead)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "tripped": trip.OpenedAt.Format(time.RFC3339Nano)}, nil,
-			"console-holds-show-the-deployments-trip-and-when-it-ends")
-		require.NotZero(t, counts["GET /v1/merchant/destructive-holds"])
-		require.Empty(t, writes(counts), "looking writes nothing")
-	})
-
 	t.Run("OR-J38-S125/console-refund-retried-after-a-lost-answer-refunds-once", func(t *testing.T) {
 		a, provider, sub := purchasedMembershipWith(t, 24)
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
@@ -765,7 +735,7 @@ products:
 		require.EqualValues(t, 1_000_000, payment.AmountRefunded, "the abandoned try refunded nothing")
 	})
 
-	t.Run("OR-J38-S128/console-erasure-hold-says-what-clearing-it-erases-and-who-may", func(t *testing.T) {
+	t.Run("OR-J38-S128/console-erasure-hold-resolves-for-one-who-also-manages-customers", func(t *testing.T) {
 		// An erasure budget of one an hour: the second erasure waits under the
 		// merchant's erasure hold.
 		a := newAuthorityWorld(t, func(w *world) {
@@ -785,26 +755,20 @@ products:
 			return state
 		}
 		require.Equal(t, "reserved", state(users[1]), "the second erasure waits")
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 1)
-		hold := holds.Items[0]
-		require.Equal(t, "erasure", hold.Scope)
-		require.Equal(t, "hour", hold.Window)
-		require.EqualValues(t, 1, hold.Ceiling)
+		hold := onlyErasureHold(t, a.alpha)
+		require.Equal(t, "hour", hold.Evidence["window"])
+		require.EqualValues(t, 1, hold.Evidence["limit"])
 
-		// Configuration's manage shows Clear hold; the hold route also needs
-		// customer support's manage for an erasure hold.
+		// Configuration's manage shows Resolve; resolving an erasure hold also
+		// needs customer support's manage.
 		config := consoleStaff(t, a, "console-config", billing.MerchantConfigRead, billing.MerchantConfigManage)
 		support := consoleStaff(t, a, "console-support", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "support": support}}, nil,
-			"console-erasure-hold-says-what-clearing-it-erases-and-who-may")
-		require.Equal(t, 2, counts["POST /v1/merchant/destructive-holds/"+hold.ID.String()+"/clear"], "refused, then cleared")
-		stored, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
-		require.NoError(t, err)
-		require.NotNil(t, stored.Items[0].ClearedAt)
+			"console-erasure-hold-resolves-for-one-who-also-manages-customers")
+		require.Equal(t, 2, counts["POST /v1/merchant/incidents/"+hold.ID.String()+"/resolve"], "refused, then resolved")
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).State)
 		eventually(t, func() bool { return state(users[1]) == "succeeded" }, 30*time.Second, 100*time.Millisecond,
-			"the waiting erasure runs once the hold is cleared")
+			"the waiting erasure runs once the hold is resolved")
 	})
 
 	t.Run("OR-J38-S126/console-subscription-dates-filter-the-days-the-list-shows", func(t *testing.T) {

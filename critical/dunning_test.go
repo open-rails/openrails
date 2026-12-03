@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -365,7 +364,7 @@ func TestDunning(t *testing.T) {
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		expires := *waiting.Dunning.FinalRetryAt
 		held := func() billing.Incident {
-			found := incidentsOf(t, a.alpha, incidents.HoldControls, string(blocks.MerchantDestructive), "")
+			found := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, "")
 			require.Len(t, found, 1)
 			return found[0]
 		}
@@ -508,7 +507,9 @@ func TestDunning(t *testing.T) {
 		retry, err = runner.Store.Get(ctx, retry.ID)
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusPending, retry.Status)
-		require.Equal(t, string(blocks.MerchantRebills), *retry.BlockedBy)
+		rebills := incidentByID(t, a.alpha, billing.IncidentID(*retry.BlockedBy))
+		require.Equal(t, incidents.HoldControls, rebills.Type)
+		require.Equal(t, incidents.ControlRebills, rebills.Subject)
 		require.EqualValues(t, 1, retry.Attempts, "tried once before the hold")
 		require.NotEmpty(t, fencedOutcomes(t, retry))
 		require.True(t, retry.ExpiresAt.After(a.clock.Now()), "inside its window")

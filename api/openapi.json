@@ -13605,253 +13605,6 @@
         ]
       }
     },
-    "/v1/merchant/destructive-holds": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListDestructiveHolds",
-        "description": "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip says when it releases, a day after it tripped (EndsAt).",
-        "parameters": [
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "ids",
-            "in": "query",
-            "style": "form",
-            "explode": false,
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 100
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/DestructiveHold"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/destructive-holds/{id}/clear": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ClearDestructiveHold",
-        "description": "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage too, for any root:admin-rate-limits:unlock, which alone resets a deployment trip, from any merchant while it is open. Over HTTP a self-acting human's own credential; in process the handle ActingFor names them, once the host has authenticated them.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClearDestructiveHoldParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DestructiveHold"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "invalid_param",
-          "permission_required",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/erasure-holds/{id}/clear": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ClearErasureHold",
-        "description": "ClearErasureHold clears the merchant's contact-erasure hold after review, recording who and why; its waiting erasures then run. It needs a person other than the one whose erasure opened it, holding merchant:config:manage and merchant:customer:manage: over HTTP a self-acting human's own credential; in process the handle ActingFor names them.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClearDestructiveHoldParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DestructiveHold"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "invalid_param",
-          "permission_required",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
     "/v1/admin/access": {
       "get": {
         "tags": [
@@ -14863,7 +14616,7 @@
           "merchant_config"
         ],
         "operationId": "ResolveIncident",
-        "description": "ResolveIncident resolves an open or dismissed incident, or one of its items (params.Item): a person handled its cause. params.Approve first runs its recommendation (or the item's); approving a refund, cancellation or product-access recommendation also needs what that action's own route needs: merchant:customer:manage. An incident of kept provider facts is never resolved whole: fixing its cause places them.",
+        "description": "ResolveIncident resolves an open or dismissed incident, or one of its items (params.Item): a person handled its cause. params.Approve first runs its recommendation (or the item's); approving a refund, cancellation or product-access recommendation also needs what that action's own route needs: merchant:customer:manage. An incident of kept provider facts is never resolved whole: fixing its cause places them. A hold whose cause clears it is not resolved here; resolving a breaker trip or an erasure hold (params.Reason required) releases what it held, restarts its windows or budget, and needs a person other than the one whose action opened it: for the merchant's trip one holding merchant:config:manage, for its erasure hold merchant:customer:manage too, for any root:admin-rate-limits:unlock, which alone resolves the deployment's trip. Over HTTP a self-acting human's own credential; in process the handle ActingFor names them.",
         "parameters": [
           {
             "name": "id",
@@ -14918,6 +14671,7 @@
           "root": "root:config:manage"
         },
         "x-openrails-errors": [
+          "authorization_unavailable",
           "idempotency_key_reused",
           "incident_action_failed",
           "incident_is_proposal",
@@ -14926,6 +14680,7 @@
           "payment_not_found",
           "payment_not_refundable",
           "permission_required",
+          "person_required",
           "rebill_terms_committed",
           "refund_failed",
           "refund_rail_unavailable",
@@ -18232,14 +17987,6 @@
           "access_duration_hours"
         ]
       },
-      "ClearDestructiveHoldParams": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string"
-          }
-        }
-      },
       "Collection": {
         "type": "object",
         "properties": {
@@ -20135,74 +19882,6 @@
           "payment_method_id"
         ]
       },
-      "DestructiveHold": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "merchant_id": {
-            "type": "string"
-          },
-          "scope": {
-            "type": "string"
-          },
-          "action": {
-            "type": "string"
-          },
-          "window": {
-            "type": "string"
-          },
-          "observed": {
-            "type": "integer"
-          },
-          "requested": {
-            "type": "integer"
-          },
-          "ceiling": {
-            "type": "integer"
-          },
-          "opened_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "cleared_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "ends_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "merchant_id",
-          "scope",
-          "action",
-          "window",
-          "observed",
-          "requested",
-          "ceiling",
-          "opened_at",
-          "cleared_at",
-          "ends_at"
-        ]
-      },
       "DismissIncidentParams": {
         "type": "object",
         "properties": {
@@ -21835,6 +21514,27 @@
               }
             ]
           },
+          "hold": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source": {
             "oneOf": [
               {
@@ -21915,6 +21615,8 @@
           "resolved_at",
           "resolved_by",
           "reason",
+          "hold",
+          "expires_at",
           "source",
           "import_id",
           "change",
@@ -32873,7 +32575,7 @@
     "incident_not_actionable": {
       "status": 422,
       "type": "invalid_request_error",
-      "meaning": "The incident carries no recommendation to approve, or holds kept provider facts that only fixing their cause places; dismiss one with why."
+      "meaning": "The incident carries no recommendation to approve, holds kept provider facts that only fixing their cause places (dismiss one with why), or holds work that its cause clearing releases."
     },
     "insufficient_credits": {
       "status": 402,

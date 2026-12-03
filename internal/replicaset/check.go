@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -88,8 +89,12 @@ func settle(ctx context.Context, q *gen.Queries, mid uuid.UUID, slug string, liv
 		return err
 	}
 	if row.ReplicasDisagree == "" {
-		_, err := incidents.Resolve(ctx, q, mid, IncidentType, nil, "")
-		return err
+		// Resolving it releases the writes it held; the notices it held run.
+		n, err := incidents.Resolve(ctx, q, mid, IncidentType, nil, "")
+		if err != nil || n == 0 {
+			return err
+		}
+		return controls.WakeNotices(ctx, q, mid)
 	}
 	evidence, err := json.Marshal(map[string]any{"disagree_on": row.ReplicasDisagree, "writes_wait": true, "replicas": Report(live, slug)})
 	if err != nil {

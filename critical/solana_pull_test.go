@@ -428,14 +428,15 @@ func TestSolanaPulls(t *testing.T) {
 		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
 		eventually(t, func() bool {
 			var blocked bool
-			err := s.pool.QueryRow(t.Context(), "SELECT blocked_by = $1 FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending'", "solana.plan_owner:"+rotated).Scan(&blocked)
+			err := s.pool.QueryRow(t.Context(), "SELECT blocked_by IN (SELECT id FROM "+pgx.Identifier{s.schema, "incidents"}.Sanitize()+
+				" WHERE type = 'hold.solana_plan_owner' AND subject = $1 AND state = 'open') FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending'", rotated).Scan(&blocked)
 			return err == nil && blocked
 		}, 20*time.Second, 20*time.Millisecond, "the pull waits on the plan's owner")
 		settleOperations(t, fleet)
 		require.Equal(t, sends, s.wire.sends(), "nothing is signed for a plan no listed cranker owns")
 		var severity string
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT severity FROM "+pgx.Identifier{s.schema, "incidents"}.Sanitize()+
-			" WHERE type = 'solana.cranker' AND subject = $1 AND state = 'open'", "solana.plan_owner:"+rotated).Scan(&severity))
+			" WHERE type = 'hold.solana_plan_owner' AND subject = $1 AND state = 'open'", rotated).Scan(&severity))
 		require.Equal(t, "high", severity)
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)

@@ -542,56 +542,6 @@ CREATE TRIGGER destructive_actions_no_delete BEFORE DELETE ON billing.destructiv
 CREATE TRIGGER destructive_actions_state BEFORE UPDATE ON billing.destructive_actions
     FOR EACH ROW EXECUTE FUNCTION billing.guard_destructive_action_state();
 
-CREATE TABLE billing.destructive_holds (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    scope text NOT NULL CHECK (scope IN ('merchant', 'deployment', 'erasure')),
-    scope_key text NOT NULL CHECK (btrim(scope_key) <> ''),
-    actor_issuer text NOT NULL CHECK (btrim(actor_issuer) <> ''),
-    actor_id text NOT NULL CHECK (btrim(actor_id) <> ''),
-    credential text CHECK (credential <> ''),
-    action_kind text NOT NULL,
-    target text NOT NULL CHECK (btrim(target) <> ''),
-    window_name text NOT NULL CHECK (window_name IN ('hour', 'day')),
-    observed bigint NOT NULL CHECK (observed >= 0),
-    requested bigint NOT NULL CHECK (requested > 0),
-    ceiling bigint NOT NULL CHECK (ceiling > 0),
-    opened_at timestamptz NOT NULL,
-    cleared_at timestamptz,
-    clear_through_sequence bigint,
-    cleared_by_issuer text,
-    cleared_by_id text,
-    clear_reason text,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT destructive_holds_clear_check CHECK (
-        (clear_through_sequence IS NULL AND cleared_by_issuer IS NULL AND cleared_by_id IS NULL AND clear_reason IS NULL AND (cleared_at IS NULL OR scope <> 'erasure'))
-        OR (cleared_at IS NOT NULL AND clear_through_sequence IS NOT NULL AND clear_through_sequence >= 0 AND cleared_by_issuer IS NOT NULL AND btrim(cleared_by_issuer) <> '' AND cleared_by_id IS NOT NULL AND btrim(cleared_by_id) <> '' AND clear_reason IS NOT NULL AND btrim(clear_reason) <> '' AND (cleared_by_id IS DISTINCT FROM actor_id OR (actor_issuer <> 'openrails:unqualified' AND cleared_by_issuer IS DISTINCT FROM actor_issuer)))
-    )
-);
-COMMENT ON TABLE billing.destructive_holds IS 'Trips of the destructive-action breaker (merchant and deployment quotas) and erasure holds, with how each ended. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.destructive_holds.cleared_at IS 'When it ended: a person''s reset (cleared_by_*), or a breaker trip''s release a day after it opened (no cleared_by).';
-
-CREATE INDEX destructive_holds_epoch_idx ON billing.destructive_holds (scope_key, cleared_at DESC)
-    WHERE cleared_at IS NOT NULL;
-CREATE UNIQUE INDEX destructive_holds_open_scope_key ON billing.destructive_holds (scope_key)
-    WHERE cleared_at IS NULL;
-
-CREATE FUNCTION billing.guard_destructive_hold_clear() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
- IF OLD.cleared_at IS NOT NULL AND NEW IS DISTINCT FROM OLD THEN
-   RAISE EXCEPTION 'destructive hold clear is final' USING ERRCODE='23514';
- END IF;
- RETURN NEW;
-END; $$;
-
-CREATE TRIGGER destructive_holds_clear BEFORE UPDATE ON billing.destructive_holds
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_destructive_hold_clear();
-CREATE TRIGGER destructive_holds_immutable BEFORE UPDATE ON billing.destructive_holds
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('cleared_at', 'clear_through_sequence', 'cleared_by_issuer', 'cleared_by_id', 'clear_reason');
-CREATE TRIGGER destructive_holds_no_delete BEFORE DELETE ON billing.destructive_holds
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
 -- The NOT NULL constraints keep the names of the table's first spelling.
 -- ---------------------------------------------------------------------------
 -- Customers
@@ -1483,7 +1433,7 @@ CREATE TABLE billing.psp_reads (
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_read_at timestamptz,
     last_error text CHECK (last_error <> ''),
-    blocked_by text CHECK (blocked_by <> ''),
+    blocked_by uuid,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, subscription_id),
@@ -1494,10 +1444,10 @@ COMMENT ON TABLE billing.psp_reads IS 'Subscriptions queued for a read of their 
 COMMENT ON COLUMN billing.psp_reads.reasons IS 'Why it waits, a set: a read answers them together, and one whose condition still holds (unverified) stays.';
 COMMENT ON COLUMN billing.psp_reads.due_at IS 'When the row is next read: the earliest any reason asked, or after a failed read''s backoff.';
 COMMENT ON COLUMN billing.psp_reads.attempts IS 'Reads made while the row was queued. A failed read backs off.';
-COMMENT ON COLUMN billing.psp_reads.blocked_by IS 'The cause the read waits on (blocks.Cause: psp.credentials:<psp>): it is not read, and nothing polls it, until the cause''s release.';
+COMMENT ON COLUMN billing.psp_reads.blocked_by IS 'The holding incident the read waits on (a PSP''s credentials): it is not read, and nothing polls it, until the incident closes.';
 CREATE INDEX psp_reads_verification_due_idx ON billing.psp_reads (due_at, merchant_id, psp_id) WHERE 'unverified' = ANY(reasons) AND blocked_by IS NULL;
 CREATE INDEX psp_reads_due_idx ON billing.psp_reads (merchant_id, psp_id, due_at, subscription_id);
-CREATE INDEX psp_reads_blocked_by_idx ON billing.psp_reads (merchant_id, blocked_by) WHERE blocked_by IS NOT NULL;
+CREATE INDEX psp_reads_blocked_by_idx ON billing.psp_reads (blocked_by, merchant_id, psp_id) WHERE blocked_by IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- Invoices, payments and access
@@ -2312,7 +2262,7 @@ CREATE TABLE billing.provider_intents (
     canceled_by text CHECK (canceled_by <> ''),
     cancel_reason text CHECK (octet_length(cancel_reason) BETWEEN 1 AND 1024),
     admitted_at timestamptz,
-    blocked_by text CHECK (blocked_by <> ''),
+    blocked_by uuid,
     customer_id uuid,
     invoice_id uuid,
     checkout_session_id uuid,
@@ -2382,7 +2332,7 @@ COMMENT ON COLUMN billing.provider_intents.reference IS 'A Solana Pay collection
 COMMENT ON COLUMN billing.provider_intents.transaction_id IS 'The provider transaction that settled a collection.';
 COMMENT ON COLUMN billing.provider_intents.rail_state IS 'A payment page or wallet collection''s state: its return URL, the page and its URL, a FlexForm''s terms, a Solana quote and payer. A watched Solana Pay collection also holds its watch: until watch_ends_at (7 days past its deadline, so late and second transfers are seen) the poller reads its reference''s history at next_attempt_at, from where it stopped (seen_until, scan_stack, scan_below), and offers the wallet one transaction at a time (built_transaction, built_valid_height); the watch keys are dropped when it ends.';
 COMMENT ON COLUMN billing.provider_intents.bound_at IS 'When it became its invoice''s or checkout session''s collection, on the application''s clock: a payment in progress holds what it buys for a while from it.';
-COMMENT ON COLUMN billing.provider_intents.blocked_by IS 'The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause''s release wakes it.';
+COMMENT ON COLUMN billing.provider_intents.blocked_by IS 'The holding incident the operation waits on (a merchant control, a breaker trip, a PSP''s credentials...), the merchant''s or the deployment''s: it has no next attempt of its own until the incident closes and wakes it.';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)
     WHERE origin IN ('user', 'admin');
@@ -2446,8 +2396,8 @@ CREATE INDEX provider_intents_irreversible_idx ON billing.provider_intents (upda
     WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
 CREATE INDEX provider_intents_admitted_idx ON billing.provider_intents (admitted_at, merchant_id)
     WHERE admitted_at IS NOT NULL;
--- A cause's release and the recheck of the open causes read only the blocked.
-CREATE INDEX provider_intents_blocked_by_idx ON billing.provider_intents (merchant_id, blocked_by)
+-- A holding incident's release reads only what it holds, in creation order.
+CREATE INDEX provider_intents_blocked_by_idx ON billing.provider_intents (blocked_by, merchant_id, id)
     WHERE blocked_by IS NOT NULL;
 CREATE INDEX provider_intents_psp_id_idx ON billing.provider_intents (merchant_id, psp_id)
     WHERE psp_id IS NOT NULL;
@@ -3154,6 +3104,7 @@ CREATE TABLE billing.incidents (
     resolved_at timestamptz,
     resolved_by text CHECK (resolved_by <> ''),
     reason text CHECK (reason <> ''),
+    expires_at timestamptz,
     acknowledged_at timestamptz,
     acknowledged_by text CHECK (acknowledged_by <> ''),
     snoozed_until timestamptz,
@@ -3192,6 +3143,7 @@ COMMENT ON COLUMN billing.incidents.action IS 'What to do about it, in the raise
 COMMENT ON COLUMN billing.incidents.evidence IS 'The latest evidence: provider, local, remote, intent, resolution; never a person''s details or card data.';
 COMMENT ON COLUMN billing.incidents.resolved_by IS 'Who resolved or dismissed it; NULL when OpenRails did.';
 COMMENT ON COLUMN billing.incidents.reason IS 'Why a person resolved or dismissed it; a failed approval''s error.';
+COMMENT ON COLUMN billing.incidents.expires_at IS 'When an episode its type resolves by timeout ends by itself (a breaker trip, a day after it tripped), unless a person resolves it sooner.';
 COMMENT ON COLUMN billing.incidents.snoozed_until IS 'Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.';
 COMMENT ON COLUMN billing.incidents.last_seen_run IS 'The PSP read that last raised a pull.* proposal: a complete read resolves those it did not raise.';
 COMMENT ON COLUMN billing.incidents.change IS 'A pull.* proposal''s change, what approving it executes; NULL when only dismissing resolves it.';

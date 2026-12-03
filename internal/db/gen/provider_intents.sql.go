@@ -66,7 +66,7 @@ func (q *Queries) ArmProviderIntentResend(ctx context.Context, arg ArmProviderIn
 const blockProviderIntent = `-- name: BlockProviderIntent :execrows
 UPDATE billing.provider_intents
 SET status = 'pending',
-    blocked_by = $1::text,
+    blocked_by = $1::uuid,
     sent_attempt = NULL,
     result_evidence = CASE WHEN $2::jsonb IS NULL THEN result_evidence
       ELSE COALESCE(result_evidence, '{}'::jsonb) || $2::jsonb END,
@@ -82,7 +82,7 @@ WHERE provider_intents.merchant_id = $5::uuid AND id = $6 AND status IN ('in_fli
 `
 
 type BlockProviderIntentParams struct {
-	Cause            string
+	IncidentID       uuid.UUID
 	RecoveryEvidence []byte
 	Attempted        bool
 	Reason           string
@@ -91,16 +91,16 @@ type BlockProviderIntentParams struct {
 	ClaimToken       int32
 }
 
-// Block: a cause someone else fixes holds the operation (blocks.Cause). It
-// waits pending with the cause named and no next attempt of its own until the
-// cause's release. From in_flight with no attempt made it is a park (the
+// Block: a holding incident holds the operation (internal/holds). It waits
+// pending with the incident named and no next attempt of its own until the
+// incident closes. From in_flight with no attempt made it is a park (the
 // claim's attempt undone, the sent mark cleared); attempted, a failure whose
 // cause outlasts a retry (its attempt counts); from unknown_needs_verify, a
 // readback that proved nothing was sent. A submitted payment never blocks:
 // it stays where it is.
 func (q *Queries) BlockProviderIntent(ctx context.Context, arg BlockProviderIntentParams) (int64, error) {
 	result, err := q.db.Exec(ctx, blockProviderIntent,
-		arg.Cause,
+		arg.IncidentID,
 		arg.RecoveryEvidence,
 		arg.Attempted,
 		arg.Reason,
@@ -780,34 +780,19 @@ WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND pi.status IN ('pending'
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND pi.expires_at IS NOT NULL
   AND pi.expires_at <= $3::timestamptz
-  AND NOT (
-        pi.intent_type = ANY ($4::text[])
-        AND EXISTS (
-            SELECT 1 FROM billing.destructive_holds h
-            WHERE h.cleared_at IS NULL AND h.scope_key = ANY ($5::text[])
-        )
-      )
 `
 
 type ExpireProviderIntentByIDParams struct {
-	ID               uuid.UUID
-	MerchantID       uuid.UUID
-	Now              time.Time
-	BreakerHeldTypes []string
-	TripKeys         []string
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	Now        time.Time
 }
 
 // Past its relevance window a pending or retrying operation expires, however
 // often a park, a block or a failure put it back; the submission marks below
 // keep one that may have reached its provider.
 func (q *Queries) ExpireProviderIntentByID(ctx context.Context, arg ExpireProviderIntentByIDParams) (int64, error) {
-	result, err := q.db.Exec(ctx, expireProviderIntentByID,
-		arg.ID,
-		arg.MerchantID,
-		arg.Now,
-		arg.BreakerHeldTypes,
-		arg.TripKeys,
-	)
+	result, err := q.db.Exec(ctx, expireProviderIntentByID, arg.ID, arg.MerchantID, arg.Now)
 	if err != nil {
 		return 0, err
 	}
@@ -1791,7 +1776,7 @@ WHERE provider_intents.merchant_id = $1::uuid AND ($2::text IS NULL OR status = 
   AND ($4::text IS NULL OR intent_type = $4::text)
   AND ($5::uuid IS NULL OR subscription_id = $5::uuid)
 ORDER BY created_at DESC, id
-LIMIT $7 OFFSET $6
+LIMIT $7::bigint OFFSET $6::bigint
 `
 
 type ListProviderIntentsParams struct {

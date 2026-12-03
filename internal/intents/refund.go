@@ -435,7 +435,7 @@ func (h *NMIRefundHandler) Execute(ctx context.Context, intent gen.BillingProvid
 		}
 		if errors.Is(err, providerposture.ErrDisarmed) {
 			// The posture gate refused before any bytes were sent.
-			return parkedBeforeEffect("nmi refund held by sandbox posture gate: " + err.Error())
+			return unprovenBeforeEffect(intent, "nmi refund held by sandbox posture gate: "+err.Error())
 		}
 		var refusal *nmi.V5Error
 		if errors.As(err, &refusal) && refusal.Code != "" && refusal.Status >= 400 && refusal.Status < 500 {
@@ -616,7 +616,7 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 			return parkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
 		}
 		if errors.Is(err, providerposture.ErrDisarmed) {
-			return parkedBeforeEffect("stripe refund held by sandbox posture gate: " + err.Error())
+			return unprovenBeforeEffect(intent, "stripe refund held by sandbox posture gate: "+err.Error())
 		}
 		var apiErr *subscriptions.StripeAPICallError
 		if errors.As(err, &apiErr) {

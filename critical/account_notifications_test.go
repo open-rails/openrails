@@ -410,7 +410,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		eventually(t, func() bool {
 			held, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.HoldControls})
-			return err == nil && len(held.Items) == 1 && held.Items[0].Subject == "merchant.destructive"
+			return err == nil && len(held.Items) == 1 && held.Items[0].Subject == incidents.ControlDisarmed
 		}, 20*time.Second, 20*time.Millisecond, "the new provider outcome must commit before the export")
 		subscriptionState(t, a, sub.ID, "past_due")
 		noticesDelivered(t, a.world)

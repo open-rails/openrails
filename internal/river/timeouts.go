@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/notice"
@@ -69,9 +70,9 @@ var kinds = map[string]time.Duration{
 	KindProviderRefreshRequested:         time.Hour,
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,
-	KindBlockRecheck:                     DefaultTimeout,
+	KindHoldRecheck:                      DefaultTimeout,
 	KindReplicaSet:                       DefaultTimeout,
-	blocks.DueKind:                       DefaultTimeout,
+	controls.DueKind:                     DefaultTimeout,
 	blocks.PlaceKind:                     DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,

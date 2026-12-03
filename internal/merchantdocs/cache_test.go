@@ -253,3 +253,47 @@ func TestFailedLoadIsNotRunAgainForEveryCaller(t *testing.T) {
 		t.Fatalf("%d loads ran; want a second after loadRetry", n)
 	}
 }
+
+// A load's reconciliation that reads its own merchant (an incident it raises
+// reads the merchant's settings) is answered what is served, never waits on
+// the load it runs in: a first load is unavailable to it, a reload serves the
+// set before.
+func TestALoadReadingItsMerchantNeverWaitsOnItself(t *testing.T) {
+	source := NewFileSource()
+	id := billing.MerchantID(uuid.New())
+	source.Put(id, Set{Merchant: Doc[Merchant]{Value: Merchant{DisplayName: "first"}}, HasMerchant: true})
+	c := NewCache(slog.New(slog.DiscardHandler), source)
+	defer c.Close()
+	type read struct {
+		name string
+		err  error
+	}
+	reads := make(chan read, 4)
+	c.SetSync(func(ctx context.Context, _ billing.MerchantID, _, loaded Set) (Set, error) {
+		set, err := c.Get(ctx, id)
+		reads <- read{set.Merchant.Value.DisplayName, err}
+		set, err = c.Reload(ctx, id)
+		reads <- read{set.Merchant.Value.DisplayName, err}
+		return loaded, nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	set, err := c.Reload(ctx, id)
+	if err != nil || set.Merchant.Value.DisplayName != "first" {
+		t.Fatalf("first load: %q, %v", set.Merchant.Value.DisplayName, err)
+	}
+	for range 2 {
+		if r := <-reads; !errors.Is(r.err, ErrUnavailable) {
+			t.Fatalf("a read during the first load got %q, %v; want unavailable", r.name, r.err)
+		}
+	}
+	source.Put(id, Set{Merchant: Doc[Merchant]{Value: Merchant{DisplayName: "second"}}, HasMerchant: true})
+	if set, err = c.Reload(ctx, id); err != nil || set.Merchant.Value.DisplayName != "second" {
+		t.Fatalf("reload: %q, %v", set.Merchant.Value.DisplayName, err)
+	}
+	for range 2 {
+		if r := <-reads; r.err != nil || r.name != "first" {
+			t.Fatalf("a read during the reload got %q, %v; want the served set", r.name, r.err)
+		}
+	}
+}

@@ -20,20 +20,29 @@ const (
 	// reactivation.
 	ProviderUnapplied = "provider.unapplied"
 	// HoldControls: work waits on one of the merchant's controls (writes,
-	// rebills, destructive arming). One per control.
+	// rebills, destructive arming). One per control, its subject (Control*).
 	HoldControls = "hold.controls"
-	// HoldBreaker: the destructive-action breaker tripped. One per trip scope.
+	// HoldBreaker: the destructive-action breaker tripped, the merchant's or
+	// the deployment's. One per breaker class, its subject.
 	HoldBreaker = "hold.breaker"
+	// HoldErasures: the merchant's contact erasures passed their budget.
+	HoldErasures = "hold.erasures"
 	// HoldPSPCredentials: work waits for a PSP's credentials.
 	HoldPSPCredentials = "hold.psp_credentials"
-	// SolanaCranker: a Solana cranker cannot sign (its key is not listed) or
-	// pay its fees (low on SOL).
+	// PSPUnavailable: a PSP has not answered for an hour.
+	PSPUnavailable = "hold.psp_unavailable"
+	// SolanaPlanOwner: no listed Solana cranker holds the key that owns a
+	// plan (removed, or rotated away), so its pulls cannot be signed. Subject:
+	// the key.
+	SolanaPlanOwner = "hold.solana_plan_owner"
+	// SolanaCranker: a Solana cranker cannot pay its fees (low on SOL).
 	SolanaCranker = "solana.cranker"
 	// PSPWebhooks: a PSP's webhooks are silent, its Stripe endpoint is not
 	// registered, or a signed delivery was refused as a replay.
 	PSPWebhooks = "psp.webhooks"
 	// PSPStale: OpenRails cannot read a PSP, past its renewal deadline or with
-	// refused credentials. One per PSP.
+	// refused credentials. One per PSP: the writes that act on its stale view
+	// wait (HoldsPSPActing).
 	PSPStale = "psp.stale"
 	// ReplicasDisagree: the processes running OpenRails on this database
 	// disagree: for the deployment, on its version or shared services; for a
@@ -75,9 +84,9 @@ const (
 	AccessUnjustified = "access.unjustified"
 	// AccessRefunded: a refunded payment's access was not revoked.
 	AccessRefunded = "access.refunded"
-	// Disputes: a customer with disputes, payment protection waiting, or a
+	// DisputesReview: a customer with disputes, payment protection waiting, or a
 	// PSP's dispute rate past its program's threshold.
-	Disputes = "disputes"
+	DisputesReview = "disputes.review"
 	// PaymentsFailing: new-card declines, rebill failures or provider errors
 	// spiked.
 	PaymentsFailing = "payments.failing"
@@ -131,20 +140,26 @@ var registry = []Type{
 		Fix: operator + "give the provider's subscription its plan and customer at the provider, or end it there; it is placed when read again."},
 	{Name: ProviderUnapplied, Label: "Provider facts OpenRails could not apply", Severity: Medium, Resolver: ByPerson,
 		Fix: operator + "apply each at the provider or in OpenRails by hand, then resolve it, or dismiss it with why."},
-	{Name: HoldControls, Label: "Work waits for the merchant's controls", Severity: High, Resolver: ByCondition, Hold: HoldProviderWrites, Exclusive: true,
+	{Name: HoldControls, Label: "Work waits for the merchant's controls", Severity: High, Resolver: ByCondition, Hold: HoldsControl, Exclusive: true,
 		Fix:     operator + "raise the control the incident names (writes, rebills or destructive arming) once the waiting work should run.",
 		Actions: []Action{ActionReleaseHeld}},
-	{Name: HoldBreaker, Label: "Destructive actions tripped their breaker", Severity: Critical, Resolver: ByTimeout, Hold: HoldDestructive, Exclusive: true,
-		Fix: operator + "review the destructive actions that tripped it; it releases a day after the trip, or when another authorized person resets it."},
-	{Name: HoldPSPCredentials, Label: "Work waits for a PSP's credentials", Severity: High, Resolver: ByCondition, Hold: HoldPSPWrites, Exclusive: true,
+	{Name: HoldBreaker, Label: "Destructive actions tripped their breaker", Severity: Critical, Resolver: ByTimeout, Hold: HoldsDestructive, Deployment: true, Everywhere: true,
+		Fix: operator + "review the destructive actions that tripped it; it ends a day after the trip, or when another authorized person resolves it. The deployment's: its operator."},
+	{Name: HoldErasures, Label: "Contact erasures over their budget wait", Severity: High, Resolver: ByPerson, Hold: HoldsErasures,
+		Fix: operator + "review the waiting contact erasures; a person other than the one whose erasure opened it, holding merchant:customer:manage, resolves it, and they run."},
+	{Name: HoldPSPCredentials, Label: "Work waits for a PSP's credentials", Severity: High, Resolver: ByCondition, Hold: HoldsPSP,
 		Fix: operator + "update the PSP's credentials; the waiting work then runs in order."},
-	{Name: SolanaCranker, Label: "Solana cranker cannot sign or pay", Severity: High, Resolver: ByCondition, Exclusive: true,
-		Fix: operator + "list the cranker that holds the plan's key, or top the cranker up with SOL; pulls resume once a pass finds it ready."},
+	{Name: PSPUnavailable, Label: "PSP not answering", Severity: High, Resolver: ByCondition, Hold: HoldsPSP,
+		Fix: operator + "check the PSP's status and the network to it; what waits runs once it answers again."},
+	{Name: SolanaPlanOwner, Label: "Solana plan owned by no listed cranker", Severity: High, Resolver: ByCondition, Hold: HoldsSolanaPlan,
+		Fix: operator + "list a cranker holding the plan owner's key in solana.crankers again; its pulls then run."},
+	{Name: SolanaCranker, Label: "Solana cranker low on SOL", Severity: High, Resolver: ByCondition, Exclusive: true,
+		Fix: operator + "top the cranker up with SOL; pulls resume once a pass finds it funded."},
 	{Name: PSPWebhooks, Label: "A PSP's webhooks are not arriving or not trusted", Severity: High, Resolver: ByCondition,
 		Fix: operator + "register the PSP's webhook endpoint and check its delivery; rotate its signing secret when a replay was refused."},
-	{Name: PSPStale, Label: "PSP data is out of date", Severity: High, Resolver: ByCondition, Hold: HoldPSPWrites,
+	{Name: PSPStale, Label: "PSP data is out of date", Severity: High, Resolver: ByCondition, Hold: HoldsPSPActing,
 		Fix: operator + "fix what the incident names (credentials, connection); it resolves once the PSP is read again and its gap caught up."},
-	{Name: ReplicasDisagree, Label: "Replicas disagree", Severity: High, Resolver: ByCondition, Deployment: true, Hold: HoldProviderWrites,
+	{Name: ReplicasDisagree, Label: "Replicas disagree", Severity: High, Resolver: ByCondition, Deployment: true, Hold: HoldsWrites,
 		Fix: deployment + "run one version and one configuration on every process sharing this database; it resolves when they agree."},
 	{Name: MessagesRateLimited, Label: "Customer messages rate-limited", Severity: Medium, Resolver: ByPerson,
 		Fix: engineering + "find what records so many billing facts for the customer, then resolve it."},
@@ -178,7 +193,7 @@ var registry = []Type{
 	{Name: AccessRefunded, Label: "Refunded payment's access not revoked", Severity: Medium, Resolver: ByPerson,
 		Fix:     operator + "revoke the access the refund paid for, or keep it, then resolve it.",
 		Actions: []Action{ActionRevokeAccess}},
-	{Name: Disputes, Label: "Disputes need attention", Severity: High, Resolver: ByCondition,
+	{Name: DisputesReview, Label: "Disputes need attention", Severity: High, Resolver: ByCondition,
 		Fix: operator + "review the customer's disputes, answer the waiting protections, or act on the PSP's dispute rate."},
 	{Name: PaymentsFailing, Label: "Payments failing", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
@@ -225,6 +240,20 @@ var registry = []Type{
 	{Name: PullProviderAbsent, Label: "Provider has no such subscription", Severity: High, Resolver: ByPerson, Proposal: true,
 		Fix: approver + "approve ending it, or dismiss it."},
 }
+
+// The controls a hold.controls incident is about, its subject.
+const (
+	// ControlReadonly: the merchant's writes are readonly, or this database
+	// is a copy of the book: every provider write waits.
+	ControlReadonly = "readonly"
+	// ControlLimited: the merchant's writes are limited: the system's writes
+	// no person approved wait.
+	ControlLimited = "limited"
+	// ControlRebills: the merchant's rebills are held.
+	ControlRebills = "rebills"
+	// ControlDisarmed: the merchant's destructive actions are disarmed.
+	ControlDisarmed = "disarmed"
+)
 
 // Subjects naming one problem of a type that holds several: its incidents
 // are about it, so a pass clears only its own (ClearSubject, a converge

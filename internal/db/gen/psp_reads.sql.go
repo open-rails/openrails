@@ -13,20 +13,20 @@ import (
 )
 
 const blockPSPReads = `-- name: BlockPSPReads :execrows
-UPDATE billing.psp_reads SET blocked_by = $1::text, updated_at = now()
+UPDATE billing.psp_reads SET blocked_by = $1::uuid, updated_at = now()
 WHERE merchant_id = $2::uuid AND psp_id = $3::uuid AND blocked_by IS NULL
 `
 
 type BlockPSPReadsParams struct {
-	Cause      string
+	IncidentID uuid.UUID
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 }
 
-// The PSP's queued reads wait on cause: none is read, and nothing polls them,
-// until its release (ReleaseBlockedReads).
+// The PSP's queued reads wait on a holding incident: none is read, and nothing
+// polls them, until it closes (ReleaseHeldReads).
 func (q *Queries) BlockPSPReads(ctx context.Context, arg BlockPSPReadsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, blockPSPReads, arg.Cause, arg.MerchantID, arg.PspID)
+	result, err := q.db.Exec(ctx, blockPSPReads, arg.IncidentID, arg.MerchantID, arg.PspID)
 	if err != nil {
 		return 0, err
 	}

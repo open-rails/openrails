@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -299,8 +298,8 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 				return fmt.Errorf("resolve held terminal outcome for %s: %w", s.ID, err)
 			}
 			// Ended by any route, it no longer waits on a control.
-			for _, cause := range []blocks.Cause{blocks.MerchantDestructive, blocks.MerchantLimited} {
-				if _, err := incidents.ClearSubject(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), cause.IncidentType(), string(cause), heldSubject(s.ID)); err != nil {
+			for _, control := range []string{incidents.ControlDisarmed, incidents.ControlLimited} {
+				if _, err := incidents.ClearSubject(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), incidents.HoldControls, control, heldSubject(s.ID)); err != nil {
 					return fmt.Errorf("resolve held outcome of %s: %w", s.ID, err)
 				}
 			}

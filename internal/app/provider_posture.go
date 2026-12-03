@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -390,7 +390,7 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 			return err
 		}
 		for _, psp := range psps {
-			if _, err := blocks.Release(ctx, txdb.Gen(ctx), mid.UUID(), blocks.PSPCredentials(psp), r.now()); err != nil {
+			if _, err := incidents.Resolve(ctx, txdb.Gen(ctx), mid.UUID(), incidents.HoldPSPCredentials, &psp, ""); err != nil {
 				return err
 			}
 			if _, err := txdb.InsertRiverJob(ctx, reconcile.CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil); err != nil {
@@ -406,7 +406,7 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 
 // pspHeld reports whether the merchant's psp still cannot be used for its
 // writes: its credentials missing or unreadable, or its posture refused them
-// (blocks.Truth.PSPHeld). A PSP no longer served stays held.
+// (holds.Truth.PSPHeld). A PSP no longer served stays held.
 func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool, error) {
 	if r.Merchants == nil {
 		return true, nil

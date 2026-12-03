@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
+	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -442,10 +443,18 @@ func TestUsageStore(t *testing.T) {
 		same(t, []meteredLine{{meter: "compute", quantity: 12, amount: 110}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		rows, quantity := positions()
 		require.Equal(t, [2]int64{1, 12}, [2]int64{rows, quantity}, "the posting recorded the total it took")
-		var queued int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND usage_post_due_at IS NOT NULL",
-			w.alpha.MerchantID().UUID()).Scan(&queued))
-		require.Zero(t, queued, "nothing is left to post")
+		queued := func() (n int) {
+			t.Helper()
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND usage_post_due_at IS NOT NULL",
+				w.alpha.MerchantID().UUID()).Scan(&n))
+			return n
+		}
+		// The account stays queued, marked checked, until a check a read lag
+		// later finds nothing either: a lagging read cannot dequeue usage.
+		require.Equal(t, 1, queued())
+		w.clock.Advance(money.UsageReadLag)
+		postDays(t, fleet)
+		require.Zero(t, queued(), "nothing is left to post")
 
 		// Three more of that day, reported late: R(15) less R(12), once.
 		late := usageInput(customer, "late", 3)

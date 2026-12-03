@@ -92,7 +92,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listSharedCards,
     listIncidents,
     listIncidentItems,
-    listDestructiveHolds,
     getForecast,
     listPendingActions,
     listProposals,
@@ -537,17 +536,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
           ),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load the incident's items" },
-      }),
-    destructiveHolds: (enabled = true) =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "destructive-holds"],
-        queryFn: ({ signal }) =>
-          collectPages(
-            (cursor, signal) => listDestructiveHolds(cursor, signal),
-            signal
-          ),
-        enabled,
-        meta: { errorAction: "Load holds" },
       }),
     forecast: () =>
       queryOptions({

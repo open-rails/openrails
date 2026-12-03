@@ -86,8 +86,8 @@ func TestNMIPacing(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMI, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		b := importNMIBookAttributing(t, a, p, "nmi", 150, 3*24*time.Hour, 10*24*time.Hour)
 		fleet := quietFleet(t, a.world)
-		cause := "psp.credentials:" + pspIDOf(t, a.alpha, "nmi").UUID().String()
-		eventually(t, func() bool { return blockedReads(t, a.world, cause) == len(b.subs) && len(recoveryJobs(t, fleet)) == 0 }, 20*time.Second, 20*time.Millisecond,
+		psp := pspIDOf(t, a.alpha, "nmi")
+		eventually(t, func() bool { return blockedReads(t, a.world, psp) == len(b.subs) && len(recoveryJobs(t, fleet)) == 0 }, 20*time.Second, 20*time.Millisecond,
 			"the import's reads wait for credentials, with no job polling them")
 		a.clock.Advance(24 * 24 * time.Hour)
 		p.core.RunDue()
@@ -99,8 +99,8 @@ func TestNMIPacing(t *testing.T) {
 		mark := len(p.core.Arrivals())
 		a.clock.Advance(time.Hour)
 		// Restarted with its key, the PSP holds no longer: the recheck of
-		// the open causes releases the reads.
-		runRegistered(t, fleet, "openrails.block_recheck", 1)
+		// the open holds releases the reads.
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := func() int {

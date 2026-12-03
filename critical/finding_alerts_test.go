@@ -160,7 +160,9 @@ func TestFindingAlerts(t *testing.T) {
 	})
 
 	t.Run("OR-J06-S69/a-rate-limited-customer-tells-the-operator-once", func(t *testing.T) {
-		a, _ := newPaymentWorld(t)
+		// Messages are capped only when they would be sent.
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := customerOf(a.alice)
 		lines := messageSale(t, a)
 		for i := range 12 {
@@ -250,12 +252,10 @@ func TestFindingAlerts(t *testing.T) {
 		trip := found[0]
 		require.Equal(t, "critical", trip.Severity)
 		require.Equal(t, "merchant", trip.Evidence["scope"], "the incident names the trip: %v", trip.Evidence)
-		require.Equal(t, "delete_payment_method", trip.Evidence["action"])
+		require.Equal(t, "delete_payment_method", trip.Evidence["kind"])
 		require.EqualValues(t, 10, trip.Evidence["observed"])
-		require.EqualValues(t, 10, trip.Evidence["ceiling"])
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 1)
+		require.EqualValues(t, 10, trip.Evidence["limit"])
+		require.NotNil(t, trip.ExpiresAt)
 		require.Equal(t, 1, incidentNotices(t, a.world, trip.ID), "staff are told of the trip once")
 		code, raw = remove(4)
 		require.Equal(t, http.StatusTooManyRequests, code, string(raw))
@@ -282,7 +282,7 @@ func TestFindingAlerts(t *testing.T) {
 		var held billing.Incident
 		eventually(t, func() bool {
 			for _, f := range incidentsOf(t, a.alpha, incidents.HoldControls, "", "") {
-				if f.Subject == "merchant.destructive" {
+				if f.Subject == incidents.ControlDisarmed {
 					held = f
 					return true
 				}

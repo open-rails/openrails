@@ -31,11 +31,6 @@ func (id *HostEventID) UnmarshalText(b []byte) error {
 type HostEventType string
 
 const (
-	HostEventDestructiveHoldOpened  HostEventType = "destructive.hold_opened"
-	HostEventDestructiveHoldCleared HostEventType = "destructive.hold_cleared"
-)
-
-const (
 	HostEventPaymentSettled     HostEventType = "payment.settled"
 	HostEventDelinquencyGrace   HostEventType = "delinquency.grace"
 	HostEventDelinquencyEntered HostEventType = "delinquency.entered"
@@ -173,13 +168,12 @@ type DelinquencyHostEvent struct {
 // HostEvent is a typed host-fact projection with one payload selected by Type.
 // The retained Event log is the transport; reading never mutates a fact.
 type HostEvent struct {
-	DestructiveHold *DestructiveHoldEvent `json:"destructive_hold"`
-	ID              HostEventID           `json:"id"`
-	MerchantID      MerchantID            `json:"merchant_id"`
-	Type            HostEventType         `json:"type"`
-	OccurredAt      time.Time             `json:"occurred_at"`
-	Payment         *PaymentSettledEvent  `json:"payment"`
-	Delinquency     *DelinquencyHostEvent `json:"delinquency"`
+	ID          HostEventID           `json:"id"`
+	MerchantID  MerchantID            `json:"merchant_id"`
+	Type        HostEventType         `json:"type"`
+	OccurredAt  time.Time             `json:"occurred_at"`
+	Payment     *PaymentSettledEvent  `json:"payment"`
+	Delinquency *DelinquencyHostEvent `json:"delinquency"`
 	// ProductEntitlements is set for product.entitlements_changed.
 	ProductEntitlements *ProductEntitlementsChangedEvent `json:"product_entitlements"`
 	// Invoice is set for the invoice.* events.

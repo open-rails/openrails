@@ -63,7 +63,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `idempotency_key_reused` | 422 | `invalid_request_error` | The idempotency key already committed with different terms. |
 | `incident_action_failed` | 502 | `api_error` | Running the incident's recommendation failed; the incident stays open with the error as its reason. |
 | `incident_is_proposal` | 409 | `invalid_request_error` | The incident is a pull.* proposal: it is approved or dismissed as a proposal. |
-| `incident_not_actionable` | 422 | `invalid_request_error` | The incident carries no recommendation to approve, or holds kept provider facts that only fixing their cause places; dismiss one with why. |
+| `incident_not_actionable` | 422 | `invalid_request_error` | The incident carries no recommendation to approve, holds kept provider facts that only fixing their cause places (dismiss one with why), or holds work that its cause clearing releases. |
 | `insufficient_credits` | 402 | `card_error` | The customer's credit balance does not cover the operation. |
 | `insufficient_funds` | 402 | `card_error` | The payment instrument lacks funds. |
 | `internal_error` | 500 | `api_error` | OpenRails failed; request_id identifies the failure in its logs. |

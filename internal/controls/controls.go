@@ -19,11 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -267,28 +267,25 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 			return Controls{}, false, err
 		}
 	}
-	// What the change lifts runs now: raised writes, armed destructive
-	// actions, released rebills, and the due work they held.
+	// What the change lifts runs now: its hold's incident resolves, which
+	// releases what it held, and the due work it held runs.
 	lifts := false
-	for _, lift := range []struct {
-		cause  blocks.Cause
-		lifted bool
-	}{
-		{blocks.MerchantReadonly, before.Writes == ReadOnly && after.Writes > ReadOnly},
-		{blocks.MerchantLimited, before.Writes < Full && after.Writes == Full},
-		{blocks.MerchantDestructive, after.DestructiveArmed && !before.DestructiveArmed},
-		{blocks.MerchantRebills, before.RebillsHeld && !after.RebillsHeld},
-	} {
-		if !lift.lifted {
+	for _, control := range []string{incidents.ControlReadonly, incidents.ControlLimited, incidents.ControlDisarmed, incidents.ControlRebills} {
+		if !before.Holds(control) || after.Holds(control) {
 			continue
 		}
 		lifts = true
-		if _, err := blocks.Release(ctx, q, merchantID, lift.cause, at); err != nil {
+		if _, err := incidents.Resolve(ctx, q, merchantID, incidents.HoldControls, nil, control); err != nil {
 			return Controls{}, false, err
+		}
+		if control == incidents.ControlReadonly {
+			if err := WakeNotices(ctx, q, merchantID); err != nil {
+				return Controls{}, false, err
+			}
 		}
 	}
 	if lifts {
-		if err := blocks.QueueDue(ctx, q, merchantID); err != nil {
+		if err := QueueDue(ctx, q, merchantID); err != nil {
 			return Controls{}, false, err
 		}
 	}
@@ -340,11 +337,40 @@ func ArmBook(ctx context.Context, q *gen.Queries, by string, at time.Time) error
 	if err := disputejob.Wake(ctx, q); err != nil {
 		return err
 	}
-	// A copy of the book held every merchant's writes.
-	for _, cause := range []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantLimited} {
-		if _, err := blocks.ReleaseEverywhere(ctx, q, cause, armedAt); err != nil {
+	// A copy of the book held every merchant's writes: each merchant's that
+	// its own writes no longer hold run.
+	open, err := q.ListOpenControlHolds(ctx, []string{incidents.ControlReadonly, incidents.ControlLimited})
+	if err != nil {
+		return err
+	}
+	for _, f := range open {
+		c, err := Load(ctx, q, f.MerchantID)
+		if err != nil {
+			return err
+		}
+		if c.BookArmed = true; c.Holds(f.Subject) {
+			continue
+		}
+		if _, err := incidents.Close(ctx, q, f.MerchantID, f.ID, incidents.StateResolved, "", "the book was armed"); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 	}
-	return nil
+	return WakeAllNotices(ctx, q)
+}
+
+// Holds reports whether the merchant's control (incidents.Control*) holds
+// what it holds: readonly or limited writes (a copy of the book holds both),
+// held rebills, disarmed destructive actions.
+func (c Controls) Holds(control string) bool {
+	switch control {
+	case incidents.ControlReadonly:
+		return !c.BookArmed || c.Writes == ReadOnly
+	case incidents.ControlLimited:
+		return !c.BookArmed || c.Writes != Full
+	case incidents.ControlRebills:
+		return c.RebillsHeld
+	case incidents.ControlDisarmed:
+		return !c.DestructiveArmed
+	}
+	return false
 }

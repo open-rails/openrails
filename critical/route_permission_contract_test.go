@@ -517,17 +517,15 @@ func TestDirectoryAuthority(t *testing.T) {
 			}
 		}
 		kept("a held erasure erases nothing")
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 1)
-		clear := "/v1/merchant/erasure-holds/" + holds.Items[0].ID.String() + "/clear"
-		status, raw := a.request(t, "POST", clear, consoleStaff(t, a, "support-only", billing.MerchantCustomerManage), billing.ClearDestructiveHoldParams{Reason: "mine to release"})
+		hold := onlyErasureHold(t, a.alpha)
+		resolve := resolveHoldPath(hold.ID)
+		status, raw := a.request(t, "POST", resolve, consoleStaff(t, a, "support-only", billing.MerchantCustomerManage), billing.ResolveIncidentParams{Reason: "mine to release"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
-		kept("nor after a refused clear")
+		kept("nor after a refused reset")
 
-		// Cleared, the held erasures run and take the contacts.
+		// Resolved, the held erasures run and take the contacts.
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		status, raw = a.request(t, "POST", clear, reviewer, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+		status, raw = a.request(t, "POST", resolve, reviewer, billing.ResolveIncidentParams{Reason: "reviewed"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		eventually(t, func() bool { return contact(customers[2]) == nil && contact(customers[3]) == nil }, 30*time.Second, 100*time.Millisecond,
 			"the held erasures run once the hold is cleared")
@@ -594,16 +592,14 @@ func TestDirectoryAuthority(t *testing.T) {
 		_, _, state := erasure(users[2])
 		require.Equal(t, "reserved", state)
 		require.NotNil(t, contact(users[2]), "a waiting erasure erases nothing yet")
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 1)
-		hold := holds.Items[0]
-		require.Equal(t, "erasure", hold.Scope)
-		require.Equal(t, "erase_contact", hold.Action)
-		require.EqualValues(t, 2, hold.Observed)
-		require.EqualValues(t, 1, hold.Requested)
-		require.EqualValues(t, 2, hold.Ceiling)
-		trigger, target, _ := holdEvidence(t, a, hold)
+		hold := onlyErasureHold(t, a.alpha)
+		require.Equal(t, incidents.HoldErasures, hold.Type)
+		require.Equal(t, "hour", hold.Evidence["window"])
+		require.EqualValues(t, 2, hold.Evidence["observed"])
+		require.EqualValues(t, 1, hold.Evidence["requested"])
+		require.EqualValues(t, 2, hold.Evidence["limit"])
+		require.Nil(t, hold.ExpiresAt, "only a person ends it")
+		trigger, target, _ := holdEvidence(t, a.alpha, hold)
 		require.Equal(t, issuer, trigger.Issuer)
 		require.Equal(t, actor, trigger.ID)
 		require.Equal(t, users[2].String(), target)
@@ -630,22 +626,21 @@ func TestDirectoryAuthority(t *testing.T) {
 			}
 			requireCode(t, err, billing.CodeRateLimitExceeded)
 		}
-		holds, err = invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 2)
+		require.NotEqual(t, hold.ID, onlyTrip(t, a.alpha).ID, "the merchant's trip is an incident of its own")
+		require.Equal(t, hold.ID, onlyErasureHold(t, a.alpha).ID)
 
 		// A person holding both merchant:config:manage and
-		// merchant:customer:manage clears the erasure hold; one holding either
-		// alone cannot. The waiting erasures then run, though the merchant's
-		// trip stays open.
-		clear := "/v1/merchant/erasure-holds/" + hold.ID.String() + "/clear"
+		// merchant:customer:manage resolves the erasure hold; one holding
+		// either alone cannot. The waiting erasures then run, though the
+		// merchant's trip stays open.
+		resolve := resolveHoldPath(hold.ID)
 		for _, alone := range []billing.Permission{billing.MerchantConfigManage, billing.MerchantCustomerManage} {
-			status, raw := a.request(t, "POST", clear, consoleStaff(t, a, roleName("alone", alone), alone), billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+			status, raw := a.request(t, "POST", resolve, consoleStaff(t, a, roleName("alone", alone), alone), billing.ResolveIncidentParams{Reason: "reviewed"})
 			require.Equal(t, http.StatusForbidden, status, string(raw))
 			require.Contains(t, string(raw), `"code":"permission_required"`)
 		}
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		status, raw := a.request(t, "POST", clear, reviewer, billing.ClearDestructiveHoldParams{Reason: "the customers asked"})
+		status, raw := a.request(t, "POST", resolve, reviewer, billing.ResolveIncidentParams{Reason: "the customers asked"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		eventually(t, func() bool {
 			_, _, second := erasure(users[2])
@@ -655,32 +650,32 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Nil(t, contact(users[2]))
 		require.Nil(t, contact(users[3]))
 		require.Equal(t, otherKey, credential(users[3]), "the drained erasure keeps the key that asked")
-		stored, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
-		require.NoError(t, err)
-		require.NotNil(t, stored.Items[0].ClearedAt)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).State)
 
-		// The next erasure past the budget opens the hold again; a root
-		// operator holding root:admin-rate-limits:unlock clears it through the
-		// hold route.
+		// The next erasure past the budget opens the hold again, a new
+		// episode; a root operator holding root:admin-rate-limits:unlock
+		// resolves it.
 		require.NoError(t, support.Customers().Delete(t.Context(), users[4]))
-		holds, err = invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		var again billing.DestructiveHold
-		for _, h := range holds.Items {
-			if h.Scope == "erasure" && h.ClearedAt == nil {
-				again = h
-			}
-		}
-		require.NotEqual(t, hold.ID, again.ID, "a second erasure hold")
+		again := onlyErasureHold(t, a.alpha)
+		require.Equal(t, hold.ID, again.ID)
+		require.EqualValues(t, 2, again.Episode, "a second episode of the erasure hold")
 		user := authtest.NewUser(t, a.auth)
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), operator)
-		status, raw = a.request(t, "POST", "/v1/merchant/destructive-holds/"+again.ID.String()+"/clear", signIn(t, a.auth, user).AccessToken, billing.ClearDestructiveHoldParams{Reason: "reviewed by the operator"})
+		status, raw = a.request(t, "POST", resolveHoldPath(again.ID), signIn(t, a.auth, user).AccessToken, billing.ResolveIncidentParams{Reason: "reviewed by the operator"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		eventually(t, func() bool {
 			_, _, state := erasure(users[4])
 			return state == "succeeded"
 		}, 30*time.Second, 100*time.Millisecond, "the queue drains once the operator clears the hold")
 	})
+}
+
+// onlyErasureHold is the one erasure hold open at client's merchant.
+func onlyErasureHold(t *testing.T, client *openrails.Client) billing.Incident {
+	t.Helper()
+	found := incidentsOf(t, client, incidents.HoldErasures, "", "")
+	require.Len(t, found, 1)
+	return found[0]
 }
 
 // keptCustomer is a new customer of alpha's whose kept contact a book

@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
@@ -109,7 +108,7 @@ func RecordPSPRead(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at 
 			return err
 		}
 		// It answers again: what waited for an answer runs.
-		if _, err := blocks.Release(ctx, q, mid, blocks.PSPUnavailable(psp), at); err != nil {
+		if _, err := incidents.Resolve(ctx, q, mid, incidents.PSPUnavailable, &psp, ""); err != nil {
 			return err
 		}
 		if stale == nil {

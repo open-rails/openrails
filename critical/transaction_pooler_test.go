@@ -396,8 +396,8 @@ func TestTransactionPooler(t *testing.T) {
 		// The burst tripped the merchant once, and the trip holds its day
 		// whatever the hour's count: a revoke that would fit is refused too.
 		hold := onlyTrip(t, r.alpha)
-		require.Equal(t, "merchant", hold.Scope)
-		require.EqualValues(t, 2, hold.Observed, "the quota admitted exactly two before the trip")
+		require.Equal(t, "merchant", hold.Evidence["scope"])
+		require.EqualValues(t, 2, hold.Evidence["observed"], "the quota admitted exactly two before the trip")
 		status, _, raw := r.revoke(t, active[0])
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		// A person's reset restarts the hour just after its instant, forgiving
@@ -405,7 +405,7 @@ func TestTransactionPooler(t *testing.T) {
 		// the next trips the merchant again.
 		reviewer, err := r.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		_, err = invoke[*billing.DestructiveHold](t.Context(), reviewer, "ClearDestructiveHold", hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
+		_, err = invoke[*billing.IncidentResolution](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
 		r.clock.Advance(time.Minute)
 		admitted := 0

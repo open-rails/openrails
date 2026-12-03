@@ -457,10 +457,6 @@ export type CheckoutSessionLine = {
   access_duration_hours: number | null
 }
 
-export type ClearDestructiveHoldParams = {
-  reason?: string
-}
-
 export type Collection = {
   id: string
   invoice_id: string | null
@@ -929,20 +925,6 @@ export type DefaultPaymentMethod = {
   payment_method_id: string
 }
 
-export type DestructiveHold = {
-  id: string
-  merchant_id: string
-  scope: string
-  action: string
-  window: string
-  observed: number
-  requested: number
-  ceiling: number
-  opened_at: string
-  cleared_at: string | null
-  ends_at: string | null
-}
-
 export type DismissIncidentParams = {
   reason?: string
   item?: string
@@ -1203,6 +1185,8 @@ export type Incident = {
   resolved_at: string | null
   resolved_by: string | null
   reason: string | null
+  hold: string | null
+  expires_at: string | null
   source: "pull" | "verification" | null
   import_id: string | null
   change: ProposalChange | null
