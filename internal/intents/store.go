@@ -235,6 +235,12 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			}
 			p.operationID = subscriptions.SubscriptionCollectionOperationID(p.MerchantID, p.PspID, payload)
 		}
+		// A price migration push writing the schedule finishes first.
+		if pushing, err := d.Gen(ctx).SubscriptionSchedulePushInFlight(ctx, gen.SubscriptionSchedulePushInFlightParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, BeforeID: uuid.Max}); err != nil {
+			return err
+		} else if pushing {
+			return subscriptions.ErrRebillTermsCommitted
+		}
 		if p.IntentType == "nmi_upgrade" {
 			if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 				return err

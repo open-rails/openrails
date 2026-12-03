@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -78,6 +79,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J29-S201/a-lapsed-claim-writes-no-outcome-over-the-live-claim-and-its-answer-is-kept", staleClaimFenced)
 	t.Run("OR-J29-S202/a-lapsed-claim-is-read-back-before-any-new-claim-executes-it", lapsedClaimReadBack)
 	t.Run("OR-J15-S201/an-nmi-read-leaves-a-sale-its-operation-is-completing-to-that-operation", nmiReadDefersInFlightSale)
+	t.Run("OR-J18-S201/nmi-schedule-writers-run-one-at-a-time", nmiScheduleWritersSerialize)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
 }
@@ -403,4 +405,79 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 	require.Equal(t, intents.StatusSucceeded, state)
 	runRegistered(t, fleet, "openrails.psp_transactions", 1)
 	require.Len(t, charged(), 1, "a later read books nothing more")
+}
+
+// subscriptionOperation is the one operation of kind on subscription.
+func subscriptionOperation(t *testing.T, w *world, kind string, subscription billing.SubscriptionID) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND intent_type = $2 AND subscription_id = $3 ORDER BY created_at DESC LIMIT 1", w.alpha.MerchantID().UUID(), kind, subscription.UUID()).Scan(&id))
+	return id
+}
+
+// An NMI upgrade's proration is paid but NMI refuses its schedule update
+// once. A price migration's push of the old price runs meanwhile: it waits
+// for the upgrade instead of moving the schedule under it, the upgrade then
+// applies, and the push no longer applies. While another push holds the
+// schedule, a further upgrade is refused before anything is charged.
+func nmiScheduleWritersSerialize(t *testing.T) {
+	a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
+	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+	schedule := *sub.RailSubscriptionID
+	_, err := a.alpha.UpdateProduct(t.Context(), sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(1)})
+	require.NoError(t, err)
+	tier := func(key string, rank int, amount int64) billing.PriceID {
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("membership-level"), TierRank: rank, Entitlements: []string{"membership:" + key}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		require.NoError(t, err)
+		return price.ID
+	}
+	migrationOf := func(from billing.PriceID, key string, amount int64) uuid.UUID {
+		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		require.NoError(t, err)
+		_, err = a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: from, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		require.NoError(t, err)
+		return subscriptionOperation(t, a.world, intents.TypePriceMigrationPush, sub.ID)
+	}
+	higher := tier("higher", 2, 20_000_000)
+	top := tier("top", 3, 30_000_000)
+
+	p.core.FailScheduleUpdates(1)
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": higher}, map[string]string{"Idempotency-Key": "c4-upgrade"})
+	require.Less(t, status, 300, string(raw))
+	upgrade := subscriptionOperation(t, a.world, "nmi_upgrade", sub.ID)
+	waiting, err := runner.Store.Get(ctx, upgrade)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedRetryable, waiting.Status, "the proration is paid; the schedule update waits")
+	updates := len(p.core.ScheduleUpdates(schedule))
+
+	push := migrationOf(*sub.PriceID, "migrated-weekly", 15_000_000)
+	held, err := runner.ExecuteNowByID(ctx, push)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusPending, held.Status, "the push waits for the live upgrade")
+	require.NotNil(t, held.LastFailureReason)
+	require.Contains(t, *held.LastFailureReason, "tier change")
+	require.Len(t, p.core.ScheduleUpdates(schedule), updates, "the push wrote nothing")
+
+	runToEnd(t, a.world, upgrade, intents.StatusSucceeded)
+	require.Equal(t, "20.00", p.core.Schedule(schedule).Amount)
+	current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+	require.NoError(t, err)
+	require.Equal(t, higher, *current.PriceID)
+	runToEnd(t, a.world, push, intents.StatusSuperseded)
+	require.Equal(t, "20.00", p.core.Schedule(schedule).Amount, "NMI bills the subscription's own price")
+
+	second := migrationOf(higher, "migrated-higher", 25_000_000)
+	now := a.clock.Now()
+	_, claimed, err := runner.Store.ClaimNowByID(ctx, second, now, now.Add(intents.DefaultLease))
+	require.NoError(t, err)
+	require.True(t, claimed)
+	sales := len(p.core.Sales())
+	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": top}, map[string]string{"Idempotency-Key": "c4-blocked-upgrade"})
+	require.Equal(t, http.StatusConflict, status, string(raw))
+	require.Len(t, p.core.Sales(), sales, "no proration is charged while a push holds the schedule")
+	require.Equal(t, "20.00", p.core.Schedule(schedule).Amount)
 }

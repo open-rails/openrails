@@ -3447,6 +3447,31 @@ func (q *Queries) RetainProviderIntentRebillPreparation(ctx context.Context, arg
 	return result.RowsAffected(), nil
 }
 
+const subscriptionSchedulePushInFlight = `-- name: SubscriptionSchedulePushInFlight :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+      AND intent_type = 'price_migration_push' AND status IN ('in_flight', 'unknown_needs_verify')
+      AND id < $3::uuid
+)::boolean
+`
+
+type SubscriptionSchedulePushInFlightParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	BeforeID       uuid.UUID
+}
+
+// A price migration push of the subscription ordered before before_id that
+// may be writing its NMI schedule now: claimed, or lapsed and not yet read
+// back. Call under the subscription lock.
+func (q *Queries) SubscriptionSchedulePushInFlight(ctx context.Context, arg SubscriptionSchedulePushInFlightParams) (bool, error) {
+	row := q.db.QueryRow(ctx, subscriptionSchedulePushInFlight, arg.MerchantID, arg.SubscriptionID, arg.BeforeID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const supersedePendingNMIDelete = `-- name: SupersedePendingNMIDelete :execrows
 UPDATE billing.provider_intents
 SET status='superseded', last_failure_reason=$1, blocked_by=NULL, updated_at=now()

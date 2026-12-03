@@ -6936,6 +6936,11 @@
       "id": "OR-J15-S201",
       "journey": "J15",
       "name": "An NMI daily read that meets a saved-card sale whose completion is still running leaves it to that operation: the sale is booked once, on the checkout's invoice, and the operation succeeds"
+    },
+    {
+      "id": "OR-J18-S201",
+      "journey": "J18",
+      "name": "NMI schedule writers run one at a time: a price migration push waits while an upgrade whose proration is paid still moves the schedule, the upgrade applies and the push no longer does, and an upgrade is refused before any charge while a push holds the schedule"
     }
   ]
 }
