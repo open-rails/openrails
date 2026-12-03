@@ -513,10 +513,10 @@ ORDER BY id;
 
 -- notify.access_ended: customers whose last window of a product closed
 -- (LEAST(ends_at, revoked_at)) in (closed_after, now] with no other live window
--- of it. One row per customer (latest close): one email, whatever ended the
--- access. NULL customer_id = merchant-wide.
+-- of it. One row per customer and product (latest close): one notice per
+-- product, whatever ended the access. NULL customer_id = merchant-wide.
 -- name: ListRecentlyClosedLastAccessWindows :many
-SELECT DISTINCT ON (e.customer_id)
+SELECT DISTINCT ON (e.customer_id, e.product_id)
        e.id, e.customer_id, e.product_id,
        LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) AS closed_at,
        e.source_type, e.source_id, e.payment_id, e.revoked_at, e.revoke_reason
@@ -545,7 +545,7 @@ WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
         AND nw.deleted_at IS NULL AND nw.revoked_at IS NULL
         AND (nw.ends_at IS NULL OR nw.ends_at > sqlc.arg(now)::timestamptz)
   ))
-ORDER BY e.customer_id,
+ORDER BY e.customer_id, e.product_id,
          LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) DESC;
 
 -- name: ConvergeObservedFrom :one

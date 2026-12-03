@@ -569,6 +569,18 @@ func TestCustomerMessages(t *testing.T) {
 		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
 		require.NoError(t, err)
 		require.Equal(t, 2, accessEndedNotices(t, w, customer), "B's ending does not stand in for A's")
+
+		secondCustomer := billing.CustomerID(uuid.New())
+		_, err = w.alpha.Access().Grant(t.Context(), "both-passes", []billing.CreateProductAccessParams{
+			{CustomerID: secondCustomer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp},
+			{CustomerID: secondCustomer, ProductID: productB.ID, Hours: ptr(1), Reason: billing.GrantReasonComp},
+		})
+		require.NoError(t, err)
+		w.clock.Advance(90 * time.Minute)
+		id2 := secondCustomer.UUID()
+		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id2})
+		require.NoError(t, err)
+		require.Equal(t, 2, accessEndedNotices(t, w, secondCustomer), "one access-ended notice per product")
 	})
 	t.Run("OR-J39-S48/a-message-a-failing-sender-or-the-cap-holds-past-max-wait-is-dropped", func(t *testing.T) {
 		t.Run("outage", func(t *testing.T) {
