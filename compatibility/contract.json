@@ -4597,6 +4597,7 @@
       "errors": "errors",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "history": "github.com/open-rails/openrails/internal/history",
       "http": "net/http",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "merchantconfig": "github.com/open-rails/openrails/internal/modules/merchantconfig",

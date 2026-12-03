@@ -279,10 +279,30 @@ func applyRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, 
 			}
 		}
 	}
+	if err := blockedRenewalMove(ctx, d, sub, terms); err != nil {
+		return nil, false, err
+	}
 	sub.PriceID, sub.ProductID, sub.Quantity = terms.PriceID, terms.ProductID, CloneQuantity(terms.Quantity)
 	sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
 	sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
 	return applied, alreadyAdvanced, nil
+}
+
+// blockedRenewalMove records the move a price migration could not make at
+// this engine renewal: the renewal keeps the subscription's price, though it
+// is at or after the move's instant, with no change of its own pending.
+func blockedRenewalMove(ctx context.Context, d *db.DB, sub *models.Subscription, terms RenewalTerms) error {
+	if sub.CollectionPolicy != models.CollectionPolicyEngine || terms.PriceMigrationID != nil || terms.ScheduledChangeID != nil || terms.PriceID != sub.PriceID {
+		return nil
+	}
+	move, err := migrationMove(ctx, d, sub)
+	if err != nil || move == nil || move.Blocked == "" || move.EffectiveAt.After(terms.PeriodStart) {
+		return err
+	}
+	if pending, err := PendingChange(ctx, d, sub.ID); err != nil || pending != nil {
+		return err
+	}
+	return recordBlocked(ctx, d.Gen(ctx), sub.MerchantID, move.Migration.ID, sub.ID, sub.PriceID, move.Blocked, terms.PeriodStart)
 }
 
 // Prepared renewals name the local obligation. Native calls must still match

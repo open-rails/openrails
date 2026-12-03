@@ -272,9 +272,13 @@ func (s *PriceMigrationService) applyNow(ctx context.Context, migration, subscri
 	})
 }
 
-// block ends a push its provider can never take and raises the migration's
-// finding for that reason, alerting the operator once.
+// block ends a push its provider can never take: the move is recorded
+// blocked, and the migration's finding for that reason raised, alerting the
+// operator once.
 func (s *PriceMigrationService) block(ctx context.Context, m gen.BillingPriceMigration, sub *models.Subscription, refused *pushRefusal) (MovePush, error) {
+	if err := recordBlocked(ctx, s.db.Gen(ctx), m.MerchantID, m.ID, sub.ID, sub.PriceID, refused.Reason, s.now()); err != nil {
+		return MovePush{}, err
+	}
 	evidence, err := json.Marshal(map[string]any{
 		"price_migration_id":   billing.PriceMigrationID(m.ID).String(),
 		"subscription_id":      billing.SubscriptionID(sub.ID).String(),

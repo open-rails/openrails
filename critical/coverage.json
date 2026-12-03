@@ -6671,6 +6671,11 @@
       "id": "OR-J15-S132",
       "journey": "J15",
       "name": "A Stripe price made since the PSP's last pull is raised whichever of its events the coalesced read follows, and one the pull saw is not raised even announced as created"
+    },
+    {
+      "id": "OR-J19-S26",
+      "journey": "J19",
+      "name": "Every subscriber a price migration targets ends with a recorded outcome in its history: an applied move is its price change naming the migration, a push its operation and result, and a move that cannot be made one change naming the migration and why, recorded once: an engine renewal past an archived target, an NMI push refused for a named plan, and a CCBill subscriber as the migration is created"
     }
   ]
 }

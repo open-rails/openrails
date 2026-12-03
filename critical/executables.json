@@ -4279,6 +4279,12 @@
     ],
     "OR-J15-S132": [
       "TestProviderTrailing/OR-J15-S132/a-stripe-price-made-since-the-pull-is-raised-whichever-event-its-read-follows"
+    ],
+    "OR-J19-S26": [
+      "TestPriceMigrationOutcomes/OR-J19-S26/an-engine-renewal-past-an-archived-target-records-its-blocked-move-once",
+      "TestPriceMigrationOutcomes/OR-J19-S26/an-nmi-push-records-its-result-and-a-refused-one-its-blocked-move",
+      "TestPriceMigrationOutcomes/OR-J19-S26/a-ccbill-subscriber-is-recorded-blocked-with-the-migration",
+      "TestPriceMigrationOutcomes/OR-J19-S26"
     ]
   }
 }
