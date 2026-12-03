@@ -621,21 +621,23 @@ func cancelProviderSchedule(r *httprequest.Request, row gen.BillingIncident, ite
 	if r.State.DestructiveAdmissions == nil {
 		return nil, errors.New("destructive incident admission is not wired")
 	}
-	return func() (actionDone, error) { return stopProviderSchedule(r, row, mid, sub, reason) }, nil
+	return func() (actionDone, error) { return stopProviderSchedule(r, row, item, mid, sub, reason) }, nil
 }
 
 // stopProviderSchedule queues the stop of sub's provider schedule, admitted
-// as the person's cancel, unless its subscription is live again.
-func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, mid billing.MerchantID, sub *models.Subscription, reason string) (actionDone, error) {
+// as the person's cancel, unless its subscription is live again. It is keyed
+// on the incident's item and its target: a retry replays the stop it queued,
+// and another person's approval of it answers resource_conflict.
+func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, mid billing.MerchantID, sub *models.Subscription, reason string) (actionDone, error) {
 	ctx := r.Request.Context()
 	actor, err := destructive.ActorFromContext(ctx)
 	if err != nil {
 		return actionDone{}, err
 	}
 	target := billing.SubscriptionID(sub.ID).String()
-	digest := destructive.Digest([]any{row.ID, target, sub.RowVersion})
+	digest := destructive.Digest([]any{row.ID, item.Key, target})
 	command := destructive.Command{MerchantID: mid.UUID(), Kind: destructive.CancelSubscription, Target: target, Units: 1, Actor: actor, Digest: digest,
-		Key: "incident:cancel_provider_schedule:" + digest + ":actor:" + destructive.Digest([]string{actor.Issuer, actor.ID})}
+		Key: "incident:cancel_provider_schedule:" + digest}
 	var intent uuid.UUID
 	err = destructive.RunLocal(ctx, r.State.DB, r.State.DestructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txdb *db.DB) (bool, error) {
 		locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
@@ -644,6 +646,17 @@ func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, mid b
 		}
 		if locked.Status.Live() {
 			return false, factsMovedf("subscription %s is live again", billing.SubscriptionID(sub.ID))
+		}
+		// The stop this admission queued before: a replay.
+		if key, ok := intents.ProviderCancelKey(ctx, locked); ok {
+			in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key})
+			if err == nil {
+				intent = in.ID
+				return false, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return false, err
+			}
 		}
 		why := "incident " + billing.IncidentID(row.ID).String() + ": " + reason
 		if err := intents.NewProviderCancelScheduler(txdb, intents.OriginAdmin, why).ScheduleProviderCancel(ctx, locked, incidentNow(r)); err != nil {
@@ -657,6 +670,9 @@ func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, mid b
 		intent = in.ID
 		return true, nil
 	})
+	if errors.Is(err, destructive.ErrConflict) {
+		return actionDone{}, api.Coded(billing.CodeResourceConflict, "another person approved this item's stop: read the incident again")
+	}
 	if err != nil {
 		return actionDone{}, err
 	}
