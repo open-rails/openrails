@@ -144,7 +144,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		require.Equal(t, billing.CollectChargeAutomatically, followed.CollectionMethod)
 		require.NotNil(t, followed.Usage.NextCollectionAttemptAt)
 		require.Equal(t, issued.Total, followed.Total)
-		require.Equal(t, issued.Usage.DueAt, followed.Usage.DueAt)
+		sameInstant(t, issued.Usage.DueAt, followed.Usage.DueAt)
 		require.Equal(t, issued.Usage.PONumber, followed.Usage.PONumber, "the profile's document fields stay as issued")
 		runUsageDue(t, fleet)
 		require.Eventually(t, func() bool {

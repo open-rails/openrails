@@ -221,8 +221,8 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	require.Equal(t, scheduleID, *sub.RailSubscriptionID)
 	require.NotNil(t, sub.CurrentPeriodStartsAt)
 	require.NotNil(t, sub.CurrentPeriodEndsAt)
-	require.Equal(t, started, *sub.CurrentPeriodStartsAt)
-	require.Equal(t, due, *sub.CurrentPeriodEndsAt)
+	sameInstant(t, started, *sub.CurrentPeriodStartsAt)
+	sameInstant(t, due, *sub.CurrentPeriodEndsAt)
 	return sub, initial
 }
 
@@ -600,7 +600,7 @@ func TestNMIRecovery(t *testing.T) {
 				}
 				p.money(t, 2, 2000)
 				current := subscriptionState(t, a, sub.ID, "unverified")
-				require.Equal(t, due, *current.CurrentPeriodEndsAt)
+				sameInstant(t, due, *current.CurrentPeriodEndsAt)
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
 				p.core.QueryUnavailable(false)
 				p.core.Reveal()
@@ -670,7 +670,7 @@ func TestNMIRecovery(t *testing.T) {
 				p.money(t, 2, net)
 				// A day on, the renewal is unverified with access kept, and stays so.
 				current := subscriptionState(t, a, sub.ID, "unverified")
-				require.Equal(t, due, *current.CurrentPeriodEndsAt)
+				sameInstant(t, due, *current.CurrentPeriodEndsAt)
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
 				cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 				require.NoError(t, err)
@@ -764,7 +764,7 @@ func TestRecordedRenewals(t *testing.T) {
 		readHistory(t, verifier, mid, psp)
 
 		renewed := readStateOf(t, a, sub.ID)
-		require.Equal(t, readState{status: billing.SubscriptionActive, start: due, end: next, payments: 2, changes: renewed.changes}, renewed,
+		same(t, readState{status: billing.SubscriptionActive, start: due, end: next, payments: 2, changes: renewed.changes}, renewed,
 			"the renewal NMI charged pays the next weekly period")
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
@@ -787,7 +787,7 @@ func TestRecordedRenewals(t *testing.T) {
 		// Read again, the history and the same transactions, it changes nothing.
 		readHistory(t, verifier, mid, psp)
 		require.NoError(t, verifier.ReadTransactionsWindow(t.Context(), mid, psp, started.Add(-time.Hour), a.clock.Now()))
-		require.Equal(t, renewed, readStateOf(t, a, sub.ID), "a second read changes nothing")
+		same(t, renewed, readStateOf(t, a, sub.ID), "a second read changes nothing")
 
 		// A charge NMI's index shows only now, dated before the paid period's
 		// end, is the member's payment and renews nothing.
@@ -797,7 +797,7 @@ func TestRecordedRenewals(t *testing.T) {
 		late := readStateOf(t, a, sub.ID)
 		require.Equal(t, renewed.payments+1, late.payments, "the late charge is recorded")
 		late.payments = renewed.payments
-		require.Equal(t, renewed, late, "and renews nothing")
+		same(t, renewed, late, "and renews nothing")
 		require.Empty(t, p.charges(), "nothing is charged")
 	})
 
@@ -820,7 +820,7 @@ func TestRecordedRenewals(t *testing.T) {
 			return err
 		}))
 		paid := readStateOf(t, a, sub.ID)
-		require.Equal(t, readState{status: billing.SubscriptionActive, start: started, end: due, payments: 2, changes: paid.changes}, paid,
+		same(t, readState{status: billing.SubscriptionActive, start: started, end: due, payments: 2, changes: paid.changes}, paid,
 			"the payment is recorded and the period has not advanced")
 
 		// Past NMI's deadline the due pass asks NMI, whose read renews it.

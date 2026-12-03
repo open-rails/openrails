@@ -218,7 +218,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Equal(t, [2]int64{200, 1}, [2]int64{amount, events})
 		named := read(a.aliceToken, url.Values{"customer_id": {bob.String()}})
 		require.Equal(t, alice, named.CustomerID, "a request names no other customer")
-		require.Equal(t, own.Buckets, named.Buckets)
+		same(t, own.Buckets, named.Buckets)
 		theirs := read(a.bobToken, nil)
 		amount, events, _ = seriesTotal(&theirs)
 		require.Equal(t, [2]int64{300, 1}, [2]int64{amount, events})
@@ -227,7 +227,7 @@ func TestUsageSeries(t *testing.T) {
 		// who is not staff cannot (alice owns the merchant, bob does not).
 		staff, err := invoke[*billing.UsageSeries](t.Context(), a.alphaRemote, "GetUsageSeries", bob, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay})
 		require.NoError(t, err)
-		require.Equal(t, theirs.Buckets, staff.Buckets)
+		same(t, theirs.Buckets, staff.Buckets)
 		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers/"+alice.String()+"/usage/series?currency=USD&interval=day", a.bobToken, nil)
 		require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, status, string(raw))
 	})

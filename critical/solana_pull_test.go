@@ -150,7 +150,7 @@ func TestSolanaPulls(t *testing.T) {
 		require.Equal(t, attempted, s.wire.count("getLatestBlockhash"), "another wake does not retry the pull ahead of its backoff")
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 
 		s.wire.refuse("")
@@ -189,7 +189,7 @@ func TestSolanaPulls(t *testing.T) {
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a dropped pull is no subscriber decline")
-		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 
 		// The verifier proves it never landed: finalized past its last valid
 		// height, unknown to a history search. That proof sends nothing.
@@ -396,7 +396,7 @@ func TestSolanaPulls(t *testing.T) {
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a renewal no cranker can pull is no cancellation")
-		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:paid"))
 	})
 }
@@ -419,7 +419,7 @@ func (s *solanaWorld) pending(t *testing.T, fleet *river.Client[pgx.Tx], sub *bi
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
-		require.Equal(t, due, *current.CurrentPeriodEndsAt, "a pull not finalized extends nothing")
+		sameInstant(t, due, *current.CurrentPeriodEndsAt, "a pull not finalized extends nothing")
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "a pull not finalized books nothing")

@@ -106,7 +106,7 @@ func refusedAlike(t *testing.T, a *authorityWorld, code billing.ErrorCode, op fu
 		failure := requireCode(t, op(m.c), code)
 		got = append(got, billing.StatusError{Status: failure.Status, ErrorDetails: billing.ErrorDetails{Type: failure.Type, Code: failure.Code, Param: failure.Param, Message: failure.Message}})
 	}
-	require.Equal(t, got[0], got[1], "in process and over HTTP")
+	same(t, got[0], got[1], "in process and over HTTP")
 }
 
 // modesCatalog is a monthly plan granting "modes", a credit pack, and a

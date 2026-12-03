@@ -53,9 +53,9 @@ func TestUnarmedCancels(t *testing.T) {
 			a.clock.Advance(time.Hour)
 			canceled := customerCancel(t, a, sub.ID)
 			require.True(t, canceled.Resumable, "the NMI delete waits inside the paid period")
-			require.Equal(t, due, *canceled.CurrentPeriodEndsAt)
+			sameInstant(t, due, *canceled.CurrentPeriodEndsAt)
 			deleteAt := due.Add(-subscriptions.NMIDeleteSafetyMargin)
-			require.Equal(t, deleteAt, *canceled.DeletionScheduledAt)
+			sameInstant(t, deleteAt, *canceled.DeletionScheduledAt)
 			require.True(t, p.core.ScheduleLive(schedule))
 			a.clock.advanceTo(deleteAt.Add(time.Minute))
 			require.Eventually(t, func() bool {
@@ -66,7 +66,7 @@ func TestUnarmedCancels(t *testing.T) {
 			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, ended.Status)
-			require.Equal(t, due, *ended.CurrentPeriodEndsAt)
+			sameInstant(t, due, *ended.CurrentPeriodEndsAt)
 			require.True(t, accessAt(t, a, sub.CustomerID, "nmi:member", due.Add(-time.Microsecond)), "access runs to the paid boundary")
 			require.False(t, accessAt(t, a, sub.CustomerID, "nmi:member", due), "and ends there")
 			noHeldCancel(t, a)
@@ -96,7 +96,7 @@ func TestUnarmedCancels(t *testing.T) {
 			fleet := quietFleet(t, a.world)
 			canceled := customerCancel(t, a, sub.ID)
 			require.False(t, canceled.Resumable, "CCBill has no resume")
-			require.Equal(t, paid, *canceled.CurrentPeriodEndsAt)
+			sameInstant(t, paid, *canceled.CurrentPeriodEndsAt)
 			require.Eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				return dataLink.Canceled(ref) == 1
@@ -105,7 +105,7 @@ func TestUnarmedCancels(t *testing.T) {
 			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, ended.Status)
-			require.Equal(t, paid, *ended.CurrentPeriodEndsAt)
+			sameInstant(t, paid, *ended.CurrentPeriodEndsAt)
 			require.True(t, accessAt(t, a, alice, "ccbill:member", a.clock.Now()), "access runs to the paid boundary")
 			require.False(t, accessAt(t, a, alice, "ccbill:member", paid), "and ends there")
 			noHeldCancel(t, a)

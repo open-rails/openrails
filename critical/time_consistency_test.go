@@ -34,15 +34,15 @@ func TestTimeConsistency(t *testing.T) {
 			w.deps.Clock = w.clock
 		})
 		now := embedded.Graph(w.engine).Runtime.Clock.Now()
-		require.Equal(t, at.UTC().Truncate(time.Microsecond), now, "the engine reads its clock in UTC at the microsecond")
+		require.Equal(t, at.UTC().Truncate(time.Microsecond), now, "the engine reads its clock in UTC at the microsecond") //openrails:testequal the zone is what it reads
 		customer := billing.CustomerID(uuid.New())
 		granted, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000,
 			Source: "critical", SourceID: "precise", ExpiresAt: ptr(at.Add(time.Hour))}})
 		require.NoError(t, err)
 		read, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", granted[0].ID)
 		require.NoError(t, err)
-		require.Equal(t, now, read.StartsAt, "a grant starts at the clock's instant and reads back as it")
-		require.Equal(t, now.Add(time.Hour), *read.ExpiresAt, "an instant it was given reads back in UTC at the microsecond stored")
+		require.Equal(t, now, read.StartsAt, "a grant starts at the clock's instant and reads back as it")                           //openrails:testequal the zone is what it reads
+		require.Equal(t, now.Add(time.Hour), *read.ExpiresAt, "an instant it was given reads back in UTC at the microsecond stored") //openrails:testequal the zone is what it reads
 	})
 
 	t.Run("OR-J64-S02/a-stripe-cancel-is-keyed-as-a-reload-of-its-canceled-row-keys-it", func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestTimeConsistency(t *testing.T) {
 		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)
-		require.Equal(t, due.Add(360*time.Hour), renewals.Items[0].ClosesAt, "15 days past due are 360 hours in any session zone")
+		sameInstant(t, due.Add(360*time.Hour), renewals.Items[0].ClosesAt, "15 days past due are 360 hours in any session zone")
 		require.Equal(t, "lost", renewals.Items[0].Outcome)
 	})
 

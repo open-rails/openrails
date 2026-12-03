@@ -63,7 +63,7 @@ func TestUsageContracts(t *testing.T) {
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -200, deductions[0].Amount)
-		require.Equal(t, []meteredLine{{meter: "compute", quantity: 2, amount: 200}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
+		same(t, []meteredLine{{meter: "compute", quantity: 2, amount: 200}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted month posts nothing again")
 	})

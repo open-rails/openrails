@@ -149,7 +149,7 @@ func TestPublicCart(t *testing.T) {
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+pending.ID.String()+"/expire", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Equal(t, expired.ExpiredAt, readCheckout(t, raw).ExpiredAt)
+		same(t, expired.ExpiredAt, readCheckout(t, raw).ExpiredAt)
 		a.clock.Advance(31 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		kept, err := a.alphaRemote.Invoices().Get(t.Context(), paid.ID)

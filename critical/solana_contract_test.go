@@ -437,7 +437,7 @@ func (s *solanaWorld) subscribe(t *testing.T) (billing.Invoice, *billing.Subscri
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionActive, sub.Status)
 	require.Equal(t, billing.RailSolana, sub.Rail)
-	require.Equal(t, s.clock.Now().Add(168*time.Hour).Truncate(time.Microsecond), *sub.CurrentPeriodEndsAt)
+	sameInstant(t, s.clock.Now().Add(168*time.Hour).Truncate(time.Microsecond), *sub.CurrentPeriodEndsAt)
 	require.EqualValues(t, 10_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 	require.EqualValues(t, 90_000_000, s.node.Balance(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 	return invoice, sub
@@ -802,7 +802,7 @@ func TestSolanaContracts(t *testing.T) {
 				settleOperations(t, fleet)
 				current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				require.NoError(t, err)
-				require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+				same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 				payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 				require.NoError(t, err)
 				require.Len(t, payments.Items, 1)

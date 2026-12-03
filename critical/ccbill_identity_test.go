@@ -707,11 +707,11 @@ func TestCCBillIdentity(t *testing.T) {
 				for range 2 {
 					status, body := ccbillNotice(t, a, notice.event, notice.fields)
 					require.Equal(t, http.StatusOK, status, body)
-					require.Equal(t, before, onlySubscription(t, a.alpha, alice))
+					same(t, before, onlySubscription(t, a.alpha, alice))
 					require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
 					payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{})
 					require.NoError(t, err)
-					require.Equal(t, paymentsBefore.Items, payments.Items, "no payment is recorded")
+					same(t, paymentsBefore.Items, payments.Items, "no payment is recorded")
 					findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 					require.NoError(t, err)
 					require.Empty(t, findings.Items)

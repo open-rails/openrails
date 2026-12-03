@@ -119,7 +119,7 @@ func TestSubscriptions(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &canceled))
 		require.True(t, canceled.Resumable, "an ordinary customer cancellation remains reversible within the paid period")
 		require.Equal(t, "canceled", string(canceled.Status))
-		require.Equal(t, end, *canceled.CurrentPeriodEndsAt)
+		sameInstant(t, end, *canceled.CurrentPeriodEndsAt)
 		require.Equal(t, renewing, mrr(), "a subscription canceled at period end adds its MRR until its end")
 		scheduled, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"scheduled_mrr"}, By: []string{"movement"},
 			Range: &billing.MetricsRange{From: a.clock.Now().Format(time.RFC3339), To: end.Add(time.Second).Format(time.RFC3339)}})
@@ -137,7 +137,7 @@ func TestSubscriptions(t *testing.T) {
 		resumed, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, "active", string(resumed.Status))
-		require.Equal(t, end, *resumed.CurrentPeriodEndsAt)
+		sameInstant(t, end, *resumed.CurrentPeriodEndsAt)
 		require.Equal(t, renewing, mrr())
 		require.Len(t, provider.effects(t), 1, "cancel/resume inside the paid period does not buy another period")
 		// A merchant revocation is a different decision and may not be undone

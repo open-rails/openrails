@@ -157,7 +157,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		// The tab closes: no request names the signature.
 		s.look(t, fleet, 10*time.Second)
 		upgraded := s.changedTo(t, sub, gold)
-		require.Equal(t, landedAt.Add(336*time.Hour), *upgraded.CurrentPeriodEndsAt)
+		sameInstant(t, landedAt.Add(336*time.Hour), *upgraded.CurrentPeriodEndsAt)
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
 		require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()), "the landed transaction is the upgrade's one payment")
 		require.EqualValues(t, 10_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
@@ -196,7 +196,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.NoError(t, err)
 		s.look(t, fleet, 10*time.Second)
 		downgraded := s.changedTo(t, sub, basic)
-		require.Equal(t, *sub.CurrentPeriodEndsAt, *downgraded.CurrentPeriodEndsAt, "the lower plan takes over when the paid period ends")
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *downgraded.CurrentPeriodEndsAt, "the lower plan takes over when the paid period ends")
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:basic"))
 		require.Empty(t, s.charges(t, sub.CustomerID, sig.String()), "a downgrade charges nothing")
 		require.EqualValues(t, 10_000_000, s.node.Balance(s.treasury.PublicKey(), usdc))
@@ -325,7 +325,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		settleOperations(t, fleet)
 		renewed, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, pulledAt, *renewed.CurrentPeriodStartsAt)
+		sameInstant(t, pulledAt, *renewed.CurrentPeriodStartsAt)
 		lines := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "invoice_lines"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND service_starts_at = $3 AND service_ends_at = $4 AND amount = 10000000",
 			s.alpha.MerchantID().UUID(), sub.ID.UUID(), pulledAt, pulledAt.Add(168*time.Hour))

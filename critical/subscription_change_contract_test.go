@@ -99,13 +99,13 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "period_end", preview.Effective)
 		require.EqualValues(t, 0, preview.AmountDueNow)
 		require.EqualValues(t, 20_000_000, preview.NextChargeAmount)
-		require.Equal(t, sub.CurrentPeriodEndsAt, preview.NextChargeDate)
+		same(t, sub.CurrentPeriodEndsAt, preview.NextChargeDate)
 		// Staff are offered the plan with the staff change's own preview.
 		options, err := invoke[*billing.ListPage[billing.SubscriptionChangeOption]](t.Context(), a.alpha, "ListSubscriptionChangeOptions", sub.ID)
 		require.NoError(t, err)
 		require.Len(t, options.Items, 1)
 		require.Equal(t, price.ID, options.Items[0].Price.ID)
-		require.Equal(t, *preview, options.Items[0].Preview)
+		same(t, *preview, options.Items[0].Preview)
 		changed, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "scheduled-upgrade", sub.ID, params)
 		require.NoError(t, err)
 		require.Equal(t, preview.Effective, changed.Effective)
@@ -113,7 +113,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, preview.NextChargeAmount, changed.NextChargeAmount)
 		repeat, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "scheduled-upgrade", sub.ID, params)
 		require.NoError(t, err)
-		require.Equal(t, changed, repeat)
+		same(t, changed, repeat)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, sub.PriceID, current.PriceID)
@@ -305,7 +305,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, price.ID, *current.PriceID)
-		require.Equal(t, due, *current.CurrentPeriodEndsAt, "the schedule keeps its billing date")
+		sameInstant(t, due, *current.CurrentPeriodEndsAt, "the schedule keeps its billing date")
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		// The proration pays the higher tier's last day: 20.00/7 down less 10.00/7 up.
 		p.money(t, 2, 1000+142)
@@ -316,12 +316,12 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 			switch window.SourceType {
 			case billing.ProductAccessSourceSubscription:
 				paid++
-				require.Equal(t, upgradedAt, window.StartsAt)
+				sameInstant(t, upgradedAt, window.StartsAt)
 				require.NotNil(t, window.EndsAt)
-				require.Equal(t, due, *window.EndsAt, "the higher tier's paid access ends where the proration's period does")
+				sameInstant(t, due, *window.EndsAt, "the higher tier's paid access ends where the proration's period does")
 			case billing.ProductAccessSourceGrace:
 				grace++
-				require.Equal(t, due, window.StartsAt, "renewal grace continues from the paid boundary")
+				sameInstant(t, due, window.StartsAt, "renewal grace continues from the paid boundary")
 			}
 		}
 		require.Equal(t, 1, paid)

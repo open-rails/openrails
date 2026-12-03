@@ -279,8 +279,8 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, billing.ImportReasonProviderRead, billing.ImportReasonOf(res.Reasons["sub-gone"]))
 		after := c.stored(t, gone)
 		require.Equal(t, "user", after.CancelType)
-		require.Equal(t, read.Ended, after.Ended, "the end a read settled is not moved")
-		require.Equal(t, read.Read, after.Read)
+		same(t, read.Ended, after.Ended, "the end a read settled is not moved")
+		same(t, read.Read, after.Read)
 		require.Equal(t, "unverified", c.stored(t, later).Status)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money; the read recorded NMI's")
 		require.Zero(t, c.count(t, "provider_intents", "true"))
@@ -333,7 +333,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, []string{"sub-live"}, res.Skipped)
 		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-live"]))
 		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book never ends what its provider holds live")
-		require.Equal(t, before, c.stored(t, kept), "a row the book omits is not visited")
+		same(t, before, c.stored(t, kept), "a row the book omits is not visited")
 		require.Equal(t, "conflict", c.scheduleRecord(t, live.schedule).State)
 		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.a.alpha, "ListFindings", billing.FindingListParams{Type: "import.subscription.conflict"})
 		require.NoError(t, err)
@@ -377,8 +377,8 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "expired", c.stored(t, members[0]).CancelType)
 		require.WithinDuration(t, decided, *c.stored(t, members[1]).Canceled, time.Second)
 		for _, m := range members[2:] {
-			require.Equal(t, before[m.schedule], c.stored(t, m), "a row the delta omits is not written")
-			require.Equal(t, records[m.schedule], c.scheduleRecord(t, m.schedule), "nor is its record")
+			same(t, before[m.schedule], c.stored(t, m), "a row the delta omits is not written")
+			same(t, records[m.schedule], c.scheduleRecord(t, m.schedule), "nor is its record")
 		}
 		require.Equal(t, first, c.scheduleRecord(t, added.schedule).Import, "a merchant's book is one import, its records upserted")
 		require.Equal(t, 1, c.count(t, "imports", "kind = 'book'"), "no row per post")
@@ -520,15 +520,15 @@ func TestImportBook(t *testing.T) {
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{alias, first}})
 		require.Empty(t, res.Imported)
 		require.ElementsMatch(t, []string{"alias", "legacy"}, res.Skipped)
-		require.Equal(t, before, c.stored(t, live))
-		require.Equal(t, receipt, c.scheduleRecord(t, live.schedule))
+		same(t, before, c.stored(t, live))
+		same(t, receipt, c.scheduleRecord(t, live.schedule))
 		require.Equal(t, 1, c.count(t, "import_records", "kind = 'subscription' AND provider_ref = $2", live.schedule))
 
 		other := c.schedule(t, c.now.Add(-10*claimDay), c.now.Add(3*claimDay))
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{first, c.subscription(other, "next", nil)}})
 		require.Equal(t, []string{"next"}, res.Imported)
 		require.Equal(t, []string{"legacy"}, res.Skipped)
-		require.Equal(t, before, c.stored(t, live))
+		same(t, before, c.stored(t, live))
 
 		oldAsOf := c.now
 		c.now = c.now.Add(claimDay)
@@ -541,7 +541,7 @@ func TestImportBook(t *testing.T) {
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{alias}})
 		require.Equal(t, []string{"alias"}, res.Skipped)
 		require.Equal(t, billing.ImportReasonSuperseded, billing.ImportReasonOf(res.Reasons["alias"]))
-		require.Equal(t, newest, c.stored(t, live), "older cancellation evidence leaves the newer facts intact")
+		same(t, newest, c.stored(t, live), "older cancellation evidence leaves the newer facts intact")
 		c.noMoney(t)
 	})
 
@@ -589,8 +589,8 @@ func TestImportBook(t *testing.T) {
 		res = c.post(t, older)
 		require.Empty(t, res.Updated)
 		require.ElementsMatch(t, []string{"gone", "live"}, res.Skipped)
-		require.Equal(t, g, c.stored(t, gone))
-		require.Equal(t, l, c.stored(t, live))
+		same(t, g, c.stored(t, gone))
+		same(t, l, c.stored(t, live))
 
 		// A newer book still replaces what the book owns.
 		c.now = newer.Add(time.Hour)

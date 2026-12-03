@@ -71,7 +71,7 @@ func TestBalanceHolds(t *testing.T) {
 		require.EqualValues(t, 1000, line.Capacity)
 		require.EqualValues(t, 100, line.Used, "pending usage is spent for sure")
 		require.EqualValues(t, 300, line.Remaining, "available is the balance less what is spent and held")
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 100, Held: 600, Remaining: 300},
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 100, Held: 600, Remaining: 300},
 			customerLimit(t, w.alpha, customer, catalog.BalanceLimit), "the customer's limits read the same")
 		// A hold is not money: the balance moves only as usage settles.
 		balance(t, w.alpha, customer, 900, 100, 1000)

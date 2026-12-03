@@ -17,11 +17,11 @@ func TestUsageCountsInTheLapseSegmentItOccurredIn(t *testing.T) {
 	nov := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	at := func(day int) time.Time { return nov.AddDate(0, 0, day-1) }
 	lapses := []time.Time{at(1).Add(-time.Hour), at(5), at(20)}
-	require.Equal(t, nov, lapseSegment(lapses, nov, at(3)), "a lapse before the period is its start")
-	require.Equal(t, at(5), lapseSegment(lapses, nov, at(5)), "a lapse at the instant has passed")
-	require.Equal(t, at(5), lapseSegment(lapses, nov, at(19)))
-	require.Equal(t, at(20), lapseSegment(lapses, nov, at(25)))
-	require.Equal(t, nov, lapseSegment(nil, nov, at(25)))
+	require.WithinDuration(t, nov, lapseSegment(lapses, nov, at(3)), 0, "a lapse before the period is its start")
+	require.WithinDuration(t, at(5), lapseSegment(lapses, nov, at(5)), 0, "a lapse at the instant has passed")
+	require.WithinDuration(t, at(5), lapseSegment(lapses, nov, at(19)), 0)
+	require.WithinDuration(t, at(20), lapseSegment(lapses, nov, at(25)), 0)
+	require.WithinDuration(t, nov, lapseSegment(nil, nov, at(25)), 0)
 }
 
 // A posting prices a period's posted row and the unposted rows it takes as
@@ -40,12 +40,12 @@ func TestAPostingPricesThePeriodsTotalLessWhatPosted(t *testing.T) {
 	taken.add(nov, row(uuid.Nil, 80))
 	taken.add(nov, row(uuid.New(), 15))
 	taken.add(nov, row(uuid.New(), 15))
-	require.Equal(t, []periodQuantity{{period: nov, key: key, quantity: 110}}, taken.quantities(nov))
+	require.Equal(t, []periodQuantity{{period: nov, key: key, quantity: 110}}, taken.quantities(nov)) //openrails:testequal values computed from UTC dates, no zone or monotonic reading
 	ends := map[time.Time]time.Time{nov: nov.AddDate(0, 1, 0)}
 
 	r := &posting{}
 	require.NoError(t, r.priceUsage(versions(graduated(10, 5, 100)), posted, taken, ends))
-	require.Equal(t, []postedLine{{periodStartsAt: nov, periodEndsAt: ends[nov],
+	require.Equal(t, []postedLine{{periodStartsAt: nov, periodEndsAt: ends[nov], //openrails:testequal values computed from UTC dates, no zone or monotonic reading
 		postingLine: postingLine{key: key, Quantity: 30, Amount: 20*10 + 10*5}}}, r.lines, "the band is crossed once, at the period's total")
 
 	r = &posting{}
@@ -97,7 +97,7 @@ func TestAPostingCreditsFallsBeforeItSpendsRises(t *testing.T) {
 	r = both(postedCharge{amount: 20, startsAt: nov.Add(time.Hour)})
 	cut, through := nov.AddDate(0, 0, 3), nov.AddDate(0, 0, 2)
 	shares := r.owedShares(func(end time.Time) time.Time { return earlier(end, cut).Add(-time.Microsecond) }, through.Add(-time.Microsecond))
-	require.Equal(t, []owedShare{{source: "metered:images", weight: 60, from: nov, at: cut.Add(-time.Microsecond)},
+	require.Equal(t, []owedShare{{source: "metered:images", weight: 60, from: nov, at: cut.Add(-time.Microsecond)}, //openrails:testequal values computed from UTC dates, no zone or monotonic reading
 		{source: "metered:words", weight: 40, from: nov, at: cut.Add(-time.Microsecond)},
 		{source: runningChargeOwedSource, weight: 20, from: nov.Add(time.Hour), at: through.Add(-time.Microsecond)}}, shares,
 		"usage owed per rising period and meter, dated by its period's end and the cut; running charges by their own instant")

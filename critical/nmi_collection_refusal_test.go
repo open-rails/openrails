@@ -204,7 +204,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.Equal(t, code, refusal.ResponseCode)
 				current := subscriptionState(t, a, sub.ID, "active")
 				require.Nil(t, current.Dunning)
-				require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
+				sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 				require.False(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
 				p.money(t, 1, 1000)
@@ -263,7 +263,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.Equal(t, 1, next.Attempt)
 				require.Equal(t, accepted.OrderReference, next.OrderReference)
 				current = subscriptionState(t, a, sub.ID, "active")
-				require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
+				sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
 				require.True(t, current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt))
 				require.Nil(t, current.Dunning)
 				p.money(t, 2, 2000)
@@ -444,7 +444,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			payload, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 			require.NoError(t, err)
 			require.Equal(t, 1, payload.Attempt)
-			require.Equal(t, *sub.CurrentPeriodEndsAt, payload.PreviousPeriodEnd)
+			sameInstant(t, *sub.CurrentPeriodEndsAt, payload.PreviousPeriodEnd)
 			a.clock.Advance(intents.LostSubmissionSettle)
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
@@ -647,7 +647,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
 		findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved", Status: "fixed"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
@@ -1123,7 +1123,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 					} else {
 						require.Equal(t, intents.StatusSucceeded, row.Status)
 						current := subscriptionState(t, a, sub.ID, "active")
-						require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
+						sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
 					}
 					require.Equal(t, !suspendDunning, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "the answer applies payment or dunning access rules")
 				})

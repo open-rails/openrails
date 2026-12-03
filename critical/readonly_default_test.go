@@ -164,7 +164,7 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Equal(t, a.alice.ID, *console.ChangedBy)
 		read, err := invoke[*billing.MerchantControls](t.Context(), a.alphaRemote, "GetMerchantControls")
 		require.NoError(t, err)
-		require.Equal(t, console, *read, "configuration readers see the controls")
+		same(t, console, *read, "configuration readers see the controls")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput2(t, a, p), map[string]string{"Idempotency-Key": "after-console-writes"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.effects(t), 2)

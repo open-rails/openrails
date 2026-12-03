@@ -396,14 +396,14 @@ func TestProviderTime(t *testing.T) {
 		require.Equal(t, billing.PaymentPending, kept.Status)
 		kept, err = a.alpha.Payments().Get(t.Context(), chargeback.ID)
 		require.NoError(t, err)
-		require.Equal(t, *chargeback, *kept)
+		same(t, *chargeback, *kept)
 		after, err := a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Equal(t, before.AmountRefunded, after.AmountRefunded)
 		pendingAfter, err := a.alpha.Payments().Get(t.Context(), pendingCharge)
 		require.NoError(t, err)
 		require.Equal(t, pendingBefore.AmountRefunded, pendingAfter.AmountRefunded)
-		require.Equal(t, pendingBefore.Refunds, pendingAfter.Refunds)
+		same(t, pendingBefore.Refunds, pendingAfter.Refunds)
 	})
 
 	t.Run("OR-J15-S74/an-nmi-refresh-backlog-is-read-a-link-at-a-time-by-last-change", func(t *testing.T) {

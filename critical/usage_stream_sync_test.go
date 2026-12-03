@@ -233,7 +233,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's invoice: %s", invoice.Usage.PeriodEndsAt)
 		require.Equal(t, [2]any{int64(300), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
-		require.Equal(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, now, invoice))
+		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, now, invoice))
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted period posts nothing again")
 	})
@@ -318,7 +318,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		require.EqualValues(t, 2, again.Usage.ThroughN)
-		require.Equal(t, out.Stream.ExpiresAt, again.Stream.ExpiresAt, "a stream closes once")
+		sameInstant(t, out.Stream.ExpiresAt, again.Stream.ExpiresAt, "a stream closes once")
 	})
 
 	t.Run("OR-J24-S37/a-batch-reporters-usage-only-sync-answers-as-before", func(t *testing.T) {

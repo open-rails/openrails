@@ -116,7 +116,7 @@ func TestConfigurationHistory(t *testing.T) {
 		everything := historyOf(t, a.alphaRemote, billing.LogListParams{})
 		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		requireCode(t, err, billing.CodeCatalogBenefitOverlap)
-		require.Equal(t, everything, historyOf(t, a.alphaRemote, billing.LogListParams{}), "a refused edit records nothing")
+		same(t, everything, historyOf(t, a.alphaRemote, billing.LogListParams{}), "a refused edit records nothing")
 		read, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", duo.ID)
 		require.NoError(t, err)
 		require.Empty(t, read.Prices)
@@ -408,7 +408,7 @@ products:
 		paging := products
 		paging.Limit = 1
 		paged := historyOf(t, a.alphaRemote, paging)
-		require.Equal(t, all, paged, "one entry a page visits each once, newest first")
+		same(t, all, paged, "one entry a page visits each once, newest first")
 		for i := 1; i < len(all); i++ {
 			require.False(t, all[i].OccurredAt.After(all[i-1].OccurredAt))
 		}

@@ -446,7 +446,7 @@ func TestOperationsHistory(t *testing.T) {
 		}
 		require.Len(t, archives, 1, "the archive is recorded once")
 		require.Len(t, retired, 1, "and the key's move to nothing once")
-		require.Equal(t, archives[0], retired[0], "the archive carries its move")
+		same(t, archives[0], retired[0], "the archive carries its move")
 		require.Equal(t, billing.LogActionArchive, entries[0].Action, "the archive is the migration's latest")
 		for _, e := range []billing.LogEntry{archives[0], retired[0]} {
 			require.True(t, strings.HasPrefix(string(e.Actor), "staff:"), "the migration's own actor: %s", e.Actor)

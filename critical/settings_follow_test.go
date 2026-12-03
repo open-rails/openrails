@@ -211,7 +211,7 @@ func TestSettingsFollow(t *testing.T) {
 		graduatedMeter(t, a.alpha)
 		oneUsage(t, a.alpha, usageInput(customer, "before-the-change", 1))
 		bill := billDate(a.clock.Now())
-		require.Equal(t, bill, nextUsageBill(t, a.alpha, customer).UTC())
+		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC())
 		c, err := a.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err)
 		require.Nil(t, c.Settings.UsageBilling[0].BillingAnchor, "the customer bills on the merchant's day, no anchor of its own")
@@ -225,7 +225,7 @@ func TestSettingsFollow(t *testing.T) {
 			m.UsageBilling = &terms
 			setCfgMerchant(cfg, "alpha", m)
 		})
-		require.Equal(t, bill, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
+		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-change", 1))
 		a.clock.advanceTo(bill.Add(time.Second))
 		fleet := startFleet(t, a.world)
@@ -251,7 +251,7 @@ func TestSettingsFollow(t *testing.T) {
 		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in the period the bill ended, past the first band")
 
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-bill", 1))
-		require.Equal(t, dayOfMonth(bill, 20), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
+		sameInstant(t, dayOfMonth(bill, 20), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
 	})
 
 	t.Run("OR-J23-S74/a-sessions-length-changes-while-it-counts-usage", func(t *testing.T) {
@@ -279,13 +279,13 @@ func TestSettingsFollow(t *testing.T) {
 		// Lengthened: the open session keeps its end, the next takes the length.
 		require.NoError(t, resize(2*24*3600), "a session's length changes while it counts usage")
 		line := sessionLine(t, a.alpha, customer)
-		require.Equal(t, opened, line.WindowStartsAt)
-		require.Equal(t, opened.Add(time.Hour), *line.ResetsAt, "the open session keeps its hour")
+		same(t, opened, line.WindowStartsAt)
+		sameInstant(t, opened.Add(time.Hour), *line.ResetsAt, "the open session keeps its hour")
 		a.clock.Advance(61 * time.Minute)
 		use("second")
 		line = sessionLine(t, a.alpha, customer)
 		require.EqualValues(t, 1, line.Used, "the next use opens a new session")
-		require.Equal(t, line.WindowStartsAt.Add(48*time.Hour), *line.ResetsAt, "of the new length")
+		sameInstant(t, line.WindowStartsAt.Add(48*time.Hour), *line.ResetsAt, "of the new length")
 
 		// Shortened past now: the open session ends at once.
 		a.clock.Advance(40 * time.Minute)
@@ -294,7 +294,7 @@ func TestSettingsFollow(t *testing.T) {
 		use("third")
 		line = sessionLine(t, a.alpha, customer)
 		require.EqualValues(t, 1, line.Used)
-		require.Equal(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
-		require.Equal(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
+		sameInstant(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
+		sameInstant(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
 	})
 }

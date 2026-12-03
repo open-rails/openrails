@@ -160,7 +160,7 @@ func staleClaimFenced(t *testing.T) {
 	require.Equal(t, intents.StatusInFlight, after.Status, "B's claim stands")
 	require.Equal(t, live.Attempts, after.Attempts)
 	require.Equal(t, live.ClaimToken, after.ClaimToken)
-	require.Equal(t, live.LeaseExpiresAt, after.LeaseExpiresAt)
+	same(t, live.LeaseExpiresAt, after.LeaseExpiresAt)
 	kept := fencedOutcomes(t, after)
 	require.Len(t, kept, 7, "every late outcome is kept")
 	require.Equal(t, intents.StatusSucceeded, kept[6]["status"])

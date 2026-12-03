@@ -353,7 +353,7 @@ func unitAllowanceAndGift(t *testing.T) {
 		require.EqualValues(t, 100, lot.Amount)
 		require.EqualValues(t, 10_000_000, *lot.PaidAmount)
 		require.Equal(t, catalog.Currency("USD"), *lot.PaidCurrency)
-		require.Equal(t, lot.StartsAt.AddDate(0, 0, 90), *lot.ExpiresAt)
+		sameInstant(t, lot.StartsAt.AddDate(0, 0, 90), *lot.ExpiresAt)
 	}
 	require.Equal(t, billing.CreditFundingPromotion, goldLots[2].FundingSource)
 	moves := unitMoves(t, a, "GOLD")
@@ -640,7 +640,7 @@ func unitExpiry(t *testing.T) {
 	status, raw := s.spend(t, potion, "potion")
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	lot := lots(t, a.alpha, s.alice, "GOLD")[0]
-	require.Equal(t, lot.StartsAt.AddDate(0, 0, 30), *lot.ExpiresAt)
+	sameInstant(t, lot.StartsAt.AddDate(0, 0, 30), *lot.ExpiresAt)
 
 	a.clock.advanceTo(*lot.ExpiresAt)
 	status, raw = s.spend(t, potion, "potion-at-expiry")

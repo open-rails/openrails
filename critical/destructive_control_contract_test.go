@@ -167,7 +167,7 @@ func TestDestructiveControls(t *testing.T) {
 		revoked := destructiveAccess(t, a, grants[5].ID)
 		require.NotNil(t, revoked.RevokedAt)
 		require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
-		require.Equal(t, revoked.RevokedAt, destructiveAccess(t, a, grants[5].ID).RevokedAt)
+		same(t, revoked.RevokedAt, destructiveAccess(t, a, grants[5].ID).RevokedAt)
 		require.Nil(t, destructiveAccess(t, a, grants[6].ID).RevokedAt)
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventDestructiveHoldCleared)}, Limit: 100})
 		require.NoError(t, err)

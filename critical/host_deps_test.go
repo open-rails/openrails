@@ -111,7 +111,7 @@ func TestHostDeps(t *testing.T) {
 				Error billing.ErrorDetails `json:"error"`
 			}
 			require.NoError(t, json.Unmarshal(body, &envelope))
-			require.Equal(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
+			same(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
 		}
 		require.Eventually(t, func() bool {
 			return strings.Contains(log.String(), "redis: connection pool: failed to dial after")

@@ -96,7 +96,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				var cardStatus string
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&cardStatus))
 				require.Equal(t, "active", cardStatus, "a refused removal leaves the card as it was")
-				require.Equal(t, before, journal.core.Vault(vaultID), "the provider keeps the vault exactly as it was")
+				same(t, before, journal.core.Vault(vaultID), "the provider keeps the vault exactly as it was")
 				status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
 				require.Equal(t, http.StatusOK, status, string(raw))
 				var listed billing.ListPage[billing.PaymentMethod]

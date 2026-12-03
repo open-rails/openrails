@@ -338,7 +338,7 @@ func TestUsageStore(t *testing.T) {
 			require.EqualValues(t, -60, deductions[1].Amount)
 			late := postedOn(t, w.alpha, deductions[0])
 			require.NotEqual(t, *deductions[1].InvoiceID, late.ID, "the next period's invoice")
-			require.Equal(t, []meteredLine{{meter: "compute", quantity: 6, amount: 50}}, periodless(t, day, late))
+			same(t, []meteredLine{{meter: "compute", quantity: 6, amount: 50}}, periodless(t, day, late))
 		})
 		t.Run("a-volume-crossing-is-credited-at-the-posting-that-takes-it", func(t *testing.T) {
 			w := newWorld(t, calendarMonthsAtMonthEnd)
@@ -366,7 +366,7 @@ func TestUsageStore(t *testing.T) {
 			require.EqualValues(t, 20, deductions[0].Amount, "the posting that takes the crossing credits it")
 			fall := postedOn(t, w.alpha, deductions[0])
 			require.Equal(t, [2]any{int64(-20), billing.InvoicePaid}, [2]any{fall.Total, fall.Status})
-			require.Equal(t, []meteredLine{{meter: "compute", quantity: 4, amount: -20}}, periodless(t, day, fall))
+			same(t, []meteredLine{{meter: "compute", quantity: 4, amount: -20}}, periodless(t, day, fall))
 			// Its late window closing changes nothing.
 			w.clock.Advance(70 * 24 * time.Hour)
 			postDays(t, fleet)
@@ -390,7 +390,7 @@ func TestUsageStore(t *testing.T) {
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 1)
 			require.EqualValues(t, -500, deductions[0].Amount)
-			require.Equal(t, []meteredLine{{meter: "compute", quantity: 2, amount: 200}, {meter: "compute", quantity: 1, amount: 300}},
+			same(t, []meteredLine{{meter: "compute", quantity: 2, amount: 200}, {meter: "compute", quantity: 1, amount: 300}},
 				sortedLines(periodless(t, used, postedOn(t, w.alpha, deductions[0]))), "a line per price version")
 		})
 	})
@@ -423,7 +423,7 @@ func TestUsageStore(t *testing.T) {
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -110, deductions[0].Amount, "the posting took what was pending")
-		require.Equal(t, []meteredLine{{meter: "compute", quantity: 12, amount: 110}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
+		same(t, []meteredLine{{meter: "compute", quantity: 12, amount: 110}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		unposted, posted, quantity := rows()
 		require.Equal(t, [3]int64{0, 1, 12}, [3]int64{unposted, posted, quantity}, "it folded the gates' totals into the period's posted row")
 		var queued int
@@ -546,7 +546,7 @@ func TestUsageStore(t *testing.T) {
 		require.Len(t, invoices, 2)
 		require.Equal(t, [2]int64{200, 100}, [2]int64{invoices[0].Total, invoices[1].Total})
 		require.Equal(t, invoices[1].ID, *deductions[0].InvoiceID)
-		require.Equal(t, []meteredLine{{meter: "compute", quantity: 1, amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
+		same(t, []meteredLine{{meter: "compute", quantity: 1, amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
 	})
 
 	t.Run("OR-J24-S51/every-limit-kind-reads-its-use-from-the-event-store", func(t *testing.T) {
@@ -822,7 +822,7 @@ products:
 		}}, refusedReceipt.Conflicts)
 		stillArchived, err := invoke[*billing.Price](t.Context(), client, "GetPrice", restored.ID)
 		require.NoError(t, err)
-		require.Equal(t, restored, stillArchived)
+		same(t, restored, stillArchived)
 		_, err = invoke[*billing.Price](t.Context(), client, "UpdatePrice", archived.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(false), ExpectedRevision: &initial.Revision})
 		require.ErrorIs(t, err, billing.ErrConflict)

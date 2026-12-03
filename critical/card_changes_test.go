@@ -125,7 +125,7 @@ func TestCardChanges(t *testing.T) {
 		require.EqualValues(t, 2031, *after.ExpYear)
 		require.Equal(t, before.Version+1, after.Version, "the change is one version")
 		require.NotNil(t, after.ChangedAt)
-		require.Equal(t, after.UpdatedAt, *after.ChangedAt, "the row records when the card changed")
+		sameInstant(t, after.UpdatedAt, *after.ChangedAt, "the row records when the card changed")
 		require.Equal(t, "nmi_acu", *after.Source, "and who reported it")
 		require.Len(t, subscriptionChanges(t, a, sub.ID), changes, "the subscription still renews on the same card: its history records nothing")
 
@@ -134,7 +134,7 @@ func TestCardChanges(t *testing.T) {
 		deliverACU(t, a, summary)
 		runAccountUpdater(t, a, p, nmimock.ACUUpdated, reissue)
 		awaitCardUpdates(t, fleet, 2)
-		require.Equal(t, after, readCardRecord(t, a, *sub.PaymentMethodID), "a replayed notice changes nothing")
+		same(t, after, readCardRecord(t, a, *sub.PaymentMethodID), "a replayed notice changes nothing")
 		require.Len(t, subscriptionChanges(t, a, sub.ID), changes, "and records nothing")
 	})
 
@@ -167,13 +167,13 @@ func TestCardChanges(t *testing.T) {
 		require.NotNil(t, advised.ContactCardholder)
 		require.Equal(t, "4242", *advised.Last4)
 		require.Equal(t, saved.Version+1, advised.Version)
-		require.Equal(t, saved.ChangedAt, advised.ChangedAt, "an advice is no change to the card")
+		same(t, saved.ChangedAt, advised.ChangedAt, "an advice is no change to the card")
 
 		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "stale-update-card", billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal.ID}, Notes: "Take the provider's card"})
 		require.NoError(t, err)
 		require.Len(t, approved.Data, 1)
 		require.Equal(t, billing.ProposalSuperseded, approved.Data[0].Outcome, "%+v", approved.Data[0])
-		require.Equal(t, advised, readCardRecord(t, a, *sub.PaymentMethodID), "the stale proposal writes nothing")
+		same(t, advised, readCardRecord(t, a, *sub.PaymentMethodID), "the stale proposal writes nothing")
 	})
 
 	t.Run("OR-J12-S88/a-renewal-an-updated-card-recovers-is-attributed-to-the-updated-card", func(t *testing.T) {

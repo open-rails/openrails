@@ -658,9 +658,9 @@ func TestIsolationSweeps(t *testing.T) {
 		// Balances, the balance's limit line and its holds.
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		balance(t, w.beta, customer, 4300, 700, 5000)
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
 			customerLimit(t, w.alpha, customer, catalog.BalanceLimit))
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
 			customerLimit(t, w.beta, customer, catalog.BalanceLimit), "alpha's hold is not beta's")
 		// Allowances: alpha's vote is not beta's, nor beta's alpha's.
 		require.EqualValues(t, 1, voteLine(t, w.alpha, customer).Used)

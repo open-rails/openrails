@@ -86,7 +86,7 @@ func owedInItsPeriod(t *testing.T) {
 		require.NoError(t, rows.Err())
 		return out
 	}
-	require.Equal(t, []dated{{boundary.Add(-time.Microsecond), 200}}, accruals(), "the period's owed is dated before its end, not at its posting")
+	same(t, []dated{{boundary.Add(-time.Microsecond), 200}}, accruals(), "the period's owed is dated before its end, not at its posting")
 	invoices := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, invoices, 1)
 	require.Equal(t, billing.InvoiceOpen, invoices[0].Status)
@@ -99,7 +99,7 @@ func owedInItsPeriod(t *testing.T) {
 	nextMonth(w)
 	postDays(t, fleet)
 	require.EqualValues(t, 500, owed(t, w.alpha, customer))
-	require.Equal(t, []dated{{boundary.Add(-time.Microsecond), 200}, {next.Add(-time.Microsecond), 300}}, accruals(),
+	same(t, []dated{{boundary.Add(-time.Microsecond), 200}, {next.Add(-time.Microsecond), 300}}, accruals(),
 		"each period's owed accrual in its period, where its revenue is read")
 	require.Len(t, periodUsageInvoices(t, w.alpha, customer), 2, "one invoice a period")
 	require.Equal(t, map[string]int64{month.Format("2006-01") + "|usage_revenue": 200, boundary.Format("2006-01") + "|usage_revenue": 300},
@@ -205,7 +205,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "%s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
 	require.Equal(t, 200+charged, invoice.Total)
-	require.Equal(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2, amount: 200}}, meteredLines(t, invoice))
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2, amount: 200}}, meteredLines(t, invoice))
 	lines := chargeLines(invoice)
 	require.Len(t, lines, 1)
 	require.Equal(t, charge.ID, *lines[0].Usage.RunningChargeID)

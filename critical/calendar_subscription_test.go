@@ -90,7 +90,7 @@ products:
 		subID := *invoice.Lines[0].SubscriptionID
 		sub, err := a.alpha.Subscriptions().Get(t.Context(), subID)
 		require.NoError(t, err)
-		require.Equal(t, february, *sub.CurrentPeriodEndsAt)
+		sameInstant(t, february, *sub.CurrentPeriodEndsAt)
 
 		status, raw = a.request(t, http.MethodGet, "/v1/me/agreements", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -102,7 +102,7 @@ products:
 		require.Equal(t, subID, terms.ID)
 		require.Nil(t, terms.BillingIntervalHours)
 		require.Equal(t, ptr(1), terms.BillingIntervalMonths)
-		require.Equal(t, sub.CurrentPeriodEndsAt, terms.NextChargeAt)
+		same(t, sub.CurrentPeriodEndsAt, terms.NextChargeAt)
 
 		fixed, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "fixed", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720)}})
 		require.NoError(t, err)
@@ -115,7 +115,7 @@ products:
 		require.Equal(t, http.StatusOK, status, string(raw))
 		resumed, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", subID)
 		require.NoError(t, err)
-		require.Equal(t, *sub.CurrentPeriodEndsAt, *resumed.CurrentPeriodEndsAt)
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *resumed.CurrentPeriodEndsAt)
 		require.Len(t, provider.effects(t), 1, "cancel and resume retain the paid calendar period")
 
 		// Replacing the catalog price cannot rewrite this customer's paid agreement.
@@ -152,7 +152,7 @@ products:
 			return err == nil && declined.Status == billing.SubscriptionStatus("past_due") &&
 				declined.Dunning != nil && declined.Dunning.NextRetryAt != nil
 		}, 20*time.Second, 20*time.Millisecond, "the declined calendar renewal schedules a retry")
-		require.Equal(t, march, *declined.CurrentPeriodEndsAt)
+		sameInstant(t, march, *declined.CurrentPeriodEndsAt)
 		require.Len(t, provider.effects(t), 2, "a declined calendar renewal charges nothing")
 		provider.core.SetDecline("4242", "")
 		a.clock.advanceTo(*declined.Dunning.NextRetryAt)
@@ -177,8 +177,8 @@ products:
 		require.NoError(t, err)
 		copy, err := restored.Subscriptions().Get(t.Context(), subID)
 		require.NoError(t, err)
-		require.Equal(t, march, *copy.CurrentPeriodStartsAt)
-		require.Equal(t, april, *copy.CurrentPeriodEndsAt)
+		sameInstant(t, march, *copy.CurrentPeriodStartsAt)
+		sameInstant(t, april, *copy.CurrentPeriodEndsAt)
 		copyInvoice, err := restored.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, 1, *copyInvoice.Lines[0].BillingIntervalMonths)

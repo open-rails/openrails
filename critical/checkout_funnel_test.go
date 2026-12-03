@@ -143,7 +143,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		_, err := a.alpha.Checkouts().Get(t.Context(), created.ID)
 		require.NoError(t, err)
 		again := checkoutOf(t, a, created.ID)
-		require.Equal(t, facts.OpenedAt, again.OpenedAt, "only the first read in person opens it")
+		same(t, facts.OpenedAt, again.OpenedAt, "only the first read in person opens it")
 
 		// The attack captcha refuses the pay request ahead of its handler; the
 		// customer still asked to pay.
@@ -172,7 +172,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
 		facts = checkoutOf(t, a, created.ID)
-		require.Equal(t, again.OpenedAt, facts.OpenedAt)
+		same(t, again.OpenedAt, facts.OpenedAt)
 		require.WithinDuration(t, submitted, *facts.SubmittedAt, time.Second, "the first submission is kept")
 
 		// A one-call buy is opened and submitted when it is created.
@@ -184,7 +184,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		facts = checkoutOf(t, a, *bought.CheckoutSessionID)
 		require.Equal(t, 2, facts.PurchaseNumber)
 		require.NotNil(t, facts.OpenedAt)
-		require.Equal(t, facts.OpenedAt, facts.SubmittedAt)
+		same(t, facts.OpenedAt, facts.SubmittedAt)
 
 		// Renewals and other bills are not checkouts.
 		page, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
@@ -562,7 +562,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, err)
 		moved, err := restored.Checkouts().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, facts, moved.Facts)
+		same(t, facts, moved.Facts)
 		w.clock.Advance(306 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		_, err = a.alpha.Checkouts().Get(t.Context(), invoice.ID)

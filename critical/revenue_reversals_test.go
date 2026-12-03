@@ -75,7 +75,7 @@ func TestRevenueReversals(t *testing.T) {
 		refund, err := a.alpha.Payments().Refund(t.Context(), "full-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Full refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
-		require.Equal(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &refundedAt}, serviceOf(t, a.world, line))
+		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &refundedAt}, serviceOf(t, a.world, line))
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 1_500_000, isoMonth(y, time.June) + "|refunds": -1_500_000},
 			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "the five days earned, then refunded: a refund at the end's instant comes before its forfeit")
 		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)))
@@ -95,7 +95,7 @@ func TestRevenueReversals(t *testing.T) {
 		d := m.dispute("dp_books", "needs_response", "chargeback", "fraudulent")
 		m.notice(t, "evt_books_created", "charge.dispute.created", d)
 		require.Len(t, m.reversals(t), 1)
-		require.Equal(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour), Ended: &disputedAt}}, subscriptionServices(t, a.world, m.sub.ID.UUID()))
+		same(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour), Ended: &disputedAt}}, subscriptionServices(t, a.world, m.sub.ID.UUID()))
 		require.Equal(t, map[string]int64{isoMonth(y, time.May) + "|subscription_revenue": 2_500_000, isoMonth(y, time.May) + "|chargebacks": -2_500_000},
 			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.May, 1), isoDay(y, time.May, 31), "USD"))
 
@@ -442,7 +442,7 @@ func TestRevenueReversals(t *testing.T) {
 		revoked := start.Add(120 * time.Hour)
 		a.clock.advanceTo(revoked)
 		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
-		require.Equal(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
+		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 9_000_000}, revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"))

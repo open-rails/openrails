@@ -138,7 +138,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, target.ID, *current.PriceID)
-		require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		require.Nil(t, current.ScheduledChange)
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		require.Len(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID), 2, "one failed push and one retry")
@@ -231,7 +231,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 				repeated, err := invoke[*billing.PriceMigrationCancel](t.Context(), a.alpha, "CancelPriceMigration", migration.ID)
 				require.NoError(t, err)
 				require.Zero(t, repeated.Canceled, "a second cancel stops nothing")
-				require.Equal(t, canceled.PriceMigration.CanceledAt, repeated.PriceMigration.CanceledAt)
+				same(t, canceled.PriceMigration.CanceledAt, repeated.PriceMigration.CanceledAt)
 			})
 		}
 	})

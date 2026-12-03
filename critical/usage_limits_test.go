@@ -292,7 +292,7 @@ products:
 		require.Equal(t, []string{"five_hour", "weekly"}, limitKeys(page.Items),
 			"on one meter and window the largest grant is the line: weekly replaces boost_weekly; the session binds too")
 		weekly := customerLimit(t, w.alpha, customer, "weekly")
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "weekly", Meter: "input-tokens", Unit: "usage_units", Capacity: 5000, Remaining: 5000}, weekly,
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: "weekly", Meter: "input-tokens", Unit: "usage_units", Capacity: 5000, Remaining: 5000}, weekly,
 			"the larger grant is the customer's allowance")
 		require.EqualValues(t, 1000, customerLimit(t, w.alpha, customer, "five_hour").Capacity)
 		w.clock.Advance(25 * time.Hour)
@@ -353,8 +353,8 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, []string{"weekly"}, limitKeys(mustLimits(t, a.betaRemote, alice)), "a merchant reads its own limits only")
 		require.EqualValues(t, 7, beta.Capacity)
-		require.NotEqual(t, alpha.WindowStartsAt, beta.WindowStartsAt)
-		require.Equal(t, *alpha, customerLimit(t, a.alphaRemote, alice, "weekly"), "the other merchant reset its own boundary")
+		require.True(t, alpha.WindowStartsAt != nil && beta.WindowStartsAt != nil && !alpha.WindowStartsAt.Equal(*beta.WindowStartsAt), "each merchant's reset starts its own window")
+		same(t, *alpha, customerLimit(t, a.alphaRemote, alice, "weekly"), "the other merchant reset its own boundary")
 		_, err = invoke[*billing.CustomerLimit](t.Context(), a.betaRemote, "ResetCustomerLimit", alice, billing.ResetCustomerLimitParams{Limit: "five_hour", SourceID: "foreign", Reason: "support ticket"})
 		requireCode(t, err, billing.CodeLimitNotFound)
 		require.Empty(t, mustLimits(t, a.alphaRemote, bob), "a customer's capacity is its own")
@@ -377,7 +377,7 @@ products:
 			status, raw := a.request(t, http.MethodPost, reset, check.token, params)
 			require.Equal(t, check.status, status, string(raw))
 		}
-		require.Equal(t, *alpha, customerLimit(t, a.alphaRemote, alice, "weekly"), "a refused reset leaves the boundary intact")
+		same(t, *alpha, customerLimit(t, a.alphaRemote, alice, "weekly"), "a refused reset leaves the boundary intact")
 	})
 
 	t.Run("OR-J23-S12/a-customer-reads-its-own-limits", func(t *testing.T) {
@@ -392,7 +392,7 @@ products:
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var own billing.ListPage[billing.CustomerLimit]
 		require.NoError(t, json.Unmarshal(raw, &own))
-		require.Equal(t, staff.Items, own.Items, "the customer sees what staff see")
+		same(t, staff.Items, own.Items, "the customer sees what staff see")
 		require.Equal(t, []string{"five_hour", "weekly"}, limitKeys(own.Items))
 		require.EqualValues(t, 5000, own.Items[1].Capacity)
 		require.Contains(t, string(raw), `"capacity":"5000"`, "units travel as decimal strings")
@@ -443,7 +443,7 @@ limits:
 		settleUsage(t, a.alpha, newStream(), report("free-usage", 55, nil))
 		free := customerLimit(t, a.alpha, customer, "free_month")
 		require.EqualValues(t, 55, free.Used)
-		require.Equal(t, ptr(time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)), free.ResetsAt)
+		same(t, ptr(time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)), free.ResetsAt)
 
 		grantLimitProduct(t, a.alphaRemote, customer, "pro", 24*30)
 		// Settling usage opened the USD account, whose balance is also listed.
@@ -461,7 +461,7 @@ limits:
 		upgraded := customerLimit(t, a.alpha, customer, "proplus_week")
 		require.EqualValues(t, 60, upgraded.Used)
 		require.EqualValues(t, 40, upgraded.Remaining)
-		require.Equal(t, ptr(monday.AddDate(0, 0, 7)), upgraded.ResetsAt)
+		same(t, ptr(monday.AddDate(0, 0, 7)), upgraded.ResetsAt)
 
 		admitted := a.clock.Now()
 		heldLease := newStream()
@@ -480,11 +480,11 @@ limits:
 		// Staff say why: a reset without a reason is refused and restarts nothing.
 		_, err := invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "no-reason"})
 		require.Equal(t, ptr("reason"), requireCode(t, err, billing.CodeInvalidParam).Param)
-		require.Equal(t, upgraded.WindowStartsAt, customerLimit(t, a.alpha, customer, "proplus_week").WindowStartsAt)
+		same(t, upgraded.WindowStartsAt, customerLimit(t, a.alpha, customer, "proplus_week").WindowStartsAt)
 		fresh := reset()
 		require.Equal(t, upgraded.Capacity, fresh.Capacity)
-		require.Equal(t, ptr(resetAt), fresh.WindowStartsAt)
-		require.Equal(t, upgraded.ResetsAt, fresh.ResetsAt)
+		same(t, ptr(resetAt), fresh.WindowStartsAt)
+		same(t, upgraded.ResetsAt, fresh.ResetsAt)
 		require.Zero(t, fresh.Used)
 		require.EqualValues(t, 9, fresh.Held)
 		require.EqualValues(t, 91, fresh.Remaining)
@@ -498,7 +498,7 @@ limits:
 		a.clock.Advance(time.Second)
 		settleUsage(t, a.alpha, newStream(), report("after-reset", 8, nil))
 		replayed := reset()
-		require.Equal(t, fresh.WindowStartsAt, replayed.WindowStartsAt)
+		same(t, fresh.WindowStartsAt, replayed.WindowStartsAt)
 		require.EqualValues(t, 8, replayed.Used)
 		require.Zero(t, replayed.Held)
 		require.EqualValues(t, 77, storeCount(t, a.world, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}"))

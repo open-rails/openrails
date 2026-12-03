@@ -93,7 +93,7 @@ func cancelCountsAtItsEnd(t *testing.T) {
 	require.Zero(t, mrrThrough(t, a, "mrr", a.clock.Now()), "the end counts with no job")
 	require.Zero(t, mrrThrough(t, a, "subscribers", a.clock.Now()))
 	require.EqualValues(t, dailyTenMRR, mrrThrough(t, a, "mrr", end), "MRR holds until the end")
-	require.Equal(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
+	same(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
 	kinds := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, By: []string{"movement"},
 		Range: &billing.MetricsRange{From: began.Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Format(time.RFC3339)}, Filters: usdOnly}), "movement", "mrr_movements")
 	require.Equal(t, map[string]int64{"new": dailyTenMRR, "churn": -dailyTenMRR}, kinds)
@@ -330,7 +330,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 	liveMoves, readMoves := mrrMoves(t, w, w.alpha, billing.CustomerID(live)), mrrMoves(t, w, w.alpha, billing.CustomerID(read))
 	const memberMRR, addOnMRR = 30_000_000, 10_000_000
 	require.Equal(t, []string{mrrKind("USD", "new", memberMRR), mrrKind("USD", "expansion", addOnMRR), mrrKind("USD", "contraction", -memberMRR)}, mrrKinds(liveMoves))
-	require.Equal(t, liveMoves, readMoves, "the read's history is the live one: kinds, causes, levels, logos and instants")
+	same(t, liveMoves, readMoves, "the read's history is the live one: kinds, causes, levels, logos and instants")
 	require.True(t, readMoves[2].Scheduled && readMoves[2].OccurredAt.Equal(ends), "the cancel's end is ahead, scheduled")
 }
 
@@ -518,7 +518,7 @@ func restateIsIdempotent(t *testing.T) {
 		return mrrhistory.Restate(ctx, gen.New(tx), r.mid, []uuid.UUID{id}, w.clock.Now())
 	}))
 	require.Equal(t, written, history(), "a second restate writes the same history")
-	require.Equal(t, moves, mrrMoves(t, w, w.alpha, billing.CustomerID(customer)))
+	same(t, moves, mrrMoves(t, w, w.alpha, billing.CustomerID(customer)))
 
 	log := booksTable(w, "mrr_log")
 	refused := func(why string, statements ...string) {

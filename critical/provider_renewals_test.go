@@ -111,7 +111,7 @@ func TestProviderRenewals(t *testing.T) {
 		}
 		after, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, recovered.CurrentPeriodEndsAt, after.CurrentPeriodEndsAt)
+		same(t, recovered.CurrentPeriodEndsAt, after.CurrentPeriodEndsAt)
 	})
 
 	t.Run("OR-J15-S129/an-nmi-decline-after-a-month-end-renewal-holds-its-cycle-for-a-later-charge", func(t *testing.T) {
@@ -137,7 +137,7 @@ func TestProviderRenewals(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1)
 		sub := listed.Items[0]
-		require.Equal(t, jan31, *sub.CurrentPeriodEndsAt)
+		sameInstant(t, jan31, *sub.CurrentPeriodEndsAt)
 
 		// NMI renews on the 31st, then declines on the 28th, the 31st's day
 		// clamped; one read meets both.
@@ -194,7 +194,7 @@ func TestProviderRenewals(t *testing.T) {
 		require.EqualValues(t, 10_000_000, renewal.Amount)
 		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, mar31, *after.CurrentPeriodEndsAt, "paid through the 31st again")
+		sameInstant(t, mar31, *after.CurrentPeriodEndsAt, "paid through the 31st again")
 	})
 
 	t.Run("OR-J15-S138/an-nmi-month-end-schedule-adopted-on-the-28th-bills-the-31st-on-its-price", func(t *testing.T) {
@@ -274,7 +274,7 @@ func TestProviderRenewals(t *testing.T) {
 		require.Empty(t, p.charges(), "a reversed cycle is never charged again")
 		p.money(t, 2, 1000)
 		current := subscriptionState(t, a, sub.ID, "unverified")
-		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 
 		// The miss is no status change: the member is unknown and her MRR
 		// unconfirmed, as any unverified member's.

@@ -138,7 +138,7 @@ func callbackSettlesSale(t *testing.T, a *authorityWorld, p *providerLedger, que
 	after, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
 	require.Len(t, after.Jobs, len(before.Jobs)+1, "the signed notice must durably wake the original accepted operation")
-	require.Equal(t, at, a.clock.Now())
+	sameInstant(t, at, a.clock.Now())
 	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, queue.Start(t.Context()))
 	return settledSale(t, a, p, session.ID)

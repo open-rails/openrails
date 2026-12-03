@@ -289,7 +289,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			expiredAsThePassLeavesIt(t, session)
 			expiries = append(expiries, session.ExpiredAt)
 		}
-		require.Equal(t, expiries[0], expiries[1])
+		same(t, expiries[0], expiries[1])
 		expiredAsThePassLeavesIt(t, myCheckoutSession(t, a, created.ID))
 		require.Empty(t, p.effects(t))
 	})

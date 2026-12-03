@@ -102,8 +102,8 @@ func TestPublicEntitlements(t *testing.T) {
 		start := a.clock.Now()
 		a.clock.Advance(12 * time.Hour)
 		grant := publicGrant(t, a, "overlapping-comp", 24)
-		require.Equal(t, start.Add(12*time.Hour), grant.StartsAt)
-		require.Equal(t, start.Add(36*time.Hour), *grant.EndsAt)
+		sameInstant(t, start.Add(12*time.Hour), grant.StartsAt)
+		sameInstant(t, start.Add(36*time.Hour), *grant.EndsAt)
 		for _, hours := range []int{0, 12, 24, 35} {
 			publicAccess(t, a, start.Add(time.Duration(hours)*time.Hour), true)
 		}
@@ -193,16 +193,16 @@ func TestPublicEntitlements(t *testing.T) {
 			}
 		}
 		require.NotNil(t, pass.EndsAt)
-		require.Equal(t, purchasedAt, pass.StartsAt)
-		require.Equal(t, purchasedAt.Add(24*time.Hour), *pass.EndsAt)
+		sameInstant(t, purchasedAt, pass.StartsAt)
+		sameInstant(t, purchasedAt.Add(24*time.Hour), *pass.EndsAt)
 		require.Equal(t, "moved:"+granted[0].ID.String(), rest.SourceID)
-		require.Equal(t, *pass.EndsAt, rest.StartsAt)
+		sameInstant(t, *pass.EndsAt, rest.StartsAt)
 		require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), rest.ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
 		publicAccess(t, a, a.clock.Now(), true)
 		windows, err = invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alphaRemote, "ListProductAccess", billing.ProductAccessListParams{IDs: []billing.ProductAccessID{pass.ID}})
 		require.NoError(t, err)
 		require.Len(t, windows.Items, 1)
-		require.Equal(t, pass, windows.Items[0], "revoking the comp leaves the paid window unchanged")
+		same(t, pass, windows.Items[0], "revoking the comp leaves the paid window unchanged")
 		require.Zero(t, accessEndedNotices(t, a.world, customer))
 	})
 	t.Run("OR-J27-S21/a-paid-pass-moves-the-comp-time-it-overlaps-after-it", func(t *testing.T) {
@@ -240,13 +240,13 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Len(t, windows, 3)
 			used := windows[comp[0].SourceID]
 			require.Equal(t, comp[0].ID, used.ID)
-			require.Equal(t, compAt, used.StartsAt)
-			require.Equal(t, paidAt, *used.EndsAt, "the comp's window ends where the pass begins")
+			sameInstant(t, compAt, used.StartsAt)
+			sameInstant(t, paidAt, *used.EndsAt, "the comp's window ends where the pass begins")
 			rest, ok := windows["moved:"+comp[0].ID.String()]
 			require.True(t, ok, "the comp's unused 20 days move after the pass")
 			require.Equal(t, billing.ProductAccessSourceGrant, rest.SourceType)
-			require.Equal(t, paidEnd, rest.StartsAt)
-			require.Equal(t, end, *rest.EndsAt)
+			sameInstant(t, paidEnd, rest.StartsAt)
+			sameInstant(t, end, *rest.EndsAt)
 			require.Equal(t, ptr(billing.GrantReasonComp), rest.GrantReason)
 			require.Equal(t, ptr("Welcome month"), rest.Note)
 			require.Zero(t, accessEndedNotices(t, a.world, customer))
@@ -260,7 +260,7 @@ func TestPublicEntitlements(t *testing.T) {
 			comp, err := a.alphaRemote.Access().Grant(t.Context(), "queued-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
 			require.NoError(t, err)
 			require.Len(t, comp, 1)
-			require.Equal(t, firstAt.Add(24*time.Hour), comp[0].StartsAt, "a comp queues after the paid pass")
+			sameInstant(t, firstAt.Add(24*time.Hour), comp[0].StartsAt, "a comp queues after the paid pass")
 			a.clock.Advance(time.Hour)
 			publicPurchase(t, a, p, price.ID, 1, 9_990_000, "second-pass")
 			end := firstAt.Add(96 * time.Hour)
@@ -270,8 +270,8 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Len(t, windows, 3)
 			moved := windows[comp[0].SourceID]
 			require.Equal(t, comp[0].ID, moved.ID, "a comp not yet started moves as itself")
-			require.Equal(t, firstAt.Add(48*time.Hour), moved.StartsAt)
-			require.Equal(t, end, *moved.EndsAt)
+			sameInstant(t, firstAt.Add(48*time.Hour), moved.StartsAt)
+			sameInstant(t, end, *moved.EndsAt)
 			replay, err := a.alphaRemote.Access().Grant(t.Context(), "queued-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
 			require.NoError(t, err, "the moved comp still replays under its key")
 			require.Equal(t, comp[0].ID, replay[0].ID)
@@ -415,8 +415,8 @@ func TestPublicEntitlements(t *testing.T) {
 		valid, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"library:extra"}, IncludeValidity: true})
 		require.NoError(t, err)
 		require.True(t, valid.Entitlements["library:extra"])
-		require.Equal(t, &now, valid.EvaluatedAt)
-		require.Equal(t, &end, valid.ValidUntil, "the window's end alone bounds the answer")
+		same(t, &now, valid.EvaluatedAt)
+		same(t, &end, valid.ValidUntil, "the window's end alone bounds the answer")
 
 		// A removed key is gone from past and present reads alike.
 		removed, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", grant.ProductID, billing.UpdateProductParams{Entitlements: catalog.Value([]string{"library:extra"})})
@@ -503,7 +503,7 @@ func TestPublicEntitlements(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, current.Status, "renewal stays scheduled")
-			require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
+			sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 		})
 		t.Run("membership-full-refund-revoking-access-keeps-renewing", func(t *testing.T) {
 			a, _, sub := purchasedMembership(t)
@@ -516,7 +516,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.Equal(t, billing.SubscriptionActive, current.Status, "a refund never cancels")
 			require.Nil(t, current.EndedAt)
 			require.Nil(t, current.CanceledAt)
-			require.Equal(t, due, *current.CurrentPeriodEndsAt, "renewal stays scheduled")
+			sameInstant(t, due, *current.CurrentPeriodEndsAt, "renewal stays scheduled")
 			require.False(t, member(t, a, sub), "the refunded period's access is gone")
 			// The next period is charged and grants its own access.
 			a.clock.advanceTo(due)
@@ -540,7 +540,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, current.Status, "renewal stays scheduled")
 			require.Nil(t, current.CanceledAt)
-			require.Equal(t, due.Add(due.Sub(*sub.CurrentPeriodStartsAt)), *current.CurrentPeriodEndsAt, "the newer paid period stays")
+			sameInstant(t, due.Add(due.Sub(*sub.CurrentPeriodStartsAt)), *current.CurrentPeriodEndsAt, "the newer paid period stays")
 			require.True(t, member(t, a, sub))
 		})
 	})
@@ -655,13 +655,13 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Prod
 		at := start.Add(time.Duration(tc.hour) * time.Hour)
 		a.clock.advanceTo(at)
 		out := check(validity, nil)
-		require.Equal(t, &at, out.EvaluatedAt)
+		same(t, &at, out.EvaluatedAt)
 		require.Equal(t, map[string]bool{"library:read": tc.library, "movie:rental": tc.movie, "never:granted": false}, out.Entitlements)
 		require.Equal(t, map[string]*int{"library:read": tc.seats, "movie:rental": nil, "never:granted": nil}, out.Quantities)
 		if tc.nextHour == 0 {
 			require.Nil(t, out.ValidUntil)
 		} else {
-			require.Equal(t, ptr(start.Add(time.Duration(tc.nextHour)*time.Hour)), out.ValidUntil)
+			same(t, ptr(start.Add(time.Duration(tc.nextHour)*time.Hour)), out.ValidUntil)
 		}
 	}
 }
@@ -755,7 +755,7 @@ func assertWindowRemoved(t *testing.T, a *authorityWorld, access uuid.UUID, at *
 		require.Nil(t, deletedAt)
 	} else {
 		require.NotNil(t, deletedAt)
-		require.Equal(t, at.UTC(), deletedAt.UTC())
+		sameInstant(t, at.UTC(), deletedAt.UTC())
 	}
 }
 
@@ -799,7 +799,7 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 			retained, err := service.GetAccessByID(ctx, window.ID)
 			require.NoError(t, err)
 			require.Nil(t, retained.DeletedAt)
-			require.Equal(t, end.UTC(), retained.EndsAt.UTC())
+			sameInstant(t, end.UTC(), retained.EndsAt.UTC())
 		}
 		// A merchant cannot close a different merchant's source by knowing its ID.
 		require.NoError(t, service.BoundSubscriptionAccess(merchant.WithID(t.Context(), a.beta.MerchantID()), sub.ID.UUID(), bound))
@@ -817,7 +817,7 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 			if i == 0 {
 				retained, err := service.GetAccessByID(ctx, window.ID)
 				require.NoError(t, err)
-				require.Equal(t, bound.UTC(), retained.EndsAt.UTC())
+				sameInstant(t, bound.UTC(), retained.EndsAt.UTC())
 				assertWindowRemoved(t, a, window.ID, nil)
 			} else {
 				assertWindowRemoved(t, a, window.ID, &bound)
@@ -852,7 +852,7 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 				kept, err := entitlements.NewEntitlementService(database, a.clock).GetAccessByID(ctx, window.ID)
 				require.NoError(t, err, "ordinary and uncertain sources keep their future windows")
 				require.Nil(t, kept.RevokedAt)
-				require.Equal(t, end.UTC(), kept.EndsAt.UTC())
+				sameInstant(t, end.UTC(), kept.EndsAt.UTC())
 				a.clock.Advance(2 * time.Hour)
 				answer, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)

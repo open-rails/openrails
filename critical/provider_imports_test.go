@@ -46,7 +46,7 @@ func TestProviderImports(t *testing.T) {
 
 		nmi := readOf(t, c, "nmi")
 		require.True(t, nmi.Readable)
-		require.Equal(t, billing.ProviderCatchUp{Read: 0, Total: 2, Queued: 2, NextAt: nmi.CatchUp.NextAt}, nmi.CatchUp, "0 of 2 read, both queued")
+		same(t, billing.ProviderCatchUp{Read: 0, Total: 2, Queued: 2, NextAt: nmi.CatchUp.NextAt}, nmi.CatchUp, "0 of 2 read, both queued")
 		require.NotNil(t, nmi.CatchUp.NextAt)
 		require.Nil(t, nmi.DailyRead.Through, "the daily read has not begun")
 
@@ -82,7 +82,7 @@ func TestProviderImports(t *testing.T) {
 			read := c.stored(t, one).Read
 			return read != nil && read.After(first)
 		}, 2*time.Minute, 100*time.Millisecond, "the named customer's subscription is read again")
-		require.Equal(t, second, *c.stored(t, two).Read)
+		sameInstant(t, second, *c.stored(t, two).Read)
 
 		// A window of transactions is read again; nothing named, or a window
 		// too long, is refused.

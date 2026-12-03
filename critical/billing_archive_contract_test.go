@@ -167,7 +167,7 @@ func TestBillingArchive(t *testing.T) {
 			require.Positive(t, receipt.Rows)
 			restored, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 			require.NoError(t, err)
-			require.Equal(t, grants, restored.Items)
+			same(t, grants, restored.Items)
 			balance(t, client, customer, 12345, 0, 12345)
 		}
 	})
@@ -221,7 +221,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.StatusCode, string(raw))
 		restored, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Equal(t, grants, restored.Items, "the spooled archive restores")
+		same(t, grants, restored.Items, "the spooled archive restores")
 	})
 	t.Run("restore-resumes-credit-expiry-and-running-depletion", func(t *testing.T) {
 		source := newWorld(t, futureNoon)
@@ -388,7 +388,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, billing.CodeEventCursorExpired, expired.Code)
 		sourceEvents, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
-		require.Equal(t, before.Events, sourceEvents.Events)
+		same(t, before.Events, sourceEvents.Events)
 		replay, err := importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.True(t, replay.AlreadyImported)

@@ -592,7 +592,7 @@ func TestUsageStreamVersions(t *testing.T) {
 			require.ErrorAs(t, err, &failure)
 			require.Equal(t, http.StatusServiceUnavailable, failure.Status)
 			require.Equal(t, billing.CodeServiceUnavailable, failure.Code)
-			require.Equal(t, before, progress(), "the stream was not renewed or advanced")
+			same(t, before, progress(), "the stream was not renewed or advanced")
 		}
 
 		first := numbered(1, usageInput(customer, "behind-a-spend-lock", 1))
@@ -699,14 +699,14 @@ func TestUsageStreamVersions(t *testing.T) {
 		} {
 			line := customerLimit(t, w.alpha, customer, key)
 			require.EqualValues(t, 10, line.Used, key)
-			require.Equal(t, want[0], line.WindowStartsAt, key)
-			require.Equal(t, want[1], line.ResetsAt, key)
+			same(t, want[0], line.WindowStartsAt, key)
+			same(t, want[1], line.ResetsAt, key)
 		}
 		period := customerLimit(t, w.alpha, customer, "period")
 		require.EqualValues(t, 10, period.Used)
 		require.False(t, period.WindowStartsAt.After(start))
 		require.True(t, period.ResetsAt.After(start))
-		require.Equal(t, map[string][]time.Time{"quota": {second}, "visit": {second}}, storedStarts(t, w, customer),
+		same(t, map[string][]time.Time{"quota": {second}, "visit": {second}}, storedStarts(t, w, customer),
 			"only the first-use windows store their start")
 
 		// A staff reset stores its start, and the next admission counts from it.
@@ -714,8 +714,8 @@ func TestUsageStreamVersions(t *testing.T) {
 		resetAt := w.clock.Now().UTC().Truncate(time.Microsecond)
 		reset, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "week", SourceID: "restart-week", Reason: "support ticket"})
 		require.NoError(t, err)
-		require.Equal(t, ptr(resetAt), reset.WindowStartsAt)
-		require.Equal(t, ptr(monday.Add(week)), reset.ResetsAt)
+		same(t, ptr(resetAt), reset.WindowStartsAt)
+		same(t, ptr(monday.Add(week)), reset.ResetsAt)
 		require.Zero(t, reset.Used)
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "after-reset", 5))...)
 		require.EqualValues(t, 5, customerLimit(t, w.alpha, customer, "week").Used)
@@ -727,10 +727,10 @@ func TestUsageStreamVersions(t *testing.T) {
 		for _, key := range []string{"quota", "visit"} {
 			line := customerLimit(t, w.alpha, customer, key)
 			require.EqualValues(t, 3, line.Used, key)
-			require.Equal(t, ptr(second.Add(time.Hour)), line.WindowStartsAt, key)
-			require.Equal(t, ptr(second.Add(2*time.Hour)), line.ResetsAt, key)
+			same(t, ptr(second.Add(time.Hour)), line.WindowStartsAt, key)
+			same(t, ptr(second.Add(2*time.Hour)), line.ResetsAt, key)
 		}
-		require.Equal(t, map[string][]time.Time{
+		same(t, map[string][]time.Time{
 			"quota": {second, second.Add(time.Hour)},
 			"visit": {second, second.Add(time.Hour)},
 			"week":  {resetAt},
@@ -896,18 +896,18 @@ products:
 		ever, monthly := customerLimit(t, source.alpha, customer, "ever"), customerLimit(t, source.alpha, customer, "monthly")
 		require.EqualValues(t, 120, ever.Used)
 		require.EqualValues(t, 20, monthly.Used)
-		require.Equal(t, reset.WindowStartsAt, monthly.WindowStartsAt)
+		same(t, reset.WindowStartsAt, monthly.WindowStartsAt)
 
 		archive := archiveBytes(t, source.alpha)
 		restored, target := archiveTarget(t, source)
 		restored.clock.advanceTo(source.clock.Now())
 		_, err = importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
-		require.Equal(t, ever, customerLimit(t, target, customer, "ever"))
-		require.Equal(t, monthly, customerLimit(t, target, customer, "monthly"))
+		same(t, ever, customerLimit(t, target, customer, "ever"))
+		same(t, monthly, customerLimit(t, target, customer, "monthly"))
 		restored.clock.Advance(time.Second)
 		retried, err := invoke[*billing.CustomerLimit](t.Context(), target, "ResetCustomerLimit", customer, params)
 		require.NoError(t, err)
-		require.Equal(t, monthly, *retried, "a restored reset key replays without resetting again")
+		same(t, monthly, *retried, "a restored reset key replays without resetting again")
 	})
 }

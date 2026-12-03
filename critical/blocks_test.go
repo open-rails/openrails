@@ -168,7 +168,7 @@ func TestBlocks(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
-		require.Equal(t, before, opsOf(t, c.a.world, "nmi_delete_subscription"), "no attempt and no wake")
+		same(t, before, opsOf(t, c.a.world, "nmi_delete_subscription"), "no attempt and no wake")
 		require.Equal(t, calls, len(c.p.core.Calls()), "still nothing reaches NMI")
 
 		// One finding names the cause and what waits on it.

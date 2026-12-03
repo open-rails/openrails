@@ -433,7 +433,7 @@ products:
 			require.NotContains(t, string(raw), "customer_contact", path)
 		}
 		directory.down.Store(true)
-		require.Equal(t, []*billing.CustomerContact{nil, nil, nil}, contacts())
+		same(t, []*billing.CustomerContact{nil, nil, nil}, contacts())
 		directory.down.Store(false)
 		a.clock.Advance(time.Hour)
 		grants := destructiveAccesses(t, a, 6, "console-hold-access")

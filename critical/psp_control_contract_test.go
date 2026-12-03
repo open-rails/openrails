@@ -416,7 +416,7 @@ func TestPSPControls(t *testing.T) {
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				require.NoError(t, err)
-				require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+				same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 				require.Len(t, p.provider.effects(t), 1, "automatic renewal must not debit under a limited posture")
 			})
 		}

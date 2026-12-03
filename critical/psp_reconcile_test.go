@@ -200,8 +200,8 @@ func TestPSPReconcile(t *testing.T) {
 			f.At = f.At.UTC()
 			return f
 		}
-		require.Equal(t, facts{"user", canceledAt}, cancel("alice"), "her own cancel, decided when Stripe says")
-		require.Equal(t, facts{"chargeback", disputedAt}, cancel("bob"), "a dispute's end is a chargeback, never the provider's")
+		same(t, facts{"user", canceledAt}, cancel("alice"), "her own cancel, decided when Stripe says")
+		same(t, facts{"chargeback", disputedAt}, cancel("bob"), "a dispute's end is a chargeback, never the provider's")
 		require.Equal(t, "provider", cancel("carol").Kind, "Stripe has not ended Carol: her end is OpenRails' dunning's")
 		require.Equal(t, "chargeback", cancel("dave").Kind, "the book's chargeback stands")
 		require.False(t, iw.entitled(t, customers["bob"], "member:basic"), "a chargeback ends access at once")

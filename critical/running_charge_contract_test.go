@@ -121,7 +121,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.EqualValues(t, 900, final.ChargedAmount)
-		require.Equal(t, stopped.StoppedAt, final.StoppedAt)
+		same(t, stopped.StoppedAt, final.StoppedAt)
 		// The period's end posts the exact segment once, as a charge line of
 		// the period's invoice naming the charge.
 		fleet := startFleet(t, w)

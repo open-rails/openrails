@@ -125,7 +125,7 @@ func metricsBatch(t *testing.T) {
 		require.NotNil(t, answer.Currency, id)
 		require.Equal(t, catalog.Currency("USD"), *answer.Currency, id)
 		want := alone(q)
-		require.Equal(t, want.Columns, answer.Result.Columns, id)
+		same(t, want.Columns, answer.Result.Columns, id)
 		require.Equal(t, fmt.Sprint(want.Rows), fmt.Sprint(answer.Result.Rows), id)
 	}
 	bad := answers["bad"]
@@ -583,7 +583,7 @@ func programLevels(t *testing.T) {
 	}
 	require.Equal(t, billing.ProgramVisaVAMP, measures["vamp_ratio"].Program)
 	require.Equal(t, billing.ProgramMastercardECP, measures["ecm_ratio"].Program)
-	require.Equal(t, disputerules.ProgramLines(billing.ProgramMastercardECP), measures["ecm_ratio"].Thresholds)
+	same(t, disputerules.ProgramLines(billing.ProgramMastercardECP), measures["ecm_ratio"].Thresholds)
 	inForce := func(month time.Time) map[float64]string {
 		out := map[float64]string{}
 		for _, l := range measures["vamp_ratio"].Thresholds {

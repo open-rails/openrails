@@ -40,7 +40,7 @@ func TestUTCScanKeepsInfinity(t *testing.T) {
 
 		var kept pgtype.Timestamptz
 		require.NoError(t, utcScanned(m.Scan(pgtype.TimestamptzOID, c.format, c.src, &kept), []any{&kept}), c.name)
-		require.Equal(t, pgtype.Timestamptz{InfinityModifier: c.modifier, Valid: true}, kept, c.name)
+		require.Equal(t, pgtype.Timestamptz{InfinityModifier: c.modifier, Valid: true}, kept, c.name) //openrails:testequal an infinity scans as this exact value
 	}
 }
 
@@ -49,5 +49,5 @@ func TestUTCScanFinite(t *testing.T) {
 	var at time.Time
 	err := pgtype.NewMap().Scan(pgtype.TimestamptzOID, pgx.TextFormatCode, []byte("2026-10-25 08:00:00-04"), &at)
 	require.NoError(t, utcScanned(err, []any{&at}))
-	require.Equal(t, time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC), at)
+	require.Equal(t, time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC), at) //openrails:testequal the scan puts the instant in UTC
 }

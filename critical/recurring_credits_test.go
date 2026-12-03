@@ -45,7 +45,7 @@ func recurringCredits(t *testing.T) {
 	require.Len(t, grants.Items, 1)
 	first := grants.Items[0]
 	require.EqualValues(t, 25_000_000, first.Amount)
-	require.Equal(t, first.StartsAt.AddDate(0, 0, 365), *first.ExpiresAt)
+	sameInstant(t, first.StartsAt.AddDate(0, 0, 365), *first.ExpiresAt)
 	require.Len(t, provider.effects(t), 1)
 	require.EqualValues(t, 2000, provider.effects(t)[0].Amount, "Stripe charged $20, not the 25 service credits")
 
@@ -91,7 +91,7 @@ func recurringCredits(t *testing.T) {
 	require.Len(t, grants.Items, 2, "each paid cycle funds exactly one credit lot")
 	for _, grant := range grants.Items {
 		require.EqualValues(t, 25_000_000, grant.Amount)
-		require.Equal(t, grant.StartsAt.AddDate(0, 0, 365), *grant.ExpiresAt)
+		sameInstant(t, grant.StartsAt.AddDate(0, 0, 365), *grant.ExpiresAt)
 	}
 	require.Len(t, provider.effects(t), 2)
 	for _, effect := range provider.effects(t) {

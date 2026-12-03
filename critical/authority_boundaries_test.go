@@ -34,7 +34,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.Equal(t, "Owned product", read.DisplayName)
 		merchant, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", product.ID)
 		require.NoError(t, err)
-		require.Equal(t, read, merchant)
+		same(t, read, merchant)
 		// An admin write's authority is its permission: a stale session updates a customer.
 		stale := a.remote(t, a.alpha.MerchantID(), authtest.StaleSession(t, a.auth, a.aliceToken))
 		_, err = stale.Customers().Update(t.Context(), billing.CustomerID(uuid.New()), billing.UpdateCustomerParams{})

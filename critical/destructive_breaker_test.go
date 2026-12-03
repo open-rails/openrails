@@ -352,7 +352,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		a.clock.Advance(time.Hour)
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		settleOperations(t, fleet)
-		require.Equal(t, parked, nmiDeletes(t, a.world), "the trip still holds the delete, untried")
+		same(t, parked, nmiDeletes(t, a.world), "the trip still holds the delete, untried")
 		require.True(t, p.core.ScheduleLive(schedule))
 		require.Zero(t, p.core.ScheduleDeletes(schedule))
 

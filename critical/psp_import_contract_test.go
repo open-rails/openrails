@@ -780,9 +780,9 @@ func TestPSPImport(t *testing.T) {
 		status, _ := refusalCode(t, err)
 		require.Equal(t, http.StatusBadRequest, status, "Solana has no import")
 		require.Len(t, iw.imports(t), 3)
-		require.Equal(t, start, imports["nmi"].HistorySince.UTC())
-		require.Equal(t, created, imports["stripe"].HistorySince.UTC(), "history starts at the earliest object listed, a customer included")
-		require.Equal(t, start, imports["ccbill"].HistorySince.UTC())
+		sameInstant(t, start, imports["nmi"].HistorySince.UTC())
+		sameInstant(t, created, imports["stripe"].HistorySince.UTC(), "history starts at the earliest object listed, a customer included")
+		sameInstant(t, start, imports["ccbill"].HistorySince.UTC())
 
 		linked := func(recs map[string]billing.PSPImportRecord, ref string, who billing.CustomerID) {
 			t.Helper()
@@ -924,7 +924,7 @@ func TestPSPImport(t *testing.T) {
 			_, err := iw.fleet.JobRetry(t.Context(), failing(id, attempts).ID)
 			require.NoError(t, err)
 			imp := iw.await(t, id, billing.PSPImportPulled)
-			require.Equal(t, imp.PulledAt, imp.HistoryThrough, key)
+			same(t, imp.PulledAt, imp.HistoryThrough, key)
 			var sales int
 			for _, r := range iw.records(t, id) {
 				if r.Kind == billing.PSPImportTransaction {
@@ -1104,8 +1104,8 @@ func TestPSPImport(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, res.Imported)
 		require.ElementsMatch(t, []string{"again-first", "again-second"}, res.Skipped)
-		require.Equal(t, first, onlySubscription(t, iw.alpha, rows[0].Customer))
-		require.Equal(t, second, onlySubscription(t, iw.alpha, rows[1].Customer))
+		same(t, first, onlySubscription(t, iw.alpha, rows[0].Customer))
+		same(t, second, onlySubscription(t, iw.alpha, rows[1].Customer))
 		var records int
 		require.NoError(t, iw.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+
 			pgx.Identifier{iw.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND kind = 'subscription'",
@@ -1511,7 +1511,7 @@ func TestPSPImport(t *testing.T) {
 		// it clears the flag at the next read.
 		iw.clock.Advance(time.Hour)
 		iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
-		require.Equal(t, first, retiredAt("silver"))
+		same(t, first, retiredAt("silver"))
 		verified, err := invoke[*billing.Price](t.Context(), iw.alpha, "VerifyPrice", prices["silver"].ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SyncStatusMissing, verified.Provider.SyncStatus)

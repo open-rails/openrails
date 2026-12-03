@@ -167,7 +167,7 @@ func TestFindingTenancy(t *testing.T) {
 		for _, id := range ids {
 			after, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", id)
 			require.NoError(t, err)
-			require.Equal(t, before[id], *after, "another merchant's calls leave the finding as it was")
+			same(t, before[id], *after, "another merchant's calls leave the finding as it was")
 		}
 		sent, queued := refundsAsked(t, a, p)
 		require.Zero(t, queued, "no refund is queued")

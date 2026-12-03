@@ -265,7 +265,7 @@ func TestBillingPass(t *testing.T) {
 			}
 		}
 		require.NotNil(t, grace, "the paid period carries its renewal grace")
-		require.Equal(t, due, grace.StartsAt)
+		sameInstant(t, due, grace.StartsAt)
 		require.NotNil(t, grace.EndsAt)
 		renewing := nextHour(due)
 		require.False(t, grace.EndsAt.Before(due.Add(2*time.Hour)), "grace reaches two passes past the due instant")

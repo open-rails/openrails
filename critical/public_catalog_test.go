@@ -290,14 +290,14 @@ products:
 			case "products":
 				got, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{DisplayName: catalog.Value(product.DisplayName), ExpectedRevision: &product.Revision})
 				require.NoError(t, err)
-				require.Equal(t, product, *got)
+				same(t, product, *got)
 				_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{DisplayName: catalog.Value(product.DisplayName), ExpectedRevision: ptr(product.Revision - 1)})
 				requireCode(t, err, billing.CodeRevisionMismatch)
 			case "prices":
 				price := prices.Items[0]
 				got, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Value(price.Archived), SellVia: catalog.Null[[]catalog.SellVia](), ExpectedRevision: &price.Revision})
 				require.NoError(t, err)
-				require.Equal(t, price, *got)
+				same(t, price, *got)
 			case "catalog_meters":
 				_, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
 				require.NoError(t, err)
@@ -451,7 +451,7 @@ products:
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var replay billing.Product
 			require.NoError(t, json.Unmarshal(raw, &replay))
-			require.Equal(t, first, replay)
+			same(t, first, replay)
 		}
 		input.DisplayName = "Different"
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, input)
@@ -478,7 +478,7 @@ products:
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var normalized billing.Product
 		require.NoError(t, json.Unmarshal(raw, &normalized))
-		require.Equal(t, stored, normalized)
+		same(t, stored, normalized)
 		for _, change := range []func(*billing.CreateProductParams){
 			func(p *billing.CreateProductParams) { p.DisplayName = "Different" },
 			func(p *billing.CreateProductParams) { p.Description = "Different" },
@@ -521,7 +521,7 @@ products:
 			require.NoError(t, json.Unmarshal(r.raw, &concurrent[i]))
 			require.False(t, concurrent[i].ID.IsZero())
 		}
-		require.Equal(t, concurrent[0], concurrent[1])
+		same(t, concurrent[0], concurrent[1])
 	})
 	t.Run("OR-J05-S14/meter-edits-preserve-document-keys-and-aggregations", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
@@ -552,7 +552,7 @@ products:
 		require.Greater(t, meter.Revision, originalRevision)
 		read, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, meter, *read)
+		same(t, meter, *read)
 		_, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "mixed-case")
 		require.ErrorIs(t, err, billing.ErrNotFound, "editing must not create a normalized alias")
 
@@ -594,7 +594,7 @@ products:
 		require.NoError(t, err)
 		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, created.CreatedAt, read.CreatedAt)
+		sameInstant(t, created.CreatedAt, read.CreatedAt)
 		require.Equal(t, created.Revision, read.Revision)
 		currentPrice, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", *read.PriceID)
 		require.NoError(t, err)
@@ -667,7 +667,7 @@ products:
 		require.Contains(t, string(raw), `"code":"meter_in_use"`)
 		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, before, *read)
+		same(t, before, *read)
 
 		changed, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"meters":{"Mixed Case":{"value_property":"units","aggregation":"max"}}}`))
 		require.NoError(t, err)
@@ -679,7 +679,7 @@ products:
 		require.Equal(t, http.StatusConflict, failure.Status)
 		read, err = invoke[*billing.Meter](t.Context(), a.alphaRemote, "GetMeter", "Mixed Case")
 		require.NoError(t, err)
-		require.Equal(t, before, *read)
+		same(t, before, *read)
 
 		for _, key := range []string{strings.Repeat("m", 300), strings.Repeat("é", 128), " padded "} {
 			_, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"meters":{%q:{"event_type":"x","aggregation":"count"}}}`, key)))
@@ -1036,10 +1036,10 @@ products:
 		require.Contains(t, receipt.Warnings[0].Message, "Solana")
 		kept, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", price.ID)
 		require.NoError(t, err)
-		require.Equal(t, price, *kept)
+		same(t, price, *kept)
 		other, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", omitted.Items[0].ID)
 		require.NoError(t, err)
-		require.Equal(t, omitted.Items[0], *other)
+		same(t, omitted.Items[0], *other)
 	})
 
 	t.Run("OR-J05-S22/a-reapplied-document-reconciles-with-the-catalog", func(t *testing.T) {

@@ -40,7 +40,7 @@ func TestRevenueRecognition(t *testing.T) {
 		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
 		invoice := buy(t, a, provider, "monthly-plan", []billing.LineParams{{PriceID: price}}, 10_000_000)
 		line, payment := invoice.Lines[0].ID.UUID(), invoice.Payment.PaymentID.UUID()
-		require.Equal(t, &lineService{Starts: start, Ends: start.AddDate(0, 1, 0)}, serviceOf(t, a.world, line), "the period paid is the service sold")
+		same(t, &lineService{Starts: start, Ends: start.AddDate(0, 1, 0)}, serviceOf(t, a.world, line), "the period paid is the service sold")
 
 		var psp uuid.UUID
 		var paidAt time.Time
@@ -73,7 +73,7 @@ func TestRevenueRecognition(t *testing.T) {
 		a, provider := newPaymentWorld(t, atClock(start))
 		price := calendarPrice(t, a, "annual", 120_000_000, 12)
 		invoice := buy(t, a, provider, "annual-plan", []billing.LineParams{{PriceID: price}}, 120_000_000)
-		require.Equal(t, &lineService{Starts: start, Ends: start.AddDate(1, 0, 0)}, serviceOf(t, a.world, invoice.Lines[0].ID.UUID()))
+		same(t, &lineService{Starts: start, Ends: start.AddDate(1, 0, 0)}, serviceOf(t, a.world, invoice.Lines[0].ID.UUID()))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, time.Date(leap, time.March, 1, 1, 0, 0, 0, time.UTC))
 		require.Equal(t, map[string]int64{isoMonth(leap, time.January) + "|subscription_revenue": 10_000_000, isoMonth(leap, time.February) + "|subscription_revenue": 10_000_000},
@@ -94,7 +94,7 @@ func TestRevenueRecognition(t *testing.T) {
 		monthly := calendarPrice(t, n, "monthly", 10_000_000, 1)
 		norder := buy(t, n, nprovider, "new-york-plan", []billing.LineParams{{PriceID: monthly}}, 10_000_000)
 		ends := bought.UTC().AddDate(0, 1, 0)
-		require.Equal(t, &lineService{Starts: bought.UTC(), Ends: ends}, serviceOf(t, n.world, norder.Lines[0].ID.UUID()), "a calendar period runs in UTC")
+		same(t, &lineService{Starts: bought.UTC(), Ends: ends}, serviceOf(t, n.world, norder.Lines[0].ID.UUID()), "a calendar period runs in UTC")
 		april := time.Date(y, time.April, 1, 0, 0, 0, 0, ny).UTC()
 		require.Equal(t, isoDay(y, time.April, 1)+"T04:00:00Z", april.Format(time.RFC3339))
 		nfleet := startFleet(t, n.world)
@@ -135,10 +135,10 @@ func TestRevenueRecognition(t *testing.T) {
 		// access window; seats over their period, funded per seat.
 		ls := serviceOf(t, a.world, owned.Lines[0].ID.UUID())
 		require.NotNil(t, ls)
-		require.Equal(t, ls.Starts, ls.Ends, "delivery at once")
+		sameInstant(t, ls.Starts, ls.Ends, "delivery at once")
 		require.NotNil(t, bought.Lines[0].ProductAccessID)
-		require.Equal(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour)}, serviceOf(t, a.world, bought.Lines[0].ID.UUID()))
-		require.Equal(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour)}, serviceOf(t, a.world, seats.Lines[0].ID.UUID()))
+		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour)}, serviceOf(t, a.world, bought.Lines[0].ID.UUID()))
+		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour)}, serviceOf(t, a.world, seats.Lines[0].ID.UUID()))
 
 		// 518 of 720 hours fall in May.
 		june := time.Date(y, time.June, 1, 0, 0, 0, 0, time.UTC)
@@ -204,7 +204,7 @@ func TestRevenueRecognition(t *testing.T) {
 				Settled: true, SettlementSource: settlement,
 			}, now)
 			require.True(t, result.Completed, r.rail)
-			require.Equal(t, []lineService{{Starts: start, Ends: end}}, invoiceServices(t, w, result.Invoice.ID), "%s: the plan sells the period; the adjustments sell none", r.rail)
+			same(t, []lineService{{Starts: start, Ends: end}}, invoiceServices(t, w, result.Invoice.ID), "%s: the plan sells the period; the adjustments sell none", r.rail)
 			cash["psp_"+psp.String()] = r.cash
 		}
 		applied := instants(now.Add(-time.Hour), now.Add(time.Hour))
@@ -239,7 +239,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, "succeeded", added.Status, string(raw))
 		require.EqualValues(t, 10_000_000, added.AmountDueNow)
 		end := start.Add(24 * time.Hour)
-		require.Equal(t, []lineService{{Starts: start, Ends: end}, {Starts: accepted, Ends: end}}, subscriptionServices(t, a.world, sub.UUID()),
+		same(t, []lineService{{Starts: start, Ends: end}, {Starts: accepted, Ends: end}}, subscriptionServices(t, a.world, sub.UUID()),
 			"the added seats' charge is earned over what is left of the period")
 		require.EqualValues(t, 20_000_000, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.August, 12)), "both charges wait for the period's end")
 
@@ -257,7 +257,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.NoError(t, err)
 		sold := serviceOf(t, a.world, invoice.Lines[0].ID.UUID())
 		require.NotNil(t, sold)
-		require.Equal(t, sold.Starts, sold.Ends, "delivered at once")
+		sameInstant(t, sold.Starts, sold.Ends, "delivered at once")
 		require.Equal(t, map[string]int64{"one_time_revenue": 30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "money received outside OpenRails pays its bill")
 
 		// A provider bill paid twice: the second capture is beyond it.
@@ -287,13 +287,13 @@ func TestRevenueRecognition(t *testing.T) {
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
 		sub := buyMembership(t, a, a.alpha, provider, 24)
-		require.Equal(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour)}}, subscriptionServices(t, a.world, sub.ID.UUID()))
+		same(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour)}}, subscriptionServices(t, a.world, sub.ID.UUID()))
 
 		canceled := start.Add(6 * time.Hour)
 		a.clock.advanceTo(canceled)
 		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Ended by the merchant", RevokeAccess: true})
 		require.NoError(t, err)
-		require.Equal(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour), Ended: &canceled}}, subscriptionServices(t, a.world, sub.ID.UUID()),
+		same(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour), Ended: &canceled}}, subscriptionServices(t, a.world, sub.ID.UUID()),
 			"the line's service ends with the subscription")
 
 		// Six hours earned and the rest forfeited, at the end.
@@ -343,7 +343,7 @@ func TestRevenueRecognition(t *testing.T) {
 		revoked := start.Add(120 * time.Hour)
 		a.clock.advanceTo(revoked)
 		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
-		require.Equal(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
+		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
 		require.Equal(t, map[string]int64{isoMonth(y, time.May) + "|one_time_revenue": 9_000_000}, revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.May, 1), isoDay(y, time.May, 31), "USD"),
@@ -457,12 +457,12 @@ func TestRevenueRecognition(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, granted)
 		recordServices(t, a.world, paid.Invoice.ID)
-		require.Equal(t, []lineService{{Starts: from, Ends: until}}, invoiceServices(t, a.world, paid.Invoice.ID), "earned over the window granted")
+		same(t, []lineService{{Starts: from, Ends: until}}, invoiceServices(t, a.world, paid.Invoice.ID), "earned over the window granted")
 		require.EqualValues(t, 9_000_000, paidRevenue(t, a.alpha, a.world), "the pass, deferred; the tax is no revenue")
 
 		// Revoked before it began: forfeited whole at its start.
 		require.NoError(t, a.alpha.Access().Revoke(t.Context(), billing.ProductAccessID(granted.ID), billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
-		require.Equal(t, []lineService{{Starts: from, Ends: until, Ended: &from}}, invoiceServices(t, a.world, paid.Invoice.ID))
+		same(t, []lineService{{Starts: from, Ends: until, Ended: &from}}, invoiceServices(t, a.world, paid.Invoice.ID))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, from.Add(time.Hour))
 		require.Equal(t, map[string]int64{isoMonth(y, time.July) + "|one_time_revenue": 9_000_000}, revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.July, 1), isoDay(y, time.July, 31), "USD"),
@@ -492,7 +492,7 @@ func TestRevenueRecognition(t *testing.T) {
 				Currency: "USD", OccurredAt: now},
 			Settled: true, SettlementSource: "cash"}, now)
 		require.True(t, bill.Completed)
-		require.Equal(t, []lineService{{Starts: start, Ends: end, Ended: &start}}, invoiceServices(t, w, bill.Invoice.ID), "the end before the line reaches it at its start")
+		same(t, []lineService{{Starts: start, Ends: end, Ended: &start}}, invoiceServices(t, w, bill.Invoice.ID), "the end before the line reaches it at its start")
 		require.Equal(t, map[string]int64{"2026-08|subscription_revenue": 10_000_000}, revenueByMonth(t, w.alpha, time.UTC, "2026-08-01", "2026-08-31", "USD"),
 			"a charge that serves nothing is earned at payment")
 		require.Zero(t, heldAsDayEnds(t, w.alpha, "deferred_revenue", "USD", "2026-08-03"))
